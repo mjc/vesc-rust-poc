@@ -1,9 +1,12 @@
+use super::loop_io::LoopInput;
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
-use vescpkg_rs::prelude::{Current, VescSeconds};
-use vescpkg_rs::{MotorCurrent, MotorCurrentLimit};
+use crate::protocol::FloatOutBoyMode;
+use vescpkg_rs::prelude::{Current, MotorCurrent, MotorCurrentLimit, VescSeconds};
 
-// C map: upstream chooses this scalar ramp value inside
+// C map: upstream chooses these scalar current limits and ramp values inside
 // `third_party/float-out-boy/src/main.c:924-954`.
+const HANDTEST_CURRENT_LIMIT_AMPS: f32 = 7.0;
+const FLYWHEEL_CURRENT_LIMIT_AMPS: f32 = 40.0;
 const SOFTSTART_CURRENT_RAMP_AMPS_PER_SECOND: f32 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -16,14 +19,17 @@ impl PitchBasedCurrent {
     /// Source map: upstream soft-start clamps pitch-based current at
     /// `third_party/float-out-boy/src/main.c:924-930`.
     #[inline]
-    pub(super) fn from_rate(
+    pub(super) fn from_rate_and_booster(
         rate_p: MotorTorque,
+        booster: MotorTorque,
         torque_constant: MotorTorqueConstant,
         softstart_pid_limit: MotorCurrent,
         motor_current_max: MotorCurrentLimit,
         elapsed: VescSeconds,
     ) -> Self {
-        let demand = torque_constant.motor_current_from_torque(rate_p);
+        // C map: `third_party/float-out-boy/src/main.c:926-930` adds the rate-P and
+        // booster terms before soft-start and current limiting.
+        let demand = torque_constant.motor_current_from_torque(rate_p.plus(booster));
         if softstart_pid_limit.current() < motor_current_max.current() {
             Self {
                 // C map: `third_party/float-out-boy/src/main.c:927-929` clamps only
@@ -51,5 +57,22 @@ fn valid_elapsed_seconds(elapsed: VescSeconds) -> f32 {
         seconds
     } else {
         0.0
+    }
+}
+
+impl LoopInput {
+    #[inline]
+    pub(super) fn current_limit(self) -> MotorCurrentLimit {
+        match self.mode {
+            FloatOutBoyMode::HandTest => {
+                MotorCurrentLimit::new(Current::from_amps(HANDTEST_CURRENT_LIMIT_AMPS))
+            }
+            FloatOutBoyMode::Flywheel => {
+                MotorCurrentLimit::new(Current::from_amps(FLYWHEEL_CURRENT_LIMIT_AMPS))
+            }
+            FloatOutBoyMode::Normal => self
+                .motor_current_limits
+                .for_current(self.motor_current.current()),
+        }
     }
 }

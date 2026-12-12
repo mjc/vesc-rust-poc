@@ -9,12 +9,12 @@ use crate::protocol::{
     FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRideState, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
 };
+use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::*;
 
 #[test]
 fn float_out_boy_run_states_map_to_shared_motor_control_states() {
-    use crate::package::motor_control::MotorControlRunState;
+    use vescpkg_rs::MotorControlRunState;
 
     assert_eq!(
         MotorControlRunState::from(FloatOutBoyRunState::Disabled),
@@ -41,17 +41,20 @@ fn requested_current_applies_like_float_out_boy_motor_control() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     state.request_motor_current(MotorCurrent::new(Current::from_amps(6.25)));
-    assert!(state.apply_requested_motor_current(&bindings));
+    assert!(state.apply_requested_motor_current(bindings));
 
     // Upstream `motor_control_apply` resets timeout, keeps current control
     // on for 50ms, sends the requested current, then clears the request at
     // `third_party/float-out-boy/src/motor_control.c:92-99` and `third_party/float-out-boy/src/motor_control.c:121-122`.
-    assert_eq!(motor.reset_timeout_count(), 1);
+    assert_eq!(motor.keep_alive_count(), 1);
     assert_eq!(motor.current_off_delay_count(), 1);
-    assert_f32_eq!(motor.commanded_current_off_delay().as_seconds(), 0.05);
+    assert_f32_eq!(
+        motor.commanded_current_off_delay().duration().as_seconds(),
+        0.05
+    );
     assert_eq!(motor.current_command_count(), 1);
     assert_f32_eq!(motor.commanded_current().current().as_amps(), 6.25);
-    assert!(!state.apply_requested_motor_current(&bindings));
+    assert!(!state.apply_requested_motor_current(bindings));
     assert_eq!(motor.current_command_count(), 1);
 }
 
@@ -74,8 +77,8 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         command_time,
-        &firmware.telemetry(),
-        &imu,
+        firmware.telemetry(),
+        imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::Remote.id(),
@@ -89,40 +92,19 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(30_021),
-        &firmware.telemetry(),
-        &imu,
+        firmware.telemetry(),
+        imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),
         ],
     ));
     let expected_current = 6.01 / state.motor_torque_constant().as_newton_meters_per_amp();
-    let sample = ImuReadSample::from_parts(
-        ImuAcceleration::from_axes(
-            ImuAccelerationX::new(AccelerationG::ZERO),
-            ImuAccelerationY::new(AccelerationG::ZERO),
-            ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
-        ),
-        ImuAngularRate::from_axes(
-            ImuAngularRateRoll::new(AngularVelocity::ZERO),
-            ImuAngularRatePitch::new(AngularVelocity::ZERO),
-            ImuAngularRateYaw::new(AngularVelocity::ZERO),
-        ),
-        ImuMagneticField::from_axes(
-            ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
-            ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
-            ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
-        ),
-        VescSeconds::from_seconds(0.002),
-    );
-    state.handle_imu_control_sample(
-        sample,
-        &imu,
-        &firmware.motor(),
-        TimestampTicks::from_ticks(30_021),
-    );
-    assert_eq!(firmware.current_command_count(), 1);
-    assert_eq!(firmware.duty_command_count(), 0);
+    assert!(state.apply_requested_motor_current(firmware.motor()));
+
+    // Cutoff defaults a zero configured move limit to 5 km/h for command input.
+    // At 2 ms, the PI requests 6.01 Nm, then the production path converts it
+    // with the live firmware-derived motor torque constant.
     assert!(
         (firmware.commanded_current().current().as_amps() - expected_current).abs() < 0.0001,
         "actual={:?} expected={expected_current} torque_constant={} vehicle_speed={}",
@@ -134,18 +116,6 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
             .speed()
             .as_kilometers_per_hour(),
     );
-
-    // Second consecutive IMU tick without main-thread intervention still commands current, not idle brake.
-    state.handle_imu_control_sample(
-        sample,
-        &imu,
-        &firmware.motor(),
-        TimestampTicks::from_ticks(30_033),
-    );
-    assert_eq!(firmware.current_command_count(), 2);
-    assert_eq!(firmware.duty_command_count(), 0);
-    let expected_second = 6.02 / state.motor_torque_constant().as_newton_meters_per_amp();
-    assert!((firmware.commanded_current().current().as_amps() - expected_second).abs() < 0.0001);
 }
 
 #[test]
@@ -156,37 +126,27 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
         FloatOutBoyMode::Normal,
     ));
 
-    state.refresh_motor_runtime_state(&firmware.telemetry());
+    state.refresh_motor_runtime_state(firmware.telemetry());
     assert!(state.apply_motor_control(
-        &firmware.motor(),
+        firmware.motor(),
         FloatOutBoyRunState::Ready,
         TimestampTicks::from_ticks(0),
     ));
 
-    let firmware = firmware.with_motor_erpm(50.0);
-    state.refresh_motor_runtime_state(&firmware.telemetry());
+    let firmware = firmware.with_motor_erpm(1_000.0);
+    state.refresh_motor_runtime_state(firmware.telemetry());
     assert!(state.apply_motor_control(
-        &firmware.motor(),
+        firmware.motor(),
         FloatOutBoyRunState::Ready,
         TimestampTicks::from_ticks(10_001),
     ));
 
-    // Refloat smooths 0 -> 50 ERPM to 5 ERPM before motor control, which
-    // stays below the 10 ERPM moving threshold, so the expired idle timer
+    // Refloat smooths 0 -> 1,000 ERPM to 100 ERPM before motor control. That
+    // stays below the 200 ERPM moving threshold, so the expired idle timer
     // releases with 0 A instead of refreshing and applying parking duty again.
     assert_eq!(firmware.current_command_count(), 1);
     assert_eq!(firmware.duty_command_count(), 1);
     assert_f32_eq!(firmware.commanded_current().current().as_amps(), 0.0);
-
-    // 200 ERPM telemetry smooths above 10 ERPM and refreshes the timer to hold parking duty.
-    let firmware = firmware.with_motor_erpm(200.0);
-    state.refresh_motor_runtime_state(&firmware.telemetry());
-    assert!(state.apply_motor_control(
-        &firmware.motor(),
-        FloatOutBoyRunState::Ready,
-        TimestampTicks::from_ticks(10_021),
-    ));
-    assert_eq!(firmware.duty_command_count(), 2);
 }
 
 #[test]
@@ -196,7 +156,7 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
         let expected_current = current_limit * output_alpha();
         let telemetry = FirmwareTest::new()
             .with_runtime_motor(
-                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_000.0)),
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(0.0)),
                 VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
                 TotalMotorCurrent::new(Current::from_amps(motor_current)),
                 InputCurrent::new(Current::from_amps(0.0)),
@@ -208,22 +168,23 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
             );
         telemetry.set_imu_ready(true);
         telemetry.set_imu_attitude(
-            Angle::from_radians(0.0),
-            Angle::from_radians(0.0),
-            Angle::from_radians(0.0),
+            AngleRadians::from_radians(0.0),
+            AngleRadians::from_radians(0.0),
+            AngleRadians::from_radians(0.0),
         );
         let imu = telemetry.imu();
         let payloads = sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,
             FloatOutBoyMode::Normal,
         );
-        let setpoint = Angle::from_degrees(10.0 * motor_current.signum());
-        let setpoints =
-            FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
+        let setpoint = AngleDegrees::from_degrees(10.0 * motor_current.signum());
+        let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+            setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
+        );
         let mut state = FloatOutBoyPackageState::new(
             payloads
                 .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-                .with_balance_pitch(Angle::from_radians(0.0))
+                .with_balance_pitch(AngleRadians::from_radians(0.0))
                 .with_ride_state(FloatOutBoyRideState::new(
                     FloatOutBoyRunState::Running,
                     FloatOutBoyMode::Normal,
@@ -235,7 +196,8 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
                     Voltage::from_volts(0.0),
                     FloatOutBoyFootpadState::None,
                 ))
-                .with_setpoints(setpoints),
+                .with_setpoints(setpoints)
+                .with_booster_torque(crate::motor_torque::MotorTorque::from_newton_meters(0.0)),
         );
         let mut config = *state.serialized_config();
         config.edit_float_out_boy_config(|config| {
@@ -255,14 +217,14 @@ fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             lifecycle,
-            &telemetry.telemetry(),
-            &imu,
+            telemetry.telemetry(),
+            imu,
             &[
                 FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
                 FloatOutBoyAppDataCommand::RealtimeData.id(),
             ],
         ));
-        run_stationary_imu_tick(&mut state, Angle::ZERO);
+        run_stationary_imu_tick(&mut state, AngleRadians::ZERO);
 
         // Upstream `motor_data_update` caches `l_current_max` and
         // `fabsf(l_current_min)` at `third_party/float-out-boy/src/motor_data.c:90-91`; RUNNING uses

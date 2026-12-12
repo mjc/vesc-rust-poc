@@ -2,9 +2,11 @@ use core::num::NonZeroU32;
 
 use crate::config::FloatOutBoyHapticConfig;
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoySetpointAdjustment};
-use vescpkg_rs::prelude::{Frequency, Ratio, SampleRate, Speed, TimestampTicks, Voltage};
+use vescpkg_rs::prelude::{
+    AudioChannel, AudioFrequency, AudioVoltage, Ratio, SampleRate, Speed, TimestampTicks, Voltage,
+};
 use vescpkg_rs::{
-    AudioChannel, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
+    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
     haptic_strength_scale,
 };
 
@@ -57,24 +59,14 @@ impl HapticFeedbackType {
 pub(super) type HapticFeedbackState = HapticPulsePlayer<HapticFeedbackType>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::package) enum HapticAudioCommand {
-    Play {
-        frequency: Frequency,
-        voltage: Voltage,
-    },
-    Stop,
+pub(in crate::package) struct HapticAudioCommand {
+    frequency: AudioFrequency,
+    voltage: AudioVoltage,
 }
 
 impl HapticAudioCommand {
     pub(in crate::package) fn apply(self, audio: vescpkg_rs::FocAudio) {
-        match self {
-            Self::Play { frequency, voltage } => {
-                let _ = audio.play_tone(AudioChannel::FIRST, frequency, voltage);
-            }
-            Self::Stop => {
-                let _ = audio.stop_tone();
-            }
-        }
+        let _ = audio.play_tone(AudioChannel::FIRST, self.frequency, self.voltage);
     }
 }
 
@@ -82,7 +74,7 @@ pub(super) fn update_haptic_feedback(
     state: &mut HapticFeedbackState,
     config: FloatOutBoyHapticConfig<'_>,
     input: HapticFeedbackInput,
-    motor_control: &mut crate::package::motor_control::MotorControl,
+    motor_control: &mut vescpkg_rs::MotorControl,
     now: TimestampTicks,
     sample_rate: SampleRate,
 ) -> Option<HapticAudioCommand> {
@@ -94,7 +86,10 @@ pub(super) fn update_haptic_feedback(
         HapticPlayback::Silent => None,
         HapticPlayback::Stop => {
             motor_control.stop_tone();
-            Some(HapticAudioCommand::Stop)
+            Some(HapticAudioCommand {
+                frequency: AudioFrequency::new(vescpkg_rs::Frequency::from_hertz(1.0)),
+                voltage: AudioVoltage::new(Voltage::ZERO),
+            })
         }
         HapticPlayback::Play(kind) => {
             let strength = haptic_strength_scale(
@@ -102,7 +97,8 @@ pub(super) fn update_haptic_feedback(
                 config.min_strength(),
                 config.max_strength_speed(),
                 config.strength_curvature(),
-            );
+            )
+            .as_ratio();
             let (frequency, voltage) = match kind {
                 HapticFeedbackType::DutySpeed | HapticFeedbackType::DutyContinuous => {
                     (config.duty_frequency(), config.duty_strength())
@@ -113,9 +109,11 @@ pub(super) fn update_haptic_feedback(
                     (config.error_frequency(), config.error_strength())
                 }
             };
-            let foc_audio = voltage.is_positive().then(|| HapticAudioCommand::Play {
+            let foc_audio = voltage.voltage().is_positive().then(|| HapticAudioCommand {
                 frequency,
-                voltage: voltage * strength,
+                voltage: AudioVoltage::new(Voltage::from_volts(
+                    voltage.voltage().as_volts() * strength,
+                )),
             });
             let vibrate_strength = config.vibrate_strength();
             if vibrate_strength.is_positive() {

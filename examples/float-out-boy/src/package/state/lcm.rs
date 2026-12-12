@@ -10,8 +10,8 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyFootpadState,
     FloatOutBoyMode, FloatOutBoyPacket, FloatOutBoyRideState, FloatOutBoyRunState, degrees,
 };
-use vescpkg_rs::prelude::Angle;
-use vescpkg_rs::{FirmwareFaultWireCode, MotorTelemetry};
+use vescpkg_rs::MotorTelemetry;
+use vescpkg_rs::prelude::{AngleRadians, FirmwareFaultWireCode};
 
 const MAX_LCM_NAME_LENGTH: usize = 20;
 const MAX_LCM_PAYLOAD_LENGTH: usize = 64;
@@ -154,6 +154,7 @@ impl LcmState {
 #[derive(Clone, Copy)]
 pub(in crate::package) struct LcmPollTelemetrySnapshot {
     firmware_fault: FirmwareFaultWireCode,
+    duty_cycle_abs_percent: u8,
     electrical_speed_rpm: f32,
     battery_current_amps: f32,
     input_voltage_volts: f32,
@@ -164,11 +165,14 @@ impl LcmPollTelemetrySnapshot {
         let (_, firmware_fault) = telemetry.firmware_fault().active_and_wire_code();
         Self {
             firmware_fault,
+            duty_cycle_abs_percent: crate::protocol::saturating_trunc_f32_to_u8(
+                (telemetry.duty_cycle().ratio().as_ratio().abs() * 100.0).clamp(0.0, 100.0),
+            ),
             electrical_speed_rpm: telemetry
                 .electrical_speed()
                 .rpm()
                 .as_revolutions_per_minute(),
-            battery_current_amps: telemetry.battery_current_unfiltered().current().as_amps(),
+            battery_current_amps: telemetry.battery_current().current().as_amps(),
             input_voltage_volts: telemetry.input_voltage().voltage().as_volts(),
         }
     }
@@ -183,8 +187,7 @@ pub(in crate::package) struct LcmPollSnapshot {
     payload_size: usize,
     ride_state: FloatOutBoyRideState,
     footpad_state: FloatOutBoyFootpadState,
-    filtered_duty_percent: u8,
-    pitch: Angle,
+    pitch: AngleRadians,
 }
 
 #[derive(Clone, Copy)]
@@ -220,7 +223,7 @@ impl LcmPollSnapshot {
         packet.push(telemetry.firmware_fault.wire_code());
 
         let duty_or_pitch = if ride_state.run_state() == FloatOutBoyRunState::Running {
-            self.filtered_duty_percent
+            telemetry.duty_cycle_abs_percent
         } else if self.lights_off_when_lifted {
             crate::protocol::saturating_trunc_f32_to_u8(degrees(self.pitch).abs())
         } else {
@@ -305,10 +308,6 @@ impl FloatOutBoyPackageState {
             payload_size: self.lcm.payload_size,
             ride_state: self.all_data_payloads.ride_state(),
             footpad_state: self.all_data_payloads.footpad().state(),
-            filtered_duty_percent: crate::protocol::saturating_trunc_f32_to_u8(
-                (self.all_data_payloads.duty_cycle().ratio().as_ratio().abs() * 100.0)
-                    .clamp(0.0, 100.0),
-            ),
             pitch: self.all_data_payloads.pitch(),
         };
         if enabled {

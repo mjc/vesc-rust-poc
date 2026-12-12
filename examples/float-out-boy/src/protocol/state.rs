@@ -153,7 +153,7 @@ pub(crate) trait DarkRideSigned: Copy {
     fn negate(self) -> Self;
 }
 
-impl DarkRideSigned for vescpkg_rs::prelude::Angle {
+impl DarkRideSigned for vescpkg_rs::prelude::AngleDegrees {
     #[inline]
     fn negate(self) -> Self {
         -self
@@ -167,7 +167,7 @@ impl DarkRideSigned for vescpkg_rs::prelude::AngularVelocity {
     }
 }
 
-impl DarkRideSigned for vescpkg_rs::MotorCurrent {
+impl DarkRideSigned for vescpkg_rs::prelude::MotorCurrent {
     #[inline]
     fn negate(self) -> Self {
         -self

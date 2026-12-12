@@ -1,7 +1,6 @@
 use super::FloatOutBoyPackageState;
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyFootpadState};
-use vescpkg_rs::AdcVoltage;
-use vescpkg_rs::prelude::Voltage;
+use vescpkg_rs::prelude::{AdcVoltage, Voltage};
 
 fn sample(
     state: &mut FloatOutBoyPackageState,
@@ -21,15 +20,15 @@ fn set_fault_thresholds(
     adc2_millivolts: u16,
 ) {
     let mut config = *state.serialized_config.as_bytes();
-    config[18..20].copy_from_slice(&adc1_millivolts.to_be_bytes());
-    config[20..22].copy_from_slice(&adc2_millivolts.to_be_bytes());
+    config[44..46].copy_from_slice(&adc1_millivolts.to_be_bytes());
+    config[46..48].copy_from_slice(&adc2_millivolts.to_be_bytes());
     let config = crate::config::FloatOutBoyConfigImage::from_serialized(&config).unwrap();
     state.replace_serialized_config_for_test(&config);
 }
 
 fn set_adc_swap(state: &mut FloatOutBoyPackageState, swapped: bool) {
     let mut config = *state.serialized_config.as_bytes();
-    config[166] = u8::from(swapped);
+    config[247] = u8::from(swapped);
     let config = crate::config::FloatOutBoyConfigImage::from_serialized(&config).unwrap();
     state.replace_serialized_config_for_test(&config);
 }

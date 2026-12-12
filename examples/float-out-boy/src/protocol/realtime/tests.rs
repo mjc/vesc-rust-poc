@@ -1,21 +1,33 @@
 use crate::package::test_support::sample_all_data_payloads;
 use crate::protocol::{
     FLOAT_OUT_BOY_REALTIME_SELECTED_RESPONSE_CAPACITY, FloatOutBoyAllDataPayloads,
-    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem,
-    FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
+    FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
+    FloatOutBoyRealtimeAtrTransitionBoost, FloatOutBoyRealtimeControlLatency,
+    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeLiveValues,
+    FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail,
     encode_float_out_boy_get_realtime_data_response_with_remote,
     encode_float_out_boy_realtime_data_response_with_runtime,
     encode_float_out_boy_realtime_selected_response, realtime_value,
 };
-use vescpkg_rs::prelude::{Angle, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds};
-use vescpkg_rs::{FirmwareFaultWireCode, VehicleSpeed};
+use vescpkg_rs::prelude::{
+    AngleDegrees, AngleRadians, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed,
+    TimestampTicks, VehicleSpeed, VescSeconds,
+};
 
-fn live_values(remote: SignedRatio, period: f32, frequency: f32) -> FloatOutBoyRealtimeLiveValues {
+fn live_values(
+    remote: SignedRatio,
+    period: f32,
+    frequency: f32,
+    transition_boost: f32,
+) -> FloatOutBoyRealtimeLiveValues {
     FloatOutBoyRealtimeLiveValues::new(
         VescSeconds::from_seconds(period),
         SampleRate::from_hertz(frequency),
         FloatOutBoyRealtimeControlLatency::from_milliseconds(0.0),
         remote,
+        FloatOutBoyRealtimeAtrAccelerationDiff::from_erpm_delta(0.0),
+        FloatOutBoyRealtimeAtrSpeedBoost::from_units(0.0),
+        FloatOutBoyRealtimeAtrTransitionBoost::from_factor(transition_boost),
     )
 }
 
@@ -37,7 +49,7 @@ fn selected_header(payloads: &FloatOutBoyAllDataPayloads) -> FloatOutBoyRealtime
 }
 
 fn selected_live_values() -> FloatOutBoyRealtimeLiveValues {
-    live_values(SignedRatio::from_ratio_const(0.5), 0.004, 250.0)
+    live_values(SignedRatio::from_ratio_const(0.5), 0.004, 250.0, 1.0)
 }
 
 fn encode_float_out_boy_get_realtime_data_response(
@@ -46,6 +58,7 @@ fn encode_float_out_boy_get_realtime_data_response(
     encode_float_out_boy_get_realtime_data_response_with_remote(
         payloads,
         SignedRatio::from_ratio_const(0.0),
+        0.0,
     )
 }
 
@@ -61,8 +74,8 @@ fn encode_float_out_boy_realtime_data_response(
             payloads.footpad().state(),
             payloads.beep_reason(),
         ),
-        FloatOutBoyRealtimeTail::new(0, FirmwareFaultWireCode::from_wire_code(0)),
-        live_values(SignedRatio::from_ratio_const(0.0), 0.002, 500.0),
+        FloatOutBoyRealtimeTail::new(false, FirmwareFaultWireCode::from_wire_code(0)),
+        live_values(SignedRatio::from_ratio_const(0.0), 0.002, 500.0, 1.0),
     )
 }
 
@@ -82,8 +95,16 @@ fn app_data_processes_legacy_get_rtdata_like_float_out_boy() {
     assert_eq!(bytes.len(), 72);
     assert_eq!(&bytes[..2], &[101, 1]);
     assert_f32_be(&bytes, 2, 9.0);
-    assert_f32_be(&bytes, 6, Angle::from_radians(1.2).as_degrees());
-    assert_f32_be(&bytes, 10, Angle::from_radians(-0.5).as_degrees());
+    assert_f32_be(
+        &bytes,
+        6,
+        AngleDegrees::from(AngleRadians::from_radians(1.2)).as_degrees(),
+    );
+    assert_f32_be(
+        &bytes,
+        10,
+        AngleDegrees::from(AngleRadians::from_radians(-0.5)).as_degrees(),
+    );
     assert_eq!(bytes[14], 0x21);
     assert_eq!(bytes[15], 0x12);
     assert_f32_be(&bytes, 16, 0.60);
@@ -91,69 +112,51 @@ fn app_data_processes_legacy_get_rtdata_like_float_out_boy() {
     assert_f32_be(&bytes, 24, 1.0);
     assert_f32_be(&bytes, 32, -1.0);
     assert_f32_be(&bytes, 44, 3.0);
-    assert_f32_be(&bytes, 48, Angle::from_radians(2.3).as_degrees());
+    assert_f32_be(
+        &bytes,
+        48,
+        AngleDegrees::from(AngleRadians::from_radians(2.3)).as_degrees(),
+    );
     assert_f32_be(&bytes, 52, 5.0);
     assert_f32_be(&bytes, 56, 0.0);
-    assert_f32_be(&bytes, 60, 0.0);
+    assert_f32_be(&bytes, 60, 4.0);
     assert_f32_be(&bytes, 64, 5.0);
     assert_f32_be(&bytes, 68, 0.0);
 }
 
 #[test]
-fn retired_refloat_channels_keep_neutral_wire_values() {
-    use FloatOutBoyRealtimeDataItem as Item;
+fn booster_telemetry_reports_newton_meters_separately_from_motor_current() {
     let payloads = sample_all_data_payloads();
-    for (item, neutral) in [
-        (Item::AtrSetpoint, 0.0),
-        (Item::TorqueTiltSetpoint, 0.0),
-        (Item::AtrAccelDiff, 0.0),
-        (Item::AtrSpeedBoost, 0.0),
-        (Item::AtrTransitionBoost, 1.0),
-        (Item::BoosterTorque, 0.0),
-    ] {
-        assert_f32_eq!(
-            realtime_value(&payloads, item, selected_live_values()),
-            neutral
-        );
-    }
-    let response =
-        encode_float_out_boy_realtime_data_response(&payloads, TimestampTicks::from_ticks(0));
-    assert_eq!(&response.as_bytes()[64..72], &[0, 0, 0, 0, 0x3c, 0, 0, 0]);
-}
+    let remote = SignedRatio::from_ratio_const(0.0);
 
-#[test]
-fn legacy_charging_fields_replace_booster_and_directional_current() {
-    let payloads = sample_all_data_payloads();
-    let charging = payloads
-        .with_ride_state(
-            payloads
-                .ride_state()
-                .with_charging(crate::protocol::FloatOutBoyChargingState::Charging),
-        )
-        .with_charging_current(vescpkg_rs::BatteryCurrent::new(
-            vescpkg_rs::Current::from_amps(2.5),
-        ))
-        .with_charging_voltage(vescpkg_rs::BatteryVoltage::new(
-            vescpkg_rs::Voltage::from_volts(78.0),
-        ));
-    let bytes = encode_float_out_boy_get_realtime_data_response(&charging);
-    assert_f32_be(&bytes, 60, 2.5);
-    assert_f32_be(&bytes, 64, 78.0);
+    assert_f32_eq!(payloads.booster_torque().as_newton_meters(), 4.0);
+    assert_f32_eq!(payloads.motor_current().current().as_amps(), 5.0);
+    assert_f32_eq!(
+        realtime_value(
+            &payloads,
+            FloatOutBoyRealtimeDataItem::BoosterTorque,
+            live_values(remote, 0.002, 500.0, 1.0),
+        ),
+        4.0,
+    );
+    let legacy = encode_float_out_boy_get_realtime_data_response(&payloads);
+    assert_f32_be(&legacy, 60, 4.0);
 }
 
 #[test]
 fn realtime_encoders_use_live_remote_input_like_float_out_boy() {
     let payloads = sample_all_data_payloads();
     let input = vescpkg_rs::prelude::SignedRatio::from_ratio_const(0.5);
-    let legacy = encode_float_out_boy_get_realtime_data_response_with_remote(&payloads, input);
+    let legacy =
+        encode_float_out_boy_get_realtime_data_response_with_remote(&payloads, input, 0.25);
 
-    assert_f32_be(&legacy, 56, 0.0);
+    assert_f32_be(&legacy, 56, 0.25);
     assert_f32_be(&legacy, 68, 0.5);
     assert_f32_eq!(
         realtime_value(
             &payloads,
             FloatOutBoyRealtimeDataItem::RemoteInput,
-            live_values(input, 0.002, 500.0),
+            live_values(input, 0.002, 500.0, 1.0),
         ),
         0.5,
     );
@@ -168,7 +171,7 @@ fn legacy_and_internal_realtime_encode_every_live_modifier_with_source_signs() {
         (24, 1.0),
         (28, 0.0),
         (32, -1.0),
-        (36, 0.0),
+        (36, 2.0),
         (40, -2.0),
         (44, 3.0),
     ] {
@@ -181,7 +184,7 @@ fn legacy_and_internal_realtime_encode_every_live_modifier_with_source_signs() {
     assert!((decode_normal_float16([bytes[50], bytes[51]]) - 1.0).abs() < 0.001);
     assert_eq!(&bytes[52..54], &[0, 0]);
     assert!((decode_normal_float16([bytes[54], bytes[55]]) + 1.0).abs() < 0.001);
-    assert_eq!(&bytes[56..58], &[0, 0]);
+    assert!((decode_normal_float16([bytes[56], bytes[57]]) - 2.0).abs() < 0.001);
     assert!((decode_normal_float16([bytes[58], bytes[59]]) + 2.0).abs() < 0.001);
     assert!((decode_normal_float16([bytes[60], bytes[61]]) - 3.0).abs() < 0.001);
 }
@@ -222,7 +225,7 @@ fn app_data_processes_non_running_realtime_data_like_float_out_boy_qml() {
 }
 
 #[test]
-fn internal_realtime_encodes_typed_control_timing() {
+fn internal_realtime_encodes_typed_control_timing_and_atr_transition_boost() {
     let payloads = sample_all_data_payloads();
     let response = encode_float_out_boy_realtime_data_response_with_runtime(
         &payloads,
@@ -232,13 +235,14 @@ fn internal_realtime_encodes_typed_control_timing() {
             payloads.footpad().state(),
             payloads.beep_reason(),
         ),
-        FloatOutBoyRealtimeTail::new(0, FirmwareFaultWireCode::from_wire_code(0)),
-        live_values(SignedRatio::from_ratio_const(0.0), 0.004, 250.0),
+        FloatOutBoyRealtimeTail::new(false, FirmwareFaultWireCode::from_wire_code(0)),
+        live_values(SignedRatio::from_ratio_const(0.0), 0.004, 250.0, 1.75),
     );
     let bytes = response.as_bytes();
 
     assert!((decode_normal_float16([bytes[12], bytes[13]]) - 0.004).abs() < 0.000_01);
     assert!((decode_normal_float16([bytes[14], bytes[15]]) - 250.0).abs() < 0.1);
+    assert!((decode_normal_float16([bytes[68], bytes[69]]) - 1.75).abs() < 0.001);
 }
 
 #[test]
@@ -249,6 +253,7 @@ fn selected_realtime_echoes_unknown_bits_with_an_exact_empty_response() {
         &payloads,
         selected_header(&payloads),
         selected_live_values(),
+        None,
     );
 
     assert_eq!(
@@ -266,6 +271,7 @@ fn selected_realtime_float16_fields_follow_mask1_wire_order() {
         &payloads,
         header,
         selected_live_values(),
+        None,
     );
     let bytes = response.as_bytes();
 
@@ -285,6 +291,7 @@ fn selected_realtime_float32_fields_keep_mask1_width_and_order() {
         &payloads,
         selected_header(&payloads),
         selected_live_values(),
+        None,
     );
     let bytes = response.as_bytes();
 
@@ -333,6 +340,7 @@ fn selected_realtime_mask1_bits_project_the_typed_realtime_inventory() {
             &payloads,
             header,
             live,
+            None,
         );
 
         assert_eq!(response.as_bytes().len(), 19, "mask1 bit {bit}");
@@ -352,6 +360,7 @@ fn selected_realtime_mask2_keeps_odometer_integer_and_numeric_order() {
         &payloads,
         selected_header(&payloads),
         selected_live_values(),
+        None,
     );
     let bytes = response.as_bytes();
 
@@ -372,32 +381,44 @@ fn selected_realtime_mask2_keeps_odometer_integer_and_numeric_order() {
 }
 
 #[test]
-fn selected_realtime_gnss_fields_keep_wire_widths_with_zeroed_values() {
+fn selected_realtime_gnss_keeps_float64_coordinates_and_converts_speed() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let gnss = firmware.gnss().snapshot().expect("GNSS snapshot");
     let payloads = sample_all_data_payloads();
     let mask = 0x0000_7e00;
 
-    for (flags, expected_len) in [(0, 41), (1, 47)] {
+    for (flags, expected_len, scalar_width) in [(0, 41, 2), (1, 47, 4)] {
         let response = encode_float_out_boy_realtime_selected_response(
             selected_request(flags, 0, mask),
             &payloads,
             selected_header(&payloads),
             selected_live_values(),
+            Some(gnss),
         );
         let bytes = response.as_bytes();
 
         assert_eq!(bytes.len(), expected_len);
-        assert!(bytes[15..].iter().all(|&byte| byte == 0));
+        assert_eq!(&bytes[15..23], &40.0_f64.to_be_bytes());
+        assert_eq!(&bytes[23..31], &(-105.0_f64).to_be_bytes());
+        if scalar_width == 2 {
+            assert!((decode_normal_float16([bytes[33], bytes[34]]) - 12.6).abs() < 0.01);
+        } else {
+            assert_eq!(&bytes[35..39], &0x4149_9999_u32.to_be_bytes());
+        }
+        assert_eq!(&bytes[expected_len - 4..], &42_u32.to_be_bytes());
     }
 }
 
 #[test]
 fn selected_realtime_all_current_float32_fields_fit_the_exact_capacity() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
     let payloads = sample_all_data_payloads();
     let response = encode_float_out_boy_realtime_selected_response(
         selected_request(1, 0x7fff_ffc3, 0x0000_7fff),
         &payloads,
         selected_header(&payloads),
         selected_live_values(),
+        Some(firmware.gnss().snapshot().expect("GNSS snapshot")),
     );
 
     assert_eq!(

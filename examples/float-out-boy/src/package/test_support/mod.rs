@@ -2,8 +2,28 @@ use super::state::FloatOutBoyPackageState;
 use crate::balance::BalanceFilter;
 use crate::config::{FloatOutBoyConfigEditor, FloatOutBoyConfigImage};
 use crate::protocol::*;
+use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::*;
+
+static FLOAT_OUT_BOY_RUNTIME_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) struct FloatOutBoyRuntimeStateLock {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for FloatOutBoyRuntimeStateLock {
+    fn drop(&mut self) {
+        vescpkg_rs::test_support::clear_state(&crate::__VESCPKG_PACKAGE_STATE);
+    }
+}
+
+pub(crate) fn lock_float_out_boy_runtime_state() -> FloatOutBoyRuntimeStateLock {
+    let guard = FLOAT_OUT_BOY_RUNTIME_STATE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    vescpkg_rs::test_support::clear_state(&crate::__VESCPKG_PACKAGE_STATE);
+    FloatOutBoyRuntimeStateLock { _guard: guard }
+}
 
 pub(crate) fn sample_all_data_payloads() -> FloatOutBoyAllDataPayloads {
     sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Running, FloatOutBoyMode::Normal)
@@ -25,21 +45,24 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
         FloatOutBoyFootpadState::Both,
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        Angle::from_degrees(1.0),
-        Angle::from_degrees(-1.0),
-        Angle::from_degrees(-2.0),
-        Angle::from_degrees(3.0),
+        AngleDegrees::from_degrees(1.0),
+        AngleDegrees::from_degrees(0.0),
+        AngleDegrees::from_degrees(-1.0),
+        AngleDegrees::from_degrees(2.0),
+        AngleDegrees::from_degrees(-2.0),
+        AngleDegrees::from_degrees(3.0),
     );
 
     FloatOutBoyAllDataPayloads::new(
         MotorCurrent::new(Current::from_amps(9.0)),
-        Angle::from_radians(1.2),
-        Angle::from_radians(-0.5),
-        Angle::from_radians(2.3),
+        AngleRadians::from_radians(1.2),
+        AngleRadians::from_radians(-0.5),
+        AngleRadians::from_radians(2.3),
         ride_state,
         FloatOutBoyBeepReason::LowVoltage,
         footpad,
         setpoints,
+        crate::motor_torque::MotorTorque::from_newton_meters(4.0),
         BatteryVoltage::new(Voltage::from_volts(72.0)),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
@@ -68,7 +91,7 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
     )
 }
 
-pub(super) fn balance_filter_with_pitch(pitch: Angle) -> BalanceFilter {
+pub(super) fn balance_filter_with_pitch(pitch: AngleRadians) -> BalanceFilter {
     let pitch_radians = pitch.as_radians();
     // Float Out Boy reads pitch from quaternion with
     // `balance_filter_get_pitch` at `third_party/float-out-boy/src/balance_filter.c:145-154`.
@@ -145,7 +168,7 @@ pub(super) fn configure_startup_click(state: &mut FloatOutBoyPackageState, curre
     });
 }
 
-pub(super) fn stationary_imu_sample(pitch: Angle) -> vescpkg_rs::ImuReadSample {
+pub(super) fn stationary_imu_sample(pitch: AngleRadians) -> vescpkg_rs::ImuReadSample {
     let pitch_radians = pitch.as_radians();
     vescpkg_rs::ImuReadSample::from_parts(
         vescpkg_rs::ImuAcceleration::from_axes(
@@ -173,18 +196,18 @@ pub(super) fn stationary_imu_sample(pitch: Angle) -> vescpkg_rs::ImuReadSample {
                 0.0,
             )),
         ),
-        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD,
+        vescpkg_rs::ImuSamplePeriod::new(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD),
     )
 }
 
-pub(super) fn run_stationary_imu_tick(state: &mut FloatOutBoyPackageState, pitch: Angle) {
+pub(super) fn run_stationary_imu_tick(state: &mut FloatOutBoyPackageState, pitch: AngleRadians) {
     super::imu_callback::float_out_boy_imu_callback_with_state(state, stationary_imu_sample(pitch));
 }
 
 pub(super) fn output_alpha() -> f32 {
-    1.0 - vescpkg_rs::exp(
-        -core::f32::consts::TAU * 25.0
-            / crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE.as_hertz(),
+    vescpkg_rs::ema_alpha(
+        vescpkg_rs::Frequency::from_hertz(25.0),
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
     )
 }
 
@@ -217,19 +240,16 @@ pub(super) fn send_app_data_reply(
     (handled, reply)
 }
 
-// The real callback can persist to the process-wide EEPROM. Require
-// the caller to hold the firmware lock for the duration of the write.
 pub(crate) fn set_float_out_boy_custom_config_for_test(
-    _firmware: &FirmwareTest,
     state: &mut FloatOutBoyPackageState,
     config: &[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN],
 ) -> bool {
-    vescpkg_rs::test_support::TestCallbackContext::new(state)
-        .set_custom_config::<
-            super::FloatOutBoyCustomConfig,
-            { crate::config::FLOAT_OUT_BOY_CONFIG_LEN },
-        >(config)
-        .is_ok()
+    let _state_lock = lock_float_out_boy_runtime_state();
+    let _runtime_state = super::custom_config::install_test_float_out_boy_runtime_state(state);
+    vescpkg_rs::test_support::invoke_stateful_custom_config_handler::<
+        super::FloatOutBoyCustomConfig,
+        { crate::config::FLOAT_OUT_BOY_CONFIG_LEN },
+    >(config)
 }
 
 pub(crate) trait FloatOutBoyFirmwareTestExt {

@@ -39,19 +39,12 @@ pub enum FloatOutBoyLedPinConfig {
 }
 }
 
-impl FloatOutBoyLedPin {
-    const REFLOAT_C9_OUTPUT: Option<vescpkg_rs::stm32::ws2812::CustomOutputPin> =
-        vescpkg_rs::stm32::ws2812::CustomOutputPin::for_stm32f4_af2(
-            vescpkg_rs::stm32::ws2812::GpioPort::C,
-            9,
-            vescpkg_rs::stm32::ws2812::TimerChannel::Tim3Ch4,
-        );
-
-    pub(crate) fn ws2812_pin(self) -> Option<vescpkg_rs::stm32::ws2812::OutputPin> {
-        match self {
-            Self::B6 => Some(vescpkg_rs::stm32::ws2812::OutputPin::B6),
-            Self::B7 => Some(vescpkg_rs::stm32::ws2812::OutputPin::B7),
-            Self::C9 => Self::REFLOAT_C9_OUTPUT.map(vescpkg_rs::stm32::ws2812::OutputPin::Custom),
+impl From<FloatOutBoyLedPin> for vescpkg_rs::stm32::ws2812::OutputPin {
+    fn from(pin: FloatOutBoyLedPin) -> Self {
+        match pin {
+            FloatOutBoyLedPin::B6 => Self::B6,
+            FloatOutBoyLedPin::B7 => Self::B7,
+            FloatOutBoyLedPin::C9 => Self::C9,
         }
     }
 }
@@ -587,42 +580,10 @@ impl FloatOutBoyLedDynamics {
         let headlights_should = run_state == crate::FloatOutBoyRunState::Running
             && mode != crate::FloatOutBoyMode::Flywheel
             && config.headlights_on;
-        let was_headlights_transitioning =
-            self.update_headlights(run_state, headlights_should, distance, current_time);
-
-        if run_state == crate::FloatOutBoyRunState::Running
-            && !was_headlights_transitioning
-            && !self.headlights_state.is_transitioning()
-        {
-            let distance_change = match travel_direction {
-                FloatOutBoyLedTravelDirection::Normal => distance - self.split_distance,
-                FloatOutBoyLedTravelDirection::Reversed => self.split_distance - distance,
-            };
-            self.direction_split = (self.direction_split + distance_change * 2.0).clamp(-1.0, 1.0);
-            self.split_distance = distance;
-            if self.direction_split >= 1.0 {
-                self.direction_forward = true;
-            } else if self.direction_split <= -1.0 {
-                self.direction_forward = false;
-            }
-        }
-        true
-    }
-
-    fn update_headlights(
-        &mut self,
-        run_state: crate::FloatOutBoyRunState,
-        headlights_should: bool,
-        distance: f32,
-        current_time: f32,
-    ) -> bool {
         let headlights_on = self.headlights_state.is_on();
         let transitioning = self.headlights_state.is_transitioning();
+        let was_headlights_transitioning = transitioning;
         if headlights_should != headlights_on && !transitioning {
-            if run_state == crate::FloatOutBoyRunState::Running && headlights_should {
-                self.direction_forward = self.direction_split > 0.0;
-                self.direction_split = if self.direction_forward { 1.0 } else { -1.0 };
-            }
             self.headlights_split = -1.0;
             self.headlights_time = current_time;
             self.headlights_state = if headlights_should {
@@ -651,7 +612,24 @@ impl FloatOutBoyLedDynamics {
                 self.split_distance = distance;
             }
         }
-        transitioning
+
+        if run_state == crate::FloatOutBoyRunState::Running
+            && !was_headlights_transitioning
+            && !self.headlights_state.is_transitioning()
+        {
+            let distance_change = match travel_direction {
+                FloatOutBoyLedTravelDirection::Normal => distance - self.split_distance,
+                FloatOutBoyLedTravelDirection::Reversed => self.split_distance - distance,
+            };
+            self.direction_split = (self.direction_split + distance_change * 2.0).clamp(-1.0, 1.0);
+            self.split_distance = distance;
+            if self.direction_split >= 1.0 {
+                self.direction_forward = true;
+            } else if self.direction_split <= -1.0 {
+                self.direction_forward = false;
+            }
+        }
+        true
     }
 
     /// Return the global renderer fade for characterizations.
@@ -1023,8 +1001,7 @@ impl FloatOutBoyLedRenderer {
         }
         if headlights_state.is_on()
             && !headlights_transitioning
-            && (direction_split.abs() < 1.0
-                || direction_split.to_bits() != previous.direction_split.to_bits())
+            && direction_split.to_bits() != previous.direction_split.to_bits()
         {
             let targets = select_front_rear_bars_ref(config, true, !previous.direction_forward);
             let progress = if previous.direction_forward {
@@ -1045,13 +1022,6 @@ impl FloatOutBoyLedRenderer {
         if current_time - self.confirmation_start > 0.8 {
             self.confirmation_start = current_time;
         }
-    }
-
-    /// Synchronize cached front and rear bar configs with live lighting roles.
-    pub fn sync_bar_configs(&mut self, config: &FloatOutBoyLedsConfig) {
-        let should_be_on = self.dynamics.headlights_state.is_on() && config.headlights_on;
-        (self.front_bar, self.rear_bar) =
-            select_front_rear_bars_ref(config, should_be_on, self.dynamics.direction_forward);
     }
 
     pub(crate) fn force_confirmation(&mut self, current_time: f32) {
@@ -1107,7 +1077,7 @@ struct FloatOutBoyLedOverlay {
 
 impl FloatOutBoyLedOverlay {
     fn brightness(self, dim: f32) -> Ratio {
-        self.brightness.scaled_by(dim)
+        Ratio::clamped(self.brightness.as_ratio() * dim)
     }
 }
 
@@ -1222,7 +1192,6 @@ impl FloatOutBoyLedStripFrame {
         if !idle_blend.is_full() && !utilization_blend.is_full() {
             self.render_battery_status(
                 battery,
-                red_percentage,
                 reverse,
                 current_time,
                 overlay(blend.min(idle_blend.complement())),
@@ -1257,33 +1226,23 @@ impl FloatOutBoyLedStripFrame {
         let len = usize::from(self.config.count);
         let len_float = f32::from(self.config.count);
         let progress = len_float * value;
-        let floor_u8 = crate::protocol::saturating_trunc_f32_to_u8(progress);
-        let offset = usize::from(floor_u8);
-        let ceil_u8 = if progress > f32::from(floor_u8) {
-            floor_u8.saturating_add(1)
-        } else {
-            floor_u8
-        };
+        let offset = usize::from(crate::protocol::saturating_trunc_f32_to_u8(progress));
         let remaining = (progress - vescpkg_rs::floor(progress)) * 0.7;
         let red_count = usize::from(crate::protocol::saturating_trunc_f32_to_u8(
             vescpkg_rs::round(len_float * red_percentage.as_ratio()),
         ));
         let red_offset = len.saturating_sub(red_count);
         let red = FloatOutBoyLedPixel::rgb(0xff, 0x38, 0x28);
-        let mut base = match kind {
+        let base = match kind {
             FloatOutBoyStatusProgress::Battery => FloatOutBoyLedPixel::rgb(0x90, 0x90, 0x90),
             FloatOutBoyStatusProgress::Duty => FloatOutBoyLedPixel::rgb(0xff, 0xb0, 0x30),
             FloatOutBoyStatusProgress::MotorCurrent => FloatOutBoyLedPixel::rgb(0xff, 0x50, 0x90),
             FloatOutBoyStatusProgress::BatteryCurrent => FloatOutBoyLedPixel::rgb(0, 0xff, 0x80),
         };
-        let color_end = kind != FloatOutBoyStatusProgress::Battery;
-        if !color_end && usize::from(ceil_u8) <= red_count {
-            base = red;
-        }
 
         for index in 0..len {
             let (target, dim) = if index <= offset {
-                let target = if color_end && index >= red_offset {
+                let target = if kind != FloatOutBoyStatusProgress::Battery && index >= red_offset {
                     red
                 } else {
                     base
@@ -1306,7 +1265,6 @@ impl FloatOutBoyLedStripFrame {
     fn render_battery_status(
         &mut self,
         value: f32,
-        red_percentage: Ratio,
         reverse: bool,
         current_time: f32,
         overlay: FloatOutBoyLedOverlay,
@@ -1315,7 +1273,7 @@ impl FloatOutBoyLedStripFrame {
         self.render_status_progress(
             battery,
             FloatOutBoyStatusProgress::Battery,
-            red_percentage,
+            Ratio::from_ratio_const(0.0),
             reverse,
             overlay,
         );
@@ -1390,7 +1348,7 @@ impl FloatOutBoyLedStripFrame {
 
     /// Render one currently implemented Refloat bar animation.
     pub fn render_bar(&mut self, mut bar: FloatOutBoyLedBarConfig, on_off_fade: Ratio, time: f32) {
-        bar.brightness *= on_off_fade;
+        bar.brightness = bar.brightness * on_off_fade;
         let time = time * bar.animation_speed;
         let target = match bar.animation_mode {
             FloatOutBoyLedAnimationMode::Felony => return self.render_felony(bar, time),
@@ -1408,7 +1366,7 @@ impl FloatOutBoyLedStripFrame {
                 refloat_cosine_progress(time),
             ),
             FloatOutBoyLedAnimationMode::Strobe => {
-                let color = if vescpkg_rs::fmod(time, 2.0) >= 1.0 {
+                let color = if vescpkg_rs::remainder(time, 2.0) >= 1.0 {
                     bar.secondary_color
                 } else {
                     bar.primary_color
@@ -1627,8 +1585,8 @@ impl FloatOutBoyLedStripFrame {
         let tail = f32::from((count / 3).saturating_add(1));
         let time = time * 0.7;
         let backlight = if time > 0.3 { 0.08 } else { 0.0 };
-        let first = len_float * vescpkg_rs::fmod(time, 2.0) - 0.5 * len_float - 1.0;
-        let second = 1.5 * len_float - len_float * vescpkg_rs::fmod(time - 1.0, 2.0);
+        let first = len_float * vescpkg_rs::remainder(time, 2.0) - 0.5 * len_float - 1.0;
+        let second = 1.5 * len_float - len_float * vescpkg_rs::remainder(time - 1.0, 2.0);
         let primary = FloatOutBoyLedPixel::from_named(bar.primary_color);
         let secondary = FloatOutBoyLedPixel::from_named(bar.secondary_color);
         for (index, pixel) in self.pixels_mut().iter_mut().enumerate() {
@@ -1650,7 +1608,7 @@ impl FloatOutBoyLedStripFrame {
     }
 
     fn render_felony(&mut self, bar: FloatOutBoyLedBarConfig, time: f32) {
-        let phase = vescpkg_rs::fmod(time, 0.15);
+        let phase = vescpkg_rs::remainder(time, 0.15);
         let len = usize::from(self.config.count);
         let stop = len / 2;
         let start = stop.saturating_add(len & 1);
@@ -1682,7 +1640,7 @@ impl FloatOutBoyLedStripFrame {
             }
             FloatOutBoyLedAnimationMode::RainbowFade => {
                 let hue = crate::protocol::saturating_trunc_f32_to_u8(
-                    vescpkg_rs::fmod(time, 1.0) * 255.0,
+                    vescpkg_rs::remainder(time, 1.0) * 255.0,
                 );
                 refloat_hue_to_pixel(hue)
             }
@@ -1691,7 +1649,7 @@ impl FloatOutBoyLedStripFrame {
                 if count == 0 {
                     return;
                 }
-                let offset = vescpkg_rs::fmod(time, 1.0) * 255.0;
+                let offset = vescpkg_rs::remainder(time, 1.0) * 255.0;
                 for (index, pixel) in self.pixels_mut().iter_mut().enumerate() {
                     let index = u8::try_from(index).unwrap_or_default();
                     let hue = crate::protocol::saturating_trunc_f32_to_u8(
@@ -1846,7 +1804,7 @@ fn refloat_hue_to_pixel(hue: u8) -> FloatOutBoyLedPixel {
         .iter_mut()
         .zip([(0.5, 3.2), (2.5, 2.4), (1.5, 2.2)])
     {
-        let channel = vescpkg_rs::fmod(normalized + offset, 3.0);
+        let channel = vescpkg_rs::remainder(normalized + offset, 3.0);
         let tweaked = if channel < 1.0 {
             1.0 - pow_unit(1.0 - channel, exponent)
         } else if channel < 2.0 {

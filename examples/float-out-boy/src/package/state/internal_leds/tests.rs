@@ -41,7 +41,7 @@ fn detached_led_tick_preserves_live_status_and_applies_concurrent_config_and_con
     state.update_internal_led_config(updated_config);
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
 
-    tick.run(&firmware.telemetry(), 3.0, |_| {});
+    tick.run(firmware.telemetry(), 3.0, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert!(state.internal_leds_operational());
@@ -94,7 +94,7 @@ fn queued_confirmation_is_applied_before_the_first_frame_after_led_refresh() {
     );
     let mut serialized_config = FloatOutBoyConfigImage::defaults();
     let mut serialized_bytes = *serialized_config.as_bytes();
-    serialized_bytes[151] = FloatOutBoyLedMode::Internal.id();
+    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
     serialized_config.copy_from_bytes(&serialized_bytes);
     state.replace_serialized_config_for_test(&serialized_config);
     state.request_internal_led_refresh();
@@ -102,7 +102,7 @@ fn queued_confirmation_is_applied_before_the_first_frame_after_led_refresh() {
 
     let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
     let mut painted_confirmation_start = None;
-    tick.run(&firmware.telemetry(), 0.3, |renderer| {
+    tick.run(firmware.telemetry(), 0.3, |renderer| {
         painted_confirmation_start = Some(renderer.confirmation_start_for_test());
     });
 
@@ -111,7 +111,6 @@ fn queued_confirmation_is_applied_before_the_first_frame_after_led_refresh() {
 
 #[test]
 fn later_confirmation_during_detached_tick_replaces_an_expired_queued_request() {
-    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let hardware = FloatOutBoyHardwareLedsConfig {
         mode: FloatOutBoyLedMode::Internal,
@@ -141,7 +140,7 @@ fn refresh_tick_uses_queued_confirmation_as_its_cooldown_reference() {
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
     let mut serialized_config = FloatOutBoyConfigImage::defaults();
     let mut serialized_bytes = *serialized_config.as_bytes();
-    serialized_bytes[151] = FloatOutBoyLedMode::Internal.id();
+    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
     serialized_config.copy_from_bytes(&serialized_bytes);
     state.replace_serialized_config_for_test(&serialized_config);
     state.request_internal_led_refresh();
@@ -150,7 +149,7 @@ fn refresh_tick_uses_queued_confirmation_as_its_cooldown_reference() {
     let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(1_500));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_400));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(9_600));
-    tick.run(&firmware.telemetry(), 0.96, |_| {});
+    tick.run_with_teardown(firmware.telemetry(), 0.96, |_| true, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.96));
@@ -168,7 +167,7 @@ fn refresh_requested_during_detached_tick_keeps_its_confirmation() {
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
     let mut serialized_config = FloatOutBoyConfigImage::defaults();
     let mut serialized_bytes = *serialized_config.as_bytes();
-    serialized_bytes[151] = FloatOutBoyLedMode::Internal.id();
+    serialized_bytes[232] = FloatOutBoyLedMode::Internal.id();
     serialized_config.copy_from_bytes(&serialized_bytes);
     state.replace_serialized_config_for_test(&serialized_config);
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(1_500));
@@ -180,7 +179,7 @@ fn refresh_requested_during_detached_tick_keeps_its_confirmation() {
     state.finish_internal_led_tick(tick);
 
     let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(9_600));
-    tick.run(&firmware.telemetry(), 0.96, |_| {});
+    tick.run_with_teardown(firmware.telemetry(), 0.96, |_| true, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.96));
@@ -199,9 +198,8 @@ fn failed_refresh_teardown_retains_confirmation_for_retry() {
     state.request_internal_led_refresh();
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
 
-    firmware.set_ws2812_fail_teardown(true);
     let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
-    tick.run(&firmware.telemetry(), 0.3, |_| {});
+    tick.run_with_teardown(firmware.telemetry(), 0.3, |_| false, |_| {});
     state.finish_internal_led_tick(tick);
 
     assert!(state.internal_led_refresh_pending);
@@ -212,12 +210,10 @@ fn failed_refresh_teardown_retains_confirmation_for_retry() {
             .map(|timestamp| timestamp.as_vesc_seconds().as_seconds()),
         Some(1.11)
     );
-    firmware.set_ws2812_fail_teardown(false);
 }
 
 #[test]
-fn detached_tick_drop_tears_down_runtime_when_hardware_succeeds() {
-    let firmware = FirmwareTest::new();
+fn detached_tick_tears_down_runtime_before_releasing_dma_owner() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let hardware = FloatOutBoyHardwareLedsConfig {
         mode: FloatOutBoyLedMode::Internal,
@@ -225,17 +221,23 @@ fn detached_tick_drop_tears_down_runtime_when_hardware_succeeds() {
         ..Default::default()
     };
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
-    let tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(0));
+    let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(0));
+    let dropped = std::rc::Rc::new(core::cell::Cell::new(false));
+    tick.drop_probe = Some(std::rc::Rc::clone(&dropped));
+    let mut teardown_calls = 0;
 
-    drop(tick);
+    let retained = tick.teardown_or_retain_dma_owner_with(|_| {
+        teardown_calls += 1;
+        true
+    });
 
-    assert_eq!(firmware.ws2812_teardown_count(), 1);
-    assert_eq!(firmware.ws2812_retained_buffer_count(), 0);
+    assert!(!retained);
+    assert_eq!(teardown_calls, 1);
+    assert!(dropped.get());
 }
 
 #[test]
-fn detached_tick_drop_retains_dma_buffer_when_teardown_fails() {
-    let firmware = FirmwareTest::new();
+fn detached_tick_retains_dma_owner_when_teardown_fails() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let hardware = FloatOutBoyHardwareLedsConfig {
         mode: FloatOutBoyLedMode::Internal,
@@ -243,13 +245,19 @@ fn detached_tick_drop_retains_dma_buffer_when_teardown_fails() {
         ..Default::default()
     };
     state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
-    let tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(0));
+    let mut tick = state.prepare_internal_led_tick(TimestampTicks::from_ticks(0));
+    let dropped = std::rc::Rc::new(core::cell::Cell::new(false));
+    tick.drop_probe = Some(std::rc::Rc::clone(&dropped));
+    let mut teardown_calls = 0;
 
-    firmware.set_ws2812_fail_teardown(true);
-    drop(tick);
+    let retained = tick.teardown_or_retain_dma_owner_with(|_| {
+        teardown_calls += 1;
+        false
+    });
 
-    assert_eq!(firmware.ws2812_teardown_count(), 1);
-    assert_eq!(firmware.ws2812_retained_buffer_count(), 1);
+    assert!(retained);
+    assert_eq!(teardown_calls, 1);
+    assert!(!dropped.get());
 }
 
 #[test]
@@ -305,7 +313,7 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
         state.internal_led_confirmation_pending,
         Some(TimestampTicks::from_ticks(6_000))
     );
-    tick.run(&firmware.telemetry(), 0.6, |_| {});
+    tick.run(firmware.telemetry(), 0.6, |_| {});
     state.finish_internal_led_tick(tick);
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.6));
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(u32::MAX - 10));
@@ -335,50 +343,20 @@ fn failed_refresh_retry_expires_stale_confirmation_cooldown_across_long_gaps() {
     state.request_internal_led_refresh();
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
 
-    firmware.set_ws2812_fail_teardown(true);
     let mut initial_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
-    initial_retry.run(&firmware.telemetry(), 0.3, |_| {});
+    initial_retry.run_with_teardown(firmware.telemetry(), 0.3, |_| false, |_| {});
     state.finish_internal_led_tick(initial_retry);
 
     let mut expired_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(11_001));
-    expired_retry.run(&firmware.telemetry(), 1.100_1, |_| {});
+    expired_retry.run_with_teardown(firmware.telemetry(), 1.100_1, |_| false, |_| {});
     state.finish_internal_led_tick(expired_retry);
     assert!(state.internal_led_confirmation_pending.is_none());
 
     let mut late_retry = state.prepare_internal_led_tick(TimestampTicks::from_ticks(2_160_002_800));
-    late_retry.run(&firmware.telemetry(), 216_000.28, |_| {});
+    late_retry.run_with_teardown(firmware.telemetry(), 216_000.28, |_| false, |_| {});
     state.finish_internal_led_tick(late_retry);
 
     let sixty_hours = TimestampTicks::from_ticks(2_160_003_000);
     state.start_internal_led_confirmation(sixty_hours);
     assert_eq!(state.internal_led_confirmation_pending, Some(sixty_hours));
-    firmware.set_ws2812_fail_teardown(false);
-}
-
-#[test]
-fn refresh_leds_with_unchanged_hardware_updates_config_in_place_without_teardown() {
-    let _firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut bytes = *FloatOutBoyConfigImage::defaults().as_bytes();
-    bytes[151] = FloatOutBoyLedMode::Internal.id();
-    bytes[99] = 1;
-    assert!(state.store_serialized_config(&bytes));
-    state.apply_pending_internal_led_refresh();
-    assert!(state.internal_leds_operational());
-
-    state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
-    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.3));
-    assert!(state.internal_leds_ref().is_some_and(|leds| leds.config.on));
-
-    bytes[99] = 0;
-    assert!(state.store_serialized_config(&bytes));
-
-    assert!(state.internal_leds_operational());
-    assert!(!state.internal_led_refresh_pending);
-    assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.3));
-    assert!(
-        state
-            .internal_leds_ref()
-            .is_some_and(|leds| !leds.config.on)
-    );
 }

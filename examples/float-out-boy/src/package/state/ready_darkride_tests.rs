@@ -22,7 +22,7 @@ fn ready_darkride_payloads() -> FloatOutBoyAllDataPayloads {
         .ride_state()
         .with_darkride(FloatOutBoyDarkRideState::Active);
     payloads
-        .with_balance_pitch(Angle::ZERO)
+        .with_balance_pitch(AngleRadians::ZERO)
         .with_ride_state(ride_state)
 }
 
@@ -30,7 +30,11 @@ fn configure_ready_darkride_imu(firmware: &FirmwareTest) {
     // C map: Float Out Boy's darkride READY gate wants a near-upside-down roll
     // sample while pitch and yaw stay neutral.
     firmware.set_imu_ready(true);
-    firmware.set_imu_attitude(Angle::from_degrees(170.0), Angle::ZERO, Angle::ZERO);
+    firmware.set_imu_attitude(
+        AngleRadians::from_degrees(170.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
 }
 
 #[test]
@@ -44,8 +48,8 @@ fn app_data_ready_darkride_first_second_engages_without_roll_gate_like_float_out
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        &telemetry.telemetry(),
-        &imu,
+        telemetry.telemetry(),
+        imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -70,8 +74,8 @@ fn app_data_ready_darkride_after_grace_engages_with_upside_down_roll_like_float_
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        &telemetry.telemetry(),
-        &imu,
+        telemetry.telemetry(),
+        imu,
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -89,7 +93,11 @@ fn app_data_ready_darkride_after_grace_engages_with_upside_down_roll_like_float_
 fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
-    telemetry.set_imu_attitude(Angle::from_degrees(180.0), Angle::ZERO, Angle::ZERO);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(180.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
     let payloads = ready_darkride_payloads();
     let payloads = payloads.with_ride_state(
         payloads
@@ -105,8 +113,8 @@ fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut within_grace,
         TimestampTicks::from_ticks(5_000),
-        &telemetry.telemetry(),
-        &telemetry.imu(),
+        telemetry.telemetry(),
+        telemetry.imu(),
         &packet,
     ));
     let within_ride_state = within_grace.all_data_payloads().ride_state();
@@ -120,8 +128,8 @@ fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut after_grace,
         TimestampTicks::from_ticks(10_001),
-        &telemetry.telemetry(),
-        &telemetry.imu(),
+        telemetry.telemetry(),
+        telemetry.imu(),
         &packet,
     ));
     let after_ride_state = after_grace.all_data_payloads().ride_state();
@@ -136,7 +144,11 @@ fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
 fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
-    telemetry.set_imu_attitude(Angle::from_degrees(90.0), Angle::ZERO, Angle::ZERO);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(90.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
     let imu = telemetry.imu();
 
     for (ticks, expected_darkride, expected_first_high) in [
@@ -153,8 +165,8 @@ fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
             TimestampTicks::from_ticks(ticks),
-            &telemetry.telemetry(),
-            &imu,
+            telemetry.telemetry(),
+            imu,
             &[
                 crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
                 crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -178,7 +190,11 @@ fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
 fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
-    telemetry.set_imu_attitude(Angle::from_degrees(151.0), Angle::ZERO, Angle::ZERO);
+    telemetry.set_imu_attitude(
+        AngleRadians::from_degrees(151.0),
+        AngleRadians::ZERO,
+        AngleRadians::ZERO,
+    );
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
@@ -191,8 +207,8 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         TimestampTicks::from_ticks(100_001),
-        &telemetry.telemetry(),
-        &telemetry.imu(),
+        telemetry.telemetry(),
+        telemetry.imu(),
         &[
             crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
@@ -212,20 +228,20 @@ fn ready_darkride_engagement_rejects_nan_balance_pitch() {
     assert!(!super::darkride::DarkRide::can_engage_ready(
         payloads.ride_state(),
         true,
-        Angle::from_degrees(f32::NAN),
-        Angle::from_degrees(5.0),
-        Angle::from_degrees(180.0),
-        Angle::from_degrees(15.0),
+        AngleDegrees::from_degrees(f32::NAN),
+        AngleDegrees::from_degrees(5.0),
+        AngleDegrees::from_degrees(180.0),
+        AngleDegrees::from_degrees(15.0),
         disengage_ticks,
         now,
     ));
     assert!(super::darkride::DarkRide::can_engage_ready(
         payloads.ride_state(),
         true,
-        Angle::ZERO,
-        Angle::from_degrees(5.0),
-        Angle::from_degrees(180.0),
-        Angle::from_degrees(15.0),
+        AngleDegrees::ZERO,
+        AngleDegrees::from_degrees(5.0),
+        AngleDegrees::from_degrees(180.0),
+        AngleDegrees::from_degrees(15.0),
         disengage_ticks,
         now,
     ));

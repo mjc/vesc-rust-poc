@@ -1,7 +1,7 @@
 use super::{FloatOutBoyBeeperAlert, FloatOutBoyRunState};
 use super::{FloatOutBoyMode, FloatOutBoyPackageState, LoopConfig};
 use crate::config::FloatOutBoyFlywheelConfig;
-use vescpkg_rs::prelude::{Angle, Ratio, VescSeconds};
+use vescpkg_rs::prelude::{AngleDegrees, Ratio, VescSeconds};
 
 const FLYWHEEL_COMMAND_ARMED: u8 = 0x80;
 const FLYWHEEL_COMMAND_MASK: u8 = 0x7f;
@@ -10,12 +10,12 @@ const FLYWHEEL_RELAX_ROLL: u8 = 4;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct FloatOutBoyFlywheelOffsets {
-    pitch: Angle,
-    roll: Angle,
+    pitch: AngleDegrees,
+    roll: AngleDegrees,
 }
 
 impl FloatOutBoyFlywheelOffsets {
-    fn calibrated(pitch: Angle, roll: Angle) -> Self {
+    fn calibrated(pitch: AngleDegrees, roll: AngleDegrees) -> Self {
         Self { pitch, roll }
     }
 
@@ -23,17 +23,22 @@ impl FloatOutBoyFlywheelOffsets {
         self.pitch.is_zero()
     }
 
-    fn apply(self, mode: FloatOutBoyMode, pitch: Angle, roll: Angle) -> (Angle, Angle) {
+    fn apply(
+        self,
+        mode: FloatOutBoyMode,
+        pitch: AngleDegrees,
+        roll: AngleDegrees,
+    ) -> (AngleDegrees, AngleDegrees) {
         if mode != FloatOutBoyMode::Flywheel {
             return (pitch, roll);
         }
 
         let pitch = self.pitch - pitch;
         let roll = roll - self.roll;
-        let roll = if roll < Angle::from_degrees(-200.0) {
-            roll + Angle::from_degrees(360.0)
-        } else if roll > Angle::from_degrees(200.0) {
-            roll - Angle::from_degrees(360.0)
+        let roll = if roll < AngleDegrees::from_degrees(-200.0) {
+            roll + AngleDegrees::from_degrees(360.0)
+        } else if roll > AngleDegrees::from_degrees(200.0) {
+            roll - AngleDegrees::from_degrees(360.0)
         } else {
             roll
         };
@@ -148,8 +153,8 @@ impl FloatOutBoyPackageState {
 
     fn accept_flywheel_calibration(&mut self, recalibrate: bool) -> Option<bool> {
         if self.flywheel.offsets.needs_calibration() || recalibrate {
-            let pitch = self.all_data_payloads.pitch();
-            if pitch.abs() < Angle::from_degrees(70.0) {
+            let pitch = AngleDegrees::from(self.all_data_payloads.pitch());
+            if pitch.abs() < AngleDegrees::from_degrees(70.0) {
                 if self.flywheel.config.is_some() {
                     self.prepare_flywheel_restore();
                     return Some(true);
@@ -157,8 +162,10 @@ impl FloatOutBoyPackageState {
                 self.set_ride_mode(FloatOutBoyMode::Normal);
                 return Some(false);
             }
-            self.flywheel.offsets =
-                FloatOutBoyFlywheelOffsets::calibrated(pitch, self.all_data_payloads.roll());
+            self.flywheel.offsets = FloatOutBoyFlywheelOffsets::calibrated(
+                pitch,
+                AngleDegrees::from(self.all_data_payloads.roll()),
+            );
             self.alert_beeper(FloatOutBoyBeeperAlert::Long(1));
         } else {
             self.alert_beeper(FloatOutBoyBeeperAlert::Short(3));
@@ -182,21 +189,7 @@ impl FloatOutBoyPackageState {
 
     pub(super) fn prepare_flywheel_restore(&mut self) {
         self.force_beeper_on();
-        let ride_state = self.all_data_payloads.ride_state();
-        let was_flywheel_running = ride_state.mode() == FloatOutBoyMode::Flywheel
-            && ride_state.run_state() == crate::protocol::FloatOutBoyRunState::Running;
-        let stopped = if ride_state.mode() == FloatOutBoyMode::Flywheel {
-            ride_state
-                .with_mode(FloatOutBoyMode::Normal)
-                .with_run_state(crate::protocol::FloatOutBoyRunState::Ready)
-                .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::None)
-        } else {
-            ride_state.with_mode(FloatOutBoyMode::Normal)
-        };
-        self.all_data_payloads.set_ride_state(stopped);
-        if was_flywheel_running {
-            self.trigger_data_recorder(false);
-        }
+        self.set_ride_mode(FloatOutBoyMode::Normal);
         self.flywheel.config = None;
         self.flywheel.abort = false;
     }
@@ -208,7 +201,7 @@ impl FloatOutBoyPackageState {
         )
     }
 
-    pub(super) fn runtime_duty_pushback_angle(&self) -> Angle {
+    pub(super) fn runtime_duty_pushback_angle(&self) -> AngleDegrees {
         self.flywheel.config.map_or_else(
             || self.serialized_config.duty_pushback_angle(),
             FloatOutBoyFlywheelConfig::duty_angle,
@@ -216,11 +209,11 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(super) fn runtime_duty_pushback_step(&self) -> Angle {
+    pub(super) fn runtime_duty_pushback_step(&self) -> AngleDegrees {
         self.runtime_duty_pushback_step_elapsed(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD)
     }
 
-    pub(super) fn runtime_duty_pushback_step_elapsed(&self, elapsed: VescSeconds) -> Angle {
+    pub(super) fn runtime_duty_pushback_step_elapsed(&self, elapsed: VescSeconds) -> AngleDegrees {
         let speed = self.flywheel.config.map_or_else(
             || self.serialized_config.duty_pushback_speed(),
             FloatOutBoyFlywheelConfig::duty_speed,
@@ -229,11 +222,14 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(super) fn runtime_tiltback_return_step(&self) -> Angle {
+    pub(super) fn runtime_tiltback_return_step(&self) -> AngleDegrees {
         self.runtime_tiltback_return_step_elapsed(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_PERIOD)
     }
 
-    pub(super) fn runtime_tiltback_return_step_elapsed(&self, elapsed: VescSeconds) -> Angle {
+    pub(super) fn runtime_tiltback_return_step_elapsed(
+        &self,
+        elapsed: VescSeconds,
+    ) -> AngleDegrees {
         let speed = self.flywheel.config.map_or_else(
             || self.serialized_config.tiltback_return_speed(),
             FloatOutBoyFlywheelConfig::duty_speed,
@@ -253,9 +249,9 @@ impl FloatOutBoyPackageState {
     pub(super) fn flywheel_attitude(
         &self,
         mode: FloatOutBoyMode,
-        pitch: Angle,
-        roll: Angle,
-    ) -> (Angle, Angle) {
+        pitch: AngleDegrees,
+        roll: AngleDegrees,
+    ) -> (AngleDegrees, AngleDegrees) {
         self.flywheel.offsets.apply(mode, pitch, roll)
     }
 }

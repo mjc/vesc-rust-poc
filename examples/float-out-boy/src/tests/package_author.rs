@@ -5,31 +5,34 @@ use crate::leds::{
 };
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
-    FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS, FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads,
-    FloatOutBoyAllDataRequest, FloatOutBoyAppDataCommand, FloatOutBoyBeepReason,
-    FloatOutBoyChargingState, FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags,
-    FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
-    FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeMotorCurrents,
+    FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS, FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS,
+    FloatOutBoyAllDataMode, FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest,
+    FloatOutBoyAppDataCommand, FloatOutBoyBeepReason, FloatOutBoyChargingState,
+    FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags, FloatOutBoyFootpadSample,
+    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeDataHeader,
+    FloatOutBoyRealtimeDataItem, FloatOutBoyRealtimeMotorCurrents,
     FloatOutBoyRealtimeMotorTemperatures, FloatOutBoyRealtimeRuntimeSetpoints,
     FloatOutBoyRealtimeTail, FloatOutBoyRideState, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
     encode_float_out_boy_all_data_fault_response,
 };
-use vescpkg_rs::*;
+use vescpkg_rs::prelude::*;
+use vescpkg_rs::test_support::LoaderInfo;
 
 #[test]
-fn test_package_start_installs_state_and_runs_startup() {
-    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
-    let package = firmware
-        .start_package::<crate::FloatOutBoyPackage>()
-        .expect("start float-out-boy");
+fn test_package_lib_init_installs_state_and_runs_startup() {
+    let _runtime_state = crate::package::test_support::lock_float_out_boy_runtime_state();
+    let _firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let mut info = LoaderInfo::new();
 
+    assert!(crate::package_lib_init(&raw mut info));
     // Upstream Float Out Boy v1.2.1 installs `stop`/`Data *` at
     // `third_party/float-out-boy/src/main.c:2431-2432` before the registration tail at
     // `third_party/float-out-boy/src/main.c:2456-2459`; host test builds run
     // the full startup sequence against the `test-support` firmware shims.
-    assert!(package.is_state_installed());
-    assert!(package.stop());
+    assert!(info.has_stop_handler());
+    assert!(info.argument().is_some());
+    assert!(vescpkg_rs::test_support::stop_package(&mut info));
 }
 
 #[test]
@@ -71,9 +74,9 @@ fn package_author_models_float_out_boy_ride_inputs_without_raw_float_handoff() {
         FloatOutBoyFootpadState::Both,
     );
     let attitude = ImuAttitude::new(
-        Angle::from_radians(-0.01),
-        Angle::from_radians(0.03),
-        Angle::from_radians(1.25),
+        AngleRadians::from_radians(-0.01),
+        AngleRadians::from_radians(0.03),
+        AngleRadians::from_radians(1.25),
     );
     let angular_rate = ImuAngularRate::from_axes(
         ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(12.0)),
@@ -211,8 +214,7 @@ fn package_author_parses_float_out_boy_app_data_commands_as_domain_enum() {
     );
     assert_eq!(
         FloatOutBoyAppDataCommand::try_from(200)
-            .expect_err("unstable command should stay explicit")
-            .get(),
+            .expect_err("unstable command should stay explicit"),
         200
     );
 }
@@ -307,13 +309,31 @@ fn package_author_reads_realtime_data_item_ids_as_typed_contract() {
             "booster.torque",
         ]
     );
+    assert_eq!(
+        FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS.map(FloatOutBoyRealtimeDataItem::id),
+        [
+            "control.dt",
+            "control.freq",
+            "erpm",
+            "dir_current",
+            "duty_cycle",
+            "batt_voltage",
+            "pitch",
+            "balance_pitch",
+            "setpoint",
+            "atr.setpoint",
+            "torque_tilt.setpoint",
+            "balance_current",
+            "atr.transition_boost",
+        ]
+    );
 }
 
 #[test]
 fn package_author_builds_realtime_tail_without_raw_values() {
-    let tail = FloatOutBoyRealtimeTail::new(0x1, FirmwareFaultWireCode::from_wire_code(12));
+    let tail = FloatOutBoyRealtimeTail::new(true, FirmwareFaultWireCode::from_wire_code(12));
 
-    assert_eq!(tail.active_alert_mask(), 0x1);
+    assert!(tail.firmware_fault_active());
     assert_eq!(tail.firmware_fault_code().wire_code(), 12);
 }
 
@@ -331,20 +351,23 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
         FloatOutBoyFootpadState::Both,
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
-        Angle::from_degrees(1.5),
-        Angle::from_degrees(-0.5),
-        Angle::from_degrees(-0.125),
-        Angle::from_degrees(2.0),
+        AngleDegrees::from_degrees(1.5),
+        AngleDegrees::from_degrees(0.25),
+        AngleDegrees::from_degrees(-0.5),
+        AngleDegrees::from_degrees(0.75),
+        AngleDegrees::from_degrees(-0.125),
+        AngleDegrees::from_degrees(2.0),
     );
     let payload = FloatOutBoyAllDataPayloads::new(
         MotorCurrent::new(Current::from_amps(9.5)),
-        Angle::from_radians(0.03),
-        Angle::from_radians(-0.02),
-        Angle::from_radians(0.04),
+        AngleRadians::from_radians(0.03),
+        AngleRadians::from_radians(-0.02),
+        AngleRadians::from_radians(0.04),
         ride_state,
         FloatOutBoyBeepReason::LowVoltage,
         footpad,
         setpoints,
+        MotorTorque::from_newton_meters(1.25),
         BatteryVoltage::new(Voltage::from_volts(73.5)),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(2420.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(3.4)),
@@ -378,6 +401,7 @@ fn package_author_builds_all_data_base_payload_without_raw_values() {
     assert_f32_eq!(payload.setpoints().remote().as_degrees(), 2.0);
     assert_f32_eq!(payload.pitch().as_radians(), 0.04);
     assert_f32_eq!(payload.balance_current().current().as_amps(), 9.5);
+    assert_f32_eq!(payload.booster_torque().as_newton_meters(), 1.25);
     assert_f32_eq!(payload.vehicle_speed().speed().as_meters_per_second(), 3.4);
     assert_f32_eq!(
         payload
@@ -414,8 +438,8 @@ fn package_author_encodes_all_data_base_response_like_float_out_boy_v1_2_1() {
     assert_eq!(
         payload.encode_base_response(1),
         [
-            101, 10, 1, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
-            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6,
+            101, 10, 1, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
+            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6,
         ]
     );
 }
@@ -440,8 +464,8 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
             ))
             .as_bytes(),
         &[
-            101, 10, 1, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
-            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6,
+            101, 10, 1, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
+            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6,
         ]
     );
     assert_eq!(
@@ -451,8 +475,8 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
             ))
             .as_bytes(),
         &[
-            101, 10, 2, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
-            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0,
+            101, 10, 2, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
+            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0,
         ]
     );
     assert_eq!(
@@ -462,8 +486,8 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
             ))
             .as_bytes(),
         &[
-            101, 10, 3, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
-            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0, 0,
+            101, 10, 3, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
+            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0, 0,
             1, 226, 64, 0, 32, 0, 8, 0, 170, 0, 19, 144,
         ]
     );
@@ -474,8 +498,8 @@ fn package_author_dispatches_all_data_responses_from_typed_request_mode() {
             ))
             .as_bytes(),
         &[
-            101, 10, 9, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 128, 118, 143, 5,
-            38, 128, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0, 0,
+            101, 10, 9, 0, 90, 2, 176, 254, 226, 33, 18, 30, 20, 133, 128, 123, 138, 118, 143, 5,
+            38, 132, 2, 208, 4, 176, 0, 30, 0, 50, 255, 236, 103, 6, 66, 128, 0, 0, 88, 103, 0, 0,
             1, 226, 64, 0, 32, 0, 8, 0, 170, 0, 19, 144, 0, 12, 3, 56,
         ]
     );

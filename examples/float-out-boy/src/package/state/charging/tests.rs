@@ -6,8 +6,7 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyMode,
     FloatOutBoyRunState,
 };
-use vescpkg_rs::AdcVoltage;
-use vescpkg_rs::prelude::{Angle, TimestampTicks};
+use vescpkg_rs::prelude::{AdcVoltage, AngleRadians, TimestampTicks};
 use vescpkg_rs::test_support::FirmwareTest;
 
 fn handle_packet(
@@ -93,7 +92,7 @@ fn charging_packet_rejects_short_inactive_measurements_like_float_out_boy() {
 fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
-    telemetry.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
+    telemetry.set_imu_attitude(AngleRadians::ZERO, AngleRadians::ZERO, AngleRadians::ZERO);
     let mut state =
         crate::package::FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Ready,
@@ -112,16 +111,16 @@ fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
     let mut now = || TimestampTicks::from_ticks(10_000);
     let mut discard = |_bytes: &[u8]| true;
     assert!(state.handle_packet_with_telemetry(
-        &telemetry.telemetry(),
+        telemetry.telemetry(),
         &mut now,
         &mut discard,
         &packet,
     ));
 
     state.refresh_main_loop_runtime_state(
-        &telemetry.telemetry(),
-        &telemetry.imu(),
-        &telemetry.motor(),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        telemetry.motor(),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         TimestampTicks::from_ticks(60_000),
@@ -131,9 +130,9 @@ fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
     assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
 
     state.refresh_main_loop_runtime_state(
-        &telemetry.telemetry(),
-        &telemetry.imu(),
-        &telemetry.motor(),
+        telemetry.telemetry(),
+        telemetry.imu(),
+        telemetry.motor(),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         TimestampTicks::from_ticks(60_001),

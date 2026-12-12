@@ -10,8 +10,8 @@ use crate::protocol::{
     FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyRideState, FloatOutBoyRunState,
     FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
 };
+use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::*;
 
 #[test]
 fn handtest_request_selects_mode_only_while_ready_like_float_out_boy() {
@@ -52,7 +52,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
     let original_config = *state.serialized_config();
 
     assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
@@ -75,7 +75,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
     );
 
     assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
@@ -102,7 +102,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
     state.idle_ticks.restart(TimestampTicks::from_ticks(7));
 
     assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(99),
         &mut |_| true,
         &[
@@ -114,7 +114,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
     assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(7));
 
     assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(99),
         &mut |_| true,
         &[
@@ -156,7 +156,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
     state.replace_serialized_config_for_test(&volatile);
 
     assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
@@ -166,7 +166,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
         ],
     ));
     assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[
@@ -177,11 +177,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
     ));
 
     assert_f32_eq!(
-        state
-            .serialized_config
-            .balance()
-            .kp()
-            .effective_amps_per_degree(),
+        state.serialized_config.balance().kp().as_amps_per_degree(),
         1.2
     );
     let changes = collect_beeper_ticks(&mut state, 1..=18);
@@ -211,17 +207,18 @@ fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() 
         FloatOutBoySetpointAdjustment::Centering,
         FloatOutBoyStopCondition::None,
     );
-    let board = Angle::from_degrees(2.0);
-    let zero = Angle::from_degrees(0.0);
-    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(board, zero, zero, zero);
+    let board = AngleDegrees::from_degrees(2.0);
+    let zero = AngleDegrees::from_degrees(0.0);
+    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(board, zero, zero, zero, zero, zero);
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
-            .with_balance_pitch(Angle::from_radians(0.0))
+            .with_balance_pitch(AngleRadians::from_radians(0.0))
             .with_ride_state(ride_state)
-            .with_setpoints(setpoints),
+            .with_setpoints(setpoints)
+            .with_booster_torque(MotorTorque::ZERO),
     );
-    state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_radians(0.0)));
+    state.set_balance_filter_for_test(balance_filter_with_pitch(AngleRadians::from_radians(0.0)));
     let mut config = editable_config_from_state(&state);
     assert!(config.editor().set(
         crate::config::FloatOutBoyStartupConfig::SPEED_FIELD,
@@ -232,8 +229,8 @@ fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
         lifecycle,
-        &telemetry.telemetry(),
-        &imu,
+        telemetry.telemetry(),
+        imu,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
             FloatOutBoyAppDataCommand::RealtimeData.id(),

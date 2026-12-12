@@ -1,4 +1,4 @@
-use vescpkg_rs::pin_init::PtrPinWith;
+use pin_init::PtrPinWith;
 
 #[test]
 fn in_place_default_matches_movable_default() {

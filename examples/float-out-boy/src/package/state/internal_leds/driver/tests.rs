@@ -1,15 +1,17 @@
+use core::cell::Cell;
+
 use crate::{
     FloatOutBoyRunState,
+    leds::{FloatOutBoyHardwareLedsConfig, FloatOutBoyLedMode},
     leds::{
-        FloatOutBoyHardwareLedsConfig, FloatOutBoyLedBarConfig, FloatOutBoyLedColor,
-        FloatOutBoyLedColorOrder, FloatOutBoyLedMode, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
-        FloatOutBoyLedRenderer, FloatOutBoyLedStripConfig, FloatOutBoyLedStripOrder,
-        FloatOutBoyLedUpdate, FloatOutBoyLedsConfig, FloatOutBoyStatusBarConfig,
+        FloatOutBoyLedBarConfig, FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedPin,
+        FloatOutBoyLedPinConfig, FloatOutBoyLedRenderer, FloatOutBoyLedStripConfig,
+        FloatOutBoyLedStripOrder, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
+        FloatOutBoyStatusBarConfig,
     },
 };
 use vescpkg_rs::Ratio;
-use vescpkg_rs::stm32::ws2812::{ONE_PULSE, OutputDrive, RESET_PULSE, ZERO_PULSE};
-use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::stm32::ws2812::{ONE_PULSE, RESET_PULSE, ZERO_PULSE};
 
 use super::{FloatOutBoyInternalLedDriver, FloatOutBoyLedStripRole, for_each_ordered_strip};
 
@@ -134,7 +136,6 @@ fn ordered_strips_ignores_disabled_counts_and_duplicate_orders() {
 
 #[test]
 fn setup_builds_source_sized_zero_pulse_buffer() {
-    let firmware = FirmwareTest::new();
     let hardware = FloatOutBoyHardwareLedsConfig {
         mode: FloatOutBoyLedMode::Internal,
         pin: FloatOutBoyLedPin::C9,
@@ -148,18 +149,20 @@ fn setup_builds_source_sized_zero_pulse_buffer() {
         },
         rear: FloatOutBoyLedStripConfig::default(),
     };
+    let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
+    let mut setup = None;
 
-    let driver = FloatOutBoyInternalLedDriver::try_open(hardware).expect("driver opens");
+    assert!(driver.setup(
+        |pin, pin_config, pulses| {
+            setup = Some((pin, pin_config, pulses.len()));
+            true
+        },
+        |_| panic!("successful setup rolled back"),
+    ));
 
     assert_eq!(
-        firmware.ws2812_last_setup(),
-        Some((
-            FloatOutBoyLedPin::C9
-                .ws2812_pin()
-                .expect("C9 custom WS2812 route"),
-            OutputDrive::PushPull,
-            65,
-        ))
+        setup,
+        Some((FloatOutBoyLedPin::C9, FloatOutBoyLedPinConfig::NoPullup, 65,))
     );
     assert_eq!(driver.pulses()[..64], [ZERO_PULSE; 64]);
     assert_eq!(driver.pulses()[64], RESET_PULSE);
@@ -168,7 +171,6 @@ fn setup_builds_source_sized_zero_pulse_buffer() {
 
 #[test]
 fn setup_rejects_zero_and_out_of_range_strip_counts_without_touching_hardware() {
-    let firmware = FirmwareTest::new();
     let zero = FloatOutBoyHardwareLedsConfig {
         mode: FloatOutBoyLedMode::Internal,
         status: FloatOutBoyLedStripConfig::default(),
@@ -183,15 +185,17 @@ fn setup_rejects_zero_and_out_of_range_strip_counts_without_touching_hardware() 
     };
 
     for hardware in [zero, too_many] {
-        assert!(FloatOutBoyInternalLedDriver::try_open(hardware).is_none());
+        let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
+        assert!(!driver.setup(
+            |_, _, _| panic!("invalid layout reached hardware"),
+            |_| panic!("hardware teardown ran without setup"),
+        ));
+        assert!(!driver.is_operational());
     }
-    assert_eq!(firmware.ws2812_setup_count(), 0);
-    assert_eq!(firmware.ws2812_teardown_count(), 0);
 }
 
 #[test]
 fn paint_encodes_gamma_ordered_renderer_pixels_and_restarts_once() {
-    let firmware = FirmwareTest::new();
     let hardware = first_strip_hardware();
     let config = enabled_config();
     let mut renderer = FloatOutBoyLedRenderer::new(hardware, config, 0.0);
@@ -203,68 +207,105 @@ fn paint_encodes_gamma_ordered_renderer_pixels_and_restarts_once() {
     for _ in 0..10 {
         renderer.update(config, frame, 0.0);
     }
-    let mut driver = FloatOutBoyInternalLedDriver::try_open(hardware).expect("driver opens");
+    let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
+    assert!(driver.setup(|_, _, _| true, |_| panic!("successful setup rolled back")));
+    let mut restarted = 0;
 
-    assert!(driver.paint(&renderer));
-    assert_eq!(firmware.ws2812_quiesce_count(), 1);
-    assert_eq!(firmware.ws2812_restart_count(), 1);
-    assert_eq!(driver.pulses()[..8], [ZERO_PULSE; 8]);
-    assert_eq!(driver.pulses()[8..16], [ONE_PULSE; 8]);
-    assert_eq!(driver.pulses()[16..24], [ZERO_PULSE; 8]);
-    assert_eq!(driver.pulses()[24], RESET_PULSE);
+    assert!(driver.paint(
+        &renderer,
+        |_| true,
+        |_, pulses| {
+            restarted += 1;
+            assert_eq!(pulses[..8], [ZERO_PULSE; 8]);
+            assert_eq!(pulses[8..16], [ONE_PULSE; 8]);
+            assert_eq!(pulses[16..24], [ZERO_PULSE; 8]);
+            assert_eq!(pulses[24], RESET_PULSE);
+            true
+        }
+    ));
+
+    assert_eq!(restarted, 1);
 }
 
 #[test]
 fn failed_setup_and_successful_destroy_teardown_exactly_once() {
-    let firmware = FirmwareTest::new();
     let hardware = first_strip_hardware();
+    let mut failed = FloatOutBoyInternalLedDriver::new(hardware);
+    let mut failed_teardowns = 0;
 
-    firmware.set_ws2812_fail_setup(true);
-    assert!(FloatOutBoyInternalLedDriver::try_open(hardware).is_none());
-    assert_eq!(firmware.ws2812_teardown_count(), 1);
+    assert!(!failed.setup(|_, _, _| false, |_| failed_teardowns += 1,));
+    assert!(failed.destroy(|_| {
+        failed_teardowns += 1;
+        true
+    }));
+    assert_eq!(failed_teardowns, 1);
 
-    firmware.set_ws2812_fail_setup(false);
-    let mut active = FloatOutBoyInternalLedDriver::try_open(hardware).expect("driver opens");
-    assert!(active.destroy());
-    assert!(active.destroy());
-    assert_eq!(firmware.ws2812_teardown_count(), 2);
+    let mut active = FloatOutBoyInternalLedDriver::new(hardware);
+    assert!(active.setup(|_, _, _| true, |_| {}));
+    let mut active_teardowns = 0;
+    assert!(active.destroy(|_| {
+        active_teardowns += 1;
+        true
+    }));
+    assert!(active.destroy(|_| {
+        active_teardowns += 1;
+        true
+    }));
+    assert_eq!(active_teardowns, 1);
     assert!(!active.is_operational());
 }
 
 #[test]
 fn failed_destroy_retains_dma_storage_and_can_retry() {
-    let firmware = FirmwareTest::new();
     let hardware = first_strip_hardware();
-    let mut driver = FloatOutBoyInternalLedDriver::try_open(hardware).expect("driver opens");
+    let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
+    assert!(driver.setup(|_, _, _| true, |_| {}));
     let pulse_count = driver.pulses().len();
+    let mut teardowns = 0;
 
-    firmware.set_ws2812_fail_teardown(true);
-    assert!(!driver.destroy());
+    assert!(!driver.destroy(|_| {
+        teardowns += 1;
+        false
+    }));
     assert!(!driver.is_operational());
     assert!(pulse_count > 0);
     assert_eq!(driver.pulses().len(), pulse_count);
-
-    firmware.set_ws2812_fail_teardown(false);
-    assert!(driver.destroy());
-    assert_eq!(firmware.ws2812_teardown_count(), 2);
+    assert!(driver.destroy(|_| {
+        teardowns += 1;
+        true
+    }));
+    assert_eq!(teardowns, 2);
     assert!(driver.pulses().is_empty());
 }
 
 #[test]
 fn paint_quiesces_before_mutating_pulses_and_faults_still_teardown() {
-    let firmware = FirmwareTest::new();
     let hardware = first_strip_hardware();
     let config = enabled_config();
     let renderer = FloatOutBoyLedRenderer::new(hardware, config, 0.0);
-    let mut driver = FloatOutBoyInternalLedDriver::try_open(hardware).expect("driver opens");
+    let mut driver = FloatOutBoyInternalLedDriver::new(hardware);
+    assert!(driver.setup(|_, _, _| true, |_| {}));
+    let quiesced = Cell::new(false);
 
-    firmware.set_ws2812_fail_quiesce(true);
-    assert!(!driver.paint(&renderer));
-    assert_eq!(firmware.ws2812_quiesce_count(), 1);
-    assert_eq!(firmware.ws2812_restart_count(), 0);
+    assert!(!driver.paint(
+        &renderer,
+        |_| {
+            quiesced.set(true);
+            false
+        },
+        |_, _| panic!("failed quiesce restarted DMA")
+    ));
+    assert!(quiesced.get());
     assert!(!driver.is_operational());
 
-    assert!(driver.destroy());
-    assert!(driver.destroy());
-    assert_eq!(firmware.ws2812_teardown_count(), 1);
+    let mut teardowns = 0;
+    assert!(driver.destroy(|_| {
+        teardowns += 1;
+        true
+    }));
+    assert!(driver.destroy(|_| {
+        teardowns += 1;
+        true
+    }));
+    assert_eq!(teardowns, 1);
 }

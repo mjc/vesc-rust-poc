@@ -1,21 +1,53 @@
 use crate::leds::{
-    FloatOutBoyHardwareLedsConfig, FloatOutBoyLedRenderer, FloatOutBoyLedTravelDirection,
-    FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
+    FloatOutBoyHardwareLedsConfig, FloatOutBoyLedPin, FloatOutBoyLedRenderer,
+    FloatOutBoyLedTravelDirection, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
 };
-use vescpkg_rs::prelude::VescSeconds;
-use vescpkg_rs::{FallibleBox, MotorTelemetry, TimestampTicks, WrappingTimer};
+use vescpkg_rs::{MotorTelemetry, TimestampTicks};
 
 use super::FloatOutBoyPackageState;
 
 mod driver;
+#[cfg_attr(
+    target_arch = "arm",
+    expect(
+        unsafe_code,
+        reason = "the ARM-only adapter owns the source-mapped STM32 timer, DMA, and pad MMIO boundary"
+    )
+)]
+mod hardware;
 
 use driver::FloatOutBoyInternalLedDriver;
+use vescpkg_rs::WrappingTimer;
+use vescpkg_rs::prelude::VescSeconds;
 
 const CONFIRMATION_COOLDOWN: VescSeconds = VescSeconds::from_seconds(0.8);
 // Half the wrapping u32 tick span so out-of-order timestamps cannot masquerade as elapsed time.
 const MAX_FORWARD_CONFIRMATION_TICKS: u32 = 0x7FFF_FFFF;
 
-pub(super) type RuntimeAllocation = FallibleBox<FloatOutBoyInternalLedRuntime>;
+#[cfg(not(target_arch = "arm"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct InlineAllocation<T>(T);
+
+#[cfg(not(target_arch = "arm"))]
+impl<T> core::ops::Deref for InlineAllocation<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+impl<T> core::ops::DerefMut for InlineAllocation<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[cfg(target_arch = "arm")]
+pub(super) type RuntimeAllocation = vescpkg_rs::FallibleBox<FloatOutBoyInternalLedRuntime>;
+#[cfg(not(target_arch = "arm"))]
+pub(super) type RuntimeAllocation = InlineAllocation<FloatOutBoyInternalLedRuntime>;
 
 #[derive(Clone, Copy)]
 enum LedRefresh {
@@ -57,9 +89,9 @@ impl ConfirmationCooldown {
 }
 
 #[derive(Debug, PartialEq)]
+#[cfg_attr(not(target_arch = "arm"), derive(Clone, Copy))]
 pub(super) struct FloatOutBoyInternalLedRuntime {
     renderer: FloatOutBoyLedRenderer,
-    hardware: FloatOutBoyHardwareLedsConfig,
     config: FloatOutBoyLedsConfig,
     driver: FloatOutBoyInternalLedDriver,
     confirmation_cooldown: ConfirmationCooldown,
@@ -83,17 +115,6 @@ impl FloatOutBoyPackageState {
 
     fn internal_leds_mut(&mut self) -> Option<&mut FloatOutBoyInternalLedRuntime> {
         self.internal_leds.as_deref_mut()
-    }
-
-    pub(super) fn internal_leds_match_hardware(
-        &self,
-        hardware: FloatOutBoyHardwareLedsConfig,
-    ) -> bool {
-        self.internal_led_tick.is_none()
-            && !self.internal_led_refresh_pending
-            && self.internal_leds_ref().is_some_and(|runtime| {
-                runtime.driver.is_operational() && runtime.hardware == hardware
-            })
     }
 
     pub(super) fn request_internal_led_refresh(&mut self) {
@@ -170,8 +191,6 @@ impl FloatOutBoyPackageState {
         hardware: FloatOutBoyHardwareLedsConfig,
         config: FloatOutBoyLedsConfig,
     ) {
-        // Release any existing strip lease before opening a replacement strip.
-        self.internal_leds = None;
         self.internal_leds = configure_runtime(hardware, config);
         self.internal_led_tick = None;
     }
@@ -229,6 +248,8 @@ impl FloatOutBoyPackageState {
             motor_saturation,
             battery_saturation,
             retry_refresh: false,
+            #[cfg(test)]
+            drop_probe: None,
         }
     }
 
@@ -241,7 +262,6 @@ impl FloatOutBoyPackageState {
             && let Some(runtime) = self.internal_leds_mut()
         {
             runtime.config = config;
-            runtime.renderer.sync_bar_configs(&config);
         }
         self.internal_led_refresh_pending |= tick.retry_refresh;
         if tick.retry_refresh
@@ -266,16 +286,22 @@ impl FloatOutBoyPackageState {
     pub(super) fn update_internal_led_config(&mut self, config: FloatOutBoyLedsConfig) {
         if let Some(runtime) = self.internal_leds_mut() {
             runtime.config = config;
-            runtime.renderer.sync_bar_configs(&config);
         } else if self.internal_led_tick.is_some() {
             self.internal_led_config_pending = Some(config);
         }
     }
 
     pub(crate) fn destroy_internal_leds(&mut self) -> bool {
+        self.destroy_internal_leds_with(hardware::teardown)
+    }
+
+    pub(crate) fn destroy_internal_leds_with(
+        &mut self,
+        teardown: impl FnOnce(FloatOutBoyLedPin) -> bool,
+    ) -> bool {
         let destroyed = self
             .internal_leds_mut()
-            .is_none_or(|runtime| runtime.driver.destroy());
+            .is_none_or(|runtime| runtime.driver.destroy(teardown));
 
         if destroyed {
             self.internal_leds = None;
@@ -285,7 +311,6 @@ impl FloatOutBoyPackageState {
         destroyed
     }
 
-    #[cfg(test)]
     pub(crate) fn internal_leds_operational(&self) -> bool {
         self.internal_led_tick == Some(true)
             || self
@@ -324,14 +349,39 @@ pub(crate) struct FloatOutBoyInternalLedTick {
     prepared_at: TimestampTicks,
     ride_state: crate::protocol::FloatOutBoyRideState,
     footpad: crate::protocol::FloatOutBoyFootpadState,
-    pitch: vescpkg_rs::prelude::Angle,
+    pitch: vescpkg_rs::prelude::AngleRadians,
     duty_cycle: f32,
     motor_saturation: vescpkg_rs::Ratio,
     battery_saturation: vescpkg_rs::Ratio,
     retry_refresh: bool,
+    #[cfg(test)]
+    drop_probe: Option<std::rc::Rc<core::cell::Cell<bool>>>,
 }
 
 impl FloatOutBoyInternalLedTick {
+    pub(crate) fn retain_dma_owner(self) {
+        let _retained = core::mem::ManuallyDrop::new(self);
+    }
+
+    pub(crate) fn teardown_or_retain_dma_owner(self) {
+        let _retained = self.teardown_or_retain_dma_owner_with(|runtime| {
+            runtime.driver.destroy(hardware::teardown)
+        });
+    }
+
+    fn teardown_or_retain_dma_owner_with(
+        mut self,
+        teardown: impl FnOnce(&mut FloatOutBoyInternalLedRuntime) -> bool,
+    ) -> bool {
+        let teardown_succeeded = self.runtime.as_deref_mut().is_none_or(teardown);
+        if teardown_succeeded {
+            false
+        } else {
+            self.retain_dma_owner();
+            true
+        }
+    }
+
     /// Apply the detached LED lifecycle and frame after releasing shared state.
     pub(crate) fn run(
         &mut self,
@@ -339,12 +389,24 @@ impl FloatOutBoyInternalLedTick {
         current_time: f32,
         paint: impl FnOnce(&FloatOutBoyLedRenderer),
     ) {
+        self.run_with_teardown(
+            telemetry,
+            current_time,
+            |runtime| runtime.driver.destroy(hardware::teardown),
+            paint,
+        );
+    }
+
+    fn run_with_teardown(
+        &mut self,
+        telemetry: &impl MotorTelemetry,
+        current_time: f32,
+        teardown: impl FnOnce(&mut FloatOutBoyInternalLedRuntime) -> bool,
+        paint: impl FnOnce(&FloatOutBoyLedRenderer),
+    ) {
         let refresh = core::mem::replace(&mut self.refresh, LedRefresh::Unchanged);
         if let LedRefresh::Replace(configuration) = refresh {
-            let teardown_succeeded = self
-                .runtime
-                .as_deref_mut()
-                .is_none_or(|runtime| runtime.driver.destroy());
+            let teardown_succeeded = self.runtime.as_deref_mut().is_none_or(teardown);
             if teardown_succeeded {
                 self.runtime = None;
                 if let Some((hardware, config)) = configuration {
@@ -387,10 +449,21 @@ impl FloatOutBoyInternalLedTick {
             if runtime
                 .renderer
                 .update_ref(&runtime.config, &frame, current_time)
-                && runtime.driver.paint(&runtime.renderer)
+                && runtime
+                    .driver
+                    .paint(&runtime.renderer, hardware::quiesce, hardware::restart)
             {
                 paint(&runtime.renderer);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for FloatOutBoyInternalLedTick {
+    fn drop(&mut self) {
+        if let Some(dropped) = &self.drop_probe {
+            dropped.set(true);
         }
     }
 }
@@ -403,13 +476,22 @@ fn configure_runtime(
     if !hardware.mode.uses_internal_leds() {
         return None;
     }
-    let driver = FloatOutBoyInternalLedDriver::try_open(hardware)?;
     let runtime = FloatOutBoyInternalLedRuntime {
         renderer: FloatOutBoyLedRenderer::new(hardware, config, 0.0),
-        hardware,
         config,
-        driver,
+        driver: FloatOutBoyInternalLedDriver::new(hardware),
         confirmation_cooldown: ConfirmationCooldown::Ready,
     };
-    FallibleBox::try_new(runtime).ok()
+    #[cfg(target_arch = "arm")]
+    let Ok(mut runtime) = vescpkg_rs::FallibleBox::try_new(runtime) else {
+        return None;
+    };
+    #[cfg(not(target_arch = "arm"))]
+    let mut runtime = InlineAllocation(runtime);
+    if !runtime.driver.setup(hardware::setup, |pin| {
+        let _ = hardware::teardown(pin);
+    }) {
+        return None;
+    }
+    Some(runtime)
 }

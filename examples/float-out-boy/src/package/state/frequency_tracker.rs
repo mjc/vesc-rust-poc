@@ -5,7 +5,7 @@ pub(super) type FrequencyTracker = vescpkg_rs::SampleRateTracker;
 pub(super) const TRACKING_POLICY: vescpkg_rs::SampleRateTrackingPolicy =
     vescpkg_rs::SampleRateTrackingPolicy::new(
         Frequency::from_hertz(1.0),
-        core::num::NonZeroU32::MIN,
+        1,
         Ratio::from_ratio_const(0.03),
     );
 
@@ -111,7 +111,7 @@ pub(super) fn balance_filter_accel_smoothing(imu_frequency: SampleRate) -> Ratio
 }
 
 pub(super) fn imu_start_frequency(configured: SampleRate) -> SampleRate {
-    if configured.is_zero() {
+    if configured.as_hertz() == 0.0 {
         // Refloat uses 620 Hz as an intentionally approximate seed on VESC
         // firmware 6.02, whose IMU sample-rate setting slot returns zero.
         SampleRate::from_hertz(620.0)

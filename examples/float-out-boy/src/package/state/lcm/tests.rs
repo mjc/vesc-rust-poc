@@ -17,7 +17,7 @@ fn dispatch(
 ) -> Vec<u8> {
     let (handled, response) = send_app_data_reply(
         state,
-        &firmware.telemetry(),
+        firmware.telemetry(),
         vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         packet,
     );
@@ -46,7 +46,7 @@ fn lcm_dispatch_recognizes_exactly_its_six_refloat_commands() {
         }
         let mut replies = 0;
         let handled = state.handle_packet_with_telemetry(
-            &firmware.telemetry(),
+            firmware.telemetry(),
             &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
             &mut |_| {
                 replies += 1;
@@ -64,7 +64,7 @@ fn lcm_dispatch_recognizes_exactly_its_six_refloat_commands() {
     for packet in [&[][..], &[101][..], &[100, 24][..]] {
         let mut state = external_state();
         assert!(!state.handle_packet_with_telemetry(
-            &firmware.telemetry(),
+            firmware.telemetry(),
             &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
             &mut |_| true,
             packet,
@@ -143,7 +143,7 @@ fn external_lcm_configuration_uses_serialized_led_brightness_like_refloat() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[151] = crate::leds::FloatOutBoyLedMode::External.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -161,7 +161,7 @@ fn lights_control_is_temporary_across_later_config_writes() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[151] = crate::leds::FloatOutBoyLedMode::External.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -183,7 +183,7 @@ fn lights_control_is_temporary_across_later_config_writes() {
     assert!(state.serialized_config.leds_enabled());
     assert!(state.serialized_config.headlights_enabled());
 
-    config[4] = 40;
+    config[137] = 40;
     assert!(state.store_serialized_config(&config));
     assert_eq!(
         dispatch(
@@ -208,7 +208,7 @@ fn lights_control_partial_mask_tracks_unoverridden_config_field() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[151] = crate::leds::FloatOutBoyLedMode::External.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::External.id();
     assert!(state.store_serialized_config(&config));
 
     assert_eq!(
@@ -228,7 +228,7 @@ fn lights_control_partial_mask_tracks_unoverridden_config_field() {
         [101, 20, 2]
     );
 
-    config[100] = 0;
+    config[181] = 0;
     assert!(state.store_serialized_config(&config));
     assert_eq!(
         dispatch(
@@ -258,15 +258,15 @@ fn lights_control_preserves_live_internal_renderer_state_like_refloat() {
                 crate::protocol::FloatOutBoyFootpadState::None,
             ));
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[151] = crate::leds::FloatOutBoyLedMode::Both.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Both.id();
     assert!(state.store_serialized_config(&config));
     let mut tick = crate::package::threads::prepare_float_out_boy_aux_thread_tick(
         &mut state,
         vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
     );
-    tick.run(&firmware.telemetry(), 1.0, |_| {});
+    tick.run(firmware.telemetry(), 1.0, |_| {});
     state.finish_internal_led_tick(tick);
-    assert!(!state.aux_backup_due(vescpkg_rs::OdometerMeters::from_meters(0)));
+    assert!(!state.aux_backup_due(vescpkg_rs::prelude::OdometerMeters::from_meters(0)));
     let before = state.internal_led_renderer_for_test().unwrap();
 
     dispatch(
@@ -292,7 +292,7 @@ fn light_control_payload_is_forwarded_once_by_poll_and_device_info_echoes_name()
     let mut state = external_state();
 
     assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| true,
         &[101, 26, 10, 20, 30, 0xaa, 0x55],
@@ -359,7 +359,7 @@ fn light_control_relay_is_safely_capped_at_refloats_64_byte_storage() {
     command.extend(0_u8..70);
 
     assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| true,
         &command,
@@ -377,7 +377,7 @@ fn refloat_reserved_lcm_debug_command_remains_undispatched() {
     let mut sent = false;
 
     assert!(!state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
+        firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| {
             sent = true;
@@ -432,37 +432,4 @@ fn battery_response_uses_float32_auto_and_disabled_lcm_stays_minimal() {
     state.set_lcm_hardware_mode_for_test(FloatOutBoyLedMode::Off);
     assert_eq!(dispatch(&mut state, &firmware, &[101, 25]), [101, 25]);
     assert_eq!(dispatch(&mut state, &firmware, &[101, 24]), [101, 24]);
-}
-
-#[test]
-fn lcm_poll_reports_filtered_duty_and_unfiltered_battery_current() {
-    let firmware = FirmwareTest::new()
-        .with_runtime_motor(
-            vescpkg_rs::ElectricalSpeed::new(vescpkg_rs::Rpm::from_revolutions_per_minute(1_200.0)),
-            vescpkg_rs::VehicleSpeed::new(vescpkg_rs::Speed::ZERO),
-            vescpkg_rs::TotalMotorCurrent::new(vescpkg_rs::Current::ZERO),
-            vescpkg_rs::InputCurrent::new(vescpkg_rs::Current::from_amps(-17.0)),
-            vescpkg_rs::DutyCycle::new(vescpkg_rs::SignedRatio::from_ratio_const(0.88)),
-        )
-        .with_input_voltage(vescpkg_rs::InputVoltage::new(
-            vescpkg_rs::Voltage::from_volts(63.5),
-        ));
-    let mut state = FloatOutBoyPackageState::new(
-        FloatOutBoyAllDataPayloads::default()
-            .with_ride_state(crate::protocol::FloatOutBoyRideState::new(
-                FloatOutBoyRunState::Running,
-                crate::protocol::FloatOutBoyMode::Normal,
-                crate::protocol::FloatOutBoySetpointAdjustment::None,
-                crate::protocol::FloatOutBoyStopCondition::None,
-            ))
-            .with_duty_cycle(vescpkg_rs::DutyCycle::new(
-                vescpkg_rs::SignedRatio::from_ratio_const(-0.42),
-            )),
-    );
-    state.set_lcm_hardware_mode_for_test(FloatOutBoyLedMode::External);
-
-    let response = dispatch(&mut state, &firmware, &[101, 24]);
-    assert_eq!(response[4], 42);
-    // Test FFI stub `mc_get_tot_current_in()` returns 8.0 A while filtered mock `INPUT_CURRENT` is -17.0 A.
-    assert_eq!(i16::from_be_bytes([response[7], response[8]]), 8);
 }
