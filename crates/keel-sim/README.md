@@ -8,6 +8,7 @@ cargo run -p keel-sim --release --example compare > pairs.csv
 cargo run -p keel-sim --release --example compare -- --runs > runs.csv
 cargo run -p keel-sim --release --example compare -- --trace > trace.csv
 cargo run -p keel-sim --release --example compare -- --loads > loads.csv
+cargo run -p keel-sim --release --example compare -- --riders > riders.csv
 ```
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
@@ -31,6 +32,29 @@ RMS current uses per-step mean Iq. The release impulse sums mass times absolute 
 The `flags` column lists each threshold Keel exceeded relative to Refloat. The thresholds are 0.25° more peak pitch, 50 ms longer settling, 5% more RMS current and 5% more release impulse. The comparison uses unrounded values. Lower current cannot offset slower settling. `unsettled` means only Refloat settled. `both_unsettled` means neither did. An empty field says only that these checks found no regression. Motor current alone cannot measure rider effort.
 
 For incomplete pairs, `new_exit` means only Keel exited and `reference_exited` means only Refloat exited. If both exited, `earlier_exit` identifies cases where Keel exited first. The remaining cases carry `both_exited`.
+
+## How much of the response comes from the synthetic rider?
+
+`--riders` holds the two controllers fixed and repeats each case with eight rider policies. The passive joint is present in every run. The controller can observe only its usual delayed sensor inputs. The rider parameters are sensitivity tests with no human calibration.
+
+| Profile | Change from the original rider |
+|---|---|
+| Original | The same delayed feedback and step request as the paired comparison |
+| OpenLoop | Keep the request but remove the delayed lean and rate corrections |
+| Reduced | Divide only those two corrections by the moving deck's torque leverage |
+| Ramp | Spread the onset and release over 150 ms each and raise the plateau to preserve the 700 ms request's angular impulse |
+| Lag | Apply a 30 ms first-order response to the requested active joint torque after the sensory delay |
+| Capped | Limit active torque to rider weight times a 5 cm moment arm |
+| Combined | Apply the ramp, cap and lag in that order |
+| CombinedReduced | Add the feedback reduction to Combined |
+
+With the deck held level, the motor counters joint torque and accelerates the wheel under the rider. Near upright this multiplies the joint's effect on rider angular acceleration by 1 + mh / (r(M + J/r²)), where m is rider mass, h is center-of-mass height, r is wheel radius, M is total mass and J is wheel inertia. Reduced tests the inverse of this factor. A free deck can rotate, so the approximation cannot predict recovery on its own.
+
+The extra `Probe` maneuver runs for 12.5 s. It applies one percent of the bump force for the same 100 ms without a lean request. This can expose motion that grows slowly inside the deck settling tolerance. The other maneuvers still run for 2.5 s.
+
+- `release_dv_mps` and `release_com_dv_mps` measure the change in axle and combined center-of-mass speed along the initial travel direction at release. Braking should give a negative change. Check these alongside settling so a weaker response cannot pass for better recovery.
+- `release_com_impulse_ns` sums the absolute changes in combined horizontal momentum over the next second. Compare it with `release_impulse_ns`, which uses axle acceleration. The wheel can move under the rider while the combined center of mass moves much less.
+- `early_deg` and `late_deg` give the larger absolute angle of rider or deck, maximized over the first 500 ms after release and the final 500 ms. `angle_trend` compares those peaks independently of deck settling. Two windows cannot prove stability. An exit keeps the failure time and any speed measurement already taken. It leaves final and recovery metrics blank.
 
 ## Can the observer distinguish a bump from rider motion?
 

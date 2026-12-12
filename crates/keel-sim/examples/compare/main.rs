@@ -1,6 +1,7 @@
 //! Paired level-riding experiments on the host. No package or device I/O.
 mod loads;
 mod refloat;
+mod riders;
 #[cfg(test)]
 mod tests;
 use keel_sim::{
@@ -10,6 +11,7 @@ use keel_sim::{
 use refloat::Refloat;
 
 const DT: f64 = 0.002;
+const CRUISE: f64 = 7.0;
 const KT: f64 = 0.62775;
 const START: u32 = 100;
 const END: u32 = 1250;
@@ -21,10 +23,11 @@ enum Mode {
     Keel,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Maneuver {
     Coast,
     Bump,
+    Probe,
     Accelerate,
     Brake,
 }
@@ -51,42 +54,30 @@ impl Default for Case {
 }
 
 impl Case {
+    fn model(self) -> Model {
+        Model {
+            mass: self.mass,
+            rider_mass: self.mass - 15.0,
+            ..Model::default()
+        }
+    }
+
+    fn end(self) -> u32 {
+        // The small perturbation can stay below the ordinary settling band
+        // for several seconds even as it grows.
+        if self.maneuver == Maneuver::Probe {
+            6250
+        } else {
+            END
+        }
+    }
+
     fn release(self) -> u32 {
         START
             + match self.maneuver {
-                Maneuver::Bump => 50,
+                Maneuver::Bump | Maneuver::Probe => 50,
                 _ => 350,
             }
-    }
-
-    // Rider and external forcing are plant inputs only. Use a synthetic
-    // delayed lean correction and the same rider policy on each board.
-    fn stimulus(self, tick: u32, body: (f64, f64), m: Model) -> Loads {
-        let active = (START..self.release()).contains(&tick);
-        let target = if active {
-            match self.maneuver {
-                Maneuver::Accelerate => self.direction * 3_f64.to_radians(),
-                Maneuver::Brake => -self.direction * 3_f64.to_radians(),
-                _ => 0.0,
-            }
-        } else {
-            0.0
-        };
-        let force = if active && matches!(self.maneuver, Maneuver::Bump) {
-            -m.mass * self.direction
-        } else {
-            0.0
-        };
-        let (lean, rate) = body;
-        let ankle = m.rider_mass
-            * 9.81
-            * m.height
-            * (0.35 * target - 1.25 * lean - self.rider_rate_gain * rate);
-        Loads {
-            ankle,
-            force,
-            motor: 0.0,
-        }
     }
 }
 
@@ -149,34 +140,36 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
     }
 }
 
-fn run<const N: usize, const R: usize>(
+fn run<const N: usize, const R: usize>(case: Case, mode: Mode, record: impl FnMut(Row)) -> Score {
+    trial::<N, R>(case, mode, riders::Profile::Original, record)
+}
+
+fn trial<const N: usize, const R: usize>(
     case: Case,
     mode: Mode,
+    profile: riders::Profile,
     mut record: impl FnMut(Row),
 ) -> Score {
-    let model = Model {
-        mass: case.mass,
-        rider_mass: case.mass - 15.0,
-        ..Model::default()
-    };
-    let initial_speed = 7.0 * case.direction;
+    let model = case.model();
+    let initial_speed = CRUISE * case.direction;
     let mut state = State {
         speed: initial_speed,
         deck: case.initial_pitch,
         ..State::default()
     };
+    let mut rider = riders::Rider::new(profile);
     let mut rig = Experiment::<N, R>::default();
     let mut score = Score::default();
     let mut in_band = case.release();
     let mut squares = 0.0;
     let mut count = 0;
-    for tick in 0..END {
+    for tick in 0..case.end() {
         let body = rig
             .body
             .sample(tick, Some((state.rider, state.rider_rate)))
             .map(|s| s.value)
             .unwrap_or_default();
-        let mut loads = case.stimulus(tick, body, model);
+        let mut loads = rider.loads(case, tick, body, model);
         let request = rig.command(tick, state, model, mode);
         let Some(delivered) = rig.motor.advance(request, (-LIMIT, LIMIT), DT, 0.002) else {
             score.exit = Some((tick, Exit::Invalid));
@@ -229,7 +222,7 @@ fn run<const N: usize, const R: usize>(
     if count > 0 {
         score.rms_a = (squares / f64::from(count)).sqrt();
     }
-    if score.exit.is_none() && END - in_band >= 125 {
+    if score.exit.is_none() && case.end() - in_band >= 125 {
         score.settle_ms = Some(2 * (in_band - case.release()));
     }
     score
@@ -297,6 +290,7 @@ enum Output {
     Runs,
     Trace,
     Loads,
+    Riders,
 }
 
 fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
@@ -309,6 +303,10 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
         R * 2,
         case.rider_rate_gain
     );
+    if output == Output::Riders {
+        riders::report::<N, R>(&key, case);
+        return;
+    }
     let [reference, candidate] = [Mode::Refloat, Mode::Keel].map(|mode| {
         let mut history = Vec::new();
         let result = run::<N, R>(case, mode, |row| {
@@ -389,14 +387,18 @@ fn main() {
         [] => Output::Pairs,
         [arg] if arg == "--runs" => Output::Runs,
         [arg] if arg == "--trace" => Output::Trace,
+        [arg] if arg == "--riders" => Output::Riders,
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
-            eprintln!("usage: compare [--runs | --trace | --loads]");
+            eprintln!("usage: compare [--runs | --trace | --loads | --riders]");
             std::process::exit(2)
         }
     };
     let keys = "maneuver,mass_kg,direction,imu_ms,rider_ms,rider_rate_gain_s";
     match output {
+        Output::Riders => println!(
+            "{keys},profile,controller,status,peak_deck_deg,peak_rider_deg,peak_ankle_nm,limit_ms,release_dv_mps,final_dv_mps,release_impulse_ns,early_deg,late_deg,settle_ms,angle_trend,release_com_dv_mps,release_com_impulse_ns"
+        ),
         Output::Loads => println!(
             "{keys},controller,status,assumed_mass_kg,input,tau_ms,phase,samples,expected_samples,rigid_rmse_n,coupled_rmse_n,ankle_work_j,motor_deck_work_j"
         ),
@@ -415,7 +417,11 @@ fn main() {
         Maneuver::Bump,
         Maneuver::Accelerate,
         Maneuver::Brake,
+        Maneuver::Probe,
     ] {
+        if maneuver == Maneuver::Probe && output != Output::Riders {
+            continue;
+        }
         for mass in [55.0, 85.0, 115.0] {
             for direction in [1.0, -1.0] {
                 for rider_rate_gain in [0.05, 0.10, 0.20, 0.40] {
