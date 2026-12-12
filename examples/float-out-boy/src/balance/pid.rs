@@ -107,17 +107,15 @@ impl LoopState {
         gains_enable: bool,
     ) -> TrailPidEval {
         let error = input.setpoint - input.balance_pitch;
-        let (m_p, m_r, m_i) = if gains_enable {
-            (gains.m_p, gains.m_r, gains.m_i)
+        let (m_p, m_r) = if gains_enable {
+            (gains.m_p, gains.m_r)
         } else {
-            (1.0, 1.0, 1.0)
+            (1.0, 1.0)
         };
 
         let (prev_integral, raw_increment, integral) = if config.ki.is_positive() {
             let inc_curr = (error * config.ki).scaled_by(compat_integral_tick_scale(elapsed));
-            let raw_inc = REFLOAT_COMPAT_TORQUE_CONSTANT
-                .torque_from_motor_current(inc_curr)
-                .scaled_by(m_i);
+            let raw_inc = REFLOAT_COMPAT_TORQUE_CONSTANT.torque_from_motor_current(inc_curr);
             let tentative =
                 clamp_ki_torque(self.pid.integral_torque.plus(raw_inc), config.ki_limit);
             (self.pid.integral_torque, raw_inc, tentative)

@@ -447,14 +447,14 @@ impl DeltaKaCalibrator {
     }
 
     const fn active_propulsion_gain(&self, config: &TrailConfigV1) -> Option<PropulsionGain> {
-        let in_corridor = match self.prior {
-            DeltaKaPrior::InCorridor { .. } => true,
-            DeltaKaPrior::Unseeded | DeltaKaPrior::OutOfCorridor { .. } => false,
+        let DeltaKaPrior::InCorridor { prior } = self.prior else {
+            return None;
         };
-        if in_corridor
-            && config.auto_calibrate_ka_enable
+        // Loss of prediction trust changes the slew target. Keep returning
+        // the transition value until it meets the physical fallback.
+        if config.auto_calibrate_ka_enable
             && config.calibration_id == 0
-            && self.validated
+            && (self.validated || (self.active_k_a - prior).abs() > 0.0)
         {
             PropulsionGain::try_new(self.active_k_a)
         } else {
@@ -572,7 +572,11 @@ impl TrailOnlineIdTracker {
         self.prev_foc_i_q_a = None;
     }
 
-    /// Return the bounded, smoothly slewed online-calibrated propulsion gain `k_a` when ready
+    pub(crate) const fn calibration_trusted(&self, config: &TrailConfigV1) -> bool {
+        self.delta_ka.validated && self.active_propulsion_gain(config).is_some()
+    }
+
+    /// Return the bounded applied gain, including the slew back to the prior,
     /// and explicitly enabled (`auto_calibrate_ka_enable && calibration_id == 0`).
     #[must_use]
     pub const fn active_propulsion_gain(&self, config: &TrailConfigV1) -> Option<PropulsionGain> {

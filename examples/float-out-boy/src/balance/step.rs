@@ -20,22 +20,34 @@ impl LoopState {
         out_alloc: &mut AllocatorOutput,
     ) -> (MotorCurrent, RideCurrent) {
         let elapsed = step_input.elapsed;
-        // Only the unmodified balance law owns the integrator and recovery EMA.
-        let eval =
-            self.evaluate_pid_trail(config, input, elapsed, GainScheduleOutput::default(), false);
-        let (fb_req_ride, softstart_pid_limit, softstart_ramping) =
-            compute_trail_fb_request(input, eval, elapsed);
-        let ff_permitted = match step_input.ff_permitted_gate {
+        // Stabilization owns P, rate damping, one integral, and the feedback EMA.
+        // Only the angle offset is optional. It never winds up the integrator.
+        let active = step_input.ff_permitted_gate.is_allowed()
+            && step_input.observer_valid
+            && !step_input.traction_control
+            && input.mode == FloatOutBoyMode::Normal
+            && step_input.darkride == FloatOutBoyDarkRideState::Upright
+            && self.softstart_pid_limit.current()
+                >= input.motor_current_limits.positive().current();
+        let scheduled = active && step_input.trail_config.gains_enable;
+        let eval = self.evaluate_pid_trail(config, input, elapsed, step_input.gains, scheduled);
+        let (fb_req_ride, softstart_pid_limit) = compute_trail_fb_request(input, eval, elapsed);
+        let ff_permitted = if active {
             FeedforwardPermission::Allowed
-                if !softstart_ramping && !step_input.traction_control =>
-            {
-                FeedforwardPermission::Allowed
-            }
-            FeedforwardPermission::Allowed | FeedforwardPermission::Suppressed => {
-                FeedforwardPermission::Suppressed
-            }
+        } else {
+            FeedforwardPermission::Suppressed
         };
-        *out_alloc = allocator.step_with_bounds(
+        let shaping = if active {
+            let multiplier = if scheduled { step_input.gains.m_p } else { 1.0 };
+            input.motor_torque_constant.motor_current_from_torque(
+                crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT
+                    .torque_from_motor_current(step_input.optional_angle * config.kp)
+                    .scaled_by(multiplier),
+            )
+        } else {
+            MotorCurrent::ZERO
+        };
+        *out_alloc = allocator.step_with_shaping(
             step_input.trail_config,
             &BoundedAllocatorInput {
                 dt: elapsed,
@@ -53,29 +65,8 @@ impl LoopState {
                 ff_derate: step_input.ff_derate,
                 bounds: step_input.bounds,
             },
+            shaping,
         );
-        if ff_permitted.is_allowed()
-            && step_input.observer_valid
-            && input.mode == FloatOutBoyMode::Normal
-            && step_input.darkride == FloatOutBoyDarkRideState::Upright
-        {
-            let shaped = LoopInput {
-                setpoint: input.setpoint + step_input.optional_angle,
-                ..*input
-            };
-            let scheduled = self.evaluate_pid_trail(
-                config,
-                &shaped,
-                elapsed,
-                step_input.gains,
-                step_input.trail_config.gains_enable,
-            );
-            let incremental = compute_trail_fb_request(input, scheduled, elapsed)
-                .0
-                .as_amps()
-                - fb_req_ride.as_amps();
-            out_alloc.admit_shaping(incremental, step_input.bounds);
-        }
         let i_fb_clip_pid =
             RideCurrent::from_motor_current(step_input.darkride, out_alloc.i_fb_clip_motor);
         *self = Self {
@@ -120,7 +111,7 @@ fn compute_trail_fb_request(
     input: &LoopInput,
     eval: super::pid::TrailPidEval,
     elapsed: VescSeconds,
-) -> (RideCurrent, MotorCurrent, bool) {
+) -> (RideCurrent, MotorCurrent) {
     let pitch_based = super::current::PitchBasedCurrent::from_rate(
         eval.torques.rate_damping,
         input.motor_torque_constant,
@@ -134,14 +125,7 @@ fn compute_trail_fb_request(
         ) + pitch_based.current)
             .current(),
     );
-    let softstart_ramping = input.mode == FloatOutBoyMode::Normal
-        && eval.next_state.softstart_pid_limit.current()
-            < input.motor_current_limits.positive().current();
-    (
-        fb_req_ride,
-        pitch_based.softstart_pid_limit,
-        softstart_ramping,
-    )
+    (fb_req_ride, pitch_based.softstart_pid_limit)
 }
 
 /// Compact parameter block for [`LoopState::advance_balance_loop_in_place_with_trail`].
@@ -218,6 +202,153 @@ mod trail_anti_windup_tests {
         }
     }
 
+    fn authority_step<'a>(
+        bounds: &'a PrecomputedMotorBounds,
+        cfg: &'a TrailConfigV1,
+    ) -> TrailBalanceStepInput<'a> {
+        TrailBalanceStepInput {
+            optional_angle: Angle::ZERO,
+            elapsed: VescSeconds::from_seconds(0.002),
+            darkride: FloatOutBoyDarkRideState::Upright,
+            traction_control: false,
+            ff_permitted_gate: FeedforwardPermission::Allowed,
+            trail_config: cfg,
+            gains: GainScheduleOutput::default(),
+            observer_valid: true,
+            v_board: BoardSpeed::from_meters_per_second(4.0),
+            r_slow: Acceleration::ZERO,
+            r_transient: Acceleration::ZERO,
+            s_v: 1.0,
+            confidence: 1.0,
+            propulsion_gain: PropulsionGain::try_new(0.1),
+            ff_derate: 0.0,
+            bounds,
+        }
+    }
+
+    #[test]
+    fn authority_rate_damping_reduces_net_feedback_before_filtering() {
+        let trail = TrailConfigV1::DEFAULT;
+        let bounds = precompute_motor_bounds(
+            &trail,
+            &symmetric_motor_limits(100.0),
+            BoardSpeed::ZERO,
+            FloatOutBoyMode::Normal,
+        );
+        for sign in [-1.0, 1.0] {
+            let mut input = test_loop_input(5.0 * sign, 100.0);
+            input.pitch_rate = AngularVelocity::from_degrees_per_second(20.0 * sign);
+            let mut step = authority_step(&bounds, &trail);
+            step.gains.m_r = 1.5;
+            let mut out = AllocatorOutput::default();
+            seeded_state(100.0, 0.0).advance_balance_loop_in_place_with_trail(
+                &test_loop_config(0.0),
+                &input,
+                &step,
+                &mut TrailCurrentAllocator::new(),
+                &mut out,
+            );
+            assert_f32_eq!(out.i_fb_req_motor.as_amps(), 5.0 * sign);
+            assert_eq!(out.shaping_request, MotorCurrent::ZERO);
+        }
+    }
+
+    #[test]
+    fn authority_integral_is_independent_of_legacy_multiplier_at_both_rates() {
+        let trail = TrailConfigV1::DEFAULT;
+        let bounds = precompute_motor_bounds(
+            &trail,
+            &symmetric_motor_limits(100.0),
+            BoardSpeed::ZERO,
+            FloatOutBoyMode::Normal,
+        );
+        for count in [50_u16, 100] {
+            let mut step = authority_step(&bounds, &trail);
+            step.elapsed = VescSeconds::from_seconds(0.1 / f32::from(count));
+            let mut state = seeded_state(100.0, 0.0);
+            let mut alloc = TrailCurrentAllocator::new();
+            let mut out = AllocatorOutput::default();
+            step.gains.m_i = 1.2;
+            for _ in 0..count {
+                state.advance_balance_loop_in_place_with_trail(
+                    &test_loop_config(0.05),
+                    &test_loop_input(1.0, 100.0),
+                    &step,
+                    &mut alloc,
+                    &mut out,
+                );
+                assert_eq!(out.shaping_request, MotorCurrent::ZERO);
+            }
+            assert!((state.pid.integral_torque.as_newton_meters() - 2.187).abs() < 0.00001);
+        }
+    }
+
+    #[test]
+    fn authority_zero_crossing_and_combined_impact_obey_current_budget() {
+        for preset in float_out_boy_protocol::trail_presets::TrailRidePreset::ALL {
+            let trail = preset.apply_to(TrailConfigV1::DEFAULT);
+            let bounds = precompute_motor_bounds(
+                &trail,
+                &symmetric_motor_limits(100.0),
+                BoardSpeed::ZERO,
+                FloatOutBoyMode::Normal,
+            );
+            let mut step = authority_step(&bounds, &trail);
+            step.optional_angle = Angle::from_degrees(2.0);
+            step.r_transient = Acceleration::from_meters_per_second_squared(3.0);
+            let mut state = seeded_state(100.0, 0.0);
+            let mut alloc = TrailCurrentAllocator::new();
+            let mut out = AllocatorOutput::default();
+            let mut prev = 0.0;
+            let max_step = trail.ff_slew_a_per_s * step.elapsed.as_seconds();
+            for k in 0..150 {
+                let error = if k < 60 {
+                    2.0
+                } else if k < 100 {
+                    0.001
+                } else if k < 120 {
+                    -0.001
+                } else {
+                    2.0
+                };
+                step.ff_permitted_gate = if k == 130 {
+                    FeedforwardPermission::Suppressed
+                } else {
+                    FeedforwardPermission::Allowed
+                };
+                let prior = out.emitted_motor.as_amps();
+                state.advance_balance_loop_in_place_with_trail(
+                    &test_loop_config(0.0),
+                    &test_loop_input(error, 100.0),
+                    &step,
+                    &mut alloc,
+                    &mut out,
+                );
+                let extra = (out.i_ff_granted + out.shaping_granted).as_amps();
+                let authority = 0.5
+                    * out
+                        .i_fb_granted_motor
+                        .as_amps()
+                        .abs()
+                        .min(out.feedback_ema_motor.as_amps().abs());
+                assert!(
+                    extra.abs() <= authority + 0.00001,
+                    "{preset:?} {k} {extra} {authority}"
+                );
+                if k == 100 {
+                    assert!((out.emitted_motor.as_amps() - prior).abs() < 0.02);
+                }
+                if k == 130 {
+                    assert_f32_eq!(extra, 0.0);
+                }
+                if k == 59 {
+                    assert!(extra > 0.5);
+                }
+                assert!(extra - prev <= max_step + 0.00001);
+                prev = extra;
+            }
+        }
+    }
     #[test]
     fn recovery_survives_delayed_saturated_rider_and_wheel_dynamics() {
         for travel in [-1.0, 1.0] {
@@ -287,7 +418,7 @@ mod trail_anti_windup_tests {
                 &cfg,
                 &input,
                 &TrailBalanceStepInput {
-                    ff_permitted_gate: FeedforwardPermission::Suppressed,
+                    optional_angle: Angle::ZERO,
                     ..step
                 },
                 &mut base_alloc,
@@ -510,7 +641,7 @@ mod trail_anti_windup_tests {
                 vescpkg_rs::MotorCurrentLimit::new(Current::from_amps(10.0)),
                 vescpkg_rs::MotorCurrentLimit::new(Current::from_amps(10.0)),
             ),
-            ..test_loop_input(0.0, 0.0)
+            ..test_loop_input(0.5, 0.0)
         };
         let _ = st.advance_balance_loop_in_place_with_trail(
             &cfg,

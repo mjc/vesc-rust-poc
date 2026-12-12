@@ -934,3 +934,79 @@ fn drive_cap_limit_constrains_drive_without_clipping_braking_torque() {
     assert_f32_eq!(rev_capped.i_min_motor.as_amps(), -15.0);
     assert_f32_eq!(rev_capped.i_max_motor.as_amps(), 60.0);
 }
+
+#[test]
+fn authority_regen_sweep_preserves_limits_and_continuity_in_both_directions() {
+    let cfg = TrailConfigV1::DEFAULT;
+    for sign in [-1.0, 1.0] {
+        let mut allocator = TrailCurrentAllocator::new();
+        let sample = running_observer(sign * 4.0, 0.0, 0.0);
+        let mut previous: Option<(f32, f32)> = None;
+        for n in (-1000_i16..=1000).chain((-1000_i16..1000).rev()) {
+            let b = 6.0 + f32::from(n) * 0.0001;
+            let hw = HardwareHeadroomInput {
+                electrical_speed: erpm_from_rad_s(sign * b / 0.018),
+                motor_current_limits: DirectionalCurrentLimits::new(
+                    MotorCurrentLimit::from_amps(100.0),
+                    MotorCurrentLimit::from_amps(100.0),
+                ),
+                battery_current_limits: DirectionalCurrentLimits::new(
+                    InputCurrent::from_amps(45.0),
+                    InputCurrent::from_amps(150.0 / 72.0),
+                ),
+                ..HardwareHeadroomInput::default()
+            };
+            let bounds =
+                precompute_motor_bounds(&cfg, &hw, sample.v_board, FloatOutBoyMode::Normal);
+            let out = allocator.step_with_bounds(
+                &cfg,
+                &BoundedAllocatorInput {
+                    i_fb_req: RideCurrent::from_amps(-sign * 100.0),
+                    ..BoundedAllocatorInput::normal_test_input(&bounds, sample)
+                },
+            );
+            let cap = out.i_fb_granted_motor.as_amps().abs();
+            let emitted = out.emitted_motor.as_amps().abs();
+            let peak = cap.min(b / 0.12);
+            assert!(b * peak - 0.06 * peak * peak <= 150.001);
+            assert!(emitted <= cap + 0.001 && cap > 30.0);
+            if let Some((last, command)) = previous {
+                assert!((cap - last).abs() < 0.1, "b={b} cap={cap} last={last}");
+                if n.abs() < 800 {
+                    assert!((emitted - command).abs() < 0.1);
+                }
+            }
+            previous = Some((cap, emitted));
+        }
+    }
+}
+
+#[test]
+fn authority_invalid_thermal_evidence_blocks_optional_current_only() {
+    let cfg = TrailConfigV1::DEFAULT;
+    for hw in [
+        HardwareHeadroomInput {
+            mosfet_temp: MosfetTemperature::from_degrees_celsius(f32::NAN),
+            ..HardwareHeadroomInput::default()
+        },
+        HardwareHeadroomInput {
+            motor_temp_end: TemperatureLimitEnd::from_degrees_celsius(85.0),
+            ..HardwareHeadroomInput::default()
+        },
+    ] {
+        let sample = running_observer(3.0, 0.0, 3.0);
+        let bounds = precompute_motor_bounds(&cfg, &hw, sample.v_board, FloatOutBoyMode::Normal);
+        let out = TrailCurrentAllocator::new().step_with_shaping(
+            &cfg,
+            &BoundedAllocatorInput {
+                i_fb_req: RideCurrent::from_amps(5.0),
+                ..BoundedAllocatorInput::normal_test_input(&bounds, sample)
+            },
+            MotorCurrent::from_amps(4.0),
+        );
+        assert_f32_eq!(out.i_fb_granted_motor.as_amps(), 5.0);
+        assert_eq!(out.i_ff_granted, MotorCurrent::ZERO);
+        assert_eq!(out.shaping_granted, MotorCurrent::ZERO);
+        assert_f32_eq!(bounds.h_temp, 0.0);
+    }
+}

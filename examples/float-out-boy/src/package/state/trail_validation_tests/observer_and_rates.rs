@@ -648,7 +648,8 @@ fn s2_and_l1_two_rate_coherence_reconstruction_and_trail_feel_bounds() {
         tf.commanded_current.as_amps() >= tf.allocator.i_min_motor.as_amps() - 1.0e-4
             && tf.commanded_current.as_amps() <= tf.allocator.i_max_motor.as_amps() + 1.0e-4
     );
-    assert!(tf.gains.m_p > 1.05 && tf.gains.m_r > 1.04 && tf.gains.m_i > 1.04);
+    assert!(tf.gains.m_p > 1.05 && tf.gains.m_r > 1.04);
+    assert_f32_eq!(tf.gains.m_i, 1.0);
 }
 
 #[derive(Default)]
