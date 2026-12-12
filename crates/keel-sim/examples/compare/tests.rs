@@ -99,3 +99,54 @@ fn refloat_saturation_is_visible_before_smoothing() {
     r.step(0.0, 0.0, 0.0, DT);
     assert!(!r.limited());
 }
+
+#[test]
+fn sanity_checks_preserve_every_regression_even_when_current_improves() {
+    let reference = Score {
+        peak_deg: 2.0,
+        settle_ms: Some(50),
+        impulse: 20.0,
+        rms_a: 10.0,
+        ..Score::default()
+    };
+    let mut candidate = Score {
+        peak_deg: 2.25,
+        settle_ms: Some(100),
+        impulse: 21.0,
+        rms_a: 5.0,
+        ..Score::default()
+    };
+    assert_eq!(flags(&reference, &candidate), "");
+    candidate.peak_deg = 2.26;
+    candidate.impulse = 21.01;
+    candidate.settle_ms = Some(101);
+    assert_eq!(flags(&reference, &candidate), "pitch|impulse|settling");
+    candidate.settle_ms = None;
+    assert_eq!(flags(&reference, &candidate), "pitch|impulse|unsettled");
+    candidate.exit = Some((100, Exit::Angle));
+    assert_eq!(flags(&reference, &candidate), "new_exit");
+    let later = Score {
+        exit: Some((101, Exit::Angle)),
+        ..Score::default()
+    };
+    assert_eq!(flags(&later, &candidate), "earlier_exit");
+    assert_eq!(flags(&candidate, &later), "both_exited");
+}
+
+#[test]
+fn equal_inputs_do_not_require_equal_current_or_pitch() {
+    let reference = Score {
+        peak_deg: 2.0,
+        rms_a: 10.0,
+        settle_ms: Some(50),
+        ..Score::default()
+    };
+    let candidate = Score {
+        peak_deg: 1.1,
+        rms_a: 8.0,
+        settle_ms: Some(60),
+        ..Score::default()
+    };
+    assert!(flags(&reference, &candidate).is_empty());
+    assert!(differences(&reference, &candidate).unwrap().peak < 0.0);
+}

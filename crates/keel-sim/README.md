@@ -27,21 +27,20 @@ An exit records the first sampled angle beyond 15° for rider or deck, lost cont
 
 RMS current uses per-step mean Iq. The release impulse sums mass times absolute axle acceleration over one second after release, relative to undisturbed coasting. This includes intentional changes in motion. Limit time counts intervals where either the controller or actuator reaches its bound. On exit, the run retains partial metrics and leaves release impulse blank. The paired report withholds performance differences for incomplete pairs. Inspect both exit columns before summarizing the differences.
 
+The `flags` column lists each threshold Keel exceeded relative to Refloat. The thresholds are 0.25° more peak pitch, 50 ms longer settling, 5% more RMS current and 5% more release impulse. The comparison uses unrounded values. Lower current cannot offset slower settling. `unsettled` means only Refloat settled. `both_unsettled` means neither did. An empty field says only that these checks found no regression. Motor current alone cannot measure rider effort.
+
+For incomplete pairs, `new_exit` means only Keel exited and `reference_exited` means only Refloat exited. If both exited, `earlier_exit` identifies cases where Keel exited first. The remaining cases carry `both_exited`.
+
 ## Check the Refloat adapter
 
-The reference vectors use Refloat commit `cebf15336b9a77e9e99d020e4664c4575fa77a77`. The small C harness links its PID, EMA and torque conversion functions. It supplies the level-mode clamp and settings from the surrounding runtime. The Rust tests reuse the recorded currents without requiring a Refloat checkout.
+The reference is [lukash/refloat on main](https://github.com/lukash/refloat/commit/e96ddab412de8877c79242260a925b3832b95813) at `e96ddab412de8877c79242260a925b3832b95813`. The level loop uses the upstream integral limit of 30 and a fixed 500 Hz IMU rate for this experiment. Refloat tracks the IMU rate at runtime. Its default ATR and torque tilt can change the setpoint during a ride, so this comparison isolates only level stabilization.
 
-To reproduce on macOS, set `REFLOAT` to a clean checkout of that commit. Run from this workspace root.
+Rust tests use recorded vectors. To replay the full simulation against upstream C on macOS, set `REFLOAT` to a local Git repository containing the pinned commit. Run from the workspace root with Git, Clang and Python 3.12 or newer.
 
 ```sh
-base=crates/keel-sim/examples/compare/refloat
-out=$(mktemp -d)
-clang -DIS_VESC_LIB -O2 -ffp-contract=off -Wl,-dead_strip \
-  -I"$REFLOAT/src" -I"$REFLOAT/vesc_pkg_lib" "$base/oracle.c" \
-  "$REFLOAT/src/pid.c" "$REFLOAT/src/filters/ema.c" "$REFLOAT/src/motor_data.c" \
-  -o "$out/oracle"
-"$out/oracle" < "$base/inputs.txt" > "$out/currents.txt"
-diff -u "$base/currents.txt" "$out/currents.txt"
+set -o pipefail
+cargo run -q -p keel-sim --release --example compare -- --trace |
+  python3 crates/keel-sim/examples/compare/refloat/verify.py "$REFLOAT"
 ```
 
-Input columns are nose-down radians, nose-down radians per second, forward ERPM and timestep in seconds. Each process starts with empty PID and filter history. A match verifies the selected control path for those inputs. Ride quality, hardware timing and safe operation require separate evidence.
+The script extracts the pinned sources into a temporary directory and compiles the upstream `pid_control` function with its dependencies. The harness supplies converted IMU fields and the simulated motor configuration. Each history starts with fresh PID and filter state. The script checks recorded vectors, a sustained input followed by release, and every Refloat command in the trace to within 0.00001 A. It does not exercise attitude estimation, hardware timing or the motor.

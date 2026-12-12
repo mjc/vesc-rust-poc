@@ -256,6 +256,33 @@ fn differences(reference: &Score, candidate: &Score) -> Option<Delta> {
     })
 }
 
+fn flags(reference: &Score, candidate: &Score) -> String {
+    match (reference.exit, candidate.exit) {
+        (None, Some(_)) => return "new_exit".into(),
+        (Some((r, _)), Some((c, _))) if c < r => return "earlier_exit".into(),
+        (Some(_), Some(_)) => return "both_exited".into(),
+        (Some(_), None) => return "reference_exited".into(),
+        (None, None) => {}
+    }
+    let mut reasons = Vec::new();
+    if candidate.peak_deg > reference.peak_deg + 0.25 {
+        reasons.push("pitch");
+    }
+    if candidate.impulse > reference.impulse * 1.05 {
+        reasons.push("impulse");
+    }
+    if candidate.rms_a > reference.rms_a * 1.05 {
+        reasons.push("current");
+    }
+    match (reference.settle_ms, candidate.settle_ms) {
+        (Some(r), Some(c)) if c > r + 50 => reasons.push("settling"),
+        (Some(_), None) => reasons.push("unsettled"),
+        (None, None) => reasons.push("both_unsettled"),
+        _ => {}
+    }
+    reasons.join("|")
+}
+
 fn status(score: &Score) -> String {
     score.exit.map_or_else(
         || "complete".to_owned(),
@@ -333,9 +360,10 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
             },
         );
         println!(
-            "{key},{},{},{values}",
+            "{key},{},{},{values},{}",
             status(&reference),
-            status(&candidate)
+            status(&candidate),
+            flags(&reference, &candidate)
         );
     }
 }
@@ -366,7 +394,7 @@ fn main() {
             "{keys},controller,status,peak_deg,peak_shift_m,delta_speed_mps,rms_a,release_impulse_ns,settle_ms,limit_ms"
         ),
         Output::Pairs => println!(
-            "{keys},refloat,keel,delta_peak_deg,delta_rms_a,delta_impulse_ns,delta_settle_ms"
+            "{keys},refloat,keel,delta_peak_deg,delta_rms_a,delta_impulse_ns,delta_settle_ms,flags"
         ),
     }
     for maneuver in [
