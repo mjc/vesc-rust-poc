@@ -21,7 +21,7 @@ pub type FloatOutBoyRealtimeDataResponse =
     FloatOutBoyPacket<FLOAT_OUT_BOY_REALTIME_DATA_RESPONSE_CAPACITY>;
 
 #[inline(never)]
-/// Encode FOB's legacy realtime response with live remote and ATR input.
+/// Encode FOB's legacy realtime response with live remote input.
 #[must_use]
 pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
     payloads: &FloatOutBoyAllDataPayloads,

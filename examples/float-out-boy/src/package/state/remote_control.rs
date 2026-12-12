@@ -1,12 +1,13 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
-use crate::smooth_setpoint::{
-    SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
-};
 use vescpkg_rs::prelude::{
     Angle, AngularVelocity, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds,
 };
-use vescpkg_rs::{FirmwareInputs, MotorCurrent, TimerInstant};
+use vescpkg_rs::{
+    FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier, FirmwareInputs, MotorCurrent,
+    TimerInstant,
+};
 
+const INPUT_TILT_SPEED: AngularVelocity = AngularVelocity::from_degrees_per_second(100.0);
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
 const PPM_AGE_TRUNCATION: VescSeconds = VescSeconds::from_seconds(0.001);
 const FRESHNESS_ROUNDING_MARGIN_SECONDS: f32 = 0.000_000_1;
@@ -135,7 +136,7 @@ pub(super) struct PhysicalRemoteInput {
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct RemoteControlState {
     input: SignedRatio,
-    tilt_setpoint: SmoothSetpoint,
+    tilt_setpoint: FilteredSlew,
     command_epoch: Option<TimestampTicks>,
     move_target: Option<Speed>,
     move_integral: MotorTorque,
@@ -244,14 +245,12 @@ impl RemoteControlState {
     ) {
         let speed_time_constant = filter_time_constant * 0.25;
         self.tilt_setpoint.configure(
-            SmoothSetpointConfig::symmetric(
-                filter_time_constant,
-                speed_time_constant,
-                speed_time_constant,
-                VescSeconds::from_seconds(0.2),
-                AngularVelocity::from_degrees_per_second(100.0),
-                AngularVelocity::from_degrees_per_second(100.0),
-            ),
+            FilteredSlewConfig {
+                time_constant: filter_time_constant,
+                engaging_time_constant: speed_time_constant,
+                disengaging_time_constant: speed_time_constant,
+                winddown_time_constant: VescSeconds::from_seconds(0.2),
+            },
             sample_rate,
         );
     }
@@ -282,8 +281,8 @@ impl RemoteControlState {
         let target = signed_angle_limit * self.input;
         self.tilt_setpoint.update(
             target,
-            SmoothSetpointDirection::Forward,
-            SmoothSetpointMultiplier::ONE,
+            INPUT_TILT_SPEED,
+            FilteredSlewMultiplier::ONE,
             elapsed,
         );
         self.tilt_setpoint.value()

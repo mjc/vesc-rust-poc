@@ -75,6 +75,33 @@ fn input_tilt_uses_serialized_filter_time_constant() {
 }
 
 #[test]
+fn input_tilt_limits_both_directions_and_reversals_to_100_degrees_per_second() {
+    let mut remote = RemoteControlState::default();
+    remote.configure_input_tilt(
+        VescSeconds::from_seconds(0.001),
+        SampleRate::from_hertz(500.0),
+    );
+    let limit = Angle::from_degrees(10.0);
+    let elapsed = VescSeconds::from_seconds(0.002);
+
+    // Each saturated 2 ms step is 0.2 degrees. Mirror the same input history
+    // so each reversal starts with equal and opposite filter motion.
+    for sign in [1.0, -1.0] {
+        remote.reset_runtime_vars();
+        for (input, expected) in [(sign, 0.2 * sign), (-sign, 0.0), (-sign, -0.2 * sign)] {
+            remote.set_input(SignedRatio::from_ratio_const(input));
+            let degrees = remote
+                .update_input_tilt_elapsed(limit, elapsed)
+                .as_degrees();
+            assert!(
+                (degrees - expected).abs() < 0.000_001,
+                "input {input}, expected {expected}, got {degrees}"
+            );
+        }
+    }
+}
+
+#[test]
 fn input_tilt_reversal_eventually_crosses_zero() {
     let mut remote_control = RemoteControlState::default();
     remote_control.set_input(SignedRatio::from_ratio_const(1.0));

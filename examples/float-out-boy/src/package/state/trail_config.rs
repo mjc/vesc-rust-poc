@@ -1000,7 +1000,7 @@ mod tests {
     }
 
     #[test]
-    fn trail_feel_updates_setpoint_and_suppresses_legacy_modifier_channels() {
+    fn trail_load_advances_the_board_setpoint() {
         use crate::package::test_support::sample_all_data_payloads_with_ride_state;
         use crate::package::threads::tick_float_out_boy_main_thread_with;
         use crate::protocol::FloatOutBoyMode;

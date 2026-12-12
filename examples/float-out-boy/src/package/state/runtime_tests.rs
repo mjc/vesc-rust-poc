@@ -1646,14 +1646,14 @@ fn darkride_with_wheelslip_freezes_nose_angling_until_upright_resume() {
     });
     state.reconfigure_main_loop_filters(crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE);
 
-    // Build non-zero nose angling while upright so modifier state is seeded below target.
+    // Build non-zero nose angling while upright below the configured target.
     for tick in 1..=20 {
         tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(tick));
     }
     let seeded_board = state.all_data_payloads().setpoints().board();
     assert!(seeded_board.as_degrees() > 0.0 && seeded_board.as_degrees() < 2.0);
 
-    // Activate darkride together with wheelslip: modifiers freeze (no advance)
+    // Activate darkride together with wheelslip: nose angling freezes
     // and `board_setpoint` stays zeroed while inverted.
     telemetry.set_imu_attitude(Angle::from_degrees(160.0), Angle::ZERO, Angle::ZERO);
     let darkride_wheelslip = state
@@ -2606,7 +2606,7 @@ fn running_motor_apply_uses_current_branch_like_float_out_boy_loop() {
 }
 
 #[test]
-fn engage_reset_preserves_configured_ride_modifier_filters() {
+fn engage_reset_preserves_current_filter_and_nose_angling() {
     let firmware = FirmwareTest::new()
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_500.0)),
