@@ -1,4 +1,5 @@
 //! Paired level-riding experiments on the host. No package or device I/O.
+mod loads;
 mod refloat;
 #[cfg(test)]
 mod tests;
@@ -295,6 +296,7 @@ enum Output {
     Pairs,
     Runs,
     Trace,
+    Loads,
 }
 
 fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
@@ -308,7 +310,11 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
         case.rider_rate_gain
     );
     let [reference, candidate] = [Mode::Refloat, Mode::Keel].map(|mode| {
+        let mut history = Vec::new();
         let result = run::<N, R>(case, mode, |row| {
+            if output == Output::Loads {
+                history.push(row);
+            }
             if output == Output::Trace {
                 let s = row.state;
                 println!(
@@ -327,6 +333,9 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
                 );
             }
         });
+        if output == Output::Loads {
+            loads::report(&key, case, mode, &result, N, &history);
+        }
         if output == Output::Runs {
             let settle = result
                 .settle_ms
@@ -380,13 +389,17 @@ fn main() {
         [] => Output::Pairs,
         [arg] if arg == "--runs" => Output::Runs,
         [arg] if arg == "--trace" => Output::Trace,
+        [arg] if arg == "--loads" => Output::Loads,
         _ => {
-            eprintln!("usage: compare [--runs | --trace]");
+            eprintln!("usage: compare [--runs | --trace | --loads]");
             std::process::exit(2)
         }
     };
     let keys = "maneuver,mass_kg,direction,imu_ms,rider_ms,rider_rate_gain_s";
     match output {
+        Output::Loads => println!(
+            "{keys},controller,status,assumed_mass_kg,input,tau_ms,phase,samples,expected_samples,rigid_rmse_n,coupled_rmse_n,ankle_work_j,motor_deck_work_j"
+        ),
         Output::Trace => println!(
             "{keys},controller,time_ms,deck_rad,deck_rad_s,rider_rad,rider_rad_s,speed_mps,ankle_nm,force_n,requested_a,mean_iq_a,accel_mps2"
         ),

@@ -7,6 +7,7 @@ cargo test -p keel-sim --lib --example compare
 cargo run -p keel-sim --release --example compare > pairs.csv
 cargo run -p keel-sim --release --example compare -- --runs > runs.csv
 cargo run -p keel-sim --release --example compare -- --trace > trace.csv
+cargo run -p keel-sim --release --example compare -- --loads > loads.csv
 ```
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
@@ -30,6 +31,19 @@ RMS current uses per-step mean Iq. The release impulse sums mass times absolute 
 The `flags` column lists each threshold Keel exceeded relative to Refloat. The thresholds are 0.25° more peak pitch, 50 ms longer settling, 5% more RMS current and 5% more release impulse. The comparison uses unrounded values. Lower current cannot offset slower settling. `unsettled` means only Refloat settled. `both_unsettled` means neither did. An empty field says only that these checks found no regression. Motor current alone cannot measure rider effort.
 
 For incomplete pairs, `new_exit` means only Keel exited and `reference_exited` means only Refloat exited. If both exited, `earlier_exit` identifies cases where Keel exited first. The remaining cases carry `both_exited`.
+
+## Can the observer distinguish a bump from rider motion?
+
+`--loads` replays each controller's history through two passive force estimators. Neither sends commands. Both reconstruct axle speed from rotor speed and gyro rate, use delivered mean current over the same interval, and apply identical exponential filters. The replay waits for the slower of the IMU and the 4 ms motor channel. Only the scorer sees the applied disturbance.
+
+* **Rigid** uses Trail Feel's difference between predicted and measured acceleration, expressed as force on a lossless, level surface. For wheel torque T, radius r, total mass M and axle acceleration a, the result is T/r − Ma. This isolates one equation from Trail Feel. It omits the rest of its observer and controller.
+* **Coupled** accounts for how the deck and rider rotate. Let B be rider mass times center-of-mass height h, C the rider inertia about the axle, D the deck inertia, J the wheel inertia and q the deck angular acceleration. Eliminating the internal joint torque and rider angular acceleration at upright gives T/r + (B/C)(T + Dq) − (M + J/r² − B²/C)a. At small rider lean p, gravity still contributes approximately (B²/C)gp. Either estimator can report a load on flat ground.
+
+The sweep crosses assumed total mass (55, 85, 115 kg) with filter time constant (10, 30, 120 ms) and clean or perturbed measurements. For the perturbed replay, deterministic errors reach up to 0.01 m/s at the wheel, 0.5°/s at the gyro and 0.5 A in current. These are sensitivity assumptions. All replays share the physical model's geometry, inertia and motor constant.
+
+Each row covers the stimulus or the first second after release. Force RMSE in newtons compares the available estimate to the resisting force **at that time**, so delay counts as error. Positive ankle work adds mechanical energy through the active joint. Negative motor work on the deck removes energy from deck rotation. These quantities exclude passive joint losses and wheel work. They cannot establish rider effort or total power consumption.
+
+Keep exits visible. Check `samples` against `expected_samples` before comparing windows. Blank measurements indicate that no interval was available. For matched comparisons, join to `pairs.csv` on the first six columns and select cases where both controllers completed. Changing the estimator or filter reuses the same ride.
 
 ## Check the Refloat adapter
 
