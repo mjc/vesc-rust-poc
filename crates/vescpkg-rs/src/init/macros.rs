@@ -5,6 +5,11 @@
 /// area, and calls [`crate::VescApp::stop`] when it releases installed state.
 /// Use [`crate::vesc_package!`] for custom thread sizing or scheduling.
 ///
+/// Add `config = (settings, Preferences)` to expose a field of type
+/// `Settings<Preferences>` through VESC custom configuration. The field
+/// must be visible where you invoke the macro. Use the same invocation
+/// on the host to enable the simulator's `configure` method.
+///
 /// For a simple request and response, pass a function instead.
 ///
 /// The function receives one packet. Return `Some(bytes)` to reply, or
@@ -28,18 +33,57 @@
 /// Omit `library` to generate the default host entrypoint.
 #[macro_export]
 macro_rules! vesc_app {
+    ($package:ident, state = $app:ty, config = ($field:ident, $schema:ty) $(, $mode:ident)? $(,)?) => {
+        impl $crate::ConfigurableApp for $app {
+            type Config = $schema;
+            fn settings(&self) -> &$crate::Settings<$schema> { &self.$field }
+            fn settings_mut(&mut self) -> &mut $crate::Settings<$schema> { &mut self.$field }
+        }
+
+        impl $crate::StatefulCustomConfigCallback<{ <$schema as $crate::VescConfig>::LEN }> for $package {
+            type State = $app;
+            type Error = $crate::ConfigError;
+
+            fn default_config() -> $crate::ConfigBytes<'static, { <$schema as $crate::VescConfig>::LEN }> {
+                $crate::ConfigBytes::new(&<$schema as $crate::VescConfig>::DEFAULT_BYTES)
+            }
+
+            fn current_config(state: &$app) -> $crate::ConfigBytes<'_, { <$schema as $crate::VescConfig>::LEN }> {
+                $crate::ConfigBytes::new(state.$field.image())
+            }
+
+            fn set_config(
+                context: &mut $crate::StatefulCallbackContext<'_, $app>,
+                config: $crate::ConfigBytes<'_, { <$schema as $crate::VescConfig>::LEN }>,
+            ) -> Result<(), Self::Error> {
+                context.with_state_mut(|app| app.$field.apply_bytes(config.as_bytes()))
+            }
+
+            fn config_xml() -> $crate::ConfigXml<'static> {
+                $crate::ConfigXml::new(<$schema as $crate::VescConfig>::XML)
+            }
+        }
+
+        $crate::vesc_app!(@state $package, $app, [<$schema as $crate::VescConfig>::LEN] $(, $mode)?);
+    };
     ($package:ident, state = $app:ty $(, $mode:ident)? $(,)?) => {
+        $crate::vesc_app!(@state $package, $app, [] $(, $mode)?);
+    };
+    (@state $package:ident, $app:ty, [$($len:expr)?] $(, $mode:ident)?) => {
         struct $package;
 
         impl $crate::VescPackage for $package {
             type State = $app;
 
             fn start(start: $crate::PackageStart<'_>) -> $crate::PackageStartResult<'_, Self::State> {
-                $crate::__macro_support::start_application::<Self>(start)
+                $crate::__macro_support::start_application::<Self>(start, |_installed| {
+                    $(_installed.register_custom_config::<Self, { $len }>()?;)?
+                    Ok(())
+                })
             }
 
             fn stop(state: &mut Self::State) -> $crate::PackageStopDisposition {
-                <$app as $crate::VescApp>::stop(state);
+                $crate::__macro_support::stop_application(state);
                 $crate::PackageStopDisposition::Drop
             }
         }
@@ -58,7 +102,8 @@ macro_rules! vesc_app {
             }
         }
 
-        $crate::vesc_package!($package, state = $app, app_data = $package $(, $mode)?);
+        $crate::vesc_package!($package, state = $app, app_data = $package
+            $(, custom_config = ($package, { $len }))? $(, $mode)?);
     };
     ($package:ident, $handler:path $(, $mode:ident)? $(,)?) => {
         $crate::vesc_package! {

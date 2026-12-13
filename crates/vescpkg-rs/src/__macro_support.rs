@@ -171,4 +171,4 @@ pub unsafe fn finish_init_in_place<T, E>(
     }
 }
 
-pub use crate::application::start_application;
+pub use crate::application::{start_application, stop_application};

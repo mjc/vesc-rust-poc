@@ -13,3 +13,8 @@ mod write;
 pub use keys::{FirmwareFloatSetting, FirmwareIntSetting, SettingsError};
 pub use read::FirmwareSettings;
 pub use write::SettingsMut;
+
+mod config;
+mod storage;
+pub use config::{ConfigError, Settings, VescConfig};
+pub use storage::SettingsStorageError;

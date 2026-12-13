@@ -86,3 +86,24 @@ impl<A: VescApp> Drop for AppSimulator<A> {
         self.state.stop();
     }
 }
+
+impl<A: super::ConfigurableApp> AppSimulator<A> {
+    /// Read the configuration that the app sees on its next update.
+    #[must_use]
+    pub fn settings(&self) -> &crate::Settings<A::Config> {
+        self.state.settings()
+    }
+
+    /// Edit settings or load a saved record with the same checks as firmware.
+    pub fn settings_mut(&mut self) -> &mut crate::Settings<A::Config> {
+        self.state.settings_mut()
+    }
+
+    /// Apply a new configuration without restarting the app.
+    ///
+    /// # Errors
+    /// Returns a field error and leaves the active settings intact on failure.
+    pub fn configure(&mut self, value: A::Config) -> Result<(), crate::ConfigError> {
+        self.settings_mut().replace(value)
+    }
+}

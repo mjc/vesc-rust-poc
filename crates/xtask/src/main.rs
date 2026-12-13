@@ -30,6 +30,7 @@ const ARM_TARGET: &str = "thumbv7em-none-eabihf";
 const CLIPPY_FLAGS: &[&str] = &["-D", "warnings"];
 const CLIPPY_PEDANTIC_FLAGS: &[&str] = &["-D", "warnings", "-W", "clippy::pedantic"];
 const PEDANTIC_PACKAGES: &[&str] = &[
+    "vescpkg-config-derive",
     "vesc-protocol",
     "float-out-boy-protocol",
     "vescpkg-rs-sys",
@@ -100,7 +101,7 @@ Tasks:
   fob-elf-audit [ELF]          run Float Out Boy ARM ELF section, builtin, and stack audit
   fob-contact-replay [ARGS...] replay Profile 2 54 B CCM dumps or lossless JSON/bin fixtures
   fob-contact-score [ARGS...]  score one or more fob-contact-log CSV captures against Phase 2 gates
-  test                         cargo nextest run --workspace --features test-support
+  test                         cargo nextest run --workspace --features test-support,config-derive
   release-eeprom-test          release EEPROM lock regression test
   math-test                    vescpkg-rs math feature test suite
   alloc-math-test              vescpkg-rs alloc+math feature test suite
@@ -188,7 +189,7 @@ const SIMPLE_CARGO_TASKS: &[(&str, &[&str])] = &[
             "run",
             "--workspace",
             "--features",
-            "test-support",
+            "test-support,config-derive",
         ],
     ),
     (

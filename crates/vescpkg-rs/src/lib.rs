@@ -124,6 +124,8 @@ static VESC_GLOBAL_ALLOCATOR: VescAllocator = VescAllocator;
     all(not(target_arch = "arm"), feature = "test-support")
 ))]
 extern crate alloc as rust_alloc;
+#[cfg(all(test, feature = "config-derive"))]
+extern crate self as vescpkg_rs;
 #[cfg(test)]
 extern crate std;
 
@@ -169,7 +171,7 @@ mod advanced_foc;
 mod application;
 #[cfg(not(target_arch = "arm"))]
 pub use application::AppSimulator;
-pub use application::{AppInputs, VescApp};
+pub use application::{AppInputs, ConfigurableApp, VescApp};
 #[cfg(feature = "math")]
 mod ahrs;
 mod audio;
@@ -328,11 +330,14 @@ pub use data_recorder::{
     FixedRecordStorage, RingCursor,
 };
 pub use settings::{
-    FirmwareFloatSetting, FirmwareIntSetting, FirmwareSettings, SettingsError, SettingsMut,
+    ConfigError, FirmwareFloatSetting, FirmwareIntSetting, FirmwareSettings, Settings,
+    SettingsError, SettingsMut, SettingsStorageError, VescConfig,
 };
 pub use vesc_protocol::app_data as protocol_app_data;
 pub use vesc_protocol::buffer as protocol_buffer;
 pub use vesc_protocol::{UnknownWireId, wire_enum};
+#[cfg(feature = "config-derive")]
+pub use vescpkg_config_derive::VescConfig;
 pub use vescpkg_rs_sys::{AbiError, Stm32AbiRevision, VescIfPresence};
 use vescpkg_rs_units as units;
 pub use vescpkg_rs_units::{
@@ -502,6 +507,7 @@ pub mod prelude {
         vesc_package,
     };
     pub use crate::{AppInputs, VescApp};
+    pub use crate::{ConfigError, Settings, SettingsStorageError, VescConfig};
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};
 }
