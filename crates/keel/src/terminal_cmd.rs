@@ -95,14 +95,14 @@ impl StatefulTerminalHandler for KeelTerminal {
             }
             Command::Config => {
                 let snapshot = ctx.with_state(|s| ConfigSnapshot {
-                    board: s.config.board,
-                    resistance_ohm: s.resistance_ohm,
-                    drive_a: s.config.drive_a,
-                    brake_a: s.config.brake_a,
-                    discharge_a: s.config.discharge_a,
-                    charge_a: s.config.charge_a,
-                    min_v: s.config.min_v,
-                    max_v: s.config.max_v,
+                    board: s.settings.board(),
+                    resistance_ohm: s.settings.resistance_ohm(),
+                    drive_a: s.settings.drive_a(),
+                    brake_a: s.settings.brake_a(),
+                    discharge_a: s.settings.discharge_a(),
+                    charge_a: s.settings.charge_a(),
+                    min_v: s.settings.min_v(),
+                    max_v: s.settings.max_v(),
                 });
                 format_config_line(&mut log, snapshot);
             }

@@ -1,6 +1,4 @@
-use super::wire::{
-    ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, PersistenceReply, StatusReply,
-};
+use super::wire::{ArmCommand, ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Output, Pads, Panel, Session,
     StatefulCallbackContext, now,
@@ -173,23 +171,24 @@ impl Session {
     }
 
     fn encode_config(&self, op: u8, accepted: bool) -> [u8; 64] {
-        let c = self.config;
+        let c = self.settings;
+        let board = c.board();
         ConfigReply {
             operation: op,
             accepted,
-            mode: c.board.mode as u8,
-            radius_m: c.board.radius_m,
-            kt_nm_per_a: c.board.kt_nm_per_a,
-            mass_kg: c.board.mass_kg,
-            wheel_inertia_kg_m2: c.board.wheel_inertia_kg_m2,
-            posture_gain_deg_per_grade: c.board.posture_gain_deg_per_grade,
-            drive_a: c.drive_a,
-            brake_a: c.brake_a,
-            discharge_a: c.discharge_a,
-            charge_a: c.charge_a,
-            min_v: c.min_v,
-            max_v: c.max_v,
-            pole_pairs: c.board.pole_pairs,
+            mode: board.mode as u8,
+            radius_m: board.radius_m,
+            kt_nm_per_a: board.kt_nm_per_a,
+            mass_kg: board.mass_kg,
+            wheel_inertia_kg_m2: board.wheel_inertia_kg_m2,
+            posture_gain_deg_per_grade: board.posture_gain_deg_per_grade,
+            drive_a: c.drive_a(),
+            brake_a: c.brake_a(),
+            discharge_a: c.discharge_a(),
+            charge_a: c.charge_a(),
+            min_v: c.min_v(),
+            max_v: c.max_v(),
+            pole_pairs: board.pole_pairs,
             reserved: [0; 10],
         }
         .to_wire_bytes()
@@ -207,77 +206,18 @@ impl Session {
         .to_wire_bytes()
     }
 
+    pub(crate) fn apply_app_data_config(
+        &mut self,
+        eq: u8,
+        p: &[u8],
+    ) -> Result<(), super::settings::ConfigApplyError> {
+        let parsed = super::settings::KeelSettings::parse_app_data_edit(eq, p, self.settings)
+            .map_err(super::settings::ConfigApplyError::Parse)?;
+        self.apply_settings(parsed)
+    }
+
     fn decode_config(&mut self, eq: u8, p: &[u8]) -> bool {
-        if p.len() != 49
-            || eq > 1
-            || p.first() != Some(&0)
-            || p.get(47..)
-                .is_none_or(|reserved| reserved.iter().any(|v| *v != 0))
-        {
-            return false;
-        }
-        let Some(payload) = ConfigWritePayload::decode(p) else {
-            return false;
-        };
-        if payload.reserved != [0; 2] {
-            return false;
-        }
-        let mut b = self.config.board;
-        b.mode = if eq == 0 {
-            super::EquilibriumMode::Physical
-        } else {
-            super::EquilibriumMode::Integral
-        };
-        b.radius_m = payload.radius_m;
-        b.kt_nm_per_a = payload.kt_nm_per_a;
-        b.mass_kg = payload.mass_kg;
-        b.wheel_inertia_kg_m2 = payload.wheel_inertia_kg_m2;
-        b.posture_gain_deg_per_grade = payload.posture_gain_deg_per_grade;
-        b.pole_pairs = payload.pole_pairs;
-        let vals = [
-            payload.drive_a,
-            payload.brake_a,
-            payload.discharge_a,
-            payload.charge_a,
-            payload.min_v,
-            payload.max_v,
-        ];
-        let [drive, brake, discharge, charge, min_v, max_v] = vals;
-        let charge_is_panel_value = (0.0..=30.0).contains(&charge);
-        let charge_preserves_existing_value = charge.to_bits() == self.config.charge_a.to_bits();
-        let valid = b.validate().is_some()
-            && drive.is_finite()
-            && (1. ..=60.).contains(&drive)
-            && brake.is_finite()
-            && (1. ..=60.).contains(&brake)
-            && discharge.is_finite()
-            && (1. ..=60.).contains(&discharge)
-            && charge.is_finite()
-            && (charge_is_panel_value || charge_preserves_existing_value)
-            && min_v.is_finite()
-            && (20. ..=80.).contains(&min_v)
-            && max_v.is_finite()
-            && (24. ..=90.).contains(&max_v)
-            && min_v < max_v - 4.;
-        if valid {
-            self.config = super::Config {
-                board: b,
-                drive_a: drive,
-                brake_a: brake,
-                discharge_a: discharge,
-                charge_a: charge,
-                min_v,
-                max_v,
-            };
-            self.sync_config_image();
-            let _replaced = self
-                .eeprom_persist
-                .request((self.config, self.resistance_ohm), false);
-            self.generation = self.generation.wrapping_add(1);
-            self.config_revision = self.config_revision.wrapping_add(1);
-            self.challenge = None;
-        }
-        valid
+        self.apply_app_data_config(eq, p).is_ok()
     }
     fn encode_diagnostics(&self, time: u32) -> [u8; 64] {
         let d = self.diagnostics;

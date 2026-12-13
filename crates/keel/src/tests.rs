@@ -106,11 +106,22 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
         .expect("registered Panel callback");
     assert_eq!(status.as_bytes().unwrap().len(), 64);
 
-    let (mut config, resistance) = config_store::decode_vesc_tool_config(&default_image)
+    let mut settings = config_store::decode_vesc_tool_config(&default_image)
         .expect("decode installed VESC Tool config");
-    config.drive_a = 54.0;
-    config.charge_a = 0.0;
-    let updated = config_store::encode_vesc_tool_config(config, resistance);
+    settings = settings::KeelSettings::parse_stored(
+        settings.board(),
+        settings::RawElectricalLimits {
+            drive_a: 54.0,
+            brake_a: settings.brake_a(),
+            discharge_a: settings.discharge_a(),
+            charge_a: 0.0,
+            min_v: settings.min_v(),
+            max_v: settings.max_v(),
+        },
+        settings.resistance_ohm(),
+    )
+    .expect("valid VESC Tool edit");
+    let updated = config_store::encode_vesc_tool_config(settings);
     assert!(
         package
             .set_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(&updated)
@@ -121,7 +132,7 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
         Some(updated)
     );
     assert_eq!(
-        package.with_state(|state| state.config.charge_a.to_bits()),
+        package.with_state(|state| state.settings.charge_a().to_bits()),
         Some(0.0_f32.to_bits())
     );
     package.with_state_mut(|state| state.driving = true);
@@ -221,22 +232,22 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
     assert_eq!(retried[12], 1);
     assert_eq!(u32::from_le_bytes(retried[13..17].try_into().unwrap()), 4);
 
-    let (persisted, _, restored) =
+    let restored =
         fw.with_effects(|effects| config_store::load_or_calibrate(*fw.firmware(), effects));
-    assert!(restored);
-    assert_eq!(persisted.charge_a.to_bits(), 0.0_f32.to_bits());
-    assert_eq!(persisted.drive_a.to_bits(), 43.0_f32.to_bits());
+    assert_eq!(restored.source, settings::SettingsSource::Persisted);
+    assert_eq!(restored.settings.charge_a().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(restored.settings.drive_a().to_bits(), 43.0_f32.to_bits());
 
     drop(worker);
     assert!(package.stop());
     let restarted = fw.start_package::<Keel>().expect("restart Keel");
     let mut restarted_worker = restarted.worker::<Worker>().expect("restart worker");
     assert_eq!(
-        restarted.with_state(|state| state.config.charge_a.to_bits()),
+        restarted.with_state(|state| state.settings.charge_a().to_bits()),
         Some(0.0_f32.to_bits())
     );
     assert_eq!(
-        restarted.with_state(|state| state.config.drive_a.to_bits()),
+        restarted.with_state(|state| state.settings.drive_a().to_bits()),
         Some(43.0_f32.to_bits())
     );
     restarted_worker.step();
@@ -516,8 +527,11 @@ fn boot_in_place_initializes_armed_ride_state() {
     assert!(session.armed);
     assert_eq!(session.mode, ArmMode::Ride);
     assert_eq!(session.stage, 1);
-    assert!(session.config == Config::default());
-    assert_eq!(session.resistance_ohm.to_bits(), 0.05_f32.to_bits());
+    assert!(session.settings == settings::KeelSettings::DEFAULT);
+    assert_eq!(
+        session.settings.resistance_ohm().to_bits(),
+        0.05_f32.to_bits()
+    );
 }
 
 #[test]
@@ -804,7 +818,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             count: s.count,
             issued: s.issued,
             mode: s.mode,
-            config: s.config,
+            settings: s.settings,
             margin: 1.,
             unloaded: false,
             speed: rig.input.sample.speed,
@@ -1036,7 +1050,7 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
             count: rig.session.count,
             issued: rig.session.issued,
             mode: rig.session.mode,
-            config: rig.session.config,
+            settings: rig.session.settings,
             margin: 1.,
             unloaded: false,
             speed: rig.input.sample.speed,
@@ -1086,7 +1100,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
                 count: 0,
                 issued: 0.,
                 mode: ArmMode::Ride,
-                config: rig.session.config,
+                settings: rig.session.settings,
                 margin: 1.,
                 unloaded: false,
                 speed: frame.sample.speed,
@@ -1108,7 +1122,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
                 count: 0,
                 issued: 0.,
                 mode: ArmMode::Ride,
-                config: rig.session.config,
+                settings: rig.session.settings,
                 margin: 1.,
                 unloaded: false,
                 speed: frame.sample.speed,
@@ -1135,7 +1149,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
             count: 0,
             issued: 0.,
             mode: ArmMode::Ride,
-            config: rig.session.config,
+            settings: rig.session.settings,
             margin: 1.,
             unloaded: false,
             speed: frame.sample.speed,
@@ -1251,7 +1265,20 @@ fn config_read_write_is_atomic_and_ram_only() {
 #[test]
 fn app_data_config_edit_preserves_a_vesc_charge_limit_above_panel_range() {
     let mut rig = Rig::default();
-    rig.session.config.charge_a = 40.0;
+    rig.session.settings = settings::KeelSettings::parse_stored(
+        settings::KeelSettings::DEFAULT.board(),
+        settings::RawElectricalLimits {
+            drive_a: 55.0,
+            brake_a: 35.0,
+            discharge_a: 22.0,
+            charge_a: 40.0,
+            min_v: 45.0,
+            max_v: 66.0,
+        },
+        0.05,
+    )
+    .expect("valid VESC Tool settings");
+    rig.session.sync_config_image();
     let mut request = [0; 56];
     request[..6].copy_from_slice(b"KEEL\x02\x0b");
     for (index, value) in [
@@ -1270,8 +1297,140 @@ fn app_data_config_edit_preserves_a_vesc_charge_limit_above_panel_range() {
         .unwrap();
 
     assert_eq!(reply[6], 1);
-    assert_eq!(rig.session.config.discharge_a.to_bits(), 40.0_f32.to_bits());
-    assert_eq!(rig.session.config.charge_a.to_bits(), 40.0_f32.to_bits());
+    assert_eq!(
+        rig.session.settings.discharge_a().to_bits(),
+        40.0_f32.to_bits()
+    );
+    assert_eq!(
+        rig.session.settings.charge_a().to_bits(),
+        40.0_f32.to_bits()
+    );
+}
+
+#[test]
+fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
+    let mut rig = Rig::default();
+    rig.session
+        .packet(b"KEEL\x02\x00", rig.input.acquired_us, &rig.motor)
+        .unwrap();
+    assert!(rig.session.challenge.is_some());
+    let settings_before = rig.session.settings;
+    let image_before = *rig.session.vesc_tool_config.as_bytes();
+    let generation_before = rig.session.generation;
+    let revision_before = rig.session.config_revision;
+    let challenge_before = rig.session.challenge;
+    let timer_before = rig.session.challenge_timer;
+    let persistence_before = rig.session.eeprom_persist;
+
+    let mut request = [0; 56];
+    request[..6].copy_from_slice(b"KEEL\x02\x0b");
+    for (i, value) in [
+        0.133_f32, 0.628, 80.0, 0.015, 0.0, 55.0, 35.0, 22.0, 31.0, 45.0, 66.0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        request[8 + i * 4..12 + i * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    request[52..54].copy_from_slice(&15_u16.to_le_bytes());
+    let reply = rig
+        .session
+        .packet(&request, rig.input.acquired_us, &rig.motor)
+        .unwrap();
+
+    assert_eq!(reply[6], 0, "invalid edit must be rejected");
+    assert_eq!(rig.session.settings, settings_before);
+    assert_eq!(rig.session.vesc_tool_config.as_bytes(), &image_before);
+    assert_eq!(rig.session.generation, generation_before);
+    assert_eq!(rig.session.config_revision, revision_before);
+    assert_eq!(rig.session.challenge, challenge_before);
+    assert_eq!(rig.session.challenge_timer, timer_before);
+    assert_eq!(rig.session.eeprom_persist, persistence_before);
+}
+
+#[test]
+fn accepted_app_data_edit_updates_settings_image_revision_and_persistence_once() {
+    let mut rig = Rig::default();
+    rig.session
+        .packet(b"KEEL\x02\x00", rig.input.acquired_us, &rig.motor)
+        .unwrap();
+    let generation = rig.session.generation;
+    let revision = rig.session.config_revision;
+    let persistence_revision = rig.session.eeprom_persist.requested_revision();
+    let mut request = [0; 56];
+    request[..6].copy_from_slice(b"KEEL\x02\x0b");
+    for (i, value) in [
+        0.133_f32, 0.628, 80.0, 0.015, 0.0, 54.0, 35.0, 22.0, 6.0, 45.0, 66.0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        request[8 + i * 4..12 + i * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    request[52..54].copy_from_slice(&15_u16.to_le_bytes());
+    let reply = rig
+        .session
+        .packet(&request, rig.input.acquired_us, &rig.motor)
+        .unwrap();
+
+    assert_eq!(reply[6], 1);
+    assert_eq!(rig.session.generation, generation.wrapping_add(1));
+    assert_eq!(rig.session.config_revision, revision.wrapping_add(1));
+    assert_eq!(rig.session.challenge, None);
+    assert_eq!(rig.session.challenge_timer, None);
+    assert_eq!(rig.session.settings.drive_a().to_bits(), 54.0_f32.to_bits());
+    assert_ne!(
+        rig.session.vesc_tool_config.as_bytes(),
+        config_store::VESC_TOOL_DEFAULT_CONFIG.as_slice()
+    );
+    assert_eq!(
+        rig.session.eeprom_persist.requested_revision(),
+        persistence_revision.wrapping_add(1)
+    );
+    assert_eq!(
+        rig.session.eeprom_persist.status(),
+        vescpkg_rs::DeferredPersistenceStatus::Pending
+    );
+}
+
+#[test]
+fn app_data_edit_while_driving_is_rejected_without_state_changes() {
+    let mut rig = Rig::default();
+    rig.session.driving = true;
+    rig.session
+        .packet(b"KEEL\x02\x00", rig.input.acquired_us, &rig.motor)
+        .unwrap();
+    let settings_before = rig.session.settings;
+    let image_before = *rig.session.vesc_tool_config.as_bytes();
+    let generation_before = rig.session.generation;
+    let revision_before = rig.session.config_revision;
+    let challenge_before = rig.session.challenge;
+    let timer_before = rig.session.challenge_timer;
+    let persistence_before = rig.session.eeprom_persist;
+    let mut request = [0; 56];
+    request[..6].copy_from_slice(b"KEEL\x02\x0b");
+    for (i, value) in [
+        0.133_f32, 0.628, 80.0, 0.015, 0.0, 54.0, 35.0, 22.0, 6.0, 45.0, 66.0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        request[8 + i * 4..12 + i * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    request[52..54].copy_from_slice(&15_u16.to_le_bytes());
+
+    let reply = rig
+        .session
+        .packet(&request, rig.input.acquired_us, &rig.motor)
+        .unwrap();
+    assert_eq!(reply[6], 0);
+    assert_eq!(rig.session.settings, settings_before);
+    assert_eq!(rig.session.vesc_tool_config.as_bytes(), &image_before);
+    assert_eq!(rig.session.generation, generation_before);
+    assert_eq!(rig.session.config_revision, revision_before);
+    assert_eq!(rig.session.challenge, challenge_before);
+    assert_eq!(rig.session.challenge_timer, timer_before);
+    assert_eq!(rig.session.eeprom_persist, persistence_before);
 }
 
 #[test]
@@ -1301,7 +1460,7 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
     );
     let _write = session
         .eeprom_persist
-        .request((session.config, 0.05), false);
+        .request((session.settings, session.config_revision), false);
     assert_eq!(
         session.config_persistence_status(),
         ConfigPersistenceStatus::Pending
@@ -1475,7 +1634,7 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
             .unwrap()[6],
         1
     );
-    let params = rig.session.config.board;
+    let params = rig.session.settings.board();
     assert!((params.kt_nm_per_a - 0.4).abs() < 1e-6);
     let mut custom = Handtest::with_params(params).unwrap();
     let mut standard = Handtest::default();
@@ -1706,7 +1865,7 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
         count,
         issued: 1.,
         mode: rig.session.mode,
-        config: rig.session.config,
+        settings: rig.session.settings,
         margin: 1.,
         unloaded: false,
         speed: 0.,
@@ -1767,11 +1926,11 @@ fn config_write_invalidates_challenge_and_reload_resets_defaults() {
     let reloaded = Session::new().unwrap();
     assert!(reloaded.armed && reloaded.mode == ArmMode::Ride);
     assert_eq!(
-        reloaded.config.board.radius_m.to_bits(),
+        reloaded.settings.board().radius_m.to_bits(),
         BoardParams::pint().radius_m.to_bits()
     );
     assert_eq!(
-        reloaded.config.board.kt_nm_per_a.to_bits(),
+        reloaded.settings.board().kt_nm_per_a.to_bits(),
         BoardParams::pint().kt_nm_per_a.to_bits()
     );
 }
@@ -1809,13 +1968,13 @@ fn ride_boots_armed_never_auto_disarms_and_remounts_after_dismount() {
 
 #[test]
 fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
-    let config = Config::default();
-    assert_eq!(config.max_v.to_bits(), 66.0_f32.to_bits());
+    let config = settings::KeelSettings::DEFAULT;
+    assert_eq!(config.max_v().to_bits(), 66.0_f32.to_bits());
     let limits = keel_core::lifecycle::Envelope {
-        drive_a: config.drive_a,
-        brake_a: config.brake_a,
-        min_v: config.min_v,
-        max_v: config.max_v,
+        drive_a: config.drive_a(),
+        brake_a: config.brake_a(),
+        min_v: config.min_v(),
+        max_v: config.max_v(),
         max_motor_c: 85.,
         max_fet_c: 75.,
         max_abs_duty: 0.95,
@@ -1831,24 +1990,24 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
     let (protection, margin) = limits.rolling_with_params(
         electrical(63.),
         keel_core::lifecycle::Supply {
-            discharge_a: config.discharge_a,
-            charge_a: config.charge_a,
-            resistance_ohm: 0.05,
+            discharge_a: config.discharge_a(),
+            charge_a: config.charge_a(),
+            resistance_ohm: config.resistance_ohm(),
         },
         0.,
-        config.board,
+        config.board(),
     );
     assert!(matches!(protection, Protection::Available(_)));
     assert!((margin - 1.).abs() < f32::EPSILON);
     let (protection, _) = limits.rolling_with_params(
         electrical(66.),
         keel_core::lifecycle::Supply {
-            discharge_a: config.discharge_a,
-            charge_a: config.charge_a,
-            resistance_ohm: 0.05,
+            discharge_a: config.discharge_a(),
+            charge_a: config.charge_a(),
+            resistance_ohm: config.resistance_ohm(),
         },
         0.,
-        config.board,
+        config.board(),
     );
     assert!(matches!(protection, Protection::Blocked));
 }

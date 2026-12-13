@@ -18,7 +18,8 @@ extern crate alloc;
 
 use keel_core::balance::Observation;
 use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Rolling, Stop};
-use keel_core::ride::{BoardParams, EquilibriumMode};
+#[cfg(test)]
+use keel_core::ride::BoardParams;
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::{Current, Firmware, MotorCurrent};
 mod bms_guard;
@@ -28,6 +29,7 @@ mod inputs;
 mod leds;
 mod panel;
 mod rt_plot;
+mod settings;
 mod terminal_cmd;
 #[cfg(test)]
 mod tests;
@@ -85,7 +87,7 @@ pub struct Session {
     saved_config_revision: Option<u32>,
     mode: ArmMode,
     armed: bool,
-    config: Config,
+    settings: settings::KeelSettings,
     pub(crate) vesc_tool_config: config_store::VescToolConfigBytes,
     selected: u32,
     selected_timer: Option<vescpkg_rs::WrappingTimer>,
@@ -103,8 +105,7 @@ pub struct Session {
     late_timing_faults: u8,
     firmware_fault: Option<vescpkg_rs::FirmwareFault>,
     firmware_fault_code: u8,
-    resistance_ohm: f32,
-    eeprom_persist: vescpkg_rs::DeferredPersistence<(Config, f32)>,
+    eeprom_persist: vescpkg_rs::DeferredPersistence<(settings::KeelSettings, u32)>,
     observed_hz: u32,
     active_fault_code: u8,
     fault_events: u32,
@@ -133,32 +134,6 @@ enum ConfigPersistenceStatus {
     Unsaved = 5,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Config {
-    board: BoardParams,
-    drive_a: f32,
-    brake_a: f32,
-    discharge_a: f32,
-    charge_a: f32,
-    min_v: f32,
-    max_v: f32,
-}
-impl Default for Config {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-impl Config {
-    pub(crate) const DEFAULT: Self = Self {
-        board: BoardParams::pint(),
-        drive_a: 55.,
-        brake_a: 35.,
-        discharge_a: 22.,
-        charge_a: 6.,
-        min_v: 45.,
-        max_v: 66.,
-    };
-}
 #[derive(Clone, Copy, Default)]
 struct Diagnostics {
     speed: f32,
@@ -198,6 +173,24 @@ fn now(fw: Firmware) -> u32 {
 }
 
 impl Session {
+    pub(crate) fn apply_settings(
+        &mut self,
+        next: settings::KeelSettings,
+    ) -> Result<(), settings::ConfigApplyError> {
+        if self.driving {
+            return Err(settings::ConfigApplyError::Driving);
+        }
+        self.settings = next;
+        self.sync_config_image();
+        self.generation = self.generation.wrapping_add(1);
+        self.config_revision = self.config_revision.wrapping_add(1);
+        self.challenge = None;
+        self.challenge_timer = None;
+        let _replaced = self
+            .eeprom_persist
+            .request((self.settings, self.config_revision), false);
+        Ok(())
+    }
     pub(crate) fn record_bms_sample(&mut self, sample: vescpkg_rs::BmsSample) {
         self.bms_sample = Some(sample);
     }
@@ -231,9 +224,9 @@ impl Session {
             saved_config_revision: None,
             mode: crate::ArmMode::Ride,
             armed: true,
-            config: Config::default(),
+            settings: settings::KeelSettings::DEFAULT,
             vesc_tool_config: config_store::VescToolConfigBytes(
-                config_store::encode_vesc_tool_config(Config::default(), 0.05),
+                config_store::encode_vesc_tool_config(settings::KeelSettings::DEFAULT),
             ),
             selected: 0,
             selected_timer: None,
@@ -251,7 +244,6 @@ impl Session {
             late_timing_faults: 0,
             firmware_fault: None,
             firmware_fault_code: 0,
-            resistance_ohm: 0.05,
             eeprom_persist: vescpkg_rs::DeferredPersistence::default(),
             observed_hz: 0,
             active_fault_code: 0,
@@ -264,23 +256,20 @@ impl Session {
 
     #[allow(dead_code)]
     fn new() -> Result<Self, PackageStartError> {
-        Self::new_with(Config::default(), 0.05, None)
+        Self::new_with(settings::KeelSettings::DEFAULT, None)
     }
 
     fn new_with(
-        config: Config,
-        resistance_ohm: f32,
+        settings: settings::KeelSettings,
         recorder: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
     ) -> Result<Self, PackageStartError> {
-        let vesc_tool_config = config_store::VescToolConfigBytes(
-            config_store::encode_vesc_tool_config(config, resistance_ohm),
-        );
+        let vesc_tool_config =
+            config_store::VescToolConfigBytes(config_store::encode_vesc_tool_config(settings));
         Ok(Self {
             attitude: vescpkg_rs::CentripetalAttitude::default(),
             trace: trace::Trace::new_with_recorder(recorder)?,
-            config,
+            settings,
             vesc_tool_config,
-            resistance_ohm,
             armed: true,
             mode: ArmMode::Ride,
             stage: 1,
@@ -289,9 +278,8 @@ impl Session {
     }
 
     fn sync_config_image(&mut self) {
-        self.vesc_tool_config = config_store::VescToolConfigBytes(
-            config_store::encode_vesc_tool_config(self.config, self.resistance_ohm),
-        );
+        self.vesc_tool_config =
+            config_store::VescToolConfigBytes(config_store::encode_vesc_tool_config(self.settings));
     }
 
     fn lifecycle_stop(&mut self, stage: u8, motor: &impl Output) {
@@ -530,7 +518,7 @@ struct Job {
     count: u32,
     issued: f32,
     mode: ArmMode,
-    config: Config,
+    settings: settings::KeelSettings,
     margin: f32,
     unloaded: bool,
     speed: f32,
@@ -620,7 +608,7 @@ impl Worker {
             count: state.count,
             issued: state.issued,
             mode: state.mode,
-            config: state.config,
+            settings: state.settings,
             margin: reading.margin,
             unloaded: reading.unloaded,
             speed: reading.frame.sample.speed,
@@ -632,14 +620,14 @@ impl Worker {
 
     fn solve(&mut self, job: &Job, time: u32) -> Decision {
         if self.generation != job.generation {
-            self.bench = Handtest::with_params(job.config.board).unwrap_or_default();
+            self.bench = Handtest::with_params(job.settings.board()).unwrap_or_default();
             self.rolling = None;
             self.generation = job.generation;
         }
         // Firmware reports rotor travel relative to the pitching deck.
         // The callback keeps the raw wheel speed for its independent trip.
         let mut frame = job.frame;
-        frame.sample.speed += job.config.board.radius_m * frame.sample.rate;
+        frame.sample.speed += job.settings.board().radius_m * frame.sample.rate;
         if !job.armed {
             return self.bench.preview(frame);
         }
@@ -647,7 +635,7 @@ impl Worker {
             ArmMode::Handtest => self.bench.tick(frame, time, job.issued),
             ArmMode::Ride => {
                 let rolling = self.rolling.get_or_insert_with(|| {
-                    Rolling::with_params(job.config.board).unwrap_or_default()
+                    Rolling::with_params(job.settings.board()).unwrap_or_default()
                 });
                 if job.unloaded {
                     rolling.tick_unloaded(frame, time)
@@ -728,8 +716,8 @@ impl Worker {
                 s.mode == ArmMode::Ride,
                 s.reading,
                 s.diagnostics,
-                s.config.min_v,
-                s.config.max_v,
+                s.settings.min_v(),
+                s.settings.max_v(),
             )
         })?;
         let volts = reading.map_or(0.0, |r| r.volts);
@@ -772,20 +760,20 @@ impl vescpkg_rs::Worker for Worker {
     fn start(ctx: &mut vescpkg_rs::ThreadContext<Session>) -> Option<Self> {
         let mut self_ = Self::default();
         let fw = ctx.firmware();
-        let (config, resistance, persisted) =
-            ctx.with_effects(|effects| config_store::load_or_calibrate(fw, effects));
+        let loaded = ctx.with_effects(|effects| config_store::load_or_calibrate(fw, effects));
         let _ = ctx.with_state_mut(|s| {
             if !s.driving && !s.eeprom_persist.is_busy() && !s.eeprom_persist.has_pending() {
-                let changed =
-                    s.config != config || s.resistance_ohm.to_bits() != resistance.to_bits();
-                s.config = config;
-                s.resistance_ohm = resistance;
+                let changed = s.settings != loaded.settings;
+                s.settings = loaded.settings;
                 s.sync_config_image();
                 if changed {
                     s.generation = s.generation.wrapping_add(1);
                     s.config_revision = s.config_revision.wrapping_add(1);
                 }
-                s.saved_config_revision = persisted.then_some(s.config_revision);
+                s.saved_config_revision = match loaded.source {
+                    settings::SettingsSource::Persisted => Some(s.config_revision),
+                    settings::SettingsSource::Calibrated => None,
+                };
             }
         });
         self_.firmware = Some(fw);
@@ -846,16 +834,13 @@ impl vescpkg_rs::Worker for Worker {
                     s.eeprom_persist.begin_pending(!s.driving)
                 })
                 .flatten();
-            if let Some((cfg, res)) = pending {
+            if let Some((saved_settings, saved_rev)) = pending {
                 let stored =
-                    ctx.with_effects(|effects| config_store::persist(fw, effects, cfg, res));
+                    ctx.with_effects(|effects| config_store::persist(fw, effects, saved_settings));
                 let _ = ctx.with_state_mut(|s| {
-                    s.eeprom_persist.finish((cfg, res), stored);
-                    if stored
-                        && cfg == s.config
-                        && s.eeprom_persist.status() == vescpkg_rs::DeferredPersistenceStatus::Clean
-                    {
-                        s.saved_config_revision = Some(s.config_revision);
+                    s.eeprom_persist.finish((saved_settings, saved_rev), stored);
+                    if stored {
+                        s.saved_config_revision = Some(saved_rev);
                     }
                 });
             }
@@ -870,8 +855,8 @@ impl vescpkg_rs::Worker for Worker {
                         r.fet_temp().as_degrees_celsius(),
                         r.bus_voltage().as_volts(),
                         r.wheel_speed().as_meters_per_second(),
-                        s.config.min_v,
-                        s.config.max_v,
+                        s.settings.min_v(),
+                        s.settings.max_v(),
                     )
                 })
             })

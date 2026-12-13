@@ -98,8 +98,7 @@ impl Reading {
     fn read(
         fw: Firmware,
         imu: ImuReadSample,
-        config: &super::Config,
-        resistance_ohm: f32,
+        settings: &super::settings::KeelSettings,
         ride: bool,
         config_generation: u32,
         attitude_obs: &mut vescpkg_rs::CentripetalAttitude,
@@ -163,16 +162,24 @@ impl Reading {
         let limits = Envelope {
             drive_a: cap_current(
                 Current::from_amps(motor.drive_current_limit().as_amps()),
-                Current::from_amps(if ride { config.drive_a } else { HANDTEST_AMPS }),
+                Current::from_amps(if ride {
+                    settings.drive_a()
+                } else {
+                    HANDTEST_AMPS
+                }),
             )
             .as_amps(),
             brake_a: cap_current(
                 Current::from_amps(motor.brake_current_limit().as_amps()),
-                Current::from_amps(if ride { config.brake_a } else { HANDTEST_AMPS }),
+                Current::from_amps(if ride {
+                    settings.brake_a()
+                } else {
+                    HANDTEST_AMPS
+                }),
             )
             .as_amps(),
-            min_v: if ride { config.min_v } else { 50. },
-            max_v: if ride { config.max_v } else { 65. },
+            min_v: if ride { settings.min_v() } else { 50. },
+            max_v: if ride { settings.max_v() } else { 65. },
             max_motor_c: cap_temp(
                 motor.motor_temperature_limit_start().temperature(),
                 Temperature::from_degrees_celsius(if ride { 85. } else { 65. }),
@@ -219,12 +226,12 @@ impl Reading {
             limits.rolling_with_params(
                 electrical,
                 Supply {
-                    discharge_a: config.discharge_a,
-                    charge_a: config.charge_a,
-                    resistance_ohm,
+                    discharge_a: settings.discharge_a(),
+                    charge_a: settings.charge_a(),
+                    resistance_ohm: settings.resistance_ohm(),
                 },
                 sample.speed,
-                config.board,
+                settings.board(),
             )
         } else {
             (limits.check(electrical, sample.speed), 1.)
@@ -299,24 +306,10 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let (ride, generation, resistance, mut attitude) = ctx.with_state(|s| {
-            (
-                s.mode == super::ArmMode::Ride,
-                s.generation,
-                s.resistance_ohm,
-                s.attitude,
-            )
-        });
+        let (ride, generation, mut attitude) =
+            ctx.with_state(|s| (s.mode == super::ArmMode::Ride, s.generation, s.attitude));
         let reading = ctx.with_state(|s| {
-            Reading::read(
-                fw,
-                sample,
-                &s.config,
-                resistance,
-                ride,
-                generation,
-                &mut attitude,
-            )
+            Reading::read(fw, sample, &s.settings, ride, generation, &mut attitude)
         });
         ctx.with_state_mut(|s| {
             let fault = fw.telemetry().firmware_fault();

@@ -1,6 +1,9 @@
 //! Keel-owned persistent configuration image. This format is deliberately
 //! independent of firmware and other packages' EEPROM layouts.
 
+use super::settings::{
+    ConfigParseError, KeelSettings, LoadedSettings, RawElectricalLimits, SettingsSource,
+};
 use keel_core::ride::{BoardParams, EquilibriumMode};
 use vescpkg_rs::{
     ConfigBytes, ConfigXml, EepromWordOffset, Firmware, FirmwareEffects, StatefulCallbackContext,
@@ -10,7 +13,6 @@ use vescpkg_rs::{
 const IMAGE_LEN: usize = 64;
 pub(crate) const VESC_TOOL_CONFIG_LEN: usize = 55;
 const KEEL_EEPROM_START: EepromWordOffset = EepromWordOffset::from_index(112);
-const DEFAULT_RESISTANCE_OHM: f32 = 0.05;
 const VESC_TOOL_SIGNATURE_INPUT: &[u8] = b"equilibrium_mode40PhysicalIntegralpole_pairs23radius_m19kt_nm_per_a19mass_kg19wheel_inertia_kg_m219posture_gain_deg_per_grade19drive_a19brake_a19discharge_a19charge_a19min_v19max_v19resistance_ohm19";
 
 #[derive(Clone, Copy)]
@@ -30,36 +32,34 @@ impl Default for VescToolConfigBytes {
 
 const VESC_TOOL_SIGNATURE: u32 = crc32c(VESC_TOOL_SIGNATURE_INPUT);
 pub(crate) const VESC_TOOL_DEFAULT_CONFIG: [u8; VESC_TOOL_CONFIG_LEN] =
-    encode_vesc_tool_config(super::Config::DEFAULT, DEFAULT_RESISTANCE_OHM);
+    encode_vesc_tool_config(KeelSettings::DEFAULT);
 
-pub(crate) const fn encode_vesc_tool_config(
-    config: super::Config,
-    resistance_ohm: f32,
-) -> [u8; VESC_TOOL_CONFIG_LEN] {
+pub(crate) const fn encode_vesc_tool_config(settings: KeelSettings) -> [u8; VESC_TOOL_CONFIG_LEN] {
+    let board = settings.board();
     let mut bytes = [0; VESC_TOOL_CONFIG_LEN];
     write_u32_be(&mut bytes, 0, VESC_TOOL_SIGNATURE);
     write_byte(
         &mut bytes,
         4,
-        match config.board.mode {
+        match board.mode {
             EquilibriumMode::Physical => 0,
             EquilibriumMode::Integral => 1,
         },
     );
-    write_u16_be(&mut bytes, 5, config.board.pole_pairs);
+    write_u16_be(&mut bytes, 5, board.pole_pairs);
     let values = [
-        config.board.radius_m,
-        config.board.kt_nm_per_a,
-        config.board.mass_kg,
-        config.board.wheel_inertia_kg_m2,
-        config.board.posture_gain_deg_per_grade,
-        config.drive_a,
-        config.brake_a,
-        config.discharge_a,
-        config.charge_a,
-        config.min_v,
-        config.max_v,
-        resistance_ohm,
+        board.radius_m,
+        board.kt_nm_per_a,
+        board.mass_kg,
+        board.wheel_inertia_kg_m2,
+        board.posture_gain_deg_per_grade,
+        settings.drive_a(),
+        settings.brake_a(),
+        settings.discharge_a(),
+        settings.charge_a(),
+        settings.min_v(),
+        settings.max_v(),
+        settings.resistance_ohm(),
     ];
     let mut i = 0;
     let mut remaining: &[f32] = &values;
@@ -77,44 +77,61 @@ pub(crate) const fn encode_vesc_tool_config(
 
 pub(crate) fn decode_vesc_tool_config(
     bytes: &[u8; VESC_TOOL_CONFIG_LEN],
-) -> Option<(super::Config, f32)> {
-    if u32::from_be_bytes(bytes.get(0..4)?.try_into().ok()?) != VESC_TOOL_SIGNATURE {
-        return None;
+) -> Result<KeelSettings, ConfigParseError> {
+    let sig_bytes: [u8; 4] = bytes
+        .get(0..4)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(ConfigParseError::InvalidLength)?;
+    if u32::from_be_bytes(sig_bytes) != VESC_TOOL_SIGNATURE {
+        return Err(ConfigParseError::InvalidSignature);
     }
-    let mode = match *bytes.get(4)? {
-        0 => EquilibriumMode::Physical,
-        1 => EquilibriumMode::Integral,
-        _ => return None,
-    };
-    let pole_pairs = u16::from_be_bytes(bytes.get(5..7)?.try_into().ok()?);
+    let mode_byte = *bytes.get(4).ok_or(ConfigParseError::InvalidLength)?;
+    let mode = KeelSettings::parse_equilibrium_mode(mode_byte)?;
+    let pole_bytes: [u8; 2] = bytes
+        .get(5..7)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(ConfigParseError::InvalidLength)?;
+    let pole_pairs = u16::from_be_bytes(pole_bytes);
     let mut idx = 7;
     let mut values = [0.0_f32; 12];
     for value in &mut values {
-        *value = vesc_protocol::buffer::read_float32_auto(bytes, &mut idx)?;
-        if !value.is_finite() {
-            return None;
-        }
+        *value = vesc_protocol::buffer::read_float32_auto(bytes, &mut idx)
+            .ok_or(ConfigParseError::TruncatedFloat)?;
     }
+    let [
+        radius_m,
+        kt_nm_per_a,
+        mass_kg,
+        wheel_inertia_kg_m2,
+        posture_gain_deg_per_grade,
+        drive_a,
+        brake_a,
+        discharge_a,
+        charge_a,
+        min_v,
+        max_v,
+        resistance_ohm,
+    ] = values;
     let board = BoardParams {
-        radius_m: values[0],
-        kt_nm_per_a: values[1],
-        mass_kg: values[2],
-        wheel_inertia_kg_m2: values[3],
-        posture_gain_deg_per_grade: values[4],
+        radius_m,
+        kt_nm_per_a,
+        mass_kg,
+        wheel_inertia_kg_m2,
+        posture_gain_deg_per_grade,
         pole_pairs,
         mode,
     };
-    validate_config(
-        super::Config {
-            board,
-            drive_a: values[5],
-            brake_a: values[6],
-            discharge_a: values[7],
-            charge_a: values[8],
-            min_v: values[9],
-            max_v: values[10],
+    KeelSettings::parse_stored(
+        board,
+        RawElectricalLimits {
+            drive_a,
+            brake_a,
+            discharge_a,
+            charge_a,
+            min_v,
+            max_v,
         },
-        values[11],
+        resistance_ohm,
     )
 }
 
@@ -154,7 +171,8 @@ pub(crate) struct KeelConfigSchema {
     pub resistance_ohm: f32,
 }
 
-pub(crate) const fn encode_image(config: super::Config, resistance_ohm: f32) -> [u8; IMAGE_LEN] {
+pub(crate) const fn encode_image(settings: KeelSettings) -> [u8; IMAGE_LEN] {
+    let board = settings.board();
     let mut image = [0; IMAGE_LEN];
     write_byte(&mut image, 0, b'K');
     write_byte(&mut image, 1, b'L');
@@ -164,25 +182,25 @@ pub(crate) const fn encode_image(config: super::Config, resistance_ohm: f32) -> 
     write_byte(
         &mut image,
         5,
-        match config.board.mode {
+        match board.mode {
             EquilibriumMode::Physical => 0,
             EquilibriumMode::Integral => 1,
         },
     );
-    write_u16_le(&mut image, 6, config.board.pole_pairs);
+    write_u16_le(&mut image, 6, board.pole_pairs);
     let values = [
-        config.board.radius_m,
-        config.board.kt_nm_per_a,
-        config.board.mass_kg,
-        config.board.wheel_inertia_kg_m2,
-        config.board.posture_gain_deg_per_grade,
-        config.drive_a,
-        config.brake_a,
-        config.discharge_a,
-        config.charge_a,
-        config.min_v,
-        config.max_v,
-        resistance_ohm,
+        board.radius_m,
+        board.kt_nm_per_a,
+        board.mass_kg,
+        board.wheel_inertia_kg_m2,
+        board.posture_gain_deg_per_grade,
+        settings.drive_a(),
+        settings.brake_a(),
+        settings.discharge_a(),
+        settings.charge_a(),
+        settings.min_v(),
+        settings.max_v(),
+        settings.resistance_ohm(),
     ];
     let mut index = 0;
     let mut remaining: &[f32] = &values;
@@ -196,162 +214,83 @@ pub(crate) const fn encode_image(config: super::Config, resistance_ohm: f32) -> 
     image
 }
 
-pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Option<(super::Config, f32)> {
-    if &bytes[..4] != b"KL02"
-        || bytes[4] != 1
-        || bytes[56..60] != [0; 4]
-        || crc32(&bytes[..60]) != u32::from_le_bytes(bytes[60..64].try_into().ok()?)
-    {
-        return None;
+pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Result<KeelSettings, ConfigParseError> {
+    if bytes.get(..4) != Some(b"KL02".as_slice()) {
+        return Err(ConfigParseError::InvalidSignature);
     }
-    let mode = match bytes[5] {
-        0 => EquilibriumMode::Physical,
-        1 => EquilibriumMode::Integral,
-        _ => return None,
-    };
-    let pole_pairs = u16::from_le_bytes(bytes[6..8].try_into().ok()?);
-    let radius_m = read_f32(bytes, 8)?;
-    let kt_nm_per_a = read_f32(bytes, 12)?;
-    let mass_kg = read_f32(bytes, 16)?;
-    let wheel_inertia_kg_m2 = read_f32(bytes, 20)?;
-    let posture_gain_deg_per_grade = read_f32(bytes, 24)?;
+    if bytes.get(4) != Some(&1) {
+        return Err(ConfigParseError::UnsupportedVersion);
+    }
+    if bytes.get(56..60) != Some([0; 4].as_slice()) {
+        return Err(ConfigParseError::NonZeroReserved);
+    }
+    let prefix = bytes.get(..60).ok_or(ConfigParseError::InvalidLength)?;
+    let stored_crc_bytes: [u8; 4] = bytes
+        .get(60..64)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(ConfigParseError::InvalidLength)?;
+    if crc32(prefix) != u32::from_le_bytes(stored_crc_bytes) {
+        return Err(ConfigParseError::ChecksumMismatch);
+    }
+    let mode_byte = *bytes.get(5).ok_or(ConfigParseError::InvalidLength)?;
+    let mode = KeelSettings::parse_equilibrium_mode(mode_byte)?;
+    let pole_bytes: [u8; 2] = bytes
+        .get(6..8)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(ConfigParseError::InvalidLength)?;
+    let pole_pairs = u16::from_le_bytes(pole_bytes);
     let board = BoardParams {
-        radius_m,
-        kt_nm_per_a,
-        mass_kg,
-        wheel_inertia_kg_m2,
-        posture_gain_deg_per_grade,
+        radius_m: read_f32(bytes, 8)?,
+        kt_nm_per_a: read_f32(bytes, 12)?,
+        mass_kg: read_f32(bytes, 16)?,
+        wheel_inertia_kg_m2: read_f32(bytes, 20)?,
+        posture_gain_deg_per_grade: read_f32(bytes, 24)?,
         pole_pairs,
         mode,
     };
-    let drive_a = read_f32(bytes, 28)?;
-    let brake_a = read_f32(bytes, 32)?;
-    let discharge_a = read_f32(bytes, 36)?;
-    let charge_a = read_f32(bytes, 40)?;
-    let min_v = read_f32(bytes, 44)?;
-    let max_v = read_f32(bytes, 48)?;
-    let resistance = read_f32(bytes, 52)?;
-    validate_config(
-        super::Config {
-            board,
-            drive_a,
-            brake_a,
-            discharge_a,
-            charge_a,
-            min_v,
-            max_v,
+    KeelSettings::parse_stored(
+        board,
+        RawElectricalLimits {
+            drive_a: read_f32(bytes, 28)?,
+            brake_a: read_f32(bytes, 32)?,
+            discharge_a: read_f32(bytes, 36)?,
+            charge_a: read_f32(bytes, 40)?,
+            min_v: read_f32(bytes, 44)?,
+            max_v: read_f32(bytes, 48)?,
         },
-        resistance,
+        read_f32(bytes, 52)?,
     )
 }
 
-fn validate_config(mut config: super::Config, resistance_ohm: f32) -> Option<(super::Config, f32)> {
-    config.board = config.board.validate()?;
-    if !valid(config.drive_a, 1.0, 200.0)
-        || !valid(config.brake_a, 1.0, 200.0)
-        || !valid(config.discharge_a, 1.0, 200.0)
-        || !valid(config.charge_a, 0.0, 200.0)
-        || !valid(config.min_v, 1.0, 150.0)
-        || !valid(config.max_v, 1.0, 150.0)
-        || config.min_v >= config.max_v
-        || !valid(resistance_ohm, 0.005, 0.5)
-    {
-        return None;
-    }
-    Some((config, resistance_ohm))
-}
-
-fn read_f32(bytes: &[u8; IMAGE_LEN], offset: usize) -> Option<f32> {
-    Some(f32::from_le_bytes(
-        bytes.get(offset..offset + 4)?.try_into().ok()?,
-    ))
+fn read_f32(bytes: &[u8; IMAGE_LEN], offset: usize) -> Result<f32, ConfigParseError> {
+    let raw: [u8; 4] = bytes
+        .get(offset..offset + 4)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(ConfigParseError::TruncatedFloat)?;
+    Ok(f32::from_le_bytes(raw))
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-pub(crate) fn load_or_calibrate(
-    fw: Firmware,
-    effects: &FirmwareEffects,
-) -> (super::Config, f32, bool) {
+pub(crate) fn load_or_calibrate(fw: Firmware, effects: &FirmwareEffects) -> LoadedSettings {
     if let Ok(image) = fw
         .eeprom()
         .with_effects(effects)
         .read_image_at::<IMAGE_LEN>(KEEL_EEPROM_START)
-        && let Some(config) = decode_image(&image)
+        && let Ok(settings) = decode_image(&image)
     {
-        return (config.0, config.1, true);
+        return LoadedSettings {
+            settings,
+            source: SettingsSource::Persisted,
+        };
     }
-    let mut config = super::Config::default();
-    let mut resistance = 0.05;
-    let settings = fw.settings();
-    let radius = settings.wheel_diameter().as_meters() * 0.5;
-    if valid(radius, 0.05, 0.50) {
-        config.board.radius_m = radius;
+    LoadedSettings {
+        settings: KeelSettings::calibrate_from_firmware(fw.settings()),
+        source: SettingsSource::Calibrated,
     }
-    if let Ok(poles) = settings.motor_pole_count() {
-        let poles = poles.as_u16();
-        if poles % 2 == 0 && (4..=60).contains(&(poles / 2)) {
-            config.board.pole_pairs = poles / 2;
-        }
-    }
-    let kt =
-        1.5 * f32::from(config.board.pole_pairs) * settings.foc_motor_flux_linkage().as_webers();
-    if valid(kt, 0.1, 3.0) {
-        config.board.kt_nm_per_a = kt;
-    }
-    let measured_resistance = settings.foc_motor_resistance().as_ohms();
-    if valid(measured_resistance, 0.005, 0.5) {
-        resistance = measured_resistance;
-    }
-    if let Ok(cells) = settings.battery_cell_count()
-        && (6..=32).contains(&cells.as_u16())
-    {
-        let cell_count = f32::from(cells.as_u16());
-        let mut min_v = cell_count * 3.0;
-        let cut_end_v = settings.battery_cut_end_voltage().voltage().as_volts();
-        if cut_end_v.is_finite() && cut_end_v > cell_count * 2.5 && cut_end_v <= cell_count * 3.5 {
-            min_v = cut_end_v;
-        }
-        let mut max_v = (cell_count * 4.4).min(150.0);
-        let input_max_v = settings.input_voltage_max().voltage().as_volts();
-        if input_max_v.is_finite() && input_max_v > cell_count * 4.2 {
-            max_v = max_v.min(input_max_v);
-        }
-        if valid(min_v, 1.0, 150.0) && valid(max_v, 1.0, 150.0) && min_v + 4.0 < max_v {
-            config.min_v = min_v;
-            config.max_v = max_v;
-        }
-    }
-    let drive_a = settings.motor_current_max().as_amps().abs();
-    if drive_a.is_finite() && drive_a > 5.0 {
-        config.drive_a = drive_a.min(60.0);
-    }
-    let brake_a = settings.motor_current_min().as_amps().abs();
-    if brake_a.is_finite() && brake_a > 5.0 {
-        config.brake_a = brake_a.min(60.0);
-    }
-    let discharge_a = settings.input_current_max().as_amps().abs();
-    if discharge_a.is_finite() && (2.0..=200.0).contains(&discharge_a) && discharge_a > 2.0 {
-        config.discharge_a = discharge_a;
-    }
-    let charge_a = settings.input_current_min().as_amps().abs();
-    if charge_a.is_finite() && (1.0..=200.0).contains(&charge_a) && charge_a > 1.0 {
-        config.charge_a = charge_a;
-    }
-    if let Some(board) = config.board.validate() {
-        config.board = board;
-    } else {
-        config.board = BoardParams::pint();
-    }
-    (config, resistance, false)
 }
 
-pub(crate) fn persist(
-    fw: Firmware,
-    effects: &FirmwareEffects,
-    config: super::Config,
-    resistance_ohm: f32,
-) -> bool {
-    let image = encode_image(config, resistance_ohm);
+pub(crate) fn persist(fw: Firmware, effects: &FirmwareEffects, settings: KeelSettings) -> bool {
+    let image = encode_image(settings);
     fw.eeprom()
         .with_effects(effects)
         .write_signature_committed_image_at(KEEL_EEPROM_START, &image)
@@ -377,22 +316,8 @@ impl StatefulCustomConfigCallback<VESC_TOOL_CONFIG_LEN> for KeelCustomConfig {
         context: &mut StatefulCallbackContext<'_, Self::State>,
         config: ConfigBytes<'_, VESC_TOOL_CONFIG_LEN>,
     ) -> Result<(), Self::Error> {
-        let Some((cfg, resistance)) = decode_vesc_tool_config(config.as_bytes()) else {
-            return Err(());
-        };
-        context.with_state_mut(|state| {
-            if state.driving {
-                return Err(());
-            }
-            state.config = cfg;
-            state.resistance_ohm = resistance;
-            state.sync_config_image();
-            state.generation = state.generation.wrapping_add(1);
-            state.config_revision = state.config_revision.wrapping_add(1);
-            state.challenge = None;
-            let _ = state.eeprom_persist.request((cfg, resistance), false);
-            Ok(())
-        })
+        let settings = decode_vesc_tool_config(config.as_bytes()).map_err(|_| ())?;
+        context.with_state_mut(|state| state.apply_settings(settings).map_err(|_| ()))
     }
 
     fn config_xml() -> ConfigXml<'static> {
@@ -402,12 +327,8 @@ impl StatefulCustomConfigCallback<VESC_TOOL_CONFIG_LEN> for KeelCustomConfig {
 
 impl Default for KeelConfigImage {
     fn default() -> Self {
-        Self::from_raw_bytes(encode_image(super::Config::DEFAULT, DEFAULT_RESISTANCE_OHM))
+        Self::from_raw_bytes(encode_image(KeelSettings::DEFAULT))
     }
-}
-
-fn valid(value: f32, min: f32, max: f32) -> bool {
-    value.is_finite() && (min..=max).contains(&value)
 }
 
 const fn crc32(bytes: &[u8]) -> u32 {
@@ -509,16 +430,55 @@ const fn crc32_image_prefix(image: &[u8; IMAGE_LEN]) -> u32 {
 mod tests {
     extern crate alloc;
 
+    use super::super::settings::{
+        ConfigParseError, ElectricalLimits, KeelSettings, RawElectricalLimits, SettingsSource,
+    };
     use super::{
-        KeelConfigImage, KeelConfigSchema, KeelCustomConfig, VESC_TOOL_CONFIG_LEN,
-        VESC_TOOL_DEFAULT_CONFIG, decode_image, decode_vesc_tool_config, encode_image,
+        IMAGE_LEN, KeelConfigImage, KeelConfigSchema, KeelCustomConfig, VESC_TOOL_CONFIG_LEN,
+        VESC_TOOL_DEFAULT_CONFIG, crc32, decode_image, decode_vesc_tool_config, encode_image,
         encode_vesc_tool_config, load_or_calibrate, persist,
     };
     use alloc::format;
+    use keel_core::ride::BoardParams;
     use vescpkg_rs::{
         BatteryCellCount, Current, EepromWord, EepromWordOffset, InputCurrentLimit, InputVoltage,
         MotorCurrentLimit, StatefulCustomConfigCallback, Voltage, test_support::FirmwareTest,
     };
+
+    fn default_raw_limits() -> RawElectricalLimits {
+        RawElectricalLimits {
+            drive_a: ElectricalLimits::DEFAULT.drive_a(),
+            brake_a: ElectricalLimits::DEFAULT.brake_a(),
+            discharge_a: ElectricalLimits::DEFAULT.discharge_a(),
+            charge_a: ElectricalLimits::DEFAULT.charge_a(),
+            min_v: ElectricalLimits::DEFAULT.min_v(),
+            max_v: ElectricalLimits::DEFAULT.max_v(),
+        }
+    }
+
+    fn settings_with(electrical: RawElectricalLimits, resistance_ohm: f32) -> KeelSettings {
+        KeelSettings::parse_stored(BoardParams::pint(), electrical, resistance_ohm)
+            .expect("valid test settings")
+    }
+
+    fn patch_kl02_float(base: &[u8; IMAGE_LEN], offset: usize, value: f32) -> [u8; IMAGE_LEN] {
+        let mut image = *base;
+        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        let checksum = crc32(&image[..60]);
+        image[60..64].copy_from_slice(&checksum.to_le_bytes());
+        image
+    }
+
+    fn patch_vesc_tool_float(
+        base: &[u8; VESC_TOOL_CONFIG_LEN],
+        offset: usize,
+        value: f32,
+    ) -> [u8; VESC_TOOL_CONFIG_LEN] {
+        let mut bytes = *base;
+        let bits = vesc_protocol::buffer::float32_auto_bits(value);
+        bytes[offset..offset + 4].copy_from_slice(&bits.to_be_bytes());
+        bytes
+    }
 
     fn set_pack_settings(
         fw: FirmwareTest,
@@ -551,110 +511,135 @@ mod tests {
                 InputCurrentLimit::new(Current::from_amps(75.0)),
                 InputCurrentLimit::new(Current::from_amps(-12.0)),
             );
-        let (config, _, _) = load_or_calibrate(*fw.firmware(), fw.effects());
-        assert!((config.min_v - 62.0).abs() < 1e-6);
-        assert!((config.max_v - 88.0).abs() < 1e-6);
-        assert!((config.drive_a - 60.0).abs() < 1e-6);
-        assert!((config.brake_a - 60.0).abs() < 1e-6);
-        assert!((config.discharge_a - 75.0).abs() < 1e-6);
-        assert!((config.charge_a - 12.0).abs() < 1e-6);
-        assert!(config.drive_a <= 60.0 && config.brake_a <= 60.0);
+        let loaded = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert_eq!(loaded.source, SettingsSource::Calibrated);
+        let config = loaded.settings;
+        assert!((config.min_v() - 62.0).abs() < 1e-6);
+        assert!((config.max_v() - 88.0).abs() < 1e-6);
+        assert!((config.drive_a() - 60.0).abs() < 1e-6);
+        assert!((config.brake_a() - 60.0).abs() < 1e-6);
+        assert!((config.discharge_a() - 75.0).abs() < 1e-6);
+        assert!((config.charge_a() - 12.0).abs() < 1e-6);
+        assert!(config.drive_a() <= 60.0 && config.brake_a() <= 60.0);
     }
 
     #[test]
     fn firmware_settings_scale_a_15s_pack() {
         let fw = set_pack_settings(FirmwareTest::new(), 15, 46.0, 65.0);
-        let (config, _, _) = load_or_calibrate(*fw.firmware(), fw.effects());
-        assert!((config.min_v - 46.0).abs() < 1e-6);
-        assert!((config.max_v - 65.0).abs() < 1e-6);
+        let loaded = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert_eq!(loaded.source, SettingsSource::Calibrated);
+        assert!((loaded.settings.min_v() - 46.0).abs() < 1e-6);
+        assert!((loaded.settings.max_v() - 65.0).abs() < 1e-6);
     }
 
     #[test]
     fn stored_keel_image_takes_precedence_over_firmware_calibration() {
         let fw = FirmwareTest::new();
-        let stored = super::super::Config {
-            min_v: 50.0,
-            max_v: 70.0,
-            drive_a: 30.0,
-            ..super::super::Config::default()
-        };
-        assert!(persist(*fw.firmware(), fw.effects(), stored, 0.05));
+        let stored = settings_with(
+            RawElectricalLimits {
+                min_v: 50.0,
+                max_v: 70.0,
+                drive_a: 30.0,
+                ..default_raw_limits()
+            },
+            0.05,
+        );
+        assert!(persist(*fw.firmware(), fw.effects(), stored));
         let fw = set_pack_settings(fw, 20, 62.0, 88.0).with_motor_current_limits(
             MotorCurrentLimit::new(Current::from_amps(90.0)),
             MotorCurrentLimit::new(Current::from_amps(-80.0)),
         );
-        let (config, _, _) = load_or_calibrate(*fw.firmware(), fw.effects());
-        assert!((config.min_v - 50.0).abs() < 1e-6);
-        assert!((config.max_v - 70.0).abs() < 1e-6);
-        assert!((config.drive_a - 30.0).abs() < 1e-6);
+        let loaded = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert_eq!(loaded.source, SettingsSource::Persisted);
+        assert!((loaded.settings.min_v() - 50.0).abs() < 1e-6);
+        assert!((loaded.settings.max_v() - 70.0).abs() < 1e-6);
+        assert!((loaded.settings.drive_a() - 30.0).abs() < 1e-6);
     }
 
     #[test]
     fn keel_image_round_trips_and_foreign_images_are_ignored() {
-        let cfg = super::super::Config::default();
-        let image = encode_image(cfg, 0.073);
-        let (decoded, resistance) = decode_image(&image).unwrap();
-        assert_eq!(decoded.drive_a.to_bits(), cfg.drive_a.to_bits());
-        assert!((resistance - 0.073).abs() < f32::EPSILON);
+        let cfg = settings_with(default_raw_limits(), 0.073);
+        let image = encode_image(cfg);
+        let decoded = decode_image(&image).expect("valid KL02 image");
+        assert_eq!(decoded.drive_a().to_bits(), cfg.drive_a().to_bits());
+        assert!((decoded.resistance_ohm() - 0.073).abs() < f32::EPSILON);
         let mut foreign = image;
         foreign[..4].copy_from_slice(b"FOB1");
-        assert!(decode_image(&foreign).is_none());
+        assert_eq!(
+            decode_image(&foreign),
+            Err(ConfigParseError::InvalidSignature)
+        );
     }
 
     #[test]
     fn keel_image_round_trips_zero_and_vesc_charge_limits() {
         for charge_a in [0.0, 0.5, 40.0] {
-            let config = super::super::Config {
-                charge_a,
-                drive_a: 41.0,
-                min_v: 46.5,
-                ..super::super::Config::default()
-            };
-            let image = encode_image(config, 0.05);
-            let (decoded, _) = decode_image(&image)
+            let config = settings_with(
+                RawElectricalLimits {
+                    charge_a,
+                    drive_a: 41.0,
+                    min_v: 46.5,
+                    ..default_raw_limits()
+                },
+                0.05,
+            );
+            let image = encode_image(config);
+            let decoded = decode_image(&image)
                 .expect("every runtime-accepted charge limit must survive a restart");
-            assert_eq!(decoded.charge_a.to_bits(), charge_a.to_bits());
-            assert_eq!(decoded.drive_a.to_bits(), 41.0_f32.to_bits());
-            assert_eq!(decoded.min_v.to_bits(), 46.5_f32.to_bits());
+            assert_eq!(decoded.charge_a().to_bits(), charge_a.to_bits());
+            assert_eq!(decoded.drive_a().to_bits(), 41.0_f32.to_bits());
+            assert_eq!(decoded.min_v().to_bits(), 46.5_f32.to_bits());
 
             let fw = FirmwareTest::new();
-            assert!(persist(*fw.firmware(), fw.effects(), config, 0.05));
-            let (restored, _, persisted) = load_or_calibrate(*fw.firmware(), fw.effects());
-            assert!(persisted);
-            assert_eq!(restored.charge_a.to_bits(), charge_a.to_bits());
-            assert_eq!(restored.drive_a.to_bits(), 41.0_f32.to_bits());
-            assert_eq!(restored.min_v.to_bits(), 46.5_f32.to_bits());
+            assert!(persist(*fw.firmware(), fw.effects(), config));
+            let loaded = load_or_calibrate(*fw.firmware(), fw.effects());
+            assert_eq!(loaded.source, SettingsSource::Persisted);
+            assert_eq!(loaded.settings.charge_a().to_bits(), charge_a.to_bits());
+            assert_eq!(loaded.settings.drive_a().to_bits(), 41.0_f32.to_bits());
+            assert_eq!(loaded.settings.min_v().to_bits(), 46.5_f32.to_bits());
         }
     }
 
     #[test]
     fn charge_limits_reject_corrupt_nan_and_negative_values_in_both_images() {
-        let mut corrupt = encode_image(super::super::Config::default(), 0.05);
+        let base_kl02 = encode_image(KeelSettings::DEFAULT);
+        let mut corrupt = base_kl02;
         corrupt[60] ^= 1;
-        assert!(decode_image(&corrupt).is_none());
+        assert_eq!(
+            decode_image(&corrupt),
+            Err(ConfigParseError::ChecksumMismatch)
+        );
 
+        let base_tool = encode_vesc_tool_config(KeelSettings::DEFAULT);
         for charge_a in [f32::NAN, -0.5] {
-            let config = super::super::Config {
-                charge_a,
-                ..super::super::Config::default()
-            };
-            assert!(decode_image(&encode_image(config, 0.05)).is_none());
-            assert!(decode_vesc_tool_config(&encode_vesc_tool_config(config, 0.05)).is_none());
+            let bad_kl02 = patch_kl02_float(&base_kl02, 40, charge_a);
+            assert_eq!(
+                decode_image(&bad_kl02),
+                Err(ConfigParseError::ChargeCurrentOutOfRange)
+            );
+            let bad_tool = patch_vesc_tool_float(&base_tool, 39, charge_a);
+            assert_eq!(
+                decode_vesc_tool_config(&bad_tool),
+                Err(ConfigParseError::ChargeCurrentOutOfRange)
+            );
         }
 
         for charge_a in [0.0, 0.5] {
-            let config = super::super::Config {
-                charge_a,
-                ..super::super::Config::default()
-            };
-            let image = encode_image(config, 0.05);
+            let config = settings_with(
+                RawElectricalLimits {
+                    charge_a,
+                    ..default_raw_limits()
+                },
+                0.05,
+            );
+            let image = encode_image(config);
             assert_eq!(
-                decode_image(&image).unwrap().0.charge_a.to_bits(),
+                decode_image(&image).unwrap().charge_a().to_bits(),
                 charge_a.to_bits()
             );
-            let tool = encode_vesc_tool_config(config, 0.05);
+            let tool = encode_vesc_tool_config(config);
             assert_eq!(
-                decode_vesc_tool_config(&tool).unwrap().0.charge_a.to_bits(),
+                decode_vesc_tool_config(&tool).unwrap().charge_a().to_bits(),
                 charge_a.to_bits()
             );
         }
@@ -664,68 +649,68 @@ mod tests {
     fn default_image_is_a_valid_keel_configuration() {
         let bytes = KeelCustomConfig::default_config().as_bytes();
         assert_eq!(&bytes[..4], &VESC_TOOL_DEFAULT_CONFIG[..4]);
-        let (config, resistance) = super::decode_vesc_tool_config(bytes).expect("valid defaults");
-        assert_eq!(config.drive_a.to_bits(), 55.0_f32.to_bits());
-        assert_eq!(resistance.to_bits(), 0.05_f32.to_bits());
+        let config = super::decode_vesc_tool_config(bytes).expect("valid defaults");
+        assert_eq!(config.drive_a().to_bits(), 55.0_f32.to_bits());
+        assert_eq!(config.resistance_ohm().to_bits(), 0.05_f32.to_bits());
     }
 
     #[test]
     fn vesc_tool_default_bytes_match_encoder_and_round_trip() {
         assert_eq!(
             KeelCustomConfig::default_config().as_bytes(),
-            &encode_vesc_tool_config(super::super::Config::default(), 0.05)
+            &encode_vesc_tool_config(KeelSettings::DEFAULT)
         );
 
-        let config = super::super::Config {
-            drive_a: 42.0,
-            min_v: 48.0,
-            max_v: 72.0,
-            ..super::super::Config::default()
-        };
-        let bytes = encode_vesc_tool_config(config, 0.073);
-        let (decoded, resistance) = decode_vesc_tool_config(&bytes).expect("valid config");
-        assert_eq!(decoded.drive_a.to_bits(), config.drive_a.to_bits());
-        assert_eq!(decoded.min_v.to_bits(), config.min_v.to_bits());
-        assert_eq!(decoded.max_v.to_bits(), config.max_v.to_bits());
-        assert_eq!(resistance.to_bits(), 0.073_f32.to_bits());
+        let config = settings_with(
+            RawElectricalLimits {
+                drive_a: 42.0,
+                min_v: 48.0,
+                max_v: 72.0,
+                ..default_raw_limits()
+            },
+            0.073,
+        );
+        let bytes = encode_vesc_tool_config(config);
+        let decoded = decode_vesc_tool_config(&bytes).expect("valid config");
+        assert_eq!(decoded.drive_a().to_bits(), config.drive_a().to_bits());
+        assert_eq!(decoded.min_v().to_bits(), config.min_v().to_bits());
+        assert_eq!(decoded.max_v().to_bits(), config.max_v().to_bits());
+        assert_eq!(decoded.resistance_ohm().to_bits(), 0.073_f32.to_bits());
 
         let mut wrong_signature = bytes;
         wrong_signature[0] ^= 1;
-        assert!(decode_vesc_tool_config(&wrong_signature).is_none());
-
-        let out_of_range = encode_vesc_tool_config(
-            super::super::Config {
-                drive_a: 201.0,
-                ..super::super::Config::default()
-            },
-            0.05,
+        assert_eq!(
+            decode_vesc_tool_config(&wrong_signature),
+            Err(ConfigParseError::InvalidSignature)
         );
-        assert!(decode_vesc_tool_config(&out_of_range).is_none());
+
+        let out_of_range = patch_vesc_tool_float(&bytes, 27, 201.0);
+        assert_eq!(
+            decode_vesc_tool_config(&out_of_range),
+            Err(ConfigParseError::DriveCurrentOutOfRange)
+        );
     }
 
     #[test]
     fn xml_boundary_values_round_trip_through_both_formats() {
-        let config = super::super::Config {
-            drive_a: 1.0,
-            brake_a: 1.0,
-            discharge_a: 1.0,
-            charge_a: 1.0,
-            min_v: 50.0,
-            max_v: 54.0,
-            ..super::super::Config::default()
-        };
-        let resistance = 0.005;
+        let config = settings_with(
+            RawElectricalLimits {
+                drive_a: 1.0,
+                brake_a: 1.0,
+                discharge_a: 1.0,
+                charge_a: 1.0,
+                min_v: 50.0,
+                max_v: 54.0,
+            },
+            0.005,
+        );
 
-        let (image_config, image_resistance) =
-            decode_image(&encode_image(config, resistance)).expect("valid KL02 boundaries");
-        let tool_bytes = encode_vesc_tool_config(config, resistance);
-        let (tool_config, tool_resistance) =
-            decode_vesc_tool_config(&tool_bytes).expect("valid VESC Tool boundaries");
+        let image_config = decode_image(&encode_image(config)).expect("valid KL02 boundaries");
+        let tool_bytes = encode_vesc_tool_config(config);
+        let tool_config = decode_vesc_tool_config(&tool_bytes).expect("valid VESC Tool boundaries");
 
-        assert!(image_config == config);
-        assert!(tool_config == config);
-        assert_eq!(image_resistance.to_bits(), resistance.to_bits());
-        assert_eq!(tool_resistance.to_bits(), resistance.to_bits());
+        assert_eq!(image_config, config);
+        assert_eq!(tool_config, config);
     }
 
     #[test]
@@ -783,25 +768,25 @@ mod tests {
                 .write(zero, sentinel)
                 .expect("write sentinel word");
         });
-        let stored = super::super::Config {
-            drive_a: 41.0,
-            min_v: 50.0,
-            max_v: 75.0,
-            ..super::super::Config::default()
-        };
-        assert!(persist(*fw.firmware(), fw.effects(), stored, 0.061));
+        let stored = settings_with(
+            RawElectricalLimits {
+                drive_a: 41.0,
+                min_v: 50.0,
+                max_v: 75.0,
+                ..default_raw_limits()
+            },
+            0.061,
+        );
+        assert!(persist(*fw.firmware(), fw.effects(), stored));
         fw.with_effects(|effects| {
             assert_eq!(
                 fw.firmware().eeprom().with_effects(effects).read(zero),
                 Some(sentinel)
             );
         });
-        let (loaded, resistance, persisted) = load_or_calibrate(*fw.firmware(), fw.effects());
-        assert!(persisted);
-        assert_eq!(loaded.drive_a.to_bits(), stored.drive_a.to_bits());
-        assert_eq!(loaded.min_v.to_bits(), stored.min_v.to_bits());
-        assert_eq!(loaded.max_v.to_bits(), stored.max_v.to_bits());
-        assert_eq!(resistance.to_bits(), 0.061_f32.to_bits());
+        let loaded = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert_eq!(loaded.source, SettingsSource::Persisted);
+        assert_eq!(loaded.settings, stored);
     }
 
     #[test]
@@ -854,10 +839,11 @@ mod tests {
 
     #[test]
     fn out_of_range_values_are_rejected() {
-        let config = super::super::Config {
-            drive_a: 201.0,
-            ..super::super::Config::default()
-        };
-        assert!(decode_image(&encode_image(config, 0.05)).is_none());
+        let base = encode_image(KeelSettings::DEFAULT);
+        let bad_drive = patch_kl02_float(&base, 28, 201.0);
+        assert_eq!(
+            decode_image(&bad_drive),
+            Err(ConfigParseError::DriveCurrentOutOfRange)
+        );
     }
 }
