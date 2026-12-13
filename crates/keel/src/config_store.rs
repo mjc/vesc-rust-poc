@@ -103,20 +103,8 @@ pub(crate) fn decode_vesc_tool_config(
         posture_gain_deg_per_grade: values[4],
         pole_pairs,
         mode,
-    }
-    .validate()?;
-    if !valid(values[5], 0.0, 200.0)
-        || !valid(values[6], 0.0, 200.0)
-        || !valid(values[7], 0.0, 200.0)
-        || !valid(values[8], 0.0, 200.0)
-        || !valid(values[9], 1.0, 150.0)
-        || !valid(values[10], 1.0, 150.0)
-        || values[9] + 4.0 >= values[10]
-        || !valid(values[11], 0.005, 0.5)
-    {
-        return None;
-    }
-    Some((
+    };
+    validate_config(
         super::Config {
             board,
             drive_a: values[5],
@@ -127,7 +115,7 @@ pub(crate) fn decode_vesc_tool_config(
             max_v: values[10],
         },
         values[11],
-    ))
+    )
 }
 
 /// Typed description of the Keel-owned `KL02` settings image.
@@ -235,8 +223,7 @@ pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Option<(super::Config, f3
         posture_gain_deg_per_grade,
         pole_pairs,
         mode,
-    }
-    .validate()?;
+    };
     let drive_a = read_f32(bytes, 28)?;
     let brake_a = read_f32(bytes, 32)?;
     let discharge_a = read_f32(bytes, 36)?;
@@ -244,18 +231,7 @@ pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Option<(super::Config, f3
     let min_v = read_f32(bytes, 44)?;
     let max_v = read_f32(bytes, 48)?;
     let resistance = read_f32(bytes, 52)?;
-    if !valid(drive_a, 0.0, 200.0)
-        || !valid(brake_a, 0.0, 200.0)
-        || !valid(discharge_a, 0.0, 200.0)
-        || !valid(charge_a, 0.0, 200.0)
-        || !valid(min_v, 1.0, 150.0)
-        || !valid(max_v, 1.0, 150.0)
-        || min_v >= max_v
-        || !valid(resistance, 0.005, 0.5)
-    {
-        return None;
-    }
-    Some((
+    validate_config(
         super::Config {
             board,
             drive_a,
@@ -266,7 +242,23 @@ pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Option<(super::Config, f3
             max_v,
         },
         resistance,
-    ))
+    )
+}
+
+fn validate_config(mut config: super::Config, resistance_ohm: f32) -> Option<(super::Config, f32)> {
+    config.board = config.board.validate()?;
+    if !valid(config.drive_a, 1.0, 200.0)
+        || !valid(config.brake_a, 1.0, 200.0)
+        || !valid(config.discharge_a, 1.0, 200.0)
+        || !valid(config.charge_a, 1.0, 200.0)
+        || !valid(config.min_v, 1.0, 150.0)
+        || !valid(config.max_v, 1.0, 150.0)
+        || config.min_v >= config.max_v
+        || !valid(resistance_ohm, 0.005, 0.5)
+    {
+        return None;
+    }
+    Some((config, resistance_ohm))
 }
 
 fn read_f32(bytes: &[u8; IMAGE_LEN], offset: usize) -> Option<f32> {
@@ -411,7 +403,7 @@ impl Default for KeelConfigImage {
 }
 
 fn valid(value: f32, min: f32, max: f32) -> bool {
-    value.is_finite() && value > min && value <= max
+    value.is_finite() && (min..=max).contains(&value)
 }
 
 const fn crc32(bytes: &[u8]) -> u32 {
@@ -646,6 +638,31 @@ mod tests {
             0.05,
         );
         assert!(decode_vesc_tool_config(&out_of_range).is_none());
+    }
+
+    #[test]
+    fn xml_boundary_values_round_trip_through_both_formats() {
+        let config = super::super::Config {
+            drive_a: 1.0,
+            brake_a: 1.0,
+            discharge_a: 1.0,
+            charge_a: 1.0,
+            min_v: 50.0,
+            max_v: 54.0,
+            ..super::super::Config::default()
+        };
+        let resistance = 0.005;
+
+        let (image_config, image_resistance) =
+            decode_image(&encode_image(config, resistance)).expect("valid KL02 boundaries");
+        let tool_bytes = encode_vesc_tool_config(config, resistance);
+        let (tool_config, tool_resistance) =
+            decode_vesc_tool_config(&tool_bytes).expect("valid VESC Tool boundaries");
+
+        assert!(image_config == config);
+        assert!(tool_config == config);
+        assert_eq!(image_resistance.to_bits(), resistance.to_bits());
+        assert_eq!(tool_resistance.to_bits(), resistance.to_bits());
     }
 
     #[test]
