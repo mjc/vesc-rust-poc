@@ -1,10 +1,12 @@
-"""Replay compare --trace through the pinned upstream level control loop."""
+"""Check level-mode parity or run matched rides with the pinned Refloat C controller."""
 
 import csv
 import math
+import os
 import subprocess
 import sys
 import tarfile
+import xml.etree.ElementTree as ET
 from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +15,27 @@ PIN = "e96ddab412de8877c79242260a925b3832b95813"
 HERE = Path(__file__).resolve().parent
 
 
-def build(repo: Path, work: Path) -> Path:
+def adjustments(src: Path, work: Path, main: str) -> None:
+    # Execute upstream's complete tilt selection, including its signed
+    # ATR/brake versus torque-tilt arbitration, after the zero base reference.
+    begin = main.index("                torque_tilt_update(")
+    end = main.index("d->setpoint = setpoint;", begin) + len("d->setpoint = setpoint;")
+    (work / "adjustments.inc").write_text("if (!d->state.darkride) {\n" + main[begin:end] + "\n")
+    defaults = []
+    for param in ET.parse(src / "conf/settings.xml").getroot().find("Params"):
+        if param.tag.startswith(("kp", "ki", "atr", "torquetilt", "torque_tilt.", "braketilt",
+                                 "turntilt", "turn_tilt.", "booster_", "brkbooster_")):
+            value = param.findtext("valDouble") or param.findtext("valInt")
+            if value is None or not math.isfinite(float(value)):
+                raise ValueError(param.tag)
+            defaults.append(f".{param.tag} = {value},")
+    (work / "defaults.inc").write_text("\n".join(defaults) + "\n")
+    (work / "host.h").write_text(
+        '#include "vesc_c_if.h"\n#undef VESC_IF\nextern vesc_c_if host_api;\n#define VESC_IF (&host_api)\n'
+    )
+
+
+def build(repo: Path, work: Path, *, rolling: bool = False) -> Path:
     # Never build from the caller's working tree, which may have local edits.
     archive = work / "sources.tar"
     subprocess.run(
@@ -33,13 +55,19 @@ def build(repo: Path, work: Path) -> Path:
     (work / "pid_control.inc").write_text(main[begin:end])
     includes = [work, src, sdk, st / "CMSIS/ST", st / "CMSIS/include", st / "inc"]
     sources = ["pid.c", "filters/ema.c", "motor_data.c", "booster.c", "motor_control.c"]
+    flags = []
+    if rolling:
+        adjustments(src, work, main)
+        sources += ["lib/utils.c", "atr.c", "torque_tilt.c", "turn_tilt.c", "brake_tilt.c",
+                    "filters/biquad.c", "filters/sma.c", "filters/smooth_setpoint.c"]
+        flags = ["-include", str(work / "host.h")]
     binary = work / "oracle"
     subprocess.run(
         [
             "clang", "-DIS_VESC_LIB", "-O2", "-ffp-contract=off",
             "-Wno-asm-operand-widths", "-Wl,-dead_strip",
             *(f"-I{path}" for path in includes),
-            HERE / "oracle.c", *(src / name for name in sources), "-o", binary,
+            *flags, HERE / ("rolling.c" if rolling else "oracle.c"), *(src / name for name in sources), "-o", binary,
         ],
         check=True,
     )
@@ -101,8 +129,86 @@ def check(binary: Path) -> None:
     print(f"{PIN}  {len(seen)} histories, {updates} updates, max error {peak:.3g} A")
 
 
+def check_rolling(binary: Path, env: dict[str, str]) -> None:
+    # A mild ride can stay entirely inside ATR's deadband. Check independently
+    # that sustained drive and brake loads actually exercise both modifiers.
+    for sign in (1, -1):
+        inputs = f"0 0 3000 {30 * sign} 0.25 58\n" * 1000
+        output = subprocess.check_output([binary], text=True, input=inputs, env=env)
+        rows = output.splitlines()
+        if len(rows) != 1000:
+            raise ValueError("Incomplete rolling response")
+        command, atr, tilt, integral = map(float, rows[-1].split())
+        if not all(math.isfinite(v) and sign * v > 0 for v in (command, atr, tilt, integral)):
+            raise ValueError(f"Missing signed Refloat response: {rows[-1]}")
+
+
+def rolling(binary: Path, compare: Path, out: Path) -> None:
+    env = os.environ.copy()
+    env.pop("KEEL_COMPARE_ZERO_KI", None)
+    check_rolling(binary, env)
+    out.mkdir(parents=True, exist_ok=True)
+    print("controller,road,launch_deg,feature_delta_deg,brake_deg,peak_a,peak_ankle_nm,cruise_deg,cruise_ankle_nm,cruise_integral_a")
+    variants = (
+        ("Refloat", [binary], env),
+        ("ZeroKi", [binary], {**env, "KEEL_COMPARE_ZERO_KI": "1"}),
+        ("Keel", [], env),
+        ("NoVertical", ["--no-vertical"], env),
+    )
+    for name, args, environment in variants:
+        flat = {}
+        for road in ("flat", "rise", "dip", "climb", "axle"):
+            stem = out / f"{name}-{road}"
+            case = ["axle", "flat"] if road == "axle" else ["body", road]
+            with stem.with_suffix(".csv").open("w") as trace:
+                run = subprocess.run(
+                    [compare.resolve(), "--rolling", *case, *args],
+                    stdout=trace, stderr=subprocess.PIPE, text=True, env=environment,
+                )
+            stem.with_suffix(".log").write_text(run.stderr)
+            if run.returncode:
+                if road == "axle" and run.returncode == 1 and "stopped: Angle at " in run.stderr:
+                    print(f"{name} axle: {run.stderr.strip()}", file=sys.stderr)
+                    continue
+                raise RuntimeError(f"{stem}: {run.stderr}")
+            with stem.with_suffix(".csv").open() as trace:
+                rows = list(csv.DictReader(trace))
+            # Subtract this controller's own level trajectory at the same ticks.
+            pitch = {float(r["time_s"]): float(r["pitch_deg"]) for r in rows}
+            if name == "ZeroKi" and any(float(r["integral_a"]) for r in rows):
+                raise ValueError("Nonzero integral in diagnostic variant")
+            if road == "flat":
+                flat = pitch
+            if road == "axle":
+                print(f"{name} axle completed", file=sys.stderr)
+                continue
+            if not (float(rows[-1]["distance_m"]) > 9.5 and max(pitch) > 11.5):
+                raise ValueError(f"{stem}: incomplete ride")
+            launch = max(abs(v) for t, v in pitch.items() if t < 4.5)
+            if road == "climb":
+                if float(rows[-1]["time_s"]) != 19.998:
+                    raise ValueError(f"{stem}: incomplete 20 s climb")
+                late = [r for r in rows if float(r["time_s"]) >= 18]
+                fields = ("pitch_deg", "ankle_nm", "integral_a")
+                cruise = ",".join(f"{sum(float(r[k]) for r in late)/len(late):.4f}" for k in fields)
+                feature = ","
+            else:
+                delta = max(abs(v - flat[t]) for t, v in pitch.items() if 4.5 <= t < 7)
+                brake = max(abs(v) for t, v in pitch.items() if 7 <= t < 11.5)
+                feature = f"{delta:.4f},{brake:.4f}"
+                cruise = ",,"
+            current = max(abs(float(r["delivered_a"])) for r in rows)
+            effort = max(abs(float(r["ankle_nm"])) for r in rows)
+            print(f"{name},{road},{launch:.4f},{feature},{current:.3f},{effort:.3f},{cruise}")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: compare --trace | python3 verify.py PATH_TO_REFLOAT_REPO")
     with TemporaryDirectory() as directory:
-        check(build(Path(sys.argv[1]), Path(directory)))
+        if len(sys.argv) == 5 and sys.argv[1] == "--rolling":
+            rolling(build(Path(sys.argv[2]), Path(directory), rolling=True),
+                    Path(sys.argv[3]), Path(sys.argv[4]))
+        elif len(sys.argv) == 2 and sys.argv[1] != "--rolling":
+            check(build(Path(sys.argv[1]), Path(directory)))
+        else:
+            sys.exit("usage: compare --trace | python3 verify.py REFLOAT_REPO\n"
+                     "    or python3 verify.py --rolling REFLOAT_REPO COMPARE_BINARY OUTPUT_DIR")

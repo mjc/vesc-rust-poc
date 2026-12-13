@@ -6,6 +6,7 @@ mod momentum;
 mod predictive;
 mod refloat;
 mod riders;
+mod rolling;
 mod terrain;
 #[cfg(test)]
 mod tests;
@@ -527,12 +528,15 @@ fn main() {
             };
             return setup.report();
         }
+        [arg, rider, road, rest @ ..] if arg == "--rolling" && rest.len() <= 1 => {
+            return rolling::report(rider, road, rest.first().map(String::as_str));
+        }
         [arg] if arg == "--terrain" => return terrain::report(),
         [arg] if arg == "--momentum" => Output::Momentum,
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+                "usage: compare [--rolling body|axle flat|rise|dip|climb [--no-vertical|REFLOAT_BINARY] | --runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }
