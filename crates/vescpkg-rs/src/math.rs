@@ -28,13 +28,34 @@ fn atan_unit(r: f32) -> f32 {
     } else {
         (r, 0.0)
     };
-    let z = u * u;
-    // Taylor terms through u^13; on the reduced interval the next term is
-    // below 2e-7 radians. Horner form maps efficiently to Cortex-M4F FMAs.
-    let p = z
+    offset + atan_reduced(u)
+}
+
+#[inline]
+fn atan_reduced(x: f32) -> f32 {
+    let z = x * x;
+    // Taylor terms through x^13, anchored at tan(pi/8) so both range-reduced
+    // branches meet monotonically at pi/8.
+    let raw = |value: f32| {
+        let square = value * value;
+        value
+            + value
+                * square
+                * (-1.0 / 3.0
+                    + square
+                        * (1.0 / 5.0
+                            + square
+                                * (-1.0 / 7.0
+                                    + square
+                                        * (1.0 / 9.0 + square * (-1.0 / 11.0 + square / 13.0)))))
+    };
+    let cutoff = 0.414_213_57_f32;
+    let endpoint_error = core::f32::consts::FRAC_PI_8 - raw(cutoff);
+    let value = x + x
+        * z
         * (-1.0 / 3.0
             + z * (1.0 / 5.0 + z * (-1.0 / 7.0 + z * (1.0 / 9.0 + z * (-1.0 / 11.0 + z / 13.0)))));
-    offset + u + u * p
+    value + endpoint_error * (x / cutoff)
 }
 
 /// Computes the arctangent of a single-precision input in radians.
@@ -401,7 +422,7 @@ mod tests {
         for index in 0..=20_000_u16 {
             let value = -100.0 + 200.0 * (f32::from(index) / 20_000.0);
             assert!(
-                (atan(value) - libm::atanf(value)).abs() < 1.0e-6,
+                (atan(value) - libm::atanf(value)).abs() <= 5.0e-7,
                 "value={value:?} actual={:?} expected={:?}",
                 atan(value),
                 libm::atanf(value)
@@ -425,6 +446,30 @@ mod tests {
             } else {
                 assert!((actual - expected).abs() < 1.0e-6);
             }
+        }
+    }
+
+    #[test]
+    fn atan_reduction_boundaries_are_monotone_and_accurate() {
+        let cutoff = 0.414_213_56_f32;
+        for center in [cutoff, 1.0_f32] {
+            let first = center.to_bits() - 64;
+            let last = center.to_bits() + 64;
+            for bits in first..last {
+                let a = f32::from_bits(bits);
+                let b = f32::from_bits(bits + 1);
+                assert!(atan(a) <= atan(b), "atan({a:?}) > atan({b:?})");
+                assert!(
+                    atan2(a, 1.0) <= atan2(b, 1.0),
+                    "atan2({a:?}) > atan2({b:?})"
+                );
+                assert!((atan(a) - libm::atanf(a)).abs() <= 5.0e-7);
+                assert!((atan2(a, 1.0) - libm::atan2f(a, 1.0)).abs() <= 5.0e-7);
+            }
+        }
+        for index in 0..=20_000_u16 {
+            let value = f32::from(index) / 20_000.0;
+            assert!((atan(value) - libm::atanf(value)).abs() <= 5.0e-7);
         }
     }
 

@@ -139,6 +139,19 @@ impl CentripetalAttitude {
             && gyro_norm < 0.2
             && let Some(target) = keel_normalize(firmware_q)
         {
+            let [w, x, y, z] = self.quaternion;
+            let [gx, gy, gz] = gyro;
+            let integrated = [
+                w + 0.5 * dt * (-x * gx - y * gy - z * gz),
+                x + 0.5 * dt * (w * gx + y * gz - z * gy),
+                y + 0.5 * dt * (w * gy - x * gz + z * gx),
+                z + 0.5 * dt * (w * gz + x * gy - y * gx),
+            ];
+            let norm = crate::sqrt(integrated.iter().map(|v| v * v).sum());
+            if !norm.is_finite() || norm <= 0.0 {
+                return false;
+            }
+            self.quaternion = integrated.map(|v| v / norm);
             let blend = (self.kp * dt).clamp(0.0, 1.0);
             let alignment: f32 = self.quaternion.iter().zip(target).map(|(a, b)| a * b).sum();
             let target = if alignment < 0.0 {
@@ -150,34 +163,37 @@ impl CentripetalAttitude {
                 self.quaternion[i] + blend * (target[i] - self.quaternion[i])
             });
             let norm = crate::sqrt(mixed.iter().map(|v| v * v).sum());
+            if !norm.is_finite() || norm <= 0.0 {
+                return false;
+            }
             self.quaternion = mixed.map(|v| v / norm);
             self.last_speed_mps = speed_mps;
             return true;
         }
         let u = keel_up(self.quaternion);
         let yz = u[1] * u[1] + u[2] * u[2];
-        if yz < 0.01 {
-            return false;
-        }
-        let inv_h = 1.0 / crate::sqrt(yz);
-        let y_h = [0.0, u[2] * inv_h, -u[1] * inv_h];
-        let x_h = keel_cross(y_h, u);
         let omega_z = keel_dot(gyro, u);
         let dv_dt = ((speed_mps - self.last_speed_mps) / dt).clamp(-12.0, 12.0);
         self.last_speed_mps = speed_mps;
-        let mut grav = accel_g;
-        for i in 0..3 {
-            grav[i] -= speed_mps * omega_z / KEEL_GRAVITY * y_h[i] + dv_dt / KEEL_GRAVITY * x_h[i];
-        }
-        let grav_norm = crate::sqrt(keel_dot(grav, grav));
         let mut rates = gyro;
-        if grav_norm > 0.25 {
-            let err = keel_cross(grav.map(|v| v / grav_norm), u);
-            let conf_mag = (1.0 - 2.0 * (grav_norm - 1.0).abs()).clamp(0.0, 1.0);
-            let conf_roll = (1.0 - (gyro[0].abs() - 0.5).max(0.0) / 1.5).clamp(0.15, 1.0);
-            let gain = self.kp * conf_mag * conf_roll;
+        if yz >= 0.01 {
+            let inv_h = 1.0 / crate::sqrt(yz);
+            let y_h = [0.0, u[2] * inv_h, -u[1] * inv_h];
+            let x_h = keel_cross(y_h, u);
+            let mut grav = accel_g;
             for i in 0..3 {
-                rates[i] += gain * err[i];
+                grav[i] -=
+                    speed_mps * omega_z / KEEL_GRAVITY * y_h[i] + dv_dt / KEEL_GRAVITY * x_h[i];
+            }
+            let grav_norm = crate::sqrt(keel_dot(grav, grav));
+            if grav_norm > 0.25 {
+                let err = keel_cross(grav.map(|v| v / grav_norm), u);
+                let conf_mag = (1.0 - 2.0 * (grav_norm - 1.0).abs()).clamp(0.0, 1.0);
+                let conf_roll = (1.0 - (gyro[0].abs() - 0.5).max(0.0) / 1.5).clamp(0.15, 1.0);
+                let gain = self.kp * conf_mag * conf_roll;
+                for i in 0..3 {
+                    rates[i] += gain * err[i];
+                }
             }
         }
         let [w, x, y, z] = self.quaternion;
@@ -340,6 +356,40 @@ mod centripetal_tests {
             1.2,
         ];
         assert!((a.pitch_rate_rad_s(gyro) - rate).abs() < 1e-4);
+    }
+
+    #[test]
+    fn vertical_pitch_still_integrates_gyro_toward_level() {
+        let mut attitude = CentripetalAttitude::default();
+        let initial_pitch = 88.0_f32.to_radians();
+        assert!(attitude.sync(quat(-initial_pitch, 0.0, 0.0), 3.0));
+        let before = attitude.pitch_rad();
+        assert!(attitude.update(
+            [0.0, 0.5, 0.0],
+            [0.0, 0.0, 1.0],
+            3.0,
+            0.01,
+            attitude.quaternion()
+        ));
+        assert!(attitude.pitch_rad() < before);
+        assert!(attitude.pitch_rad() > 0.0);
+    }
+
+    #[test]
+    fn stationary_blend_integrates_slow_gyro_before_firmware_correction() {
+        let mut attitude = CentripetalAttitude::default();
+        attitude.set_kp(0.0);
+        assert!(attitude.sync([1.0, 0.0, 0.0, 0.0], 0.0));
+        for _ in 0..10 {
+            assert!(attitude.update(
+                [0.0, 0.1, 0.0],
+                [0.0, 0.0, 1.0],
+                0.0,
+                0.01,
+                [1.0, 0.0, 0.0, 0.0]
+            ));
+        }
+        assert!((attitude.pitch_rad() + 0.01).abs() < 1.0e-4);
     }
 
     #[test]
