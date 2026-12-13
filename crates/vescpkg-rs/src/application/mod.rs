@@ -10,10 +10,12 @@ use crate::{
 
 mod inputs;
 pub use inputs::AppInputs;
+mod context;
+pub use context::{AppClock, AppContext, AppFailure, AppReadings, AppSettings};
+mod outputs;
+pub use outputs::{APP_OUTPUT_CAPACITY, AppEvent, AppOutputs, AppTelemetry};
 #[cfg(not(target_arch = "arm"))]
-mod simulator;
-#[cfg(not(target_arch = "arm"))]
-pub use simulator::AppSimulator;
+pub(crate) mod simulator;
 
 /// A stateful app that receives periodic readings and messages.
 ///
@@ -53,6 +55,10 @@ pub trait VescApp: Send + Sized + 'static {
     /// The controller also spends time sampling and running your code.
     const UPDATE_INTERVAL_MS: u16 = 100;
 
+    /// Set true when `update_with_context` uses typed telemetry or settings.
+    /// Leaving this false keeps the legacy worker sampling path minimal.
+    const USES_TYPED_CONTEXT: bool = false;
+
     /// Construct the state shared by messages and updates.
     fn start() -> Self;
 
@@ -69,6 +75,16 @@ pub trait VescApp: Send + Sized + 'static {
 
     /// Handle one set of readings. Absent values mean no valid sample.
     fn update(&mut self, _inputs: AppInputs) {}
+
+    /// Handle a typed, immutable snapshot and bounded output sink.
+    /// The default preserves applications that only implement `update`.
+    fn update_with_context(&mut self, ctx: &mut AppContext<'_>) {
+        self.update(ctx.inputs());
+    }
+
+    /// Receive bounded outputs produced by the just completed update.
+    /// Called only when at least one event or telemetry record was emitted.
+    fn on_outputs(&mut self, _outputs: &AppOutputs) {}
 
     /// Write a response to one request or leave the reply empty to stay silent.
     fn on_message(&mut self, _message: &[u8], _reply: &mut AppDataReply<'_>) {}
@@ -113,9 +129,35 @@ impl<A: VescApp + PackageRuntimeState> FirmwareThread for Worker<A> {
         let threads = firmware.threads();
         // The firmware table is fixed for the lifetime of this worker.
         let presence = firmware.capabilities().presence();
+        let mut tick = 0_u64;
+        let mut outputs = AppOutputs::new();
         while wait_for_update(&threads, interval_ms::<A>()) {
             let inputs = AppInputs::sample(firmware, presence);
-            let _ = ctx.with_state_mut(|app| app.update(inputs));
+            tick = tick.saturating_add(1);
+            let clock = AppClock::new(
+                Duration::from_millis(tick.saturating_mul(u64::from(interval_ms::<A>()))),
+                tick,
+            );
+            outputs.clear();
+            let mut app_context = if A::USES_TYPED_CONTEXT {
+                AppContext::sample(firmware, presence, inputs, clock, &mut outputs)
+            } else {
+                AppContext::new(
+                    inputs,
+                    AppReadings::default(),
+                    AppSettings::default(),
+                    clock,
+                    &mut outputs,
+                )
+            };
+            let _ = ctx.with_state_mut(|app| {
+                app.update_with_context(&mut app_context);
+                if !app_context.outputs().events().is_empty()
+                    || !app_context.outputs().telemetry().is_empty()
+                {
+                    app.on_outputs(app_context.outputs());
+                }
+            });
         }
     }
 }

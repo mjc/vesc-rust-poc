@@ -1,7 +1,18 @@
 //! Deterministic host-side runner for [`VescApp`](super::VescApp).
 
-use super::{AppInputs, VescApp};
+use super::{
+    AppClock, AppContext, AppFailure, AppInputs, AppOutputs, AppReadings, AppSettings, VescApp,
+};
+use crate::Power;
 use crate::firmware::AppDataReplyBuffer;
+use core::time::Duration;
+use std::vec::Vec;
+
+mod simulation;
+pub use simulation::{
+    CsvRideReplay, ReplayError, ReplayFrame, ReplayOptions, ScenarioBuilder, ScenarioError,
+    ScenarioFrame, SimulatedFailure, SimulationCliError, SimulationScenario, run_simulation_cli,
+};
 
 /// Runs an app on the host without sleeping or requiring firmware.
 ///
@@ -12,7 +23,53 @@ pub struct AppSimulator<A: VescApp> {
     state: A,
     inputs: AppInputs,
     elapsed_ms: u64,
+    clock_elapsed_ms: u64,
+    tick: u64,
+    readings: AppReadings,
+    app_settings: AppSettings,
+    outputs: AppOutputs,
+    snapshots: Vec<SimulationSnapshot>,
+    dropped_snapshots: u64,
+    failures: Vec<SimulationFailureRecord>,
     reply: AppDataReplyBuffer,
+}
+
+/// Inputs, clock, and outputs observed during one scheduled app update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimulationSnapshot {
+    /// Clock value for the callback.
+    pub clock: AppClock,
+    /// Legacy sensor inputs for the callback.
+    pub inputs: AppInputs,
+    /// Typed controller readings for the callback.
+    pub readings: AppReadings,
+    /// Bounded events and telemetry emitted by the callback.
+    pub outputs: AppOutputs,
+}
+
+/// One deliberate fault injected while running a scenario.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimulationFailureRecord {
+    /// Scenario time at which the fault was attached.
+    pub timestamp_ms: u64,
+    /// Kind of fault injected.
+    pub failure: SimulatedFailure,
+}
+
+/// Maximum output snapshots retained by one simulator.
+pub const SIMULATOR_SNAPSHOT_CAPACITY: usize = 100_000;
+/// Owned serialized settings that can initialize a fresh simulator instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SimulatorSettingsRecord {
+    bytes: Vec<u8>,
+}
+
+impl SimulatorSettingsRecord {
+    /// Serialized configuration bytes, including its schema signature.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 impl<A: VescApp> AppSimulator<A> {
@@ -23,6 +80,14 @@ impl<A: VescApp> AppSimulator<A> {
             state: A::start(),
             inputs: AppInputs::default(),
             elapsed_ms: 0,
+            clock_elapsed_ms: 0,
+            tick: 0,
+            readings: AppReadings::default(),
+            app_settings: AppSettings::default(),
+            outputs: AppOutputs::new(),
+            snapshots: Vec::new(),
+            dropped_snapshots: 0,
+            failures: Vec::new(),
             reply: AppDataReplyBuffer::new(),
         }
     }
@@ -30,6 +95,26 @@ impl<A: VescApp> AppSimulator<A> {
     /// Sets the inputs used by subsequent update callbacks.
     pub fn set_inputs(&mut self, inputs: AppInputs) {
         self.inputs = inputs.finite();
+        let derived = AppReadings::from_inputs(self.inputs, self.app_settings);
+        self.readings.electrical_speed = derived.electrical_speed;
+        self.readings.mechanical_speed = derived.mechanical_speed;
+        self.readings.battery_voltage = derived.battery_voltage;
+        self.readings.battery_power =
+            battery_power(self.readings.battery_current, derived.battery_voltage);
+    }
+
+    /// Sets typed controller readings used by subsequent updates.
+    pub fn set_readings(&mut self, readings: AppReadings) {
+        self.readings = AppReadings {
+            battery_power: battery_power(readings.battery_current, readings.battery_voltage),
+            ..readings
+        };
+    }
+
+    /// Sets controller settings copied into subsequent update contexts.
+    pub fn set_app_settings(&mut self, settings: AppSettings) {
+        self.app_settings = settings;
+        self.set_inputs(self.inputs);
     }
 
     /// Deliver a sample and advance one full update interval.
@@ -46,8 +131,131 @@ impl<A: VescApp> AppSimulator<A> {
         let updates = total / interval;
         self.elapsed_ms = total % interval;
         for _ in 0..updates {
-            self.state.update(self.inputs);
+            let interval = u64::from(super::interval_ms::<A>());
+            self.clock_elapsed_ms = self.clock_elapsed_ms.saturating_add(interval);
+            let clock = AppClock::new(Duration::from_millis(self.clock_elapsed_ms), self.tick);
+            self.invoke_update(clock, None);
         }
+    }
+
+    /// Apply one recorded sample and invoke an update at its exact timestamp.
+    /// This preserves replay times across apps whose configured update
+    /// intervals differ; use [`advance_ms`](Self::advance_ms) for interval scheduling.
+    pub fn step_at(&mut self, timestamp_ms: u64, inputs: AppInputs) {
+        self.step_at_with_failure(timestamp_ms, inputs, None);
+    }
+
+    /// Apply one exact-time input frame with an optional simulated failure.
+    pub fn step_at_with_failure(
+        &mut self,
+        timestamp_ms: u64,
+        inputs: AppInputs,
+        failure: Option<SimulatedFailure>,
+    ) {
+        self.set_inputs(inputs);
+        self.clock_elapsed_ms = timestamp_ms;
+        let clock = AppClock::new(Duration::from_millis(timestamp_ms), self.tick);
+        self.invoke_update(clock, failure.map(app_failure));
+    }
+
+    fn invoke_update(&mut self, clock: AppClock, failure: Option<AppFailure>) {
+        self.tick = self.tick.saturating_add(1);
+        let clock = AppClock::new(clock.elapsed, self.tick);
+        self.outputs.clear();
+        {
+            let mut context = AppContext::new_with_failure(
+                self.inputs,
+                self.readings,
+                self.app_settings,
+                clock,
+                failure,
+                &mut self.outputs,
+            );
+            self.state.update_with_context(&mut context);
+        }
+        self.deliver_outputs();
+        self.capture_snapshot(clock);
+    }
+
+    fn deliver_outputs(&mut self) {
+        if !self.outputs.events().is_empty() || !self.outputs.telemetry().is_empty() {
+            self.state.on_outputs(&self.outputs);
+        }
+    }
+
+    fn capture_snapshot(&mut self, clock: AppClock) {
+        if self.snapshots.len() < SIMULATOR_SNAPSHOT_CAPACITY {
+            self.snapshots.push(SimulationSnapshot {
+                clock,
+                inputs: self.inputs,
+                readings: self.readings,
+                outputs: self.outputs,
+            });
+        } else {
+            self.dropped_snapshots = self.dropped_snapshots.saturating_add(1);
+        }
+    }
+
+    /// Bounded per-update snapshots captured so far.
+    #[must_use]
+    pub fn snapshots(&self) -> &[SimulationSnapshot] {
+        &self.snapshots
+    }
+
+    /// Number of updates omitted after the snapshot capacity was reached.
+    #[must_use]
+    pub const fn dropped_snapshots(&self) -> u64 {
+        self.dropped_snapshots
+    }
+
+    /// Outputs emitted during the most recent update callback.
+    #[must_use]
+    pub const fn outputs(&self) -> &AppOutputs {
+        &self.outputs
+    }
+
+    /// Faults requested by the most recently run scenario or replay.
+    #[must_use]
+    pub fn failures(&self) -> &[SimulationFailureRecord] {
+        &self.failures
+    }
+
+    /// Invoke one update for each recorded frame at that frame's timestamp.
+    /// Each app revision sees the same inputs and time values regardless of its
+    /// firmware update interval; use [`advance_ms`](Self::advance_ms) to test
+    /// firmware interval scheduling.
+    pub fn run_replay(&mut self, replay: &CsvRideReplay) {
+        self.reset_capture();
+        self.failures.clear();
+        for frame in replay.frames() {
+            self.step_at(frame.timestamp_ms, frame.inputs);
+        }
+    }
+
+    /// Run one deterministic built-in or user-built scenario.
+    pub fn run_scenario(&mut self, scenario: &SimulationScenario) {
+        self.reset_capture();
+        self.failures.clear();
+        for frame in scenario.frames() {
+            if let Some(failure) = frame.failure
+                && self.failures.len() < SIMULATOR_SNAPSHOT_CAPACITY
+            {
+                self.failures.push(SimulationFailureRecord {
+                    timestamp_ms: frame.timestamp_ms,
+                    failure,
+                });
+            }
+            self.step_at_with_failure(frame.timestamp_ms, frame.inputs, frame.failure);
+        }
+    }
+
+    fn reset_capture(&mut self) {
+        self.elapsed_ms = 0;
+        self.clock_elapsed_ms = 0;
+        self.tick = 0;
+        self.snapshots.clear();
+        self.dropped_snapshots = 0;
+        self.outputs.clear();
     }
 
     /// Dispatches one message and returns the response bytes, if any.
@@ -73,6 +281,24 @@ impl<A: VescApp> AppSimulator<A> {
     pub fn stop(self) {
         drop(self);
     }
+}
+
+fn app_failure(failure: SimulatedFailure) -> AppFailure {
+    match failure {
+        SimulatedFailure::SensorUnavailable => AppFailure::SensorUnavailable,
+        SimulatedFailure::ControllerCommunication => AppFailure::ControllerCommunication,
+        SimulatedFailure::SettingsStorage => AppFailure::SettingsStorage,
+    }
+}
+
+fn battery_power(
+    current: Option<crate::InputCurrent>,
+    voltage: Option<crate::InputVoltage>,
+) -> Option<Power> {
+    current.zip(voltage).and_then(|(current, voltage)| {
+        let watts = current.as_amps() * voltage.as_volts();
+        watts.is_finite().then(|| Power::from_watts(watts))
+    })
 }
 
 impl<A: VescApp> Default for AppSimulator<A> {
@@ -105,5 +331,36 @@ impl<A: super::ConfigurableApp> AppSimulator<A> {
     /// Returns a field error and leaves the active settings intact on failure.
     pub fn configure(&mut self, value: A::Config) -> Result<(), crate::ConfigError> {
         self.settings_mut().replace(value)
+    }
+
+    /// Snapshot active serialized settings for a later simulator restart.
+    #[must_use]
+    pub fn settings_record(&self) -> SimulatorSettingsRecord {
+        SimulatorSettingsRecord {
+            bytes: self.settings().as_bytes().to_vec(),
+        }
+    }
+
+    /// Restore a saved record through the config schema's normal validation.
+    ///
+    /// # Errors
+    /// Returns the config schema error when record bytes are invalid.
+    pub fn restore_settings_record(
+        &mut self,
+        record: &SimulatorSettingsRecord,
+    ) -> Result<(), crate::ConfigError> {
+        self.settings_mut().apply_bytes(record.as_bytes())
+    }
+
+    /// Start a fresh app instance using a previously captured settings record.
+    ///
+    /// # Errors
+    /// Returns the config schema error when record bytes are invalid.
+    pub fn with_settings_record(
+        record: &SimulatorSettingsRecord,
+    ) -> Result<Self, crate::ConfigError> {
+        let mut simulator = Self::new();
+        simulator.restore_settings_record(record)?;
+        Ok(simulator)
     }
 }

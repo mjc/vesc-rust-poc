@@ -2,13 +2,34 @@
 #![cfg(feature = "config-derive")]
 #![forbid(unsafe_code)]
 
-use vescpkg_rs::{ConfigError, Settings, VescConfig};
+use vescpkg_rs::{ConfigError, ConfigKind, Settings, VescChoice, VescConfig};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VescChoice)]
+#[repr(u8)]
+enum DriveMode {
+    #[vesc_choice(label = "Coast", default)]
+    Coast = 0,
+    #[vesc_choice(label = "Brake")]
+    Brake = 1,
+}
 
 #[derive(Debug, PartialEq, VescConfig)]
+#[vesc(validate = Self::valid, migrate = Self::migrate)]
 struct Tuning {
     #[vesc(default = true, label = "Enabled")]
     enabled: bool,
-    #[vesc(default = 2, min = 1, max = 3)]
+    #[vesc(
+        default = 2,
+        min = 0,
+        max = 2,
+        group = "Drive",
+        subgroup = "Modes",
+        description = "Select a motor response",
+        tooltip = "Changes apply after restart",
+        scale = "2",
+        visible_if = "enabled",
+        choices = "Eco:0,Trail:1,Boost:2"
+    )]
     mode: u8,
     #[vesc(
         default = 256,
@@ -22,6 +43,121 @@ struct Tuning {
     offset: i32,
     #[vesc(default = 1.5, min = -2.0, max = 2.0)]
     gain: f32,
+}
+
+#[derive(Debug, PartialEq, VescConfig)]
+struct ScaledGain {
+    #[vesc(default = 1.25, min = -10.0, max = 10.0, scale = "100", unit = "A")]
+    gain: f32,
+}
+
+#[derive(Debug, PartialEq, VescConfig)]
+struct TypedTuning {
+    #[vesc(default = 0, choices = "Coast:0,Brake:1", choice)]
+    mode: DriveMode,
+}
+
+impl Tuning {
+    fn valid(&self) -> bool {
+        self.mode != 1 || self.limit >= 2000
+    }
+
+    fn migrate(bytes: &[u8]) -> Option<[u8; 16]> {
+        (bytes.first() == Some(&0xAA)).then_some(Self::DEFAULT_BYTES)
+    }
+}
+
+#[test]
+fn derives_structured_host_metadata_without_changing_the_field_byte_layout() {
+    assert_eq!(Tuning::FIELDS.len(), 5);
+    let mode = Tuning::FIELDS
+        .iter()
+        .find(|field| field.name == "mode")
+        .expect("mode metadata");
+    assert_eq!(mode.group, "Drive");
+    assert_eq!(mode.subgroup, "Modes");
+    assert_eq!(mode.description, "Select a motor response");
+    assert_eq!(mode.tooltip, "Changes apply after restart");
+    assert_eq!(mode.scale.to_bits(), 2.0_f32.to_bits());
+    assert_eq!(mode.visible_if, Some("enabled"));
+    assert_eq!(mode.kind, ConfigKind::Enum);
+    assert_eq!(mode.choices.len(), 3);
+    assert_eq!(mode.choices[1].label, "Trail");
+    assert_eq!(Tuning::LEN, 16);
+    assert_eq!(
+        &Tuning::DEFAULT_BYTES[4..],
+        &[1, 2, 1, 0, 255, 255, 255, 214, 63, 192, 0, 0]
+    );
+    let xml = std::str::from_utf8(Tuning::XML_UNCOMPRESSED).unwrap();
+    assert!(xml.contains("<enumNames>Trail</enumNames>"));
+    assert!(xml.contains("<editorScale>2</editorScale>"));
+    assert!(!xml.contains("<showCondition>"));
+    assert!(xml.contains("<groupName>Drive</groupName>"));
+    assert!(xml.contains("<subgroupName>Modes</subgroupName>"));
+}
+
+#[test]
+fn cross_field_validation_and_opt_in_migration_are_atomic() {
+    let mut settings = Settings::<Tuning>::default();
+    let invalid = Tuning {
+        mode: 1,
+        ..Tuning::default()
+    };
+    assert_eq!(
+        settings.replace(invalid),
+        Err(ConfigError::InvalidValue("Tuning"))
+    );
+    assert_eq!(*settings, Tuning::default());
+    settings.apply_bytes(&[0xAA; 16]).unwrap();
+    assert_eq!(*settings, Tuning::default());
+    assert_eq!(settings.as_bytes(), Tuning::DEFAULT_BYTES);
+    settings.apply_bytes(&[0xAA; 7]).unwrap();
+    assert_eq!(settings.as_bytes(), Tuning::DEFAULT_BYTES);
+    let before = settings.as_bytes().to_vec();
+    assert_eq!(settings.apply_bytes(&[0xBB; 7]), Err(ConfigError::Length));
+    assert_eq!(settings.as_bytes(), before);
+    assert_eq!(*settings, Tuning::default());
+}
+
+#[test]
+fn scaled_f32_uses_a_signed_fixed_point_wire_image() {
+    let value = ScaledGain { gain: 2.5 };
+    let bytes = value.encode().unwrap();
+    assert_eq!(&bytes[4..], &250_i16.to_be_bytes());
+    assert_eq!(ScaledGain::decode(&bytes).unwrap(), value);
+    assert_eq!(ScaledGain::LEN, 6);
+    let xml = std::str::from_utf8(ScaledGain::XML_UNCOMPRESSED).unwrap();
+    assert!(xml.contains("<vTxDoubleScale>100</vTxDoubleScale>"));
+    assert!(xml.contains("<vTx>7</vTx>"));
+}
+
+#[test]
+fn typed_choice_fields_round_trip_with_checked_variant_metadata() {
+    assert_eq!(DriveMode::CHOICES.len(), 2);
+    assert_eq!(DriveMode::DEFAULT, DriveMode::Coast);
+    assert_eq!(DriveMode::Brake.to_u8(), 1);
+    assert_eq!(DriveMode::from_u8(0), Some(DriveMode::Coast));
+    assert_eq!(DriveMode::from_u8(2), None);
+    assert_eq!(TypedTuning::default().mode, DriveMode::Coast);
+    assert_eq!(TypedTuning::DEFAULT_BYTES[4], 0);
+
+    let typed = TypedTuning {
+        mode: DriveMode::Brake,
+    };
+    let bytes = typed.encode().unwrap();
+    assert_eq!(bytes[4], 1);
+    assert_eq!(TypedTuning::decode(&bytes).unwrap(), typed);
+    assert_eq!(TypedTuning::FIELDS[0].kind, ConfigKind::Enum);
+    assert_eq!(TypedTuning::FIELDS[0].choices[1].label, "Brake");
+    let xml = std::str::from_utf8(TypedTuning::XML_UNCOMPRESSED).unwrap();
+    assert!(xml.contains("<enumNames>Brake</enumNames>"));
+
+    let mut invalid = bytes;
+    invalid[4] = 2;
+    assert_eq!(
+        TypedTuning::decode(&invalid),
+        Err(ConfigError::InvalidValue("mode"))
+    );
 }
 
 #[test]

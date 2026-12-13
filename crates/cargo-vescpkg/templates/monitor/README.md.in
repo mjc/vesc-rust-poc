@@ -29,6 +29,7 @@ unit. The SDK generates the controller settings and checks each update.
 The monitor keeps changes in memory until the package restarts. Send the
 app-data message `status` to read the result of the latest comparison.
 
-Run `cargo test` to check the behavior. Run `cargo vescpkg doctor` to check
+Run `cargo test` to check the behavior. Run `cargo vescpkg setup` to check
 the tools, then `cargo vescpkg build` to create the STM32 package. The
-command prints the archive path.
+command prints the archive path. Run `cargo vescpkg upgrade` later to update
+the generated SDK pins to the revision used by the installed CLI.

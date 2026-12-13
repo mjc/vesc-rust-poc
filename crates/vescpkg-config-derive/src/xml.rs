@@ -5,10 +5,10 @@ use flate2::{Compression, write::ZlibEncoder};
 use super::{Field, Kind};
 
 /// Generate the `ConfigParams` XML payload and the serializer signature expected by VESC Tool.
-pub(super) fn generate(fields: &[Field]) -> (u32, Vec<u8>) {
+pub(super) fn generate(fields: &[Field]) -> (u32, Vec<u8>, Vec<u8>) {
     let signature = signature(fields);
     let xml = config_params_xml(fields);
-    (signature, compress(xml.as_bytes()))
+    (signature, compress(xml.as_bytes()), xml.into_bytes())
 }
 
 pub(super) fn compress(xml: &[u8]) -> Vec<u8> {
@@ -45,17 +45,40 @@ fn config_params_xml(fields: &[Field]) -> String {
         push_xml_escaped(&mut xml, &field.name);
         xml.push_str("</ser>\n");
     }
-    xml.push_str(
-        "  </SerOrder>\n  <Grouping>\n    <group>\n      <groupName>General</groupName>\n      <subgroup>\n        <subgroupName>Settings</subgroupName>\n        <subgroupParams>\n",
-    );
+    xml.push_str("  </SerOrder>\n  <Grouping>\n");
+    let mut groups = Vec::new();
     for field in fields {
-        xml.push_str("          <param>");
-        push_xml_escaped(&mut xml, &field.name);
-        xml.push_str("</param>\n");
+        if !groups.contains(&field.group) {
+            groups.push(field.group.clone());
+        }
     }
-    xml.push_str(
-        "        </subgroupParams>\n      </subgroup>\n    </group>\n  </Grouping>\n</ConfigParams>\n",
-    );
+    for group in groups {
+        xml.push_str("    <group>\n      <groupName>");
+        push_xml_escaped(&mut xml, &group);
+        xml.push_str("</groupName>\n");
+        let mut subgroups = Vec::new();
+        for field in fields.iter().filter(|field| field.group == group) {
+            if !subgroups.contains(&field.subgroup) {
+                subgroups.push(field.subgroup.clone());
+            }
+        }
+        for subgroup in subgroups {
+            xml.push_str("      <subgroup>\n        <subgroupName>");
+            push_xml_escaped(&mut xml, &subgroup);
+            xml.push_str("</subgroupName>\n        <subgroupParams>\n");
+            for field in fields
+                .iter()
+                .filter(|field| field.group == group && field.subgroup == subgroup)
+            {
+                xml.push_str("          <param>");
+                push_xml_escaped(&mut xml, &field.name);
+                xml.push_str("</param>\n");
+            }
+            xml.push_str("        </subgroupParams>\n      </subgroup>\n");
+        }
+        xml.push_str("    </group>\n");
+    }
+    xml.push_str("  </Grouping>\n</ConfigParams>\n");
     xml
 }
 
@@ -65,8 +88,10 @@ fn write_param(xml: &mut String, field: &Field) {
     xml.push_str(">\n      <longName>");
     push_xml_escaped(xml, &field.label);
     xml.push_str("</longName>\n      <type>");
-    xml.push_str(&kind_type(field.kind).to_string());
-    xml.push_str("</type>\n      <transmittable>1</transmittable>\n      <description></description>\n      <cDefine></cDefine>\n");
+    xml.push_str(&kind_type(field).to_string());
+    xml.push_str("</type>\n      <transmittable>1</transmittable>\n      <description>");
+    push_xml_escaped(xml, &field.description);
+    xml.push_str("</description>\n      <cDefine></cDefine>\n");
 
     match field.kind {
         Kind::Bool => {
@@ -74,8 +99,27 @@ fn write_param(xml: &mut String, field: &Field) {
             push_xml_escaped(xml, &field.default);
             xml.push_str("</valInt>\n");
         }
+        Kind::U8 | Kind::U16 if !field.choices.is_empty() => {
+            xml.push_str("      <editorScale>");
+            push_xml_escaped(xml, &field.scale);
+            xml.push_str("</editorScale>\n      <suffix>");
+            push_xml_escaped(xml, &field.unit);
+            xml.push_str("</suffix>\n");
+            xml.push_str("      <valInt>");
+            push_xml_escaped(xml, &field.default);
+            xml.push_str("</valInt>\n");
+            for (_, label) in &field.choices {
+                xml.push_str("      <enumNames>");
+                push_xml_escaped(xml, label);
+                xml.push_str("</enumNames>\n");
+            }
+        }
         Kind::U8 | Kind::U16 | Kind::I32 => {
-            xml.push_str("      <editorScale>1</editorScale>\n      <editAsPercentage>0</editAsPercentage>\n      <maxInt>");
+            xml.push_str("      <editorScale>");
+            push_xml_escaped(xml, &field.scale);
+            xml.push_str(
+                "</editorScale>\n      <editAsPercentage>0</editAsPercentage>\n      <maxInt>",
+            );
             push_xml_escaped(xml, &field.max);
             xml.push_str("</maxInt>\n      <minInt>");
             push_xml_escaped(xml, &field.min);
@@ -84,7 +128,7 @@ fn write_param(xml: &mut String, field: &Field) {
             xml.push_str("</valInt>\n      <suffix>");
             push_xml_escaped(xml, &field.unit);
             xml.push_str("</suffix>\n      <vTx>");
-            xml.push_str(&kind_tx(field.kind).to_string());
+            xml.push_str(&kind_tx_for_field(field).to_string());
             xml.push_str("</vTx>\n");
         }
         Kind::F32 => {
@@ -94,10 +138,12 @@ fn write_param(xml: &mut String, field: &Field) {
             push_xml_escaped(xml, &field.min);
             xml.push_str("</minDouble>\n      <showDisplay>0</showDisplay>\n      <stepDouble>0.1</stepDouble>\n      <valDouble>");
             push_xml_escaped(xml, &field.default);
-            xml.push_str("</valDouble>\n      <vTxDoubleScale>1</vTxDoubleScale>\n      <suffix>");
+            xml.push_str("</valDouble>\n      <vTxDoubleScale>");
+            push_xml_escaped(xml, &field.scale);
+            xml.push_str("</vTxDoubleScale>\n      <suffix>");
             push_xml_escaped(xml, &field.unit);
             xml.push_str("</suffix>\n      <vTx>");
-            xml.push_str(&kind_tx(field.kind).to_string());
+            xml.push_str(&kind_tx_for_field(field).to_string());
             xml.push_str("</vTx>\n");
         }
     }
@@ -107,11 +153,12 @@ fn write_param(xml: &mut String, field: &Field) {
     xml.push_str(">\n");
 }
 
-fn kind_type(kind: Kind) -> u8 {
-    match kind {
-        Kind::Bool => 5,                       // CFG_T_BOOL
-        Kind::U8 | Kind::U16 | Kind::I32 => 2, // CFG_T_INT
-        Kind::F32 => 1,                        // CFG_T_DOUBLE
+fn kind_type(field: &Field) -> u8 {
+    match (field.kind, field.choices.is_empty()) {
+        (Kind::Bool, _) => 5,                       // CFG_T_BOOL
+        (Kind::U8, false) => 4,                     // CFG_T_ENUM
+        (Kind::U8 | Kind::U16 | Kind::I32, _) => 2, // CFG_T_INT
+        (Kind::F32, _) => 1,                        // CFG_T_DOUBLE
     }
 }
 
@@ -131,13 +178,28 @@ fn signature(fields: &[Field]) -> u32 {
         for byte in field
             .name
             .bytes()
-            .chain(kind_type(field.kind).to_string().bytes())
-            .chain(kind_tx(field.kind).to_string().bytes())
+            .chain(kind_type(field).to_string().bytes())
+            .chain(kind_tx_for_field(field).to_string().bytes())
         {
             crc = crate::import::crc32c_byte(crc, byte);
         }
+        for (_, label) in &field.choices {
+            for byte in label.bytes() {
+                crc = crate::import::crc32c_byte(crc, byte);
+            }
+        }
     }
     !crc
+}
+
+fn kind_tx_for_field(field: &Field) -> u8 {
+    if !field.choices.is_empty() && field.kind == Kind::U8 {
+        0
+    } else if field.kind == Kind::F32 && field.scaled_f32 {
+        7
+    } else {
+        kind_tx(field.kind)
+    }
 }
 
 fn push_xml_escaped(xml: &mut String, value: &str) {
@@ -161,30 +223,43 @@ mod tests {
 
     use super::super::{Field, Kind};
 
+    fn make_field(
+        name: &str,
+        label: &str,
+        unit: &str,
+        kind: Kind,
+        default: &str,
+        min: &str,
+        max: &str,
+    ) -> Field {
+        Field {
+            name: name.into(),
+            label: label.into(),
+            unit: unit.into(),
+            kind,
+            default: default.into(),
+            min: min.into(),
+            max: max.into(),
+            group: "General".into(),
+            subgroup: "Settings".into(),
+            description: String::new(),
+            tooltip: String::new(),
+            scale: "1".into(),
+            scaled_f32: false,
+            visible_if: None,
+            choices: Vec::new(),
+            typed_choice: false,
+        }
+    }
+
     #[test]
     fn generates_vesc_schema_signature_and_length_prefixed_zlib() {
         let fields = [
-            Field {
-                name: "enabled".into(),
-                label: "Enable <feature>".into(),
-                unit: String::new(),
-                kind: Kind::Bool,
-                default: "1".into(),
-                min: "0".into(),
-                max: "1".into(),
-            },
-            Field {
-                name: "gain".into(),
-                label: "Gain & response".into(),
-                unit: "A".into(),
-                kind: Kind::F32,
-                default: "0.5".into(),
-                min: "0".into(),
-                max: "2".into(),
-            },
+            make_field("enabled", "Enable <feature>", "", Kind::Bool, "1", "0", "1"),
+            make_field("gain", "Gain & response", "A", Kind::F32, "0.5", "0", "2"),
         ];
 
-        let (signature, compressed) = super::generate(&fields);
+        let (signature, compressed, raw_xml) = super::generate(&fields);
         assert_eq!(signature, 2_263_283_822);
 
         let xml_len = u32::from_be_bytes(compressed[..4].try_into().unwrap()) as usize;
@@ -193,6 +268,7 @@ mod tests {
             .read_to_end(&mut xml)
             .unwrap();
         assert_eq!(xml.len(), xml_len);
+        assert_eq!(raw_xml, xml);
         let xml = String::from_utf8(xml).unwrap();
 
         assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
@@ -213,15 +289,7 @@ mod tests {
 
     #[test]
     fn signature_depends_on_serialized_types_and_order_not_ui_metadata() {
-        let mut field = Field {
-            name: "count".into(),
-            label: "Count".into(),
-            unit: String::new(),
-            kind: Kind::U16,
-            default: "4".into(),
-            min: "0".into(),
-            max: "10".into(),
-        };
+        let mut field = make_field("count", "Count", "", Kind::U16, "4", "0", "10");
         let signature = super::signature(std::slice::from_ref(&field));
         assert_eq!(signature, 2_424_331_677);
         field.label = "New label".into();
@@ -231,18 +299,30 @@ mod tests {
         assert_ne!(signature, super::signature(std::slice::from_ref(&field)));
         let mut fields = [
             field,
-            Field {
-                name: "enabled".into(),
-                kind: Kind::Bool,
-                label: String::new(),
-                unit: String::new(),
-                default: "1".into(),
-                min: "0".into(),
-                max: "1".into(),
-            },
+            make_field("enabled", "", "", Kind::Bool, "1", "0", "1"),
         ];
         let ordered = super::signature(&fields);
         fields.reverse();
         assert_ne!(ordered, super::signature(&fields));
+    }
+
+    #[test]
+    fn generated_choice_schema_round_trips_with_enum_labels_in_signature() {
+        let mut mode = make_field("mode", "Mode", "", Kind::U8, "0", "0", "1");
+        mode.choices = vec![(0, "Eco".into()), (1, "Trail".into())];
+        let (signature, _, xml) = super::generate(std::slice::from_ref(&mode));
+        let parsed = crate::import::parse_xml(&xml).expect("generated enum schema");
+        assert_eq!(parsed.signature, signature);
+        assert_eq!(parsed.fields[0].width, 1);
+
+        mode.choices[1].1 = "Sport".into();
+        let (renamed_signature, _, renamed_xml) = super::generate(&[mode]);
+        assert_ne!(signature, renamed_signature);
+        assert_eq!(
+            crate::import::parse_xml(&renamed_xml)
+                .expect("renamed enum schema")
+                .signature,
+            renamed_signature
+        );
     }
 }

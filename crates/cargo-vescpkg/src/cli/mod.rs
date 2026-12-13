@@ -12,6 +12,7 @@ mod init;
 mod packages;
 mod probes;
 mod qml;
+mod setup;
 
 #[cfg(test)]
 mod tests;
@@ -32,10 +33,14 @@ struct Cli {
 enum Command {
     /// Check the local Rust and ARM tools needed to build VESC packages.
     Doctor,
+    /// Check build tools and optionally install the Rust target.
+    Setup(SetupArgs),
     /// Compile, audit, and pack a Rust crate for STM32.
     Build(BuildArgs),
     /// Create a standalone Rust VESC package in a new or empty directory.
     Init(InitArgs),
+    /// Update generated Git SDK pins in the current Cargo manifest.
+    Upgrade(UpgradeArgs),
     #[command(name = "elf-audit")]
     ElfAudit(ElfAuditArgs),
     #[command(name = "size-report")]
@@ -95,7 +100,7 @@ struct BuildArgs {
 enum InitTemplate {
     /// Reply to messages with a single function.
     Starter,
-    /// Simulate a periodic motor speed monitor. Requires --sdk-path.
+    /// Simulate a periodic motor speed monitor.
     Monitor,
 }
 
@@ -113,6 +118,23 @@ struct InitArgs {
     /// Starter project to generate.
     #[arg(long, value_enum, default_value = "starter")]
     template: InitTemplate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Args)]
+struct SetupArgs {
+    /// Install the required Rust target with rustup when it is missing.
+    #[arg(long)]
+    install_rust_target: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct UpgradeArgs {
+    /// Explicitly select a 40-character SDK Git revision.
+    #[arg(long)]
+    revision: Option<String>,
+    /// Cargo manifest to update (defaults to ./Cargo.toml).
+    #[arg(long)]
+    manifest_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -456,8 +478,10 @@ where
 {
     match parse_args(args) {
         Ok(Command::Doctor) => doctor::run(),
+        Ok(Command::Setup(args)) => setup::run(args),
         Ok(Command::Build(args)) => packages::run_build(args),
         Ok(Command::Init(args)) => init::run_init(args),
+        Ok(Command::Upgrade(args)) => setup::run_upgrade(args),
         Ok(Command::ElfAudit(args)) => packages::run_elf_audit(&args),
         Ok(Command::SizeReport(args)) => packages::run_size_report(&args),
         Ok(Command::PackagePack(command)) => packages::run_package_pack(&command),

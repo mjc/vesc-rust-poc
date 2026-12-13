@@ -1,8 +1,10 @@
 //! Compile settings metadata on the host so firmware only needs fixed-size data.
 #![forbid(unsafe_code)]
 
+mod choice;
 mod image;
 mod import;
+mod message;
 mod xml;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,13 +24,22 @@ struct Field {
     default: String,
     min: String,
     max: String,
+    group: String,
+    subgroup: String,
+    description: String,
+    tooltip: String,
+    scale: String,
+    scaled_f32: bool,
+    visible_if: Option<String>,
+    choices: Vec<(i64, String)>,
+    typed_choice: bool,
 }
 
 mod parse;
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Error, Fields, Result, parse_macro_input};
+use syn::{Attribute, Data, DeriveInput, Error, Fields, Path, Result, parse_macro_input};
 
 /// Generate defaults, validated serialization and VESC XML for named settings.
 ///
@@ -50,6 +61,22 @@ pub fn derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         .into()
 }
 
+/// Generate a bounded, fixed-layout VESC app-data message codec and schema.
+#[proc_macro_derive(VescMessage, attributes(vesc_message))]
+pub fn derive_message(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    message::expand(&parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Derive checked metadata and conversions for a fixed `repr(u8)` choice enum.
+#[proc_macro_derive(VescChoice, attributes(vesc_choice))]
+pub fn derive_choice(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    choice::expand(&parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
 impl Field {
     fn default_bytes(&self) -> Vec<u8> {
         // parse::bounded has already checked the value in its destination type.
@@ -57,6 +84,13 @@ impl Field {
             Kind::Bool | Kind::U8 => vec![self.default.parse().unwrap()],
             Kind::U16 => self.default.parse::<u16>().unwrap().to_be_bytes().to_vec(),
             Kind::I32 => self.default.parse::<i32>().unwrap().to_be_bytes().to_vec(),
+            Kind::F32 if self.scaled_f32 => {
+                let scaled = (self.default.parse::<f32>().unwrap()
+                    * self.scale.parse::<f32>().unwrap())
+                .round();
+                let value = scaled.to_string().parse::<i16>().unwrap();
+                value.to_be_bytes().to_vec()
+            }
             Kind::F32 => self.default.parse::<f32>().unwrap().to_be_bytes().to_vec(),
         }
     }
@@ -72,6 +106,27 @@ impl Field {
                 quote!(#f)
             }
             _ => value.parse().unwrap(),
+        }
+    }
+
+    fn metadata_value(&self, value: &str) -> TokenStream {
+        match self.kind {
+            Kind::Bool => {
+                let value = value == "1";
+                quote!(::vescpkg_rs::ConfigValue::Bool(#value))
+            }
+            Kind::U8 | Kind::U16 => {
+                let value = value.parse::<u32>().unwrap();
+                quote!(::vescpkg_rs::ConfigValue::Unsigned(#value))
+            }
+            Kind::I32 => {
+                let value = value.parse::<i32>().unwrap();
+                quote!(::vescpkg_rs::ConfigValue::Signed(#value))
+            }
+            Kind::F32 => {
+                let value = value.parse::<f32>().unwrap();
+                quote!(::vescpkg_rs::ConfigValue::Float(#value))
+            }
         }
     }
 }
@@ -94,20 +149,74 @@ fn named_fields(input: &DeriveInput) -> Result<&syn::FieldsNamed> {
 }
 
 fn expand(input: &DeriveInput) -> Result<TokenStream> {
-    let mut options = input.attrs.iter().filter(|a| a.path().is_ident("vesc"));
-    if let Some(attr) = options.next() {
-        if let Some(extra) = options.next() {
+    let attrs = input
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("vesc"))
+        .collect::<Vec<_>>();
+    if attrs
+        .iter()
+        .any(|attr| contains_schema(attr).unwrap_or(false))
+    {
+        if attrs.len() != 1 {
             return Err(Error::new_spanned(
-                extra,
+                input,
                 "combine schema options into one #[vesc(...)] attribute",
             ));
         }
-        return image::expand(input, attr);
+        return image::expand(input, attrs[0]);
     }
-    expand_fields(input)
+    let hooks = parse_hooks(&attrs)?;
+    expand_fields(input, hooks)
 }
 
-fn expand_fields(input: &DeriveInput) -> Result<TokenStream> {
+#[derive(Default)]
+struct Hooks {
+    validate: Option<Path>,
+    migrate: Option<Path>,
+    preview: bool,
+}
+
+fn contains_schema(attr: &Attribute) -> Result<bool> {
+    let mut schema = false;
+    attr.parse_nested_meta(|meta| {
+        schema |= meta.path.is_ident("schema");
+        if meta.input.peek(syn::Token![=]) {
+            meta.value()?.parse::<syn::Expr>()?;
+        }
+        Ok(())
+    })?;
+    Ok(schema)
+}
+
+fn parse_hooks(attrs: &[&Attribute]) -> Result<Hooks> {
+    let mut hooks = Hooks::default();
+    for attr in attrs {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("preview") {
+                if hooks.preview {
+                    return Err(meta.error("duplicate preview option"));
+                }
+                hooks.preview = meta.value()?.parse::<syn::LitBool>()?.value;
+                return Ok(());
+            }
+            let slot = if meta.path.is_ident("validate") {
+                &mut hooks.validate
+            } else if meta.path.is_ident("migrate") {
+                &mut hooks.migrate
+            } else {
+                return Err(meta.error("expected validate or migrate"));
+            };
+            if slot.replace(meta.value()?.parse::<Path>()?).is_some() {
+                return Err(meta.error("duplicate config hook"));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(hooks)
+}
+
+fn expand_fields(input: &DeriveInput, hooks: Hooks) -> Result<TokenStream> {
     let name = &input.ident;
     let fields = named_fields(input)?;
     let schema = fields
@@ -115,60 +224,42 @@ fn expand_fields(input: &DeriveInput) -> Result<TokenStream> {
         .iter()
         .map(Field::parse)
         .collect::<Result<Vec<_>>>()?;
-    let mut default_bytes = vec![0; 4];
-    let (mut defaults, mut checks, mut encode, mut decode) = (
-        TokenStream::new(),
-        TokenStream::new(),
-        TokenStream::new(),
-        TokenStream::new(),
-    );
-    for (field, meta) in fields.named.iter().zip(&schema) {
-        let ident = field.ident.as_ref().unwrap();
-        let ty = &field.ty;
-        let label = &meta.name;
-        let offset = default_bytes.len();
-        default_bytes.extend(meta.default_bytes());
-        let end = default_bytes.len();
-        if end > 510 {
-            return Err(Error::new_spanned(
-                ident,
-                "VESC custom configuration exceeds 510 bytes including the signature",
-            ));
-        }
-        let value = meta.literal(&meta.default);
-        defaults.extend(quote!(#ident: #value,));
-        let invalid = quote!(::vescpkg_rs::ConfigError::InvalidValue(#label));
-        if meta.kind == Kind::Bool {
-            encode.extend(quote!(bytes[#offset] = u8::from(self.#ident);));
-            decode.extend(quote!(#ident: match bytes[#offset] {
-                0 => false, 1 => true, _ => return Err(#invalid),
-            },));
-        } else {
-            let min = meta.literal(&meta.min);
-            let max = meta.literal(&meta.max);
-            checks.extend(quote! {
-                if !(#min..=#max).contains(&self.#ident) {
-                    return Err(#invalid);
-                }
-            });
-            if meta.kind == Kind::F32 {
-                checks.extend(quote! {
-                    if ::vescpkg_rs::protocol_buffer::float32_auto_bits(self.#ident) != self.#ident.to_bits() {
-                        return Err(#invalid);
-                    }
-                });
-            }
-            encode
-                .extend(quote!(bytes[#offset..#end].copy_from_slice(&self.#ident.to_be_bytes());));
-            let indexes = offset..end;
-            decode.extend(quote!(#ident: <#ty>::from_be_bytes([#(bytes[#indexes]),*]),));
-        }
-    }
-    let (signature, xml) = xml::generate(&schema);
+    let CodecTokens {
+        default_bytes,
+        defaults,
+        checks,
+        encode,
+        decode,
+    } = codec_tokens(fields, &schema)?;
+    let (signature, xml, uncompressed_xml) = xml::generate(&schema);
+    let mut default_bytes = default_bytes;
     default_bytes[..4].copy_from_slice(&signature.to_be_bytes());
     let len = default_bytes.len();
     let xml = syn::LitByteStr::new(&xml, name.span());
+    let uncompressed_xml = syn::LitByteStr::new(&uncompressed_xml, name.span());
     let image = syn::LitByteStr::new(&default_bytes, name.span());
+    let metadata = metadata_tokens(&schema);
+    let validation = hooks.validate.map_or_else(
+        || quote!(),
+        |validate| {
+            quote! {
+                if !#validate(self) {
+                    return Err(::vescpkg_rs::ConfigError::InvalidValue(stringify!(#name)));
+                }
+            }
+        },
+    );
+    let migration = hooks.migrate.map_or_else(
+        || quote!(),
+        |migrate| {
+            quote! {
+                fn migrate(bytes: &[u8]) -> ::core::option::Option<Self::Bytes> {
+                    #migrate(bytes)
+                }
+            }
+        },
+    );
+    let preview = hooks.preview;
     Ok(quote! {
         impl ::core::default::Default for #name {
             fn default() -> Self { Self { #defaults } }
@@ -179,11 +270,17 @@ fn expand_fields(input: &DeriveInput) -> Result<TokenStream> {
             const SIGNATURE: u32 = #signature;
             const DEFAULT_BYTES: Self::Bytes = *#image;
             const XML: &'static [u8] = #xml;
+            const XML_UNCOMPRESSED: &'static [u8] = #uncompressed_xml;
+            const FIELDS: &'static [::vescpkg_rs::ConfigField] = &[#(#metadata),*];
+            const PREVIEW: bool = #preview;
 
             fn validate(&self) -> ::core::result::Result<(), ::vescpkg_rs::ConfigError> {
                 #checks
+                #validation
                 Ok(())
             }
+
+            #migration
 
             fn encode(&self) -> ::core::result::Result<Self::Bytes, ::vescpkg_rs::ConfigError> {
                 <Self as ::vescpkg_rs::VescConfig>::validate(self)?;
@@ -204,4 +301,214 @@ fn expand_fields(input: &DeriveInput) -> Result<TokenStream> {
             }
         }
     })
+}
+
+struct CodecTokens {
+    default_bytes: Vec<u8>,
+    defaults: TokenStream,
+    checks: TokenStream,
+    encode: TokenStream,
+    decode: TokenStream,
+}
+
+fn codec_tokens(fields: &syn::FieldsNamed, schema: &[Field]) -> Result<CodecTokens> {
+    let mut default_bytes = vec![0; 4];
+    let mut defaults = TokenStream::new();
+    let mut bodies = CodecBodies::default();
+    for (field, meta) in fields.named.iter().zip(schema) {
+        let ident = field.ident.as_ref().unwrap();
+        let ty = &field.ty;
+        let offset = default_bytes.len();
+        default_bytes.extend(meta.default_bytes());
+        let end = default_bytes.len();
+        if end > 510 {
+            return Err(Error::new_spanned(
+                ident,
+                "VESC custom configuration exceeds 510 bytes including the signature",
+            ));
+        }
+        let value = if meta.typed_choice {
+            quote!(<#ty as ::vescpkg_rs::VescChoice>::DEFAULT)
+        } else {
+            meta.literal(&meta.default)
+        };
+        defaults.extend(quote!(#ident: #value,));
+        bodies.emit_field(meta, field, offset, end);
+    }
+    Ok(CodecTokens {
+        default_bytes,
+        defaults,
+        checks: bodies.checks,
+        encode: bodies.encode,
+        decode: bodies.decode,
+    })
+}
+
+#[derive(Default)]
+struct CodecBodies {
+    checks: TokenStream,
+    encode: TokenStream,
+    decode: TokenStream,
+}
+
+impl CodecBodies {
+    fn emit_field(&mut self, field: &Field, syntax: &syn::Field, offset: usize, end: usize) {
+        let ident = syntax.ident.as_ref().unwrap();
+        let ty = &syntax.ty;
+        let label = &field.name;
+        let invalid = quote!(::vescpkg_rs::ConfigError::InvalidValue(#label));
+        if field.kind == Kind::Bool {
+            self.encode
+                .extend(quote!(bytes[#offset] = u8::from(self.#ident);));
+            self.decode.extend(quote!(#ident: match bytes[#offset] {
+                0 => false, 1 => true, _ => return Err(#invalid),
+            },));
+            return;
+        }
+        if field.typed_choice {
+            let enum_type = ty;
+            let choice_count = field.choices.len();
+            let default = field.default.parse::<u8>().unwrap();
+            let choice_assertions = field.choices.iter().enumerate().map(|(index, (value, label))| {
+                quote! {
+                    assert!(<#enum_type as ::vescpkg_rs::VescChoice>::CHOICES[#index].value == #value);
+                    assert!(_vesc_choice_str_eq(
+                        <#enum_type as ::vescpkg_rs::VescChoice>::CHOICES[#index].label,
+                        #label,
+                    ));
+                }
+            });
+            self.checks.extend(quote! {
+                const _: () = {
+                    const fn _vesc_choice_str_eq(left: &str, right: &str) -> bool {
+                        let left = left.as_bytes();
+                        let right = right.as_bytes();
+                        if left.len() != right.len() { return false; }
+                        let mut index = 0;
+                        while index < left.len() {
+                            if left[index] != right[index] { return false; }
+                            index += 1;
+                        }
+                        true
+                    }
+                    assert!(<#enum_type as ::vescpkg_rs::VescChoice>::CHOICES.len() == #choice_count);
+                    assert!(<#enum_type as ::vescpkg_rs::VescChoice>::DEFAULT as u8 == #default);
+                    #(#choice_assertions)*
+                };
+            });
+            self.encode.extend(quote! {
+                bytes[#offset] = <#enum_type as ::vescpkg_rs::VescChoice>::to_u8(self.#ident);
+            });
+            self.decode.extend(quote! {
+                #ident: <#enum_type as ::vescpkg_rs::VescChoice>::from_u8(bytes[#offset]).ok_or(#invalid)?,
+            });
+            return;
+        }
+        let min = field.literal(&field.min);
+        let max = field.literal(&field.max);
+        self.checks.extend(quote! {
+            if !(#min..=#max).contains(&self.#ident) {
+                return Err(#invalid);
+            }
+        });
+        if field.kind == Kind::F32 && !field.scaled_f32 {
+            self.checks.extend(quote! {
+                if ::vescpkg_rs::protocol_buffer::float32_auto_bits(self.#ident) != self.#ident.to_bits() {
+                    return Err(#invalid);
+                }
+            });
+        }
+        if field.scaled_f32 {
+            let scale = field.scale.parse::<f32>().unwrap();
+            self.checks.extend(quote! {
+                let scaled = (self.#ident * #scale).round();
+                if !scaled.is_finite() || !(-32768.0..=32767.0).contains(&scaled) {
+                    return Err(#invalid);
+                }
+            });
+            self.encode.extend(quote! {
+                let scaled = (self.#ident * #scale).round();
+                #[allow(clippy::cast_possible_truncation)]
+                let value = scaled as i16;
+                bytes[#offset..#end].copy_from_slice(&value.to_be_bytes());
+            });
+            self.decode.extend(quote! {
+                #ident: f32::from(i16::from_be_bytes([bytes[#offset], bytes[#offset + 1]])) / #scale,
+            });
+            return;
+        }
+        if !field.choices.is_empty() {
+            let values = field
+                .choices
+                .iter()
+                .map(|(choice, _)| field.literal(&choice.to_string()));
+            self.checks.extend(quote! {
+                if ![#(#values),*].contains(&self.#ident) {
+                    return Err(#invalid);
+                }
+            });
+        }
+        self.encode
+            .extend(quote!(bytes[#offset..#end].copy_from_slice(&self.#ident.to_be_bytes());));
+        let indexes = offset..end;
+        self.decode
+            .extend(quote!(#ident: <#ty>::from_be_bytes([#(bytes[#indexes]),*]),));
+    }
+}
+
+fn metadata_tokens(schema: &[Field]) -> Vec<TokenStream> {
+    schema
+        .iter()
+        .map(|field| {
+            let field_name = &field.name;
+            let label = &field.label;
+            let group = &field.group;
+            let subgroup = &field.subgroup;
+            let description = &field.description;
+            let tooltip = &field.tooltip;
+            let visible_if = if let Some(condition) = field.visible_if.as_deref() {
+                quote!(Some(#condition))
+            } else {
+                quote!(None)
+            };
+            let scale = field.scale.parse::<f32>().unwrap_or(1.0);
+            let default = field.metadata_value(&field.default);
+            let min = field.metadata_value(&field.min);
+            let max = field.metadata_value(&field.max);
+            let kind = match (field.kind, field.choices.is_empty()) {
+                (Kind::Bool, _) => quote!(::vescpkg_rs::ConfigKind::Bool),
+                (Kind::U8 | Kind::U16, false) => quote!(::vescpkg_rs::ConfigKind::Enum),
+                (Kind::U8 | Kind::U16, true) => quote!(::vescpkg_rs::ConfigKind::Unsigned),
+                (Kind::I32, _) => quote!(::vescpkg_rs::ConfigKind::Signed),
+                (Kind::F32, _) => quote!(::vescpkg_rs::ConfigKind::Float),
+            };
+            let (min, max) = if field.kind == Kind::Bool {
+                (quote!(None), quote!(None))
+            } else {
+                (quote!(Some(#min)), quote!(Some(#max)))
+            };
+            let unit = &field.unit;
+            let choices = field.choices.iter().map(
+            |(value, label)| quote!(::vescpkg_rs::ConfigChoice { value: #value, label: #label }),
+        );
+            quote! {
+                ::vescpkg_rs::ConfigField {
+                    name: #field_name,
+                    label: #label,
+                    group: #group,
+                    subgroup: #subgroup,
+                    description: #description,
+                    tooltip: #tooltip,
+                    kind: #kind,
+                    default: #default,
+                    min: #min,
+                    max: #max,
+                    unit: #unit,
+                    scale: #scale,
+                    visible_if: #visible_if,
+                    choices: &[#(#choices),*],
+                }
+            }
+        })
+        .collect()
 }

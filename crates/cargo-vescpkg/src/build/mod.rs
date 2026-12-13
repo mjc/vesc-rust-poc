@@ -90,7 +90,8 @@ fn build_package_artifacts(
 ) -> Result<PackageArtifactPaths, BuildError> {
     validate_target(&options.target)?;
     let metadata = cargo_metadata(root, options)?;
-    let package = select_package(&metadata, options.package.as_deref())?;
+    let package_root = package_root(root, options.manifest_path.as_deref())?;
+    let package = select_package_in(&package_root, &metadata, options.package.as_deref())?;
     let artifacts = build_audited_payload(root, options, &package)?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
@@ -352,7 +353,38 @@ fn is_staticlib_target(target: &Value) -> bool {
         .is_some_and(|types| types.iter().any(|kind| kind == "staticlib"))
 }
 
+#[cfg(test)]
 fn select_package(
+    metadata: &Value,
+    requested: Option<&str>,
+) -> Result<PackageMetadata, BuildError> {
+    select_package_in(Path::new("."), metadata, requested)
+}
+
+fn package_root(root: &Path, manifest: Option<&Path>) -> Result<PathBuf, BuildError> {
+    let Some(manifest) = manifest else {
+        return Ok(root.to_owned());
+    };
+    root.join(manifest)
+        .canonicalize()
+        .map_err(|error| {
+            BuildError(format!(
+                "failed to resolve manifest {}: {error}",
+                manifest.display()
+            ))
+        })?
+        .parent()
+        .map(Path::to_owned)
+        .ok_or_else(|| {
+            BuildError(format!(
+                "manifest {} has no parent directory",
+                manifest.display()
+            ))
+        })
+}
+
+fn select_package_in(
+    root: &Path,
     metadata: &Value,
     requested: Option<&str>,
 ) -> Result<PackageMetadata, BuildError> {
@@ -371,11 +403,9 @@ fn select_package(
         match packages.as_slice() {
             [package] => package,
             [] => return Err(BuildError("Cargo metadata has no packages".to_owned())),
-            _ => {
-                return Err(BuildError(
-                    "multiple Cargo packages found; select one with -p/--package".to_owned(),
-                ));
-            }
+            _ => select_package_for_directory(root, packages).ok_or_else(|| {
+                BuildError("multiple Cargo packages found; run from a package directory or select one with -p/--package".to_owned())
+            })?,
         }
     };
     let name = package["name"]
@@ -434,6 +464,21 @@ fn select_package(
     })
 }
 
+fn select_package_for_directory<'a>(root: &Path, packages: &'a [Value]) -> Option<&'a Value> {
+    let root = root.canonicalize().ok()?;
+    packages
+        .iter()
+        .filter_map(|package| {
+            let manifest = Path::new(package["manifest_path"].as_str()?);
+            let package_root = manifest.parent()?;
+            let package_root = package_root.canonicalize().ok()?;
+            root.starts_with(&package_root)
+                .then_some((package_root.components().count(), package))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, package)| package)
+}
+
 pub(crate) fn audit_built_package_elf(
     root: &Path,
     package_name: &str,
@@ -451,7 +496,7 @@ pub(crate) fn audit_built_package_elf(
         compression: PackageCompression::Fast,
     };
     let metadata = cargo_metadata(root, &options)?;
-    let package = select_package(&metadata, Some(package_name))?;
+    let package = select_package_in(root, &metadata, Some(package_name))?;
     let target_dir = metadata_target_dir(&metadata)?;
     let profile_dir = match profile {
         "dev" | "test" => "debug",
@@ -557,7 +602,8 @@ pub(crate) fn resolve_package_artifacts(
     }
     validate_target(&options.target)?;
     let metadata = cargo_metadata(root, options)?;
-    let package = select_package(&metadata, options.package.as_deref())?;
+    let package_root = package_root(root, options.manifest_path.as_deref())?;
+    let package = select_package_in(&package_root, &metadata, options.package.as_deref())?;
     let target_dir = metadata_target_dir(&metadata)?;
     let profile_dir = match options.profile.as_str() {
         "dev" | "test" => "debug",

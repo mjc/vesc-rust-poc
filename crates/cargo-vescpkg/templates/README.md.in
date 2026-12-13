@@ -17,9 +17,10 @@ Try `cargo run -- hello` to see the starter echo a message.
 When you're ready, check the build tools and create the STM32 package.
 
 ```sh
-cargo vescpkg doctor
+cargo vescpkg setup
 cargo vescpkg build
 ```
 
 The build prints the path to the finished `.vescpkg`. It doesn't connect
-to a controller.
+to a controller. Run `cargo vescpkg upgrade` later to update the generated SDK
+pins to the revision used by the installed CLI.

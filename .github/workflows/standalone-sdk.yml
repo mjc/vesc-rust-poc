@@ -1,0 +1,36 @@
+name: Standalone SDK onboarding
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  generated-package:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        template: [starter, monitor]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      - name: Install ARM build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gcc-arm-none-eabi binutils-arm-none-eabi libdbus-1-dev libudev-dev pkg-config
+      - name: Generate a clean external package
+        run: cargo run -p cargo-vescpkg -- init "$RUNNER_TEMP/sdk-${{ matrix.template }}" --template "${{ matrix.template }}"
+      - name: Test against the pinned Git SDK
+        working-directory: ${{ runner.temp }}/sdk-${{ matrix.template }}
+        run: |
+          cargo generate-lockfile
+          cargo test --locked
+      - name: Simulate against the pinned Git SDK
+        if: matrix.template == 'monitor'
+        working-directory: ${{ runner.temp }}/sdk-${{ matrix.template }}
+        run: cargo run --locked -- 1200 0 900
+      - name: Build the ARM package against the pinned Git SDK
+        working-directory: ${{ runner.temp }}/sdk-${{ matrix.template }}
+        run: cargo run --manifest-path "$GITHUB_WORKSPACE/crates/cargo-vescpkg/Cargo.toml" -- build --manifest-path Cargo.toml

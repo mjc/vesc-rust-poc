@@ -5,17 +5,17 @@ use std::process::{Command, ExitCode};
 use crate::build::{OBJCOPY_CANDIDATES, VESC_TARGET};
 
 #[derive(Debug)]
-struct DoctorInputs {
-    target_core: Result<PathBuf, String>,
-    arm_gcc: bool,
-    arm_objdump: bool,
-    objcopy: Option<PathBuf>,
+pub(super) struct DoctorInputs {
+    pub(super) target_core: Result<PathBuf, String>,
+    pub(super) arm_gcc: bool,
+    pub(super) arm_objdump: bool,
+    pub(super) objcopy: Option<PathBuf>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct DoctorReport {
-    output: String,
-    ready: bool,
+pub(super) struct DoctorReport {
+    pub(super) output: String,
+    pub(super) ready: bool,
 }
 
 pub(super) fn run() -> ExitCode {
@@ -28,7 +28,7 @@ pub(super) fn run() -> ExitCode {
     }
 }
 
-fn report(inputs: DoctorInputs) -> DoctorReport {
+pub(super) fn report(inputs: DoctorInputs) -> DoctorReport {
     let mut lines = Vec::new();
     let mut ready = true;
 
@@ -83,7 +83,7 @@ fn working_tool(names: &[&str]) -> Option<PathBuf> {
     })
 }
 
-fn probe() -> DoctorInputs {
+pub(super) fn probe() -> DoctorInputs {
     DoctorInputs {
         target_core: target_core_path(),
         arm_gcc: working_tool(&["arm-none-eabi-gcc"]).is_some(),

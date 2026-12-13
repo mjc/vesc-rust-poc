@@ -46,6 +46,10 @@ fn bounded<T: std::str::FromStr + PartialOrd + ToString>(
 }
 
 impl Field {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keeps typed and numeric field validation in one ordered diagnostic path"
+    )]
     pub(super) fn parse(field: &syn::Field) -> Result<Self> {
         let ident = field
             .ident
@@ -60,91 +64,294 @@ impl Field {
                 "use an ASCII identifier for the VESC parameter name",
             ));
         }
-        let kind = match &field.ty {
-            Type::Path(t) if t.path.is_ident("bool") => Kind::Bool,
-            Type::Path(t) if t.path.is_ident("u8") => Kind::U8,
-            Type::Path(t) if t.path.is_ident("u16") => Kind::U16,
-            Type::Path(t) if t.path.is_ident("i32") => Kind::I32,
-            Type::Path(t) if t.path.is_ident("f32") => Kind::F32,
-            ty => return Err(Error::new_spanned(ty, "expected bool, u8, u16, i32 or f32")),
-        };
-        let (mut default, mut min, mut max) = (None, None, None);
-        let (mut label, mut unit) = (None, None);
-        for attr in field.attrs.iter().filter(|a| a.path().is_ident("vesc")) {
-            attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("label") || meta.path.is_ident("unit") {
-                    let slot = if meta.path.is_ident("label") {
-                        &mut label
-                    } else {
-                        &mut unit
-                    };
-                    let text = meta.value()?.parse::<syn::LitStr>()?.value();
-                    if text.chars().any(char::is_control) {
-                        return Err(
-                            meta.error("control characters are not allowed in XML labels or units")
-                        );
-                    }
-                    if slot.replace(text).is_some() {
-                        return Err(meta.error("duplicate setting attribute"));
-                    }
-                } else {
-                    let slot = if meta.path.is_ident("default") {
-                        &mut default
-                    } else if meta.path.is_ident("min") {
-                        &mut min
-                    } else if meta.path.is_ident("max") {
-                        &mut max
-                    } else {
-                        return Err(meta.error("expected default, min, max, label or unit"));
-                    };
-                    if slot.replace(meta.value()?.parse::<Expr>()?).is_some() {
-                        return Err(meta.error("duplicate setting attribute"));
-                    }
-                }
-                Ok(())
-            })?;
-        }
-        let default =
-            default.ok_or_else(|| Error::new(ident.span(), "missing #[vesc(default = ...)]"))?;
-        let [default, min, max] = if kind == Kind::Bool {
-            if min.is_some() || max.is_some() {
-                return Err(Error::new(ident.span(), "bool has no min or max"));
+        let attrs = parse_attributes(field)?;
+        let kind = if attrs.typed_choice {
+            if attrs.choices.is_none() {
+                return Err(Error::new(
+                    ident.span(),
+                    "typed choices require a choices mapping",
+                ));
             }
-            let Expr::Lit(ExprLit {
-                lit: Lit::Bool(value),
-                ..
-            }) = default
-            else {
-                return Err(Error::new_spanned(default, "expected true or false"));
-            };
-            [u8::from(value.value).to_string(), "0".into(), "1".into()]
+            if attrs.min.is_some() || attrs.max.is_some() {
+                return Err(Error::new(
+                    ident.span(),
+                    "typed choices derive bounds from the choice mapping",
+                ));
+            }
+            if !matches!(&field.ty, Type::Path(path) if path.qself.is_none() && !path.path.is_ident("u8"))
+            {
+                return Err(Error::new_spanned(
+                    &field.ty,
+                    "#[vesc(choice)] requires a named Rust enum type",
+                ));
+            }
+            Kind::U8
         } else {
-            let missing = || Error::new(ident.span(), "numeric settings require min and max");
-            let values = [
-                &default,
-                min.as_ref().ok_or_else(missing)?,
-                max.as_ref().ok_or_else(missing)?,
-            ];
-            match kind {
-                Kind::U8 => bounded::<u8>(values, |_| true)?,
-                Kind::U16 => bounded::<u16>(values, |_| true)?,
-                Kind::I32 => bounded::<i32>(values, |_| true)?,
-                Kind::F32 => bounded::<f32>(values, |v| {
-                    v.is_finite() && (v.to_bits() == 0 || v.abs() >= 1.5e-38)
-                })?,
-                Kind::Bool => unreachable!(),
-            }
+            parse_kind(&field.ty)?
         };
+        let default_expr = attrs
+            .default
+            .ok_or_else(|| Error::new(ident.span(), "missing #[vesc(default = ...)]"))?;
+        let choices = attrs
+            .choices
+            .as_deref()
+            .map(|choices| parse_choices(choices, ident.span()))
+            .transpose()?
+            .unwrap_or_default();
+        let (min_expr, max_expr) = if attrs.typed_choice {
+            let max = syn::parse_str::<Expr>(&choices.len().saturating_sub(1).to_string())?;
+            (Some(syn::parse_quote!(0)), Some(max))
+        } else {
+            (attrs.min.clone(), attrs.max.clone())
+        };
+        let [default, min, max] = parse_bounds(
+            kind,
+            &default_expr,
+            min_expr.as_ref(),
+            max_expr.as_ref(),
+            ident.span(),
+        )?;
+        let scaled_f32 = kind == Kind::F32 && attrs.scale.is_some();
+        let scale = attrs.scale.unwrap_or_else(|| "1".to_owned());
+        let scale_value = scale
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or_else(|| Error::new(ident.span(), "scale must be a positive finite number"))?;
+        if scaled_f32 {
+            validate_scaled_f32(&[&default, &min, &max], scale_value, ident.span())?;
+        }
+        if !choices.is_empty() && kind != Kind::U8 {
+            return Err(Error::new(ident.span(), "enum choices require a u8 field"));
+        }
+        if attrs.typed_choice && choices.is_empty() {
+            return Err(Error::new(
+                ident.span(),
+                "typed choice mappings cannot be empty",
+            ));
+        }
+        validate_choices(&choices, &min, &max, ident.span())?;
+        if !choices.is_empty()
+            && !choices
+                .iter()
+                .any(|(value, _)| value.to_string() == default)
+        {
+            return Err(Error::new(
+                ident.span(),
+                "default must be one of the declared choices",
+            ));
+        }
         Ok(Self {
-            label: label.unwrap_or_else(|| name.replace('_', " ")),
+            label: attrs.label.unwrap_or_else(|| name.replace('_', " ")),
             name,
             kind,
             default,
             min,
             max,
-            unit: unit.unwrap_or_default(),
+            unit: attrs.unit.unwrap_or_default(),
+            group: attrs.group.unwrap_or_else(|| "General".to_owned()),
+            subgroup: attrs.subgroup.unwrap_or_else(|| "Settings".to_owned()),
+            description: attrs.description.unwrap_or_default(),
+            tooltip: attrs.tooltip.unwrap_or_default(),
+            scale: scale_value.to_string(),
+            scaled_f32,
+            visible_if: attrs.visible_if,
+            choices,
+            typed_choice: attrs.typed_choice,
         })
     }
+}
+
+#[derive(Default)]
+struct FieldAttributes {
+    default: Option<Expr>,
+    min: Option<Expr>,
+    max: Option<Expr>,
+    label: Option<String>,
+    unit: Option<String>,
+    group: Option<String>,
+    subgroup: Option<String>,
+    description: Option<String>,
+    tooltip: Option<String>,
+    scale: Option<String>,
+    visible_if: Option<String>,
+    choices: Option<String>,
+    typed_choice: bool,
+}
+
+fn parse_kind(ty: &Type) -> Result<Kind> {
+    match ty {
+        Type::Path(path) if path.path.is_ident("bool") => Ok(Kind::Bool),
+        Type::Path(path) if path.path.is_ident("u8") => Ok(Kind::U8),
+        Type::Path(path) if path.path.is_ident("u16") => Ok(Kind::U16),
+        Type::Path(path) if path.path.is_ident("i32") => Ok(Kind::I32),
+        Type::Path(path) if path.path.is_ident("f32") => Ok(Kind::F32),
+        other => Err(Error::new_spanned(
+            other,
+            "expected bool, u8, u16, i32 or f32",
+        )),
+    }
+}
+
+fn parse_attributes(field: &syn::Field) -> Result<FieldAttributes> {
+    let mut attrs = FieldAttributes::default();
+    for attr in field.attrs.iter().filter(|a| a.path().is_ident("vesc")) {
+        attr.parse_nested_meta(|meta| {
+            if let Some(slot) = text_slot(&mut attrs, &meta.path) {
+                let text = meta.value()?.parse::<syn::LitStr>()?.value();
+                if text.chars().any(char::is_control) {
+                    return Err(
+                        meta.error("control characters are not allowed in setting metadata")
+                    );
+                }
+                if slot.replace(text).is_some() {
+                    return Err(meta.error("duplicate setting attribute"));
+                }
+                return Ok(());
+            }
+            if meta.path.is_ident("choice") {
+                if attrs.typed_choice {
+                    return Err(meta.error("duplicate choice marker"));
+                }
+                attrs.typed_choice = true;
+                return Ok(());
+            }
+            let slot = if meta.path.is_ident("default") {
+                &mut attrs.default
+            } else if meta.path.is_ident("min") {
+                &mut attrs.min
+            } else if meta.path.is_ident("max") {
+                &mut attrs.max
+            } else {
+                return Err(meta.error("expected default, min, max or setting metadata"));
+            };
+            if slot.replace(meta.value()?.parse::<Expr>()?).is_some() {
+                return Err(meta.error("duplicate setting attribute"));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(attrs)
+}
+
+fn text_slot<'a>(
+    attrs: &'a mut FieldAttributes,
+    path: &syn::Path,
+) -> Option<&'a mut Option<String>> {
+    Some(if path.is_ident("label") {
+        &mut attrs.label
+    } else if path.is_ident("unit") {
+        &mut attrs.unit
+    } else if path.is_ident("group") {
+        &mut attrs.group
+    } else if path.is_ident("subgroup") {
+        &mut attrs.subgroup
+    } else if path.is_ident("description") {
+        &mut attrs.description
+    } else if path.is_ident("tooltip") {
+        &mut attrs.tooltip
+    } else if path.is_ident("visible_if") {
+        &mut attrs.visible_if
+    } else if path.is_ident("scale") {
+        &mut attrs.scale
+    } else if path.is_ident("choices") {
+        &mut attrs.choices
+    } else {
+        return None;
+    })
+}
+
+fn parse_bounds(
+    kind: Kind,
+    default: &Expr,
+    min: Option<&Expr>,
+    max: Option<&Expr>,
+    span: proc_macro2::Span,
+) -> Result<[String; 3]> {
+    if kind == Kind::Bool {
+        if min.is_some() || max.is_some() {
+            return Err(Error::new(span, "bool has no min or max"));
+        }
+        let Expr::Lit(ExprLit {
+            lit: Lit::Bool(value),
+            ..
+        }) = default
+        else {
+            return Err(Error::new_spanned(default, "expected true or false"));
+        };
+        return Ok([u8::from(value.value).to_string(), "0".into(), "1".into()]);
+    }
+    let missing = || Error::new(span, "numeric settings require min and max");
+    let values = [default, min.ok_or_else(missing)?, max.ok_or_else(missing)?];
+    match kind {
+        Kind::U8 => bounded::<u8>(values, |_| true),
+        Kind::U16 => bounded::<u16>(values, |_| true),
+        Kind::I32 => bounded::<i32>(values, |_| true),
+        Kind::F32 => bounded::<f32>(values, |value| {
+            value.is_finite() && (value.to_bits() == 0 || value.abs() >= 1.5e-38)
+        }),
+        Kind::Bool => Err(Error::new(span, "bool has no numeric bounds")),
+    }
+}
+
+fn parse_choices(input: &str, span: proc_macro2::Span) -> Result<Vec<(i64, String)>> {
+    input
+        .split(',')
+        .map(|choice| {
+            let (label, value) = choice
+                .split_once(':')
+                .ok_or_else(|| Error::new(span, "choices must use `Label:value` pairs"))?;
+            let value = value
+                .parse::<i64>()
+                .map_err(|_| Error::new(span, "choice values must be signed integers"))?;
+            if label.trim().is_empty() {
+                return Err(Error::new(span, "choice labels cannot be empty"));
+            }
+            Ok((value, label.trim().to_owned()))
+        })
+        .collect()
+}
+
+fn validate_choices(
+    choices: &[(i64, String)],
+    min: &str,
+    max: &str,
+    span: proc_macro2::Span,
+) -> Result<()> {
+    if choices.is_empty() {
+        return Ok(());
+    }
+    if choices
+        .iter()
+        .enumerate()
+        .any(|(index, (value, _))| usize::try_from(*value).ok() != Some(index))
+    {
+        return Err(Error::new(
+            span,
+            "enum choices must be ordered and numbered from zero",
+        ));
+    }
+    if min != "0" || max != (choices.len() - 1).to_string() {
+        return Err(Error::new(span, "enum bounds must span all choice indexes"));
+    }
+    Ok(())
+}
+
+fn validate_scaled_f32(values: &[&str; 3], scale: f32, span: proc_macro2::Span) -> Result<()> {
+    for value in values {
+        let scaled = value
+            .parse::<f32>()
+            .map_err(|_| Error::new(span, "scaled f32 value is not representable"))?
+            * scale;
+        let rounded = scaled.round();
+        if !rounded.is_finite() || rounded < f32::from(i16::MIN) || rounded > f32::from(i16::MAX) {
+            return Err(Error::new(
+                span,
+                "scaled f32 value exceeds the signed 16-bit range",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

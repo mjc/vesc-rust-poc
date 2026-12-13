@@ -1,9 +1,10 @@
 [package]
 name = "vesc-protocol"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 description = "Unofficial shared Rust VESC protocol framing and wire-cursor primitives."
+repository.workspace = true
 
 [lints]
 workspace = true

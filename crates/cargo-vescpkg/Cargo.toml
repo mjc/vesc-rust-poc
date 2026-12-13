@@ -1,9 +1,10 @@
 [package]
 name = "cargo-vescpkg"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 description = "Unofficial Cargo subcommand for building, installing, and debugging Rust VESC package artifacts."
+repository.workspace = true
 
 [features]
 hil = []
@@ -14,7 +15,7 @@ workspace = true
 [dependencies]
 btleplug = "0.13.5"
 clap = { version = "4.6", features = ["derive"] }
-float-out-boy-protocol = { path = "../float-out-boy-protocol", features = ["fmt"] }
+float-out-boy-protocol = { version = "0.1.0", path = "../float-out-boy-protocol", features = ["fmt"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-util = "0.3"
 indicatif = "0.18"
@@ -24,9 +25,9 @@ serde_json = "1"
 serialport = { version = "4.8", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
-vesc-protocol = { path = "../vesc-protocol", features = ["fmt", "ble-loopback", "audio-smoke", "control-loop"] }
-vescpkg-build-support = { path = "../vescpkg-build-support" }
-vescpkg-rs-units = { path = "../vescpkg-rs-units", features = ["fmt"] }
+vesc-protocol = { version = "0.1.0", path = "../vesc-protocol", features = ["fmt", "ble-loopback", "audio-smoke", "control-loop"] }
+vescpkg-build-support = { version = "0.1.0", path = "../vescpkg-build-support" }
+vescpkg-rs-units = { version = "0.1.0", path = "../vescpkg-rs-units", features = ["fmt"] }
 uuid = "1"
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 

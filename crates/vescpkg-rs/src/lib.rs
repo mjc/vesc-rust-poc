@@ -126,7 +126,7 @@ static VESC_GLOBAL_ALLOCATOR: VescAllocator = VescAllocator;
 extern crate alloc as rust_alloc;
 #[cfg(all(test, feature = "config-derive"))]
 extern crate self as vescpkg_rs;
-#[cfg(test)]
+#[cfg(any(test, not(target_arch = "arm")))]
 extern crate std;
 
 #[cfg(test)]
@@ -170,8 +170,16 @@ mod mem;
 mod advanced_foc;
 mod application;
 #[cfg(not(target_arch = "arm"))]
-pub use application::AppSimulator;
-pub use application::{AppInputs, ConfigurableApp, VescApp};
+pub use application::simulator::{
+    AppSimulator, CsvRideReplay, ReplayError, ReplayFrame, ReplayOptions,
+    SIMULATOR_SNAPSHOT_CAPACITY, ScenarioBuilder, ScenarioError, ScenarioFrame, SimulatedFailure,
+    SimulationCliError, SimulationFailureRecord, SimulationScenario, SimulationSnapshot,
+    SimulatorSettingsRecord, run_simulation_cli,
+};
+pub use application::{
+    APP_OUTPUT_CAPACITY, AppClock, AppContext, AppEvent, AppFailure, AppInputs, AppOutputs,
+    AppReadings, AppSettings, AppTelemetry, ConfigurableApp, VescApp,
+};
 #[cfg(feature = "math")]
 mod ahrs;
 mod audio;
@@ -201,6 +209,7 @@ mod plot;
 mod pwm;
 #[cfg(feature = "math")]
 pub use math::{asin, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
+mod message;
 mod runtime;
 mod sample_rate_tracker;
 mod settings;
@@ -329,15 +338,23 @@ pub use data_recorder::{
     FirmwareDataRecorderDescriptorError, FirmwareDataRecorderVersion, FixedRecordRing,
     FixedRecordStorage, RingCursor,
 };
+#[cfg(not(target_arch = "arm"))]
+pub use message::HostMessageClient;
+pub use message::{
+    MessageDispatchError, MessageError, MessageField, VescMessage, dispatch_typed_message,
+};
+#[cfg(not(target_arch = "arm"))]
+pub use settings::run_settings_preview_cli;
 pub use settings::{
-    ConfigError, FirmwareFloatSetting, FirmwareIntSetting, FirmwareSettings, Settings,
-    SettingsError, SettingsMut, SettingsStorageError, VescConfig,
+    ConfigChoice, ConfigError, ConfigField, ConfigKind, ConfigValue, FirmwareFloatSetting,
+    FirmwareIntSetting, FirmwareSettings, FlushPermission, ManagedStorage, ManagedStorageError,
+    Settings, SettingsError, SettingsMut, SettingsStorageError, VescChoice, VescConfig,
 };
 pub use vesc_protocol::app_data as protocol_app_data;
 pub use vesc_protocol::buffer as protocol_buffer;
 pub use vesc_protocol::{UnknownWireId, wire_enum};
 #[cfg(feature = "config-derive")]
-pub use vescpkg_config_derive::VescConfig;
+pub use vescpkg_config_derive::{VescChoice, VescConfig, VescMessage};
 pub use vescpkg_rs_sys::{AbiError, Stm32AbiRevision, VescIfPresence};
 use vescpkg_rs_units as units;
 pub use vescpkg_rs_units::{
@@ -482,7 +499,18 @@ pub use types::*;
 /// Curated imports for native VESC package code.
 pub mod prelude {
     #[cfg(not(target_arch = "arm"))]
-    pub use crate::AppSimulator;
+    pub use crate::HostMessageClient;
+    #[cfg(not(target_arch = "arm"))]
+    pub use crate::application::simulator::{
+        AppSimulator, CsvRideReplay, ReplayError, ReplayFrame, ReplayOptions,
+        SIMULATOR_SNAPSHOT_CAPACITY, ScenarioBuilder, ScenarioError, ScenarioFrame,
+        SimulatedFailure, SimulationCliError, SimulationFailureRecord, SimulationScenario,
+        SimulationSnapshot, SimulatorSettingsRecord, run_simulation_cli,
+    };
+    pub use crate::application::{
+        AppClock, AppContext, AppEvent, AppFailure, AppInputs, AppOutputs, AppReadings,
+        AppSettings, AppTelemetry, ConfigurableApp, VescApp,
+    };
     pub use crate::types::*;
     pub use crate::units::{
         Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, FluxLinkage,
@@ -498,16 +526,20 @@ pub mod prelude {
         Firmware, FirmwareClock, FirmwareEffects, FirmwareImu, FirmwareMutex, FirmwareSemaphore,
         FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs, FromLispValue, Imu,
         ImuReadHandler, InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue,
-        MotorOutput, MotorTelemetry, NvmCapacity, NvmEffects, NvmError, NvmOffset, NvmRegion,
-        PackageStart, PackageStartError, PackageStartResult, PackageStopDisposition, PacketWriter,
-        SemaphoreWaitOutcome, SettingsMut, SpawnThreadSpec, StatefulCallbackContext,
-        StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart, StatefulThread,
-        StatelessFirmwareThread, StatelessThread, StatelessThreadContext, ThreadContext,
-        ThreadName, ThreadSpec, ThreadWorkingAreaSize, TypedThreadSpec, VescPackage, vesc_app,
-        vesc_package,
+        MessageDispatchError, MessageError, MessageField, MotorOutput, MotorTelemetry, NvmCapacity,
+        NvmEffects, NvmError, NvmOffset, NvmRegion, PackageStart, PackageStartError,
+        PackageStartResult, PackageStopDisposition, PacketWriter, SemaphoreWaitOutcome,
+        SettingsMut, SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
+        StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
+        StatelessThread, StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec,
+        ThreadWorkingAreaSize, TypedThreadSpec, VescMessage, VescPackage, dispatch_typed_message,
+        vesc_app, vesc_package,
     };
-    pub use crate::{AppInputs, VescApp};
-    pub use crate::{ConfigError, Settings, SettingsStorageError, VescConfig};
+    pub use crate::{
+        ConfigChoice, ConfigError, ConfigField, ConfigKind, ConfigValue, FlushPermission,
+        ManagedStorage, ManagedStorageError, Settings, SettingsStorageError, VescChoice,
+        VescConfig,
+    };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};
 }

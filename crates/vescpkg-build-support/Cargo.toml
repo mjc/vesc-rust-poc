@@ -1,9 +1,10 @@
 [package]
 name = "vescpkg-build-support"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 description = "Shared build-script support for Rust VESC packages."
+repository.workspace = true
 
 [lints]
 workspace = true

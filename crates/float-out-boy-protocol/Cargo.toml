@@ -1,9 +1,10 @@
 [package]
 name = "float-out-boy-protocol"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 description = "Unofficial Float Out Boy wire and EEPROM protocol codecs."
+repository.workspace = true
 
 [lints]
 workspace = true
@@ -13,7 +14,7 @@ default = []
 fmt = ["vesc-protocol/fmt"]
 
 [dependencies]
-vesc-protocol = { path = "../vesc-protocol" }
+vesc-protocol = { version = "0.1.0", path = "../vesc-protocol" }
 
 [dev-dependencies]
-vesc-protocol = { path = "../vesc-protocol", features = ["fmt"] }
+vesc-protocol = { version = "0.1.0", path = "../vesc-protocol", features = ["fmt"] }

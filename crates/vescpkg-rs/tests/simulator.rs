@@ -1,8 +1,13 @@
 //! Verify the host runner without enabling the firmware test harness.
 #![cfg(not(target_arch = "arm"))]
 
+use core::time::Duration;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vescpkg_rs::{AppInputs, AppSimulator, VescApp};
+use vescpkg_rs::{
+    AppClock, AppContext, AppEvent, AppFailure, AppInputs, AppOutputs, AppReadings, AppSettings,
+    AppSimulator, AppTelemetry, InputCurrent, InputVoltage, ScenarioBuilder, SimulatedFailure,
+    VescApp,
+};
 
 static STARTS: AtomicUsize = AtomicUsize::new(0);
 static STOPS: AtomicUsize = AtomicUsize::new(0);
@@ -131,4 +136,175 @@ fn a_step_uses_one_new_sample_and_preserves_partial_time() {
     assert_eq!(sim.state().inputs.erpm, Some(-50.0));
     sim.advance_ms(1);
     assert_eq!(sim.state().updates, 2);
+}
+
+#[derive(Default)]
+struct ContextRecorder {
+    observed: Vec<(u64, u64, Option<f32>)>,
+    failures: Vec<Option<AppFailure>>,
+    output_callbacks: usize,
+}
+
+impl VescApp for ContextRecorder {
+    const UPDATE_INTERVAL_MS: u16 = 100;
+    fn start() -> Self {
+        Self::default()
+    }
+    fn update_with_context(&mut self, context: &mut AppContext<'_>) {
+        let erpm = context.inputs().erpm.unwrap_or_default();
+        self.observed.push((
+            u64::try_from(context.clock().elapsed.as_millis()).unwrap_or(u64::MAX),
+            context.clock().tick,
+            context
+                .readings()
+                .electrical_speed
+                .map(vescpkg_rs::ElectricalSpeed::as_revolutions_per_minute),
+        ));
+        self.failures.push(context.failure());
+        context.outputs().record_telemetry(AppTelemetry {
+            key: 9,
+            value: erpm,
+        });
+        context.outputs().emit_event(AppEvent {
+            code: 2,
+            value: 1.0,
+        });
+    }
+    fn on_outputs(&mut self, outputs: &AppOutputs) {
+        if !outputs.events().is_empty() || !outputs.telemetry().is_empty() {
+            self.output_callbacks += 1;
+        }
+    }
+}
+
+#[test]
+fn replay_updates_at_recorded_timestamps_and_captures_outputs() {
+    let replay = vescpkg_rs::CsvRideReplay::parse(
+        "timestamp_ms,erpm,input_voltage,pitch_radians\n0,300,48,0\n17,700,46,0.1\n",
+    )
+    .unwrap();
+    let mut simulator = AppSimulator::<ContextRecorder>::new();
+    simulator.run_replay(&replay);
+    assert_eq!(
+        simulator.state().observed,
+        [(0, 1, Some(300.0)), (17, 2, Some(700.0))]
+    );
+    assert_eq!(simulator.state().output_callbacks, 2);
+    assert_eq!(simulator.snapshots().len(), 2);
+    assert_eq!(
+        simulator.snapshots()[1].outputs.events()[0],
+        AppEvent {
+            code: 2,
+            value: 1.0
+        }
+    );
+    assert_eq!(
+        simulator.snapshots()[1].outputs.telemetry()[0],
+        AppTelemetry {
+            key: 9,
+            value: 700.0
+        }
+    );
+}
+
+#[test]
+fn scenario_errors_are_recorded_without_affecting_other_frames() {
+    let mut builder = ScenarioBuilder::new("faults", 2, 25).unwrap();
+    builder
+        .push(
+            AppInputs {
+                erpm: Some(1.0),
+                ..Default::default()
+            },
+            Some(SimulatedFailure::ControllerCommunication),
+        )
+        .unwrap();
+    builder
+        .push(
+            AppInputs {
+                erpm: Some(2.0),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let mut simulator = AppSimulator::<ContextRecorder>::new();
+    simulator.run_scenario(&builder.build().unwrap());
+    assert_eq!(simulator.failures().len(), 1);
+    assert_eq!(
+        simulator.failures()[0].failure,
+        SimulatedFailure::ControllerCommunication
+    );
+    assert_eq!(
+        simulator.state().observed,
+        [(0, 1, Some(1.0)), (25, 2, Some(2.0))]
+    );
+    assert_eq!(
+        simulator.state().failures,
+        [Some(AppFailure::ControllerCommunication), None]
+    );
+}
+
+#[test]
+fn simulator_derives_battery_power_from_injected_current_and_voltage() {
+    let mut simulator = AppSimulator::<ContextRecorder>::new();
+    simulator.set_readings(AppReadings {
+        battery_current: Some(InputCurrent::from_amps(10.0)),
+        battery_voltage: Some(InputVoltage::from_volts(48.0)),
+        ..Default::default()
+    });
+    simulator.advance_ms(100);
+    assert_eq!(
+        simulator.snapshots()[0]
+            .readings
+            .battery_power
+            .map(vescpkg_rs::Power::as_watts),
+        Some(480.0)
+    );
+}
+
+struct FastCounter(usize);
+impl VescApp for FastCounter {
+    const UPDATE_INTERVAL_MS: u16 = 1;
+    fn start() -> Self {
+        Self(0)
+    }
+    fn update(&mut self, _inputs: AppInputs) {
+        self.0 += 1;
+    }
+}
+
+#[test]
+fn advance_ms_runs_every_scheduled_interval_with_bounded_capture() {
+    let mut simulator = AppSimulator::<FastCounter>::new();
+    simulator.advance_ms(100_001);
+    assert_eq!(simulator.state().0, 100_001);
+    assert_eq!(simulator.snapshots().len(), 100_000);
+    assert_eq!(simulator.dropped_snapshots(), 1);
+}
+
+#[test]
+fn exact_timestamp_step_sets_typed_inputs_and_clock() {
+    let mut simulator = AppSimulator::<ContextRecorder>::new();
+    simulator.set_app_settings(AppSettings::default());
+    simulator.step_at(
+        1234,
+        AppInputs {
+            erpm: Some(50.0),
+            input_voltage: Some(43.0),
+            ..Default::default()
+        },
+    );
+    assert_eq!(simulator.state().observed, [(1234, 1, Some(50.0))]);
+    assert_eq!(
+        simulator.snapshots()[0].clock,
+        AppClock::new(Duration::from_millis(1234), 1)
+    );
+    assert_eq!(
+        simulator.snapshots()[0]
+            .readings
+            .battery_voltage
+            .map(vescpkg_rs::InputVoltage::as_volts),
+        Some(43.0)
+    );
 }

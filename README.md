@@ -40,23 +40,25 @@ When you're ready to build the firmware package, check the build tools and
 create the archive.
 
 ```console
-$ cargo vescpkg doctor
+$ cargo vescpkg setup
 $ cargo vescpkg build
 ```
 
 The build prints the path to the finished `.vescpkg`. It leaves the controller
 untouched. The generated project pins a Git revision of the SDK. To develop
 against this checkout, run `cargo vescpkg init my-controller --sdk-path .`
-from the repository root.
+from the repository root. Run `cargo vescpkg upgrade` in the generated project
+to update its SDK pins to the installed CLI's revision. Pass
+`--revision <40-hex-revision>` to choose a specific revision.
 
 ## Simulate a controller
 
-Generate the monitor from this checkout to compare electrical RPM with a
-configurable threshold. The [settings guide](docs/package-flow.md#define-settings-in-rust)
+Generate the monitor to compare electrical RPM with a configurable threshold.
+The [settings guide](docs/package-flow.md#define-settings-in-rust)
 shows how to change the threshold and save a configuration.
 
 ```console
-$ cargo vescpkg init my-monitor --template monitor --sdk-path .
+$ cargo vescpkg init my-monitor --template monitor
 $ cd my-monitor
 $ cargo run -- 1200 0 900
 ERPM magnitude: above threshold

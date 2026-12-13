@@ -101,6 +101,7 @@ pub(super) fn expand(input: &DeriveInput, attr: &Attribute) -> Result<TokenStrea
             const LEN: usize = #len;
             const SIGNATURE: u32 = #signature;
             const DEFAULT_BYTES: Self::Bytes = *#defaults;
+            const XML_UNCOMPRESSED: &'static [u8] = include_bytes!(#source);
             const XML: &'static [u8] = {
                 ::vescpkg_rs::firmware_section_static!(
                     ".text.vesc_config_xml",

@@ -1,8 +1,9 @@
 use super::{
     BuildOptions, PackageCompression, PackageMetadata, PayloadKind, VESC_TARGET,
     build_package_bytes, cargo_build_command, cargo_message_artifacts, command_failure_message,
-    package_slug, select_package, stage_generated_assets, staged_artifacts_match_stamp,
-    validate_descriptor_fullscreen, validate_target, write_build_stamp,
+    package_root, package_slug, select_package, select_package_in, stage_generated_assets,
+    staged_artifacts_match_stamp, validate_descriptor_fullscreen, validate_target,
+    write_build_stamp,
 };
 use crate::package::Package;
 use crate::package_wire::parse_vescpkg;
@@ -38,6 +39,74 @@ fn package_selection_infers_one_package_and_rejects_ambiguous_metadata() {
             .unwrap_err()
             .to_string()
             .contains("multiple Cargo packages")
+    );
+}
+
+#[test]
+fn package_selection_infers_the_current_member_of_a_workspace() {
+    let temp = tempfile::tempdir().expect("workspace tempdir");
+    let member = temp.path().join("member-a");
+    let other = temp.path().join("member-b");
+    fs::create_dir_all(&member).expect("member directory");
+    fs::create_dir_all(&other).expect("other member directory");
+    fs::write(member.join("Cargo.toml"), "").expect("member manifest");
+    fs::write(other.join("Cargo.toml"), "").expect("other manifest");
+    let package = |name: &str, manifest_path: &Path| {
+        json!({
+            "id": format!("path+file://{}#{name}@0.1.0", manifest_path.display()),
+            "name": name,
+            "version": "0.1.0",
+            "manifest_path": manifest_path,
+            "targets": [{"name": name, "kind": ["bin"], "crate_types": ["bin"]}],
+        })
+    };
+    let metadata = json!({
+        "packages": [
+            package("member-a", &member.join("Cargo.toml")),
+            package("member-b", &other.join("Cargo.toml")),
+        ]
+    });
+
+    assert_eq!(
+        select_package_in(&member, &metadata, None)
+            .expect("current workspace package")
+            .name,
+        "member-a"
+    );
+}
+
+#[test]
+fn explicit_member_manifest_selects_its_workspace_package() {
+    let temp = tempfile::tempdir().expect("workspace tempdir");
+    let member = temp.path().join("member-a");
+    let other = temp.path().join("member-b");
+    fs::create_dir_all(&member).expect("member directory");
+    fs::create_dir_all(&other).expect("other directory");
+    fs::write(member.join("Cargo.toml"), "").expect("member manifest");
+    fs::write(other.join("Cargo.toml"), "").expect("other manifest");
+    let package = |name: &str, manifest_path: &Path| {
+        json!({
+            "id": format!("path+file://{}#{name}@0.1.0", manifest_path.display()),
+            "name": name,
+            "version": "0.1.0",
+            "manifest_path": manifest_path,
+            "targets": [{"name": name, "kind": ["bin"], "crate_types": ["bin"]}],
+        })
+    };
+    let metadata = json!({
+        "packages": [
+            package("member-a", &member.join("Cargo.toml")),
+            package("member-b", &other.join("Cargo.toml")),
+        ]
+    });
+    let selected_root = package_root(temp.path(), Some(Path::new("member-a/Cargo.toml")))
+        .expect("resolve selected package directory");
+
+    assert_eq!(
+        select_package_in(&selected_root, &metadata, None)
+            .expect("manifest-selected package")
+            .name,
+        "member-a"
     );
 }
 

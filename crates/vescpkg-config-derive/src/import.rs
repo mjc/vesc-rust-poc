@@ -93,17 +93,18 @@ pub(super) fn parse_xml(xml: &[u8]) -> Result<Schema, String> {
         }
         let ty = parse_u8(child_text(param, "type")?, name, "type")?;
         let (vtx, width, scale) = match ty {
-            1 => {
-                if parse_u8(child_text(param, "vTx")?, name, "vTx")? != 7 {
-                    return Err(format!("field {name} has unsupported double vTx"));
+            1 => match parse_u8(child_text(param, "vTx")?, name, "vTx")? {
+                7 => {
+                    let scale =
+                        parse_f32(child_text(param, "vTxDoubleScale")?, name, "vTxDoubleScale")?;
+                    if !scale.is_finite() || scale <= 0.0 {
+                        return Err(format!("field {name} has invalid double scale"));
+                    }
+                    (7, 2, Some(scale))
                 }
-                let scale =
-                    parse_f32(child_text(param, "vTxDoubleScale")?, name, "vTxDoubleScale")?;
-                if !scale.is_finite() || scale <= 0.0 {
-                    return Err(format!("field {name} has invalid double scale"));
-                }
-                (7, 2, Some(scale))
-            }
+                9 => (9, 4, None),
+                vtx => return Err(format!("field {name} has unsupported double vTx {vtx}")),
+            },
             2 => match parse_u8(child_text(param, "vTx")?, name, "vTx")? {
                 1 => (1, 1, None),
                 2 => (2, 1, None),
@@ -215,9 +216,9 @@ fn append_default(
     width: usize,
     scale: Option<f32>,
 ) -> Result<(), String> {
-    let value = if ty == 1 {
+    let value = if let (1, Some(scale)) = (ty, scale) {
         let default = parse_f32(child_text(param, "valDouble")?, name, "valDouble")?;
-        let scaled = (default * scale.expect("double fields have a scale")).round();
+        let scaled = (default * scale).round();
         if !scaled.is_finite() || scaled < f32::from(i16::MIN) || scaled > f32::from(i16::MAX) {
             return Err(format!(
                 "field {name} default does not fit its scaled i16 representation"
@@ -226,6 +227,9 @@ fn append_default(
         #[allow(clippy::cast_possible_truncation)] // Rounded and range-checked above.
         let scaled = scaled as i16;
         scaled.to_be_bytes().to_vec()
+    } else if ty == 1 {
+        let value = parse_f32(child_text(param, "valDouble")?, name, "valDouble")?;
+        value.to_be_bytes().to_vec()
     } else {
         let value = child_text(param, "valInt")?
             .parse::<i64>()
@@ -305,7 +309,7 @@ mod tests {
         );
 
         let double_vtx = minimal_schema(
-            "<gain><type>1</type><transmittable>1</transmittable><vTx>9</vTx><vTxDoubleScale>10</vTxDoubleScale><valDouble>1</valDouble></gain>",
+            "<gain><type>1</type><transmittable>1</transmittable><vTx>8</vTx><vTxDoubleScale>10</vTxDoubleScale><valDouble>1</valDouble></gain>",
         );
         assert!(
             parse_xml(double_vtx.as_bytes())

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use super::{InitArgs, InitTemplate};
 
-const SDK_REV: &str = "6a71918284f2c593c8948b340205f905559afb19";
+pub(super) const SDK_REV: &str = "f652b396d535fb6325464db6029d94bdfef1a304";
 
 pub(super) fn run_init(args: InitArgs) -> ExitCode {
     match initialize(
@@ -49,19 +49,14 @@ struct ProjectSource {
 }
 
 impl InitTemplate {
-    fn source(self, local: bool) -> ProjectSource {
+    fn source(self) -> ProjectSource {
         match self {
             Self::Starter => ProjectSource {
                 dependencies: "target.thumbv7em-none-eabihf.dependencies",
                 sdk_features: "",
                 main: include_str!("../../templates/src/main.rs"),
                 app: include_str!("../../templates/src/app.rs"),
-                firmware: if local {
-                    "vescpkg_rs::vesc_app!(Package, crate::app::handle_message, library);\n"
-                } else {
-                    // The published Git revision predates vesc_app!.
-                    include_str!("../../templates/src/firmware.rs")
-                },
+                firmware: include_str!("../../templates/src/firmware.rs"),
                 readme: include_str!("../../templates/README.md.in"),
             },
             Self::Monitor => ProjectSource {
@@ -82,9 +77,6 @@ fn initialize(
     sdk_path: Option<&Path>,
     template: InitTemplate,
 ) -> Result<PathBuf, String> {
-    if template == InitTemplate::Monitor && sdk_path.is_none() {
-        return Err("the monitor needs the local SDK. Pass --sdk-path /path/to/vesc-rust-poc or run with --sdk-path . from the repository root".to_owned());
-    }
     let root = absolute_target(root)?;
     if root.exists() {
         if !root.is_dir() {
@@ -130,7 +122,7 @@ fn initialize(
             format!(r#"git = "https://github.com/mjc/vesc-rust-poc.git", rev = "{SDK_REV}""#);
         (source.clone(), source)
     };
-    let source = template.source(sdk_path.is_some());
+    let source = template.source();
     let manifest = include_str!("../../templates/Cargo.toml.in")
         .replace("{{crate_name}}", &crate_name)
         .replace("{{display_name}}", &display_name)
@@ -223,7 +215,7 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::{InitTemplate, initialize};
+    use super::{InitTemplate, SDK_REV, initialize};
 
     #[test]
     fn initializes_a_standalone_package_with_pinned_sdk_and_workspace_boundary() {
@@ -232,7 +224,7 @@ mod tests {
         initialize(&target, None, None, InitTemplate::Starter).expect("initialize package");
         let manifest = fs::read_to_string(target.join("Cargo.toml")).expect("manifest");
         assert!(manifest.contains("[workspace]"));
-        assert!(manifest.contains("rev = \"6a71918284f2c593c8948b340205f905559afb19\""));
+        assert!(manifest.contains(&format!("rev = \"{SDK_REV}\"")));
         assert!(target.join("package/code.lisp").is_file());
         assert!(target.join(".cargo/config.toml").is_file());
         assert!(target.join("src/app.rs").is_file());
@@ -251,12 +243,14 @@ mod tests {
     }
 
     #[test]
-    fn monitor_template_requires_local_sdk_before_creating_project() {
+    fn monitor_template_initializes_with_pinned_sdk_without_local_paths() {
         let temp = tempdir().expect("temp dir");
         let target = temp.path().join("my-monitor");
-        let error = initialize(&target, None, None, InitTemplate::Monitor).unwrap_err();
-        assert!(error.contains("--sdk-path"));
-        assert!(!target.exists());
+        initialize(&target, None, None, InitTemplate::Monitor).expect("initialize monitor");
+        let manifest = fs::read_to_string(target.join("Cargo.toml")).expect("manifest");
+        assert!(manifest.contains(SDK_REV));
+        assert!(!manifest.contains("path = "));
+        assert!(target.join("src/firmware.rs").is_file());
     }
 
     #[test]
