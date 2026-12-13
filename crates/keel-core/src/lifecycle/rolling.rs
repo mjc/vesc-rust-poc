@@ -131,7 +131,12 @@ impl Rolling {
         &self.session.controller
     }
 
-    fn advance(&mut self, f: Frame, now: u32, margin: f32) -> Result<Decision, Stop> {
+    fn validate_frame(
+        &mut self,
+        f: Frame,
+        now: u32,
+        margin: f32,
+    ) -> Result<crate::balance::Bounds, Stop> {
         let time = f.acquired_us;
         let age = now.wrapping_sub(time);
         let gap = self
@@ -142,13 +147,13 @@ impl Rolling {
             age <= 4000 && (500..=3000).contains(&gap) && (0.0005..=0.003).contains(&f.sample.dt);
         let glitch =
             age <= 8000 && (500..=10_000).contains(&gap) && (0.0005..=0.010).contains(&f.sample.dt);
-        if !clean {
+        if clean {
+            self.timing_glitches = 0;
+        } else {
             if !glitch || self.timing_glitches >= 2 {
                 return Err(Stop::Timing);
             }
             self.timing_glitches += 1;
-        } else {
-            self.timing_glitches = 0;
         }
         if age > 8000 {
             return Err(Stop::Timing);
@@ -177,6 +182,12 @@ impl Rolling {
         if !(0. ..=1.).contains(&margin) {
             return Err(Stop::Limits);
         }
+        Ok(bounds)
+    }
+
+    fn advance(&mut self, f: Frame, now: u32, margin: f32) -> Result<Decision, Stop> {
+        let time = f.acquired_us;
+        let bounds = self.validate_frame(f, now, margin)?;
         let s = f.sample;
         let params = self.params();
         let phase = &mut self.session.phase;
@@ -226,6 +237,18 @@ impl Rolling {
             }
             *phase = Phase::Engaged;
         }
+        self.advance_engaged(f, time, margin, bounds)
+    }
+
+    fn advance_engaged(
+        &mut self,
+        f: Frame,
+        time: u32,
+        margin: f32,
+        bounds: crate::balance::Bounds,
+    ) -> Result<Decision, Stop> {
+        let s = f.sample;
+        let params = self.params();
         if s.pitch.abs() > 0.27 || f.roll.abs() > 60_f32.to_radians() {
             return Err(Stop::Attitude);
         }

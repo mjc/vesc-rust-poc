@@ -843,15 +843,16 @@ mod tests {
         }
         let bias = ride.vertical_bias;
         ride.update(sample(3., 5.), 30., bounds).unwrap();
-        assert_eq!(ride.vertical_bias, bias);
+        assert_eq!(ride.vertical_bias.to_bits(), bias.to_bits());
         let load = ride.load_n;
         ride.update(sample(3.1, 5.), 0., bounds).unwrap();
-        assert_eq!(ride.load_n, load);
+        assert_eq!(ride.load_n.to_bits(), load.to_bits());
         assert!(ride.slip_active());
         for i in 1..=25 {
             ride.update(sample(3.1, 5.), 0., bounds).unwrap();
             assert_eq!(
-                ride.load_n, load,
+                ride.load_n.to_bits(),
+                load.to_bits(),
                 "load changed during reacquisition interval {i}"
             );
         }
