@@ -126,7 +126,7 @@ mod packet;
 mod plot;
 mod pwm;
 #[cfg(feature = "math")]
-pub use math::{asin, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
+pub use math::{asin, atan, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
 mod runtime;
 mod sample_rate_tracker;
 mod settings;
@@ -562,7 +562,7 @@ pub use numeric::{
 pub mod __macro_support;
 
 #[cfg(feature = "math")]
-pub use ahrs::{Ahrs, AhrsParameterError, AxisMahony, Madgwick};
+pub use ahrs::{Ahrs, AhrsParameterError, AxisMahony, CentripetalAttitude, Madgwick};
 pub use audio::{FocAudio, FocAudioError, FocAudioSampleTable, FocAudioStopMode};
 pub use bms::{
     BmsFaults, BmsMonitor, BmsPolicy, BmsSample, BmsStartupGrace, BmsTemperature,
@@ -656,7 +656,7 @@ pub mod prelude {
         TimestampTicks, Torque, VescSeconds, Voltage,
     };
     #[cfg(feature = "math")]
-    pub use crate::{Ahrs, AxisMahony, BiquadLowPass};
+    pub use crate::{Ahrs, AxisMahony, BiquadLowPass, CentripetalAttitude};
     pub use crate::{
         AppDataHandler, AppDataPacket, AppDataReply, Eeprom, ExtensionDescriptor, ExtensionName,
         ExtensionRegistration, Firmware, FirmwareClock, FirmwareEffects, FirmwareImu,

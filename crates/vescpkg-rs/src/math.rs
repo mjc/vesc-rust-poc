@@ -21,10 +21,107 @@ pub fn asin(x: f32) -> f32 {
     y.copysign(x)
 }
 
+#[inline]
+fn atan_unit(r: f32) -> f32 {
+    let (u, offset) = if r > 0.414_213_57 {
+        ((r - 1.0) / (r + 1.0), core::f32::consts::FRAC_PI_4)
+    } else {
+        (r, 0.0)
+    };
+    offset + atan_reduced(u)
+}
+
+#[inline]
+fn atan_reduced(x: f32) -> f32 {
+    let z = x * x;
+    // Taylor terms through x^13, anchored at tan(pi/8) so both range-reduced
+    // branches meet monotonically at pi/8.
+    let raw = |value: f32| {
+        let square = value * value;
+        value
+            + value
+                * square
+                * (-1.0 / 3.0
+                    + square
+                        * (1.0 / 5.0
+                            + square
+                                * (-1.0 / 7.0
+                                    + square
+                                        * (1.0 / 9.0 + square * (-1.0 / 11.0 + square / 13.0)))))
+    };
+    let cutoff = 0.414_213_57_f32;
+    let endpoint_error = core::f32::consts::FRAC_PI_8 - raw(cutoff);
+    let value = x + x
+        * z
+        * (-1.0 / 3.0
+            + z * (1.0 / 5.0 + z * (-1.0 / 7.0 + z * (1.0 / 9.0 + z * (-1.0 / 11.0 + z / 13.0)))));
+    value + endpoint_error * (x / cutoff)
+}
+
+/// Computes the arctangent of a single-precision input in radians.
+#[must_use]
+pub fn atan(x: f32) -> f32 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
+    let ax = x.abs();
+    if ax.is_infinite() {
+        return core::f32::consts::FRAC_PI_2.copysign(x);
+    }
+    let angle = if ax > 1.0 {
+        core::f32::consts::FRAC_PI_2 - atan_unit(1.0 / ax)
+    } else {
+        atan_unit(ax)
+    };
+    angle.copysign(x)
+}
+
 /// Computes the quadrant-preserving arctangent for single-precision inputs.
 #[must_use]
 pub fn atan2(y: f32, x: f32) -> f32 {
-    libm::atan2f(y, x)
+    if x.is_nan() || y.is_nan() {
+        return f32::NAN;
+    }
+    let pi = core::f32::consts::PI;
+    let half_pi = core::f32::consts::FRAC_PI_2;
+    let quarter_pi = core::f32::consts::FRAC_PI_4;
+    let ax = x.abs();
+    let ay = y.abs();
+    let angle = if ax.is_infinite() {
+        if ay.is_infinite() {
+            if x.is_sign_negative() {
+                3.0 * quarter_pi
+            } else {
+                quarter_pi
+            }
+        } else if x.is_sign_negative() {
+            pi
+        } else {
+            0.0
+        }
+    } else if ay.is_infinite() {
+        half_pi
+    } else if ay == 0.0 {
+        if x.is_sign_negative() { pi } else { 0.0 }
+    } else {
+        let ratio = if ay <= ax { ay / ax } else { ax / ay };
+        if ay <= ax {
+            let base = atan_unit(ratio);
+            if x.is_sign_negative() {
+                pi - base
+            } else {
+                base
+            }
+        } else {
+            let base = half_pi - atan_unit(ratio);
+            if x.is_sign_negative() {
+                pi - base
+            } else {
+                base
+            }
+        }
+    };
+    angle.copysign(y)
 }
 
 /// Computes cosine for a single-precision input.
@@ -166,7 +263,8 @@ pub fn sqrt(x: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{asin, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
+    use super::{asin, atan, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
+    use std::eprintln;
 
     fn approx_eq(left: f32, right: f32) {
         assert!(
@@ -263,6 +361,116 @@ mod tests {
         assert!(asin(f32::NAN).is_nan());
         assert!(asin(1.000_001).is_nan());
         assert!(asin(-1.000_001).is_nan());
+    }
+
+    #[test]
+    fn atan2f_dense_sweep_stays_within_one_micro_radian() {
+        let mut max_error = 0.0_f32;
+        for radius in [1.0e-20_f32, 1.0, 1.0e20] {
+            for index in 0..36_000_u16 {
+                let angle = -core::f32::consts::PI
+                    + 2.0 * core::f32::consts::PI * (f32::from(index) / 36_000.0);
+                let y = radius * libm::sinf(angle);
+                let x = radius * libm::cosf(angle);
+                let error = (atan2(y, x) - libm::atan2f(y, x)).abs();
+                max_error = max_error.max(error);
+                assert!(
+                    error < 1.0e-6,
+                    "angle={angle:?} radius={radius:?} error={error:?}"
+                );
+            }
+        }
+        eprintln!("atan2 dense sweep max error: {max_error:?}");
+    }
+
+    #[test]
+    fn atan2f_matches_libm_at_ieee_boundaries() {
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f32::MIN_POSITIVE,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        for y in values {
+            for x in values {
+                let actual = atan2(y, x);
+                let expected = libm::atan2f(y, x);
+                if expected.is_nan() {
+                    assert!(actual.is_nan(), "y={y:?} x={x:?}");
+                } else if expected == 0.0
+                    || expected.abs() == core::f32::consts::PI
+                    || expected.abs() == core::f32::consts::FRAC_PI_2
+                {
+                    assert_eq!(actual.to_bits(), expected.to_bits(), "y={y:?} x={x:?}");
+                } else {
+                    assert!(
+                        (actual - expected).abs() < 1.0e-6,
+                        "y={y:?} x={x:?} actual={actual:?} expected={expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn atanf_matches_libm_across_dense_sweep_and_boundaries() {
+        for index in 0..=20_000_u16 {
+            let value = -100.0 + 200.0 * (f32::from(index) / 20_000.0);
+            assert!(
+                (atan(value) - libm::atanf(value)).abs() <= 5.0e-7,
+                "value={value:?} actual={:?} expected={:?}",
+                atan(value),
+                libm::atanf(value)
+            );
+        }
+        for value in [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f32::MIN_POSITIVE,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ] {
+            let actual = atan(value);
+            let expected = libm::atanf(value);
+            if expected.is_nan() {
+                assert!(actual.is_nan());
+            } else {
+                assert!((actual - expected).abs() < 1.0e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn atan_reduction_boundaries_are_monotone_and_accurate() {
+        let cutoff = 0.414_213_56_f32;
+        for center in [cutoff, 1.0_f32] {
+            let first = center.to_bits() - 64;
+            let last = center.to_bits() + 64;
+            for bits in first..last {
+                let a = f32::from_bits(bits);
+                let b = f32::from_bits(bits + 1);
+                assert!(atan(a) <= atan(b), "atan({a:?}) > atan({b:?})");
+                assert!(
+                    atan2(a, 1.0) <= atan2(b, 1.0),
+                    "atan2({a:?}) > atan2({b:?})"
+                );
+                assert!((atan(a) - libm::atanf(a)).abs() <= 5.0e-7);
+                assert!((atan2(a, 1.0) - libm::atan2f(a, 1.0)).abs() <= 5.0e-7);
+            }
+        }
+        for index in 0..=20_000_u16 {
+            let value = f32::from(index) / 20_000.0;
+            assert!((atan(value) - libm::atanf(value)).abs() <= 5.0e-7);
+        }
     }
 
     #[test]
