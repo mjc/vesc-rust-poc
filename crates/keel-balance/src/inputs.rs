@@ -46,9 +46,8 @@ impl Reading {
             pitch,
             rate: -imu.angular_rate().pitch().as_radians_per_second(),
             speed: motor.vehicle_speed().speed().as_meters_per_second(),
-            iq: motor
-                .q_axis_current()
-                .map_or(f32::NAN, vescpkg_rs::QCurrent::as_amps),
+            // VESC applies motor inversion to current commands. Raw FOC Iq omits it.
+            iq: motor.directional_motor_current().current().as_amps(),
             dt: imu.period().as_seconds(),
         };
         let volts = motor.input_voltage().voltage().as_volts();

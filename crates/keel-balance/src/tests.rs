@@ -306,6 +306,39 @@ fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
 }
 
 #[test]
+fn feedback_and_panel_use_current_in_command_direction() {
+    use vescpkg_rs::{DirectionalMotorCurrent, InputVoltage, QCurrent, test_support::FirmwareTest};
+    for (raw, directional) in [
+        (1.492, -1.492),
+        (-1.492, 1.492),
+        (1.492, 1.492),
+        (0., 9.1),
+        (0., f32::NAN),
+    ] {
+        let fw = FirmwareTest::new()
+            .with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)))
+            .with_q_axis_current(QCurrent::new(Current::from_amps(raw)))
+            .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
+                directional,
+            )));
+        fw.set_imu_ready(true);
+        fw.set_analog_voltages(0., 0.);
+        let package = fw.start_package::<KeelBalance>().unwrap();
+        fw.set_clock_ticks(20);
+        package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+        let reading = package.with_state_mut(|s| s.reading.unwrap()).unwrap();
+        assert_eq!(reading.frame.sample.iq.to_bits(), directional.to_bits());
+        if directional.abs() <= 9. {
+            let status = package.app_data::<Panel>(b"KEEL\x02\x00").unwrap();
+            assert_eq!(&status.reply().unwrap()[40..44], &directional.to_le_bytes());
+        } else {
+            assert_eq!(reading.reject(false), Some(6));
+        }
+        assert!(package.stop());
+    }
+}
+
+#[test]
 fn package_requires_both_physical_zones_and_releases_on_either_edge() {
     for (drive, brake, expected) in [(20., 20., 7.), (4., 20., 4.), (20., 3., 3.)] {
         exercise_footpad(drive, brake, expected);
@@ -313,14 +346,16 @@ fn package_requires_both_physical_zones_and_releases_on_either_edge() {
 }
 
 fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
-    use vescpkg_rs::{InputVoltage, MotorCurrentLimit, QCurrent, test_support::FirmwareTest};
+    use vescpkg_rs::{
+        DirectionalMotorCurrent, InputVoltage, MotorCurrentLimit, test_support::FirmwareTest,
+    };
     let fw = FirmwareTest::new()
         .with_motor_current_limits(
             MotorCurrentLimit::new(Current::from_amps(drive)),
             MotorCurrentLimit::new(Current::from_amps(brake)),
         )
         .with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)))
-        .with_q_axis_current(QCurrent::new(Current::ZERO));
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::ZERO));
     fw.set_imu_ready(true);
     let package = fw.start_package::<KeelBalance>().unwrap();
     let mut worker = Worker::default();
