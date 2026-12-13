@@ -3,73 +3,14 @@
 
 const G: f32 = 9.81;
 
-/// Square root using six Newton iterations, suitable for positive finite inputs.
-#[must_use]
-pub fn sqrt_f32(x: f32) -> f32 {
-    if x == 0.0 {
-        return 0.0;
-    }
-    if !x.is_finite() || x < 0.0 {
-        return f32::NAN;
-    }
-    // Scale into a stable range so six iterations cover tiny subnormals and
-    // large accelerometer intermediates as well as ordinary unit magnitudes.
-    let (scaled, factor) = if x < 1.0e-12 {
-        (x * 1.0e24, 1.0e-12)
-    } else if x > 1.0e12 {
-        (x * 1.0e-24, 1.0e12)
-    } else {
-        (x, 1.0)
-    };
-    let mut y = f32::from_bits((scaled.to_bits() >> 1) + 0x1fc0_0000);
-    for _ in 0..6 {
-        y = 0.5 * (y + scaled / y);
-    }
-    y * factor
-}
-
-fn atan_unit(x: f32) -> f32 {
-    let (invert, x) = if x > 1.0 { (true, 1.0 / x) } else { (false, x) };
-    let (z, offset) = if x > 0.414_213_57 {
-        ((x - 1.0) / (x + 1.0), core::f32::consts::FRAC_PI_4)
-    } else {
-        (x, 0.0)
-    };
-    let z2 = z * z;
-    let mut term = z;
-    let mut sum = z;
-    for n in 1_u16..=9 {
-        term *= -z2;
-        sum += term / f32::from(2 * n + 1);
-    }
-    let result = offset + sum;
-    if invert {
-        core::f32::consts::FRAC_PI_2 - result
-    } else {
-        result
-    }
-}
-
-/// Arctangent with full-circle quadrant handling.
-#[must_use]
-pub fn atan2_f32(y: f32, x: f32) -> f32 {
-    if x > 0.0 {
-        atan_unit((y / x).abs()).copysign(y)
-    } else if x < 0.0 {
-        (core::f32::consts::PI - atan_unit((y / x).abs())).copysign(y)
-    } else if y > 0.0 {
-        core::f32::consts::FRAC_PI_2
-    } else if y < 0.0 {
-        -core::f32::consts::FRAC_PI_2
-    } else {
-        0.0
-    }
-}
-
-/// Arcsine on the closed unit interval.
-#[must_use]
-pub fn asin_f32(x: f32) -> f32 {
-    atan2_f32(x, sqrt_f32((1.0 - x * x).max(0.0)))
+/// Single-precision math backend supplied by the host or firmware package.
+pub trait Math {
+    /// Square root of a non-negative finite value.
+    fn sqrt(x: f32) -> f32;
+    /// Arcsine on `[-1, 1]`.
+    fn asin(x: f32) -> f32;
+    /// Quadrant-preserving arctangent.
+    fn atan2(y: f32, x: f32) -> f32;
 }
 
 /// Quaternion attitude estimate, stored as `[w, x, y, z]`.
@@ -95,14 +36,14 @@ impl Default for Attitude {
 fn finite3(v: [f32; 3]) -> bool {
     v.iter().all(|x| x.is_finite())
 }
-fn norm4(q: [f32; 4]) -> f32 {
-    sqrt_f32(q.iter().map(|x| x * x).sum())
+fn norm4<M: Math>(q: [f32; 4]) -> f32 {
+    M::sqrt(q.iter().map(|x| x * x).sum())
 }
-fn normalize(q: [f32; 4]) -> Option<[f32; 4]> {
+fn normalize<M: Math>(q: [f32; 4]) -> Option<[f32; 4]> {
     if !q.iter().all(|x| x.is_finite()) {
         return None;
     }
-    let n = norm4(q);
+    let n = norm4::<M>(q);
     (n > 0.5 && n <= 1.5).then(|| q.map(|x| x / n))
 }
 fn up(quat: [f32; 4]) -> [f32; 3] {
@@ -126,8 +67,8 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 impl Attitude {
     /// Synchronize from a validated firmware quaternion and current speed.
-    pub fn sync(&mut self, q: [f32; 4], speed_mps: f32) -> bool {
-        let Some(q) = normalize(q) else {
+    pub fn sync<M: Math>(&mut self, q: [f32; 4], speed_mps: f32) -> bool {
+        let Some(q) = normalize::<M>(q) else {
             return false;
         };
         if !speed_mps.is_finite() {
@@ -156,7 +97,7 @@ impl Attitude {
     }
 
     /// Update from gyro, accelerometer, speed and a firmware quaternion fallback.
-    pub fn update(
+    pub fn update<M: Math>(
         &mut self,
         gyro_rad_s: [f32; 3],
         accel_g: [f32; 3],
@@ -172,12 +113,12 @@ impl Attitude {
             || dt <= 0.0
             || dt > 0.02
         {
-            return self.sync(firmware_q, speed_mps);
+            return self.sync::<M>(firmware_q, speed_mps);
         }
-        let gyro_norm = sqrt_f32(dot(gyro_rad_s, gyro_rad_s));
+        let gyro_norm = M::sqrt(dot(gyro_rad_s, gyro_rad_s));
         if speed_mps.abs() < 0.2
             && gyro_norm < 0.2
-            && let Some(target) = normalize(firmware_q)
+            && let Some(target) = normalize::<M>(firmware_q)
         {
             let blend = (self.kp * dt).clamp(0.0, 1.0);
             let alignment = self.q.iter().zip(target).map(|(a, b)| a * b).sum::<f32>();
@@ -187,7 +128,7 @@ impl Attitude {
                 target
             };
             let mixed = core::array::from_fn(|i| self.q[i] + blend * (target[i] - self.q[i]));
-            let n = norm4(mixed);
+            let n = norm4::<M>(mixed);
             self.q = mixed.map(|v| v / n);
             self.last_speed = speed_mps;
             return true;
@@ -197,7 +138,7 @@ impl Attitude {
         if yz < 0.01 {
             return false;
         }
-        let inv_h = 1.0 / sqrt_f32(yz);
+        let inv_h = 1.0 / M::sqrt(yz);
         let y_h = [0.0, up_vec[2] * inv_h, -up_vec[1] * inv_h];
         let x_h = cross(y_h, up_vec);
         let omega_z = dot(gyro_rad_s, up_vec);
@@ -207,7 +148,7 @@ impl Attitude {
         for i in 0..3 {
             grav[i] -= speed_mps * omega_z / G * y_h[i] + dv_dt / G * x_h[i];
         }
-        let grav_norm = sqrt_f32(dot(grav, grav));
+        let grav_norm = M::sqrt(dot(grav, grav));
         let mut rates = gyro_rad_s;
         if grav_norm > 0.25 {
             let err = cross(grav.map(|v| v / grav_norm), up_vec);
@@ -226,7 +167,7 @@ impl Attitude {
             qy + 0.5 * dt * (qw * gy - qx * gz + qz * gx),
             qz + 0.5 * dt * (qw * gz + qx * gy - qy * gx),
         ];
-        let n = norm4(next);
+        let n = norm4::<M>(next);
         if !n.is_finite() || n <= 0.0 {
             return false;
         }
@@ -235,24 +176,24 @@ impl Attitude {
     }
     /// Nose-down positive Keel pitch in radians.
     #[must_use]
-    pub fn pitch_rad(&self) -> f32 {
-        asin_f32(up(self.q)[0].clamp(-1.0, 1.0))
+    pub fn pitch_rad<M: Math>(&self) -> f32 {
+        M::asin(up(self.q)[0].clamp(-1.0, 1.0))
     }
     /// Right-wing-down positive roll in radians.
     #[must_use]
-    pub fn roll_rad(&self) -> f32 {
+    pub fn roll_rad<M: Math>(&self) -> f32 {
         let u = up(self.q);
-        atan2_f32(u[1], u[2])
+        M::atan2(u[1], u[2])
     }
     /// Exact Euler pitch derivative for the supplied body gyro.
     #[must_use]
-    pub fn pitch_rate_rad_s(&self, gyro_rad_s: [f32; 3]) -> f32 {
+    pub fn pitch_rate_rad_s<M: Math>(&self, gyro_rad_s: [f32; 3]) -> f32 {
         let u = up(self.q);
         let yz = u[1] * u[1] + u[2] * u[2];
         if yz <= 0.0 {
             0.0
         } else {
-            -(gyro_rad_s[1] * u[2] - gyro_rad_s[2] * u[1]) / sqrt_f32(yz)
+            -(gyro_rad_s[1] * u[2] - gyro_rad_s[2] * u[1]) / M::sqrt(yz)
         }
     }
     /// World vertical acceleration with gravity removed, in m/s².
@@ -262,7 +203,7 @@ impl Attitude {
     }
     /// Stateless exact vertical acceleration and pitch-rate projection.
     #[must_use]
-    pub fn project_exact(q: [f32; 4], accel_g: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
+    pub fn project_exact<M: Math>(q: [f32; 4], accel_g: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
         let u = up(q);
         let yz = u[1] * u[1] + u[2] * u[2];
         (
@@ -270,7 +211,7 @@ impl Attitude {
             if yz <= 0.0 {
                 0.0
             } else {
-                -(gy * u[2] - gz * u[1]) / sqrt_f32(yz)
+                -(gy * u[2] - gz * u[1]) / M::sqrt(yz)
             },
         )
     }
@@ -291,53 +232,35 @@ mod tests {
             cr * cp * sy - sr * sp * cy,
         ]
     }
-    #[test]
-    fn no_std_math_helpers_match_std() {
-        for i in 1_u16..10000 {
-            let x = f32::from(i) / 10000.0;
-            assert!((sqrt_f32(x) - x.sqrt()).abs() < 1e-6);
-            let a = 2.0 * x - 1.0;
-            assert!(
-                (asin_f32(a) - a.asin()).abs() < 1e-4,
-                "asin {a}: {} vs {}",
-                asin_f32(a),
-                a.asin()
-            );
+    struct StdMath;
+
+    impl Math for StdMath {
+        fn sqrt(x: f32) -> f32 {
+            x.sqrt()
         }
-        for exponent in -30..=30 {
-            let x = 10.0_f32.powi(exponent);
-            assert!(
-                (sqrt_f32(x) - x.sqrt()).abs() / x.sqrt() < 1e-6,
-                "sqrt {x}: {} vs {}",
-                sqrt_f32(x),
-                x.sqrt()
-            );
+        fn asin(x: f32) -> f32 {
+            x.asin()
         }
-        for i in 0_u16..3600 {
-            let a = f32::from(i) * core::f32::consts::TAU / 3600.0;
-            let expected = if a > core::f32::consts::PI {
-                a - core::f32::consts::TAU
-            } else {
-                a
-            };
-            assert!((atan2_f32(a.sin(), a.cos()) - expected).abs() < 1e-4);
+        fn atan2(y: f32, x: f32) -> f32 {
+            y.atan2(x)
         }
     }
+
     #[test]
     fn readouts_follow_keel_zyx_sign_and_exact_rate() {
         let q = quat(-10_f32.to_radians(), 35_f32.to_radians(), 0.2);
         let mut a = Attitude::default();
-        assert!(a.sync(q, 0.0));
-        assert!((a.pitch_rad() - 10_f32.to_radians()).abs() < 1e-4);
-        assert!((a.roll_rad() - 35_f32.to_radians()).abs() < 1e-4);
+        assert!(a.sync::<StdMath>(q, 0.0));
+        assert!((a.pitch_rad::<StdMath>() - 10_f32.to_radians()).abs() < 1e-4);
+        assert!((a.roll_rad::<StdMath>() - 35_f32.to_radians()).abs() < 1e-4);
         let rate = 20_f32.to_radians();
         let u = up(q);
         let gyro = [
             0.4,
-            (1.2 * u[1] - rate * sqrt_f32(u[1] * u[1] + u[2] * u[2])) / u[2],
+            (1.2 * u[1] - rate * StdMath::sqrt(u[1] * u[1] + u[2] * u[2])) / u[2],
             1.2,
         ];
-        assert!((a.pitch_rate_rad_s(gyro) - rate).abs() < 1e-4);
+        assert!((a.pitch_rate_rad_s::<StdMath>(gyro) - rate).abs() < 1e-4);
     }
 
     #[test]
@@ -358,14 +281,14 @@ mod tests {
                 ];
                 let mut compensated = Attitude::default();
                 let mut plain = Attitude::default();
-                assert!(compensated.sync(true_q, speed));
-                assert!(plain.sync(true_q, 0.0));
+                assert!(compensated.sync::<StdMath>(true_q, speed));
+                assert!(plain.sync::<StdMath>(true_q, 0.0));
                 let mut max_pitch = 0.0_f32;
                 let mut max_vertical = 0.0_f32;
                 for _ in 0..1000 {
-                    assert!(compensated.update(gyro, accel, speed, 0.002, true_q));
-                    assert!(plain.update(gyro, accel, 0.0, 0.002, true_q));
-                    max_pitch = max_pitch.max(compensated.pitch_rad().abs());
+                    assert!(compensated.update::<StdMath>(gyro, accel, speed, 0.002, true_q));
+                    assert!(plain.update::<StdMath>(gyro, accel, 0.0, 0.002, true_q));
+                    max_pitch = max_pitch.max(compensated.pitch_rad::<StdMath>().abs());
                     max_vertical = max_vertical.max(compensated.vertical_mps2(accel).abs());
                 }
                 assert!(
@@ -375,14 +298,14 @@ mod tests {
                 );
                 assert!(max_vertical < 0.05, "vertical {max_vertical} m/s2");
                 assert!(
-                    plain.pitch_rad().abs() > 3.0_f32.to_radians(),
+                    plain.pitch_rad::<StdMath>().abs() > 3.0_f32.to_radians(),
                     "uncompensated pitch {} deg",
-                    plain.pitch_rad().to_degrees()
+                    plain.pitch_rad::<StdMath>().to_degrees()
                 );
                 std::println!(
                     "turn bank={bank_deg} deg direction={direction}: compensated max pitch={:.6} deg, max vertical={max_vertical:.6} m/s2, uncompensated final pitch={:.6} deg",
                     max_pitch.to_degrees(),
-                    plain.pitch_rad().to_degrees()
+                    plain.pitch_rad::<StdMath>().to_degrees()
                 );
             }
         }
@@ -391,11 +314,11 @@ mod tests {
     #[test]
     fn longitudinal_acceleration_does_not_corrupt_pitch() {
         let mut attitude = Attitude::default();
-        assert!(attitude.sync([1.0, 0.0, 0.0, 0.0], 0.0));
+        assert!(attitude.sync::<StdMath>([1.0, 0.0, 0.0, 0.0], 0.0));
         let mut speed = 0.0;
         for _ in 0..750 {
             speed += 2.5 * 0.002;
-            assert!(attitude.update(
+            assert!(attitude.update::<StdMath>(
                 [0.0; 3],
                 [2.5 / 9.81, 0.0, 1.0],
                 speed,
@@ -403,6 +326,6 @@ mod tests {
                 [1.0, 0.0, 0.0, 0.0]
             ));
         }
-        assert!(attitude.pitch_rad().abs() < 0.2_f32.to_radians());
+        assert!(attitude.pitch_rad::<StdMath>().abs() < 0.2_f32.to_radians());
     }
 }

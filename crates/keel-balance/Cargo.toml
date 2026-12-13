@@ -20,7 +20,7 @@ test-support = ["vescpkg-rs/test-support"]
 [dependencies]
 keel-core = { path = "../keel-core" }
 vesc-protocol = { path = "../vesc-protocol" }
-vescpkg-rs = { path = "../vescpkg-rs", features = ["global-allocator"] }
+vescpkg-rs = { path = "../vescpkg-rs", features = ["global-allocator", "math"] }
 
 [build-dependencies]
 cargo-vescpkg = { path = "../cargo-vescpkg", default-features = false }

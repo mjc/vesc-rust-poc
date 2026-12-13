@@ -5,6 +5,23 @@ use super::{
 use keel_core::lifecycle::{Electrical, Envelope, Handtest, IMU_PERIOD, Supply};
 use vescpkg_rs::{AnalogPin, ImuReadHandler, ImuReadSample};
 
+pub(super) struct VescMath;
+
+impl keel_core::attitude::Math for VescMath {
+    #[inline]
+    fn sqrt(x: f32) -> f32 {
+        vescpkg_rs::sqrt(x)
+    }
+    #[inline]
+    fn asin(x: f32) -> f32 {
+        vescpkg_rs::asin(x)
+    }
+    #[inline]
+    fn atan2(y: f32, x: f32) -> f32 {
+        vescpkg_rs::atan2(y, x)
+    }
+}
+
 fn pads(adc: [f32; 2]) -> Pads {
     let [a, b] = adc;
     if !adc.iter().all(|v| (0. ..=3.35).contains(v)) {
@@ -30,7 +47,7 @@ fn positive_cap(value: f32, ceiling: f32) -> f32 {
 }
 
 fn project(q: [f32; 4], acc: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
-    keel_core::attitude::Attitude::project_exact(q, acc, gy, gz)
+    keel_core::attitude::Attitude::project_exact::<VescMath>(q, acc, gy, gz)
 }
 
 impl Reading {
@@ -71,23 +88,25 @@ impl Reading {
         ];
         let speed = motor.vehicle_speed().speed().as_meters_per_second();
         let dt = imu.period().as_seconds();
-        let (pitch, roll, vertical, rate) =
-            if ride && imu_state.is_ready() && attitude_obs.update(gyro, accel_g, speed, dt, q) {
-                (
-                    attitude_obs.pitch_rad(),
-                    attitude_obs.roll_rad(),
-                    attitude_obs.vertical_mps2(accel_g),
-                    attitude_obs.pitch_rate_rad_s(gyro),
-                )
-            } else {
-                let _ = attitude_obs.sync(q, speed);
-                (
-                    -imu_state.pitch().as_radians(),
-                    imu_state.roll().as_radians(),
-                    project(q, accel_g, gyro[1], gyro[2]).0,
-                    project(q, accel_g, gyro[1], gyro[2]).1,
-                )
-            };
+        let (pitch, roll, vertical, rate) = if ride
+            && imu_state.is_ready()
+            && attitude_obs.update::<VescMath>(gyro, accel_g, speed, dt, q)
+        {
+            (
+                attitude_obs.pitch_rad::<VescMath>(),
+                attitude_obs.roll_rad::<VescMath>(),
+                attitude_obs.vertical_mps2(accel_g),
+                attitude_obs.pitch_rate_rad_s::<VescMath>(gyro),
+            )
+        } else {
+            let _ = attitude_obs.sync::<VescMath>(q, speed);
+            (
+                -imu_state.pitch().as_radians(),
+                imu_state.roll().as_radians(),
+                project(q, accel_g, gyro[1], gyro[2]).0,
+                project(q, accel_g, gyro[1], gyro[2]).1,
+            )
+        };
         let sample = Observation {
             pitch,
             rate,

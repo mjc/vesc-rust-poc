@@ -161,6 +161,7 @@ fn handtest_requires_release_then_contact_and_cancels_on_loss() {
     }
 }
 
+use super::inputs::VescMath;
 use core::cell::Cell;
 use keel_core::balance::Bounds;
 
@@ -186,23 +187,31 @@ fn ride_attitude_stays_level_through_a_banked_carve() {
         let gyro = [0., yaw_rate * u[1] / yz, yaw_rate * u[2] / yz];
         let lateral = [0., u[2] / yz, -u[1] / yz];
         let accel = core::array::from_fn(|i| u[i] + speed * yaw_rate / 9.81 * lateral[i]);
-        let ok = rig.session.attitude.update(gyro, accel, speed, 0.002, q);
+        let ok = rig
+            .session
+            .attitude
+            .update::<VescMath>(gyro, accel, speed, 0.002, q);
         assert!(ok);
         let attitude = &rig.session.attitude;
-        rig.input.sample.pitch = attitude.pitch_rad();
-        rig.input.sample.rate = attitude.pitch_rate_rad_s(gyro);
+        rig.input.sample.pitch = attitude.pitch_rad::<VescMath>();
+        rig.input.sample.rate = attitude.pitch_rate_rad_s::<VescMath>(gyro);
         rig.input.sample.speed = speed;
         rig.input.sample.dt = 0.002;
         rig.input.vertical = attitude.vertical_mps2(accel);
-        rig.input.roll = attitude.roll_rad();
+        rig.input.roll = attitude.roll_rad::<VescMath>();
         rig.input.protection = Protection::Available(Bounds::symmetric(55.));
         rig.run(1, Pads::Both);
     }
 
     assert!(
-        rig.session.attitude.pitch_rad().to_degrees().abs() < 0.15,
+        rig.session
+            .attitude
+            .pitch_rad::<VescMath>()
+            .to_degrees()
+            .abs()
+            < 0.15,
         "pitch={}",
-        rig.session.attitude.pitch_rad().to_degrees()
+        rig.session.attitude.pitch_rad::<VescMath>().to_degrees()
     );
     assert!(rig.session.diagnostics.equilibrium.abs() < 0.5);
     assert!(rig.session.issued.abs() < 1.5);
