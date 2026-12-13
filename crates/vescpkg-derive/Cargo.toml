@@ -1,0 +1,20 @@
+[package]
+name = "vescpkg-derive"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Lean, no_std-compatible derive macros for VESC wire messages and custom configs."
+
+[lints]
+workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0"
+quote = "1.0"
+syn = { version = "2.0", features = ["full"] }
+
+[dev-dependencies]
+vescpkg-rs = { path = "../vescpkg-rs", default-features = false, features = ["macros", "test-support"] }

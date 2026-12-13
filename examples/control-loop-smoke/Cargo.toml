@@ -21,11 +21,11 @@ name = "vesc-example-control-loop-smoke"
 path = "src/main.rs"
 
 [dependencies]
-vescpkg-rs = { path = "../../crates/vescpkg-rs" }
+vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["macros"] }
 vesc-protocol = { path = "../../crates/vesc-protocol", features = ["control-loop"] }
 
 [dev-dependencies]
-vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["test-support"] }
+vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["macros", "test-support"] }
 
 [build-dependencies]
 vescpkg-build-support = { path = "../../crates/vescpkg-build-support" }

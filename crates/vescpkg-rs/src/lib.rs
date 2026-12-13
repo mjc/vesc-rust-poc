@@ -247,6 +247,243 @@ pub(crate) mod ffi {
 
 #[cfg(feature = "in-place-init")]
 pub use pin_init;
+#[cfg(feature = "macros")]
+pub use vescpkg_derive::{VescConfig, VescMessage};
+
+/// Hidden runtime helpers called by `#[derive(VescMessage)]` and `#[derive(VescConfig)]`.
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+pub mod __wire_support {
+    pub use vesc_protocol::buffer::saturating_round_f32_to_i16;
+
+    /// Project an `Option<T>` or `Result<T, E>` decode output into `Option<T>`.
+    pub trait IntoOption<T> {
+        /// Convert this fallible decode result into `Option<T>`.
+        fn into_option(self) -> Option<T>;
+    }
+
+    impl<T> IntoOption<T> for Option<T> {
+        #[inline]
+        fn into_option(self) -> Option<T> {
+            self
+        }
+    }
+
+    impl<T, E> IntoOption<T> for Result<T, E> {
+        #[inline]
+        fn into_option(self) -> Option<T> {
+            self.ok()
+        }
+    }
+
+    /// Normalize a fallible decode output into `Option<T>`.
+    #[inline]
+    pub fn into_option<T, R: IntoOption<T>>(value: R) -> Option<T> {
+        value.into_option()
+    }
+
+    /// Convert `f32` to a saturating, nearest-integer `u16` (ties away from zero).
+    #[must_use]
+    #[inline]
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    pub fn saturating_round_f32_to_u16(value: f32) -> u16 {
+        if value.is_nan() || value <= 0.0_f32 {
+            return 0;
+        }
+        if value >= 65_535.5_f32 {
+            return u16::MAX;
+        }
+        let truncated = value as u32;
+        let rounded = if value - (truncated as f32) >= 0.5_f32 {
+            truncated.saturating_add(1)
+        } else {
+            truncated
+        };
+        rounded.min(u32::from(u16::MAX)) as u16
+    }
+
+    /// Convert `f32` to a saturating, nearest-integer `u8` (ties away from zero).
+    #[must_use]
+    #[inline]
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    pub fn saturating_round_f32_to_u8(value: f32) -> u8 {
+        if value.is_nan() || value <= 0.0_f32 {
+            return 0;
+        }
+        if value >= 255.5_f32 {
+            return u8::MAX;
+        }
+        let truncated = value as u32;
+        let rounded = if value - (truncated as f32) >= 0.5_f32 {
+            truncated.saturating_add(1)
+        } else {
+            truncated
+        };
+        rounded.min(u32::from(u8::MAX)) as u8
+    }
+
+    /// Convert `f32` to a saturating, nearest-integer `i8` (ties away from zero).
+    #[must_use]
+    #[inline]
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss
+    )]
+    pub fn saturating_round_f32_to_i8(value: f32) -> i8 {
+        if value.is_nan() {
+            return 0;
+        }
+        if value >= 127.5_f32 {
+            return i8::MAX;
+        }
+        if value <= -127.5_f32 {
+            return i8::MIN;
+        }
+        let truncated = value as i32;
+        let frac = value - (truncated as f32);
+        let rounded = if frac >= 0.5_f32 {
+            truncated.saturating_add(1)
+        } else if frac <= -0.5_f32 {
+            truncated.saturating_sub(1)
+        } else {
+            truncated
+        };
+        rounded as i8
+    }
+
+    /// Convert `f32` to a saturating, nearest-integer `i32` (ties away from zero).
+    #[must_use]
+    #[inline]
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss
+    )]
+    pub fn saturating_round_f32_to_i32(value: f32) -> i32 {
+        if value.is_nan() {
+            return 0;
+        }
+        if value.abs() < 8_388_608.0_f32 {
+            let truncated = value as i32;
+            let frac = value - (truncated as f32);
+            if frac >= 0.5_f32 {
+                truncated.saturating_add(1)
+            } else if frac <= -0.5_f32 {
+                truncated.saturating_sub(1)
+            } else {
+                truncated
+            }
+        } else {
+            value as i32
+        }
+    }
+
+    /// Convert `f32` to a saturating, nearest-integer `u32` (ties away from zero).
+    #[must_use]
+    #[inline]
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    pub fn saturating_round_f32_to_u32(value: f32) -> u32 {
+        if value.is_nan() || value <= 0.0_f32 {
+            return 0;
+        }
+        if value < 8_388_608.0_f32 {
+            let truncated = value as u32;
+            if value - (truncated as f32) >= 0.5_f32 {
+                truncated.saturating_add(1)
+            } else {
+                truncated
+            }
+        } else {
+            value as u32
+        }
+    }
+
+    /// Convert `i32` to `f32` for scaled 32-bit VESC wire decoding.
+    #[must_use]
+    #[inline]
+    #[allow(clippy::as_conversions, clippy::cast_precision_loss)]
+    pub const fn i32_to_f32(value: i32) -> f32 {
+        value as f32
+    }
+
+    /// Convert `u32` to `f32` for scaled 32-bit VESC wire decoding.
+    #[must_use]
+    #[inline]
+    #[allow(clippy::as_conversions, clippy::cast_precision_loss)]
+    pub const fn u32_to_f32(value: u32) -> f32 {
+        value as f32
+    }
+
+    /// Read a fixed-size byte array at `offset` from a custom-config image.
+    #[must_use]
+    #[inline]
+    pub fn read_config_bytes<const LEN: usize, const N: usize>(
+        image: &crate::CustomConfigImage<LEN>,
+        offset: usize,
+    ) -> Option<[u8; N]> {
+        let end = offset.checked_add(N)?;
+        let slice = image.as_bytes().get(offset..end)?;
+        <[u8; N]>::try_from(slice).ok()
+    }
+
+    /// Write a big-endian `u32` into a `CustomConfigEditor` at `offset`.
+    #[must_use]
+    #[inline]
+    pub fn write_config_be_u32<const LEN: usize>(
+        editor: &mut crate::CustomConfigEditor<'_, LEN>,
+        offset: usize,
+        value: u32,
+    ) -> bool {
+        let [b0, b1, b2, b3] = value.to_be_bytes();
+        let hi = crate::CustomConfigWireU16Field::__from_generated::<LEN>(offset);
+        let Some(offset_lo) = offset.checked_add(2) else {
+            return false;
+        };
+        let lo = crate::CustomConfigWireU16Field::__from_generated::<LEN>(offset_lo);
+        editor.set(hi, u16::from_be_bytes([b0, b1])) && editor.set(lo, u16::from_be_bytes([b2, b3]))
+    }
+
+    /// Write a byte slice into a `CustomConfigEditor` starting at `offset`.
+    #[must_use]
+    #[inline]
+    pub fn write_config_bytes<const LEN: usize>(
+        editor: &mut crate::CustomConfigEditor<'_, LEN>,
+        offset: usize,
+        bytes: &[u8],
+    ) -> bool {
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return false;
+        };
+        if end > LEN {
+            return false;
+        }
+        let mut cursor = offset;
+        for &byte in bytes {
+            let field = crate::CustomConfigWireByteField::__from_generated::<LEN>(cursor);
+            if !editor.set(field, crate::WireByte::new(byte)) {
+                return false;
+            }
+            cursor = cursor.saturating_add(1);
+        }
+        true
+    }
+}
 
 /// Capability-safe ABI inspection for loaders and host fixtures.
 pub use capabilities::FirmwareCapabilities;
@@ -427,6 +664,8 @@ pub mod prelude {
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};
+    #[cfg(feature = "macros")]
+    pub use crate::{VescConfig, VescMessage};
 }
 
 /// VESC-domain semantic wrappers over generic embedded units.

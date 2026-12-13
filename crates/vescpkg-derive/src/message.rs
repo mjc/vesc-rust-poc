@@ -1,0 +1,516 @@
+use proc_macro2::{Span, TokenStream};
+use quote::quote;
+use syn::spanned::Spanned;
+use syn::{Attribute, Data, DeriveInput, Expr, Field, Fields, Ident, Path, Result, Token, Type};
+
+use crate::common::{
+    Endian, WirePrim, default_crate_path, literal_usize, parse_byte_array_expr,
+    parse_byte_array_len, parse_f32_expr, parse_wire_prim_after_eq,
+};
+
+struct ContainerAttrs {
+    prefix: Vec<Expr>,
+    endian: Endian,
+    allow_trailing: bool,
+    crate_path: Path,
+}
+
+impl ContainerAttrs {
+    fn parse(attrs: &[Attribute]) -> Result<Self> {
+        let mut prefix: Option<Vec<Expr>> = None;
+        let mut endian = Endian::Big;
+        let mut allow_trailing = false;
+        let mut crate_path: Option<Path> = None;
+
+        for attr in attrs {
+            if !attr.path().is_ident("vesc_message") {
+                continue;
+            }
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("prefix") {
+                    if prefix.is_some() {
+                        return Err(meta.error("duplicate `prefix` or conflicting `id` attribute"));
+                    }
+                    let value = meta.value()?;
+                    prefix = Some(parse_byte_array_expr(value)?);
+                    Ok(())
+                } else if meta.path.is_ident("id") {
+                    if prefix.is_some() {
+                        return Err(meta.error("duplicate `id` or conflicting `prefix` attribute"));
+                    }
+                    let value = meta.value()?;
+                    let expr: Expr = value.parse()?;
+                    prefix = Some(vec![expr]);
+                    Ok(())
+                } else if meta.path.is_ident("endian") {
+                    let value = meta.value()?;
+                    let lit: syn::LitStr = value.parse()?;
+                    endian = Endian::parse_lit(&lit)?;
+                    Ok(())
+                } else if meta.path.is_ident("allow_trailing") {
+                    allow_trailing = true;
+                    Ok(())
+                } else if meta.path.is_ident("crate") {
+                    let value = meta.value()?;
+                    crate_path = Some(value.parse()?);
+                    Ok(())
+                } else {
+                    Err(meta.error(
+                        "unsupported `#[vesc_message(...)]` attribute; expected `prefix`, `id`, `endian`, `allow_trailing`, or `crate`",
+                    ))
+                }
+            })?;
+        }
+
+        Ok(Self {
+            prefix: prefix.unwrap_or_default(),
+            endian,
+            allow_trailing,
+            crate_path: crate_path.unwrap_or_else(default_crate_path),
+        })
+    }
+}
+
+struct FieldAttrs {
+    wire: Option<WirePrim>,
+    scale: Option<TokenStream>,
+    offset: Option<TokenStream>,
+    encode: Option<Expr>,
+    decode: Option<Expr>,
+    try_decode: Option<Expr>,
+}
+
+impl FieldAttrs {
+    fn parse(attrs: &[Attribute]) -> Result<Self> {
+        let mut wire = None;
+        let mut scale = None;
+        let mut offset = None;
+        let mut encode = None;
+        let mut decode = None;
+        let mut try_decode = None;
+
+        for attr in attrs {
+            if !attr.path().is_ident("vesc_message") {
+                continue;
+            }
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("wire") {
+                    wire = Some(parse_wire_prim_after_eq(meta.input)?);
+                    Ok(())
+                } else if meta.path.is_ident("scale") {
+                    let value = meta.value()?;
+                    scale = Some(parse_f32_expr(value, true)?);
+                    Ok(())
+                } else if meta.path.is_ident("offset") {
+                    let value = meta.value()?;
+                    offset = Some(parse_f32_expr(value, false)?);
+                    Ok(())
+                } else if meta.path.is_ident("encode") {
+                    let value = meta.value()?;
+                    encode = Some(value.parse()?);
+                    Ok(())
+                } else if meta.path.is_ident("decode") {
+                    if try_decode.is_some() {
+                        return Err(meta.error("cannot specify both `decode` and `try_decode`"));
+                    }
+                    let value = meta.value()?;
+                    decode = Some(value.parse()?);
+                    Ok(())
+                } else if meta.path.is_ident("try_decode") {
+                    if decode.is_some() {
+                        return Err(meta.error("cannot specify both `decode` and `try_decode`"));
+                    }
+                    let value = meta.value()?;
+                    try_decode = Some(value.parse()?);
+                    Ok(())
+                } else {
+                    Err(meta.error(
+                        "unsupported field `#[vesc_message(...)]` attribute; expected `wire`, `scale`, `offset`, `encode`, `decode`, or `try_decode`",
+                    ))
+                }
+            })?;
+        }
+
+        if offset.is_some() && scale.is_none() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "`offset` on `#[vesc_message(...)]` requires `scale`",
+            ));
+        }
+
+        Ok(Self {
+            wire,
+            scale,
+            offset,
+            encode,
+            decode,
+            try_decode,
+        })
+    }
+}
+
+enum FieldPlan<'a> {
+    DirectPrim(WirePrim),
+    ByteArray(&'a Expr),
+    WireConvert {
+        wire: WirePrim,
+        encode: Option<Expr>,
+        decode: Option<Expr>,
+        try_decode: Option<Expr>,
+    },
+    ScaledFloat {
+        wire: WirePrim,
+        scale: TokenStream,
+        offset: Option<TokenStream>,
+        is_plain_f32: bool,
+        encode: Option<Expr>,
+        decode: Option<Expr>,
+        try_decode: Option<Expr>,
+    },
+}
+
+struct CompiledField<'a> {
+    ident: &'a Ident,
+    ty: &'a Type,
+    plan: FieldPlan<'a>,
+}
+
+fn plan_field(field: &Field) -> Result<FieldPlan<'_>> {
+    let attrs = FieldAttrs::parse(&field.attrs)?;
+    let ty = &field.ty;
+
+    if let Some(scale) = attrs.scale {
+        let wire = attrs.wire.unwrap_or(WirePrim::I16);
+        if !wire.is_scaled_int() {
+            return Err(syn::Error::new(
+                field.span(),
+                "`scale` requires an integer `wire` type (`u8`, `i8`, `u16`, `i16`, `u32`, or `i32`)",
+            ));
+        }
+        let is_plain_f32 = WirePrim::from_type(ty) == Some(WirePrim::F32);
+        return Ok(FieldPlan::ScaledFloat {
+            wire,
+            scale,
+            offset: attrs.offset,
+            is_plain_f32,
+            encode: attrs.encode,
+            decode: attrs.decode,
+            try_decode: attrs.try_decode,
+        });
+    }
+
+    if let Some(wire) = attrs.wire {
+        return Ok(FieldPlan::WireConvert {
+            wire,
+            encode: attrs.encode,
+            decode: attrs.decode,
+            try_decode: attrs.try_decode,
+        });
+    }
+
+    if attrs.encode.is_some() || attrs.decode.is_some() || attrs.try_decode.is_some() {
+        return Err(syn::Error::new(
+            field.span(),
+            "`encode`, `decode`, and `try_decode` require `wire = <prim>` or `scale = <f32>`",
+        ));
+    }
+
+    if let Some(prim) = WirePrim::from_type(ty) {
+        return Ok(FieldPlan::DirectPrim(prim));
+    }
+
+    if let Some(len_expr) = parse_byte_array_len(ty) {
+        return Ok(FieldPlan::ByteArray(len_expr));
+    }
+
+    Err(syn::Error::new(
+        ty.span(),
+        "unsupported `VescMessage` field type; use a primitive (`bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `[u8; N]`) or specify `#[vesc_message(wire = ...)]` / `#[vesc_message(scale = ...)]`",
+    ))
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
+    let container = ContainerAttrs::parse(&input.attrs)?;
+    let struct_name = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let (compiled_fields, is_unit) = match &input.data {
+        Data::Struct(data) => match &data.fields {
+            Fields::Named(named) => {
+                let mut fields = Vec::with_capacity(named.named.len());
+                for field in &named.named {
+                    let Some(ident) = field.ident.as_ref() else {
+                        unreachable!("named fields always have an ident");
+                    };
+                    let plan = plan_field(field)?;
+                    fields.push(CompiledField {
+                        ident,
+                        ty: &field.ty,
+                        plan,
+                    });
+                }
+                (fields, false)
+            }
+            Fields::Unit => (Vec::new(), true),
+            Fields::Unnamed(_) => {
+                return Err(syn::Error::new(
+                    input.span(),
+                    "`VescMessage` supports named structs and unit structs, not tuple structs",
+                ));
+            }
+        },
+        _ => {
+            return Err(syn::Error::new(
+                input.span(),
+                "`VescMessage` can only be derived for structs",
+            ));
+        }
+    };
+
+    let mut literal_len: usize = container.prefix.len();
+    let mut dynamic_lens: Vec<&Expr> = Vec::new();
+    for field in &compiled_fields {
+        match &field.plan {
+            FieldPlan::DirectPrim(prim)
+            | FieldPlan::WireConvert { wire: prim, .. }
+            | FieldPlan::ScaledFloat { wire: prim, .. } => {
+                literal_len = literal_len.checked_add(prim.byte_len()).ok_or_else(|| {
+                    syn::Error::new(input.span(), "message WIRE_LEN overflowed usize")
+                })?;
+            }
+            FieldPlan::ByteArray(len_expr) => {
+                if let Some(n) = literal_usize(len_expr) {
+                    literal_len = literal_len.checked_add(n).ok_or_else(|| {
+                        syn::Error::new(len_expr.span(), "message WIRE_LEN overflowed usize")
+                    })?;
+                } else {
+                    dynamic_lens.push(len_expr);
+                }
+            }
+        }
+    }
+
+    let wire_len_expr = if dynamic_lens.is_empty() {
+        quote!(#literal_len)
+    } else {
+        let mut expr = quote!(#literal_len);
+        for dyn_len in dynamic_lens {
+            expr = quote!(usize::saturating_add(#expr, #dyn_len));
+        }
+        expr
+    };
+
+    let rest_ident = Ident::new("__vesc_rest", Span::mixed_site());
+    let slot_ident = Ident::new("__vesc_slot", Span::mixed_site());
+    let head_ident = Ident::new("__vesc_head", Span::mixed_site());
+    let crate_path = &container.crate_path;
+    let endian = container.endian;
+
+    let mut encode_stmts = Vec::new();
+    let mut decode_stmts = Vec::new();
+    let mut field_inits = Vec::new();
+
+    if !container.prefix.is_empty() {
+        let prefix_len = container.prefix.len();
+        let prefix_elems = &container.prefix;
+        encode_stmts.push(quote! {
+            let (#slot_ident, #rest_ident) = #rest_ident.split_first_chunk_mut::<#prefix_len>()?;
+            *#slot_ident = [#(#prefix_elems),*];
+        });
+        decode_stmts.push(quote! {
+            let (#head_ident, #rest_ident) = #rest_ident.split_first_chunk::<#prefix_len>()?;
+            if *#head_ident != [#(#prefix_elems),*] {
+                return ::core::option::Option::None;
+            }
+        });
+    }
+
+    for (idx, field) in compiled_fields.iter().enumerate() {
+        let field_ident = field.ident;
+        let field_ty = field.ty;
+        let local_ident = Ident::new(&format!("__vesc_field_{idx}"), Span::mixed_site());
+
+        match &field.plan {
+            FieldPlan::DirectPrim(prim) => {
+                let width = prim.byte_len();
+                let to_bytes = prim.to_bytes_expr(&quote!(self.#field_ident), endian);
+                let from_bytes = prim.decode_bytes_expr(&head_ident, endian);
+                encode_stmts.push(quote! {
+                    let (#slot_ident, #rest_ident) = #rest_ident.split_first_chunk_mut::<#width>()?;
+                    *#slot_ident = #to_bytes;
+                });
+                decode_stmts.push(quote! {
+                    let (#head_ident, #rest_ident) = #rest_ident.split_first_chunk::<#width>()?;
+                    let #local_ident: #field_ty = #from_bytes;
+                });
+            }
+            FieldPlan::ByteArray(len_expr) => {
+                encode_stmts.push(quote! {
+                    let (#slot_ident, #rest_ident) = #rest_ident.split_first_chunk_mut::<{ #len_expr }>()?;
+                    *#slot_ident = self.#field_ident;
+                });
+                decode_stmts.push(quote! {
+                    let (#head_ident, #rest_ident) = #rest_ident.split_first_chunk::<{ #len_expr }>()?;
+                    let #local_ident: #field_ty = *#head_ident;
+                });
+            }
+            FieldPlan::WireConvert {
+                wire,
+                encode,
+                decode,
+                try_decode,
+            } => {
+                let width = wire.byte_len();
+                let wire_ty = wire.rust_type();
+                let encoded_val = if let Some(enc_fn) = encode {
+                    quote!((#enc_fn)(self.#field_ident))
+                } else {
+                    quote!(<#wire_ty as ::core::convert::From<_>>::from(self.#field_ident))
+                };
+                let to_bytes = wire.to_bytes_expr(&encoded_val, endian);
+                let raw_val = wire.decode_bytes_expr(&head_ident, endian);
+                let decoded_val = if let Some(dec_fn) = decode {
+                    quote!((#dec_fn)(__vesc_raw))
+                } else if let Some(try_dec_fn) = try_decode {
+                    quote!(#crate_path::__wire_support::into_option((#try_dec_fn)(__vesc_raw))?)
+                } else {
+                    quote!(<#field_ty as ::core::convert::TryFrom<#wire_ty>>::try_from(__vesc_raw).ok()?)
+                };
+
+                encode_stmts.push(quote! {
+                    let (#slot_ident, #rest_ident) = #rest_ident.split_first_chunk_mut::<#width>()?;
+                    *#slot_ident = #to_bytes;
+                });
+                decode_stmts.push(quote! {
+                    let (#head_ident, #rest_ident) = #rest_ident.split_first_chunk::<#width>()?;
+                    let __vesc_raw: #wire_ty = #raw_val;
+                    let #local_ident: #field_ty = #decoded_val;
+                });
+            }
+            FieldPlan::ScaledFloat {
+                wire,
+                scale,
+                offset,
+                is_plain_f32,
+                encode,
+                decode,
+                try_decode,
+            } => {
+                let width = wire.byte_len();
+                let wire_ty = wire.rust_type();
+                let float_in = if let Some(enc_fn) = encode {
+                    quote!((#enc_fn)(self.#field_ident))
+                } else if *is_plain_f32 {
+                    quote!(self.#field_ident)
+                } else {
+                    quote!(<#field_ty as #crate_path::CustomConfigScaledValue>::encode_scaled(self.#field_ident))
+                };
+                let scaled_f32 = if let Some(off) = offset {
+                    quote!((#float_in) * (#scale) + (#off))
+                } else {
+                    quote!((#float_in) * (#scale))
+                };
+                let wire_int = wire.f32_to_scaled_int(crate_path, &scaled_f32);
+                let to_bytes = wire.to_bytes_expr(&wire_int, endian);
+
+                let raw_int = wire.decode_bytes_expr(&head_ident, endian);
+                let raw_f32 = wire.scaled_int_to_f32(crate_path, &quote!(__vesc_raw));
+                let unscaled_f32 = if let Some(off) = offset {
+                    quote!(((#raw_f32) - (#off)) / (#scale))
+                } else {
+                    quote!((#raw_f32) / (#scale))
+                };
+                let decoded_val = if let Some(dec_fn) = decode {
+                    quote!((#dec_fn)(__vesc_f32))
+                } else if let Some(try_dec_fn) = try_decode {
+                    quote!(#crate_path::__wire_support::into_option((#try_dec_fn)(__vesc_f32))?)
+                } else if *is_plain_f32 {
+                    quote!(__vesc_f32)
+                } else {
+                    quote!(<#field_ty as #crate_path::CustomConfigScaledValue>::decode_scaled(__vesc_f32)?)
+                };
+
+                encode_stmts.push(quote! {
+                    let (#slot_ident, #rest_ident) = #rest_ident.split_first_chunk_mut::<#width>()?;
+                    *#slot_ident = #to_bytes;
+                });
+                decode_stmts.push(quote! {
+                    let (#head_ident, #rest_ident) = #rest_ident.split_first_chunk::<#width>()?;
+                    let __vesc_raw: #wire_ty = #raw_int;
+                    let __vesc_f32: f32 = #unscaled_f32;
+                    let #local_ident: #field_ty = #decoded_val;
+                });
+            }
+        }
+
+        field_inits.push(quote!(#field_ident: #local_ident));
+    }
+
+    let construct_self = if is_unit {
+        quote!(Self)
+    } else {
+        quote!(Self { #(#field_inits),* })
+    };
+
+    let decode_len_check = if container.allow_trailing {
+        quote! {
+            let #rest_ident = __vesc_bytes.get(..Self::WIRE_LEN)?;
+        }
+    } else {
+        quote! {
+            if __vesc_bytes.len() != Self::WIRE_LEN {
+                return ::core::option::Option::None;
+            }
+            let #rest_ident = __vesc_bytes;
+        }
+    };
+
+    let allow_dead_code_attr = {
+        let span = Span::mixed_site();
+        let attr_ident = Ident::new("allow", span);
+        let dead_ident = Ident::new("dead_code", span);
+        let reason_ident = Ident::new("reason", span);
+        let _eq = Token![=](span);
+        quote!(#[#attr_ident(#dead_ident, #reason_ident = "derived wire codec methods may only be partially used")])
+    };
+
+    Ok(quote! {
+        impl #impl_generics #struct_name #ty_generics #where_clause {
+            /// Fixed encoded wire length in bytes.
+            #allow_dead_code_attr
+            pub const WIRE_LEN: usize = #wire_len_expr;
+
+            /// Encode this message into `out`, returning the number of bytes written.
+            ///
+            /// Returns `None` if `out.len() < Self::WIRE_LEN`.
+            #allow_dead_code_attr
+            #[must_use]
+            pub fn encode(&self, out: &mut [u8]) -> ::core::option::Option<usize> {
+                let #rest_ident = out.get_mut(..Self::WIRE_LEN)?;
+                #(#encode_stmts)*
+                let _ = #rest_ident;
+                ::core::option::Option::Some(Self::WIRE_LEN)
+            }
+
+            /// Encode this message into a fixed-size wire byte array.
+            #allow_dead_code_attr
+            #[must_use]
+            pub fn to_wire_bytes(&self) -> [u8; Self::WIRE_LEN] {
+                let mut __vesc_out = [0_u8; Self::WIRE_LEN];
+                let _ = self.encode(&mut __vesc_out);
+                __vesc_out
+            }
+
+            /// Decode this message from wire bytes.
+            #allow_dead_code_attr
+            #[must_use]
+            pub fn decode(__vesc_bytes: &[u8]) -> ::core::option::Option<Self> {
+                #decode_len_check
+                #(#decode_stmts)*
+                let _ = #rest_ident;
+                ::core::option::Option::Some(#construct_self)
+            }
+        }
+    })
+}

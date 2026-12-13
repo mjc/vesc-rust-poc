@@ -38,13 +38,71 @@ use core::time::Duration;
 
 use vescpkg_rs::prelude::*;
 
-use vesc_protocol::buffer::LeReader;
 pub use vesc_protocol::control_loop::{
-    CommandError, ControlLoopStatus, SETPOINT_COMMAND, STATUS_BYTES, STATUS_COMMAND,
-    encode_setpoint_command, encode_status_command,
+    CommandError, SETPOINT_COMMAND, STATUS_BYTES, STATUS_COMMAND, encode_setpoint_command,
+    encode_status_command,
 };
 
-const ACK_BYTES: usize = 2;
+/// Owned status returned by the control-loop example's wire protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, vescpkg_rs::VescMessage)]
+#[vesc_message(id = STATUS_COMMAND, endian = "le")]
+pub struct ControlLoopStatus {
+    setpoint: i16,
+    sampled_input: i16,
+    output: i16,
+    tick_count: u32,
+}
+
+const _: () = assert!(ControlLoopStatus::WIRE_LEN == STATUS_BYTES);
+
+impl ControlLoopStatus {
+    /// Construct a control-loop status payload from its typed fields.
+    #[must_use]
+    pub const fn new(setpoint: i16, sampled_input: i16, output: i16, tick_count: u32) -> Self {
+        Self {
+            setpoint,
+            sampled_input,
+            output,
+            tick_count,
+        }
+    }
+
+    /// Return the requested setpoint.
+    #[must_use]
+    pub const fn setpoint(self) -> i16 {
+        self.setpoint
+    }
+
+    /// Return the synthetic sampled input.
+    #[must_use]
+    pub const fn sampled_input(self) -> i16 {
+        self.sampled_input
+    }
+
+    /// Return the computed, non-actuating output.
+    #[must_use]
+    pub const fn output(self) -> i16 {
+        self.output
+    }
+
+    /// Return the number of completed loop ticks reported by firmware.
+    #[must_use]
+    pub const fn tick_count(self) -> u32 {
+        self.tick_count
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, vescpkg_rs::VescMessage)]
+#[vesc_message(id = SETPOINT_COMMAND, endian = "le")]
+struct SetpointRequest {
+    setpoint: i16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, vescpkg_rs::VescMessage)]
+#[vesc_message(id = SETPOINT_COMMAND)]
+struct SetpointAck {
+    status: u8,
+}
 
 /// State shared by the periodic loop and app-data callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,23 +205,20 @@ pub fn handle_command(
     packet: &[u8],
     response: &mut [u8],
 ) -> Result<usize, CommandError> {
-    let mut reader = LeReader::new(packet);
-    let command = reader.read_u8().map_err(|_| CommandError::InvalidLength)?;
+    let Some(&command) = packet.first() else {
+        return Err(CommandError::InvalidLength);
+    };
     match command {
         SETPOINT_COMMAND => {
-            let setpoint = reader.read_i16().map_err(|_| CommandError::InvalidLength)?;
-            if !reader.is_empty() {
-                return Err(CommandError::InvalidLength);
-            }
-            let ack = response
-                .get_mut(..ACK_BYTES)
+            let request = SetpointRequest::decode(packet).ok_or(CommandError::InvalidLength)?;
+            let written = SetpointAck { status: 0 }
+                .encode(response)
                 .ok_or(CommandError::ResponseTooShort)?;
-            state.set_setpoint(setpoint);
-            ack.copy_from_slice(&[SETPOINT_COMMAND, 0]);
-            Ok(ACK_BYTES)
+            state.set_setpoint(request.setpoint);
+            Ok(written)
         }
         STATUS_COMMAND => {
-            if !reader.is_empty() {
+            if packet.len() != 1 {
                 return Err(CommandError::InvalidLength);
             }
             ControlLoopStatus::new(
@@ -172,7 +227,8 @@ pub fn handle_command(
                 state.output,
                 state.tick_count,
             )
-            .encode_into(response)
+            .encode(response)
+            .ok_or(CommandError::ResponseTooShort)
         }
         _ => Err(CommandError::UnknownCommand),
     }
@@ -364,16 +420,21 @@ mod tests {
 
     #[test]
     fn status_decoder_rejects_wrong_command_and_length() {
-        assert_eq!(
-            ControlLoopStatus::decode(&[STATUS_COMMAND]),
-            Err(CommandError::InvalidLength)
-        );
+        assert_eq!(ControlLoopStatus::decode(&[STATUS_COMMAND]), None);
         let mut response = [0_u8; STATUS_BYTES];
         response[0] = SETPOINT_COMMAND;
-        assert_eq!(
-            ControlLoopStatus::decode(&response),
-            Err(CommandError::UnexpectedResponse)
-        );
+        assert_eq!(ControlLoopStatus::decode(&response), None);
+    }
+
+    #[test]
+    fn derived_status_matches_vesc_protocol_wire_format() {
+        let status = ControlLoopStatus::new(-100, 50, -150, 42);
+        let wire = status.to_wire_bytes();
+        let expected = vesc_protocol::control_loop::ControlLoopStatus::new(-100, 50, -150, 42);
+        assert_eq!(wire, expected.encode());
+        let decoded_proto =
+            vesc_protocol::control_loop::ControlLoopStatus::decode(&wire).expect("protocol decode");
+        assert_eq!(decoded_proto, expected);
     }
 
     #[test]
