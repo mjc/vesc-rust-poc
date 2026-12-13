@@ -40,7 +40,8 @@ struct Status {
     observed_hz: u32,
     active_fault_code: u8,
     fault_events: u32,
-    persisted: bool,
+    persistence: super::ConfigPersistenceStatus,
+    config_revision: u32,
     max_work_us: u32,
 }
 
@@ -74,7 +75,8 @@ impl StatefulTerminalHandler for KeelTerminal {
                     observed_hz: s.observed_hz,
                     active_fault_code: s.active_fault_code,
                     fault_events: s.fault_events,
-                    persisted: s.persisted,
+                    persistence: s.config_persistence_status(),
+                    config_revision: s.config_revision,
                     max_work_us: s.max_work_us,
                 });
                 let fw = ctx.firmware();
@@ -184,8 +186,19 @@ fn format_status_line<const N: usize>(
     }
     log.write_bytes(b" fault_events=");
     log.write_u32(s.fault_events);
-    log.write_bytes(b" persisted=");
-    log.write_u8_decimal(bool_byte(s.persisted));
+    log.write_bytes(b" persistence=");
+    match s.persistence {
+        super::ConfigPersistenceStatus::Saved => log.write_bytes(b"saved"),
+        super::ConfigPersistenceStatus::Pending => log.write_bytes(b"pending"),
+        super::ConfigPersistenceStatus::Writing => log.write_bytes(b"writing"),
+        super::ConfigPersistenceStatus::WritingWithPending => {
+            log.write_bytes(b"writing-with-pending");
+        }
+        super::ConfigPersistenceStatus::Failed => log.write_bytes(b"failed"),
+        super::ConfigPersistenceStatus::Unsaved => log.write_bytes(b"unsaved"),
+    }
+    log.write_bytes(b" config_revision=");
+    log.write_u32(s.config_revision);
     log.write_bytes(b" max_work_us=");
     log.write_u32(s.max_work_us);
 }
@@ -217,6 +230,7 @@ fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapsho
 
 #[cfg(test)]
 mod tests {
+    use super::super::ConfigPersistenceStatus;
     use super::{
         Command, ConfigSnapshot, Status, format_config_line, format_plot_line, format_status_line,
         parse_command,
@@ -236,13 +250,14 @@ mod tests {
                 observed_hz: 500,
                 active_fault_code: 7,
                 fault_events: 9,
-                persisted: true,
+                persistence: ConfigPersistenceStatus::Saved,
+                config_revision: 0,
                 max_work_us: 1200,
             },
             None,
             None,
         );
-        assert_eq!(log.as_bytes(), b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persisted=1 max_work_us=1200");
+        assert_eq!(log.as_bytes(), b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 max_work_us=1200");
     }
 
     #[test]
@@ -259,7 +274,8 @@ mod tests {
                 observed_hz: 0,
                 active_fault_code: 3,
                 fault_events: 0,
-                persisted: false,
+                persistence: ConfigPersistenceStatus::Pending,
+                config_revision: 0,
                 max_work_us: 0,
             },
             Some("OVER_VOLTAGE"),

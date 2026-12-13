@@ -268,14 +268,17 @@ fn read_f32(bytes: &[u8; IMAGE_LEN], offset: usize) -> Option<f32> {
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-pub(crate) fn load_or_calibrate(fw: Firmware, effects: &FirmwareEffects) -> (super::Config, f32) {
+pub(crate) fn load_or_calibrate(
+    fw: Firmware,
+    effects: &FirmwareEffects,
+) -> (super::Config, f32, bool) {
     if let Ok(image) = fw
         .eeprom()
         .with_effects(effects)
         .read_image_at::<IMAGE_LEN>(KEEL_EEPROM_START)
         && let Some(config) = decode_image(&image)
     {
-        return config;
+        return (config.0, config.1, true);
     }
     let mut config = super::Config::default();
     let mut resistance = 0.05;
@@ -339,7 +342,7 @@ pub(crate) fn load_or_calibrate(fw: Firmware, effects: &FirmwareEffects) -> (sup
     } else {
         config.board = BoardParams::pint();
     }
-    (config, resistance)
+    (config, resistance, false)
 }
 
 pub(crate) fn persist(
@@ -385,6 +388,7 @@ impl StatefulCustomConfigCallback<VESC_TOOL_CONFIG_LEN> for KeelCustomConfig {
             state.resistance_ohm = resistance;
             state.sync_config_image();
             state.generation = state.generation.wrapping_add(1);
+            state.config_revision = state.config_revision.wrapping_add(1);
             state.challenge = None;
             let _ = state.eeprom_persist.request((cfg, resistance), false);
             Ok(())
@@ -547,7 +551,7 @@ mod tests {
                 InputCurrentLimit::new(Current::from_amps(75.0)),
                 InputCurrentLimit::new(Current::from_amps(-12.0)),
             );
-        let (config, _) = load_or_calibrate(*fw.firmware(), fw.effects());
+        let (config, _, _) = load_or_calibrate(*fw.firmware(), fw.effects());
         assert!((config.min_v - 62.0).abs() < 1e-6);
         assert!((config.max_v - 88.0).abs() < 1e-6);
         assert!((config.drive_a - 60.0).abs() < 1e-6);
@@ -560,7 +564,7 @@ mod tests {
     #[test]
     fn firmware_settings_scale_a_15s_pack() {
         let fw = set_pack_settings(FirmwareTest::new(), 15, 46.0, 65.0);
-        let (config, _) = load_or_calibrate(*fw.firmware(), fw.effects());
+        let (config, _, _) = load_or_calibrate(*fw.firmware(), fw.effects());
         assert!((config.min_v - 46.0).abs() < 1e-6);
         assert!((config.max_v - 65.0).abs() < 1e-6);
     }
@@ -579,7 +583,7 @@ mod tests {
             MotorCurrentLimit::new(Current::from_amps(90.0)),
             MotorCurrentLimit::new(Current::from_amps(-80.0)),
         );
-        let (config, _) = load_or_calibrate(*fw.firmware(), fw.effects());
+        let (config, _, _) = load_or_calibrate(*fw.firmware(), fw.effects());
         assert!((config.min_v - 50.0).abs() < 1e-6);
         assert!((config.max_v - 70.0).abs() < 1e-6);
         assert!((config.drive_a - 30.0).abs() < 1e-6);
@@ -602,17 +606,24 @@ mod tests {
         for charge_a in [0.0, 40.0] {
             let config = super::super::Config {
                 charge_a,
+                drive_a: 41.0,
+                min_v: 46.5,
                 ..super::super::Config::default()
             };
             let image = encode_image(config, 0.05);
             let (decoded, _) = decode_image(&image)
                 .expect("every runtime-accepted charge limit must survive a restart");
             assert_eq!(decoded.charge_a.to_bits(), charge_a.to_bits());
+            assert_eq!(decoded.drive_a.to_bits(), 41.0_f32.to_bits());
+            assert_eq!(decoded.min_v.to_bits(), 46.5_f32.to_bits());
 
             let fw = FirmwareTest::new();
             assert!(persist(*fw.firmware(), fw.effects(), config, 0.05));
-            let (restored, _) = load_or_calibrate(*fw.firmware(), fw.effects());
+            let (restored, _, persisted) = load_or_calibrate(*fw.firmware(), fw.effects());
+            assert!(persisted);
             assert_eq!(restored.charge_a.to_bits(), charge_a.to_bits());
+            assert_eq!(restored.drive_a.to_bits(), 41.0_f32.to_bits());
+            assert_eq!(restored.min_v.to_bits(), 46.5_f32.to_bits());
         }
     }
 
@@ -720,6 +731,10 @@ mod tests {
                 "missing parameter {name}"
             );
         }
+        assert!(
+            xml.contains("<charge_a><longName>Charge Current</longName><type>1</type><transmittable>1</transmittable><valDouble>6</valDouble><minDouble>0</minDouble>"),
+            "VESC Tool must allow disabling regenerative charge current"
+        );
         assert_eq!(VESC_TOOL_DEFAULT_CONFIG.len(), VESC_TOOL_CONFIG_LEN);
     }
 
@@ -748,7 +763,8 @@ mod tests {
                 Some(sentinel)
             );
         });
-        let (loaded, resistance) = load_or_calibrate(*fw.firmware(), fw.effects());
+        let (loaded, resistance, persisted) = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert!(persisted);
         assert_eq!(loaded.drive_a.to_bits(), stored.drive_a.to_bits());
         assert_eq!(loaded.min_v.to_bits(), stored.min_v.to_bits());
         assert_eq!(loaded.max_v.to_bits(), stored.max_v.to_bits());

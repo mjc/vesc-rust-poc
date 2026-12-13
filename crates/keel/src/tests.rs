@@ -1120,6 +1120,13 @@ fn config_read_write_is_atomic_and_ram_only() {
     req[52..54].copy_from_slice(&15_u16.to_le_bytes());
     let accepted = rig.session.packet(&req, t, &rig.motor).unwrap();
     assert_eq!(accepted[6], 1);
+    assert_eq!(&accepted[54..], &[0; 10]);
+    let persistence = rig.session.packet(b"KEEL\x02\x0d", t, &rig.motor).unwrap();
+    assert_eq!(persistence[7], 1);
+    assert_eq!(
+        u32::from_le_bytes(persistence[8..12].try_into().unwrap()),
+        1
+    );
     req[32..36].copy_from_slice(&0_f32.to_le_bytes());
     let rejected = rig.session.packet(&req, t, &rig.motor).unwrap();
     assert_eq!(rejected[6], 0);
@@ -1128,6 +1135,7 @@ fn config_read_write_is_atomic_and_ram_only() {
     rig.arm();
     let t = rig.input.acquired_us.wrapping_add(500);
     let armed = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
+    assert_eq!(&armed[54..], &[0; 10]);
     let mut write = req;
     write[32..36].copy_from_slice(&40_f32.to_le_bytes());
     let rejected = rig.session.packet(&write, t, &rig.motor).unwrap();
@@ -1159,6 +1167,40 @@ fn app_data_config_edit_preserves_a_vesc_charge_limit_above_panel_range() {
     assert_eq!(reply[6], 1);
     assert_eq!(rig.session.config.discharge_a.to_bits(), 40.0_f32.to_bits());
     assert_eq!(rig.session.config.charge_a.to_bits(), 40.0_f32.to_bits());
+}
+
+#[test]
+fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
+    let mut session = Session::default();
+    assert_eq!(
+        session.config_persistence_status(),
+        ConfigPersistenceStatus::Unsaved
+    );
+
+    session.saved_config_revision = Some(session.config_revision);
+    assert_eq!(
+        session.config_persistence_status(),
+        ConfigPersistenceStatus::Saved
+    );
+
+    session.generation = session.generation.wrapping_add(1);
+    assert_eq!(
+        session.config_persistence_status(),
+        ConfigPersistenceStatus::Saved
+    );
+
+    session.config_revision = session.config_revision.wrapping_add(1);
+    assert_eq!(
+        session.config_persistence_status(),
+        ConfigPersistenceStatus::Unsaved
+    );
+    let _write = session
+        .eeprom_persist
+        .request((session.config, 0.05), false);
+    assert_eq!(
+        session.config_persistence_status(),
+        ConfigPersistenceStatus::Pending
+    );
 }
 
 #[test]

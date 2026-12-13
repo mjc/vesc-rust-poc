@@ -81,6 +81,8 @@ pub struct Session {
     reading: Option<Reading>,
     count: u32,
     generation: u32,
+    config_revision: u32,
+    saved_config_revision: Option<u32>,
     mode: ArmMode,
     armed: bool,
     config: Config,
@@ -103,7 +105,6 @@ pub struct Session {
     firmware_fault_code: u8,
     resistance_ohm: f32,
     eeprom_persist: vescpkg_rs::DeferredPersistence<(Config, f32)>,
-    persisted: bool,
     observed_hz: u32,
     active_fault_code: u8,
     fault_events: u32,
@@ -119,6 +120,17 @@ enum ArmMode {
     Disarmed = 0,
     Handtest = 1,
     Ride = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum ConfigPersistenceStatus {
+    Saved = 0,
+    Pending = 1,
+    Writing = 2,
+    WritingWithPending = 3,
+    Failed = 4,
+    Unsaved = 5,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -189,6 +201,24 @@ impl Session {
     pub(crate) fn record_bms_sample(&mut self, sample: vescpkg_rs::BmsSample) {
         self.bms_sample = Some(sample);
     }
+
+    fn config_persistence_status(&self) -> ConfigPersistenceStatus {
+        match self.eeprom_persist.status() {
+            vescpkg_rs::DeferredPersistenceStatus::Clean => {
+                if self.saved_config_revision == Some(self.config_revision) {
+                    ConfigPersistenceStatus::Saved
+                } else {
+                    ConfigPersistenceStatus::Unsaved
+                }
+            }
+            vescpkg_rs::DeferredPersistenceStatus::Pending => ConfigPersistenceStatus::Pending,
+            vescpkg_rs::DeferredPersistenceStatus::Writing => ConfigPersistenceStatus::Writing,
+            vescpkg_rs::DeferredPersistenceStatus::WritingWithPending => {
+                ConfigPersistenceStatus::WritingWithPending
+            }
+            vescpkg_rs::DeferredPersistenceStatus::Failed => ConfigPersistenceStatus::Failed,
+        }
+    }
     fn boot_in_place() -> impl vescpkg_rs::pin_init::Init<Self, core::convert::Infallible> {
         vescpkg_rs::init_in_place!(Session {
             attitude: vescpkg_rs::CentripetalAttitude::default(),
@@ -197,6 +227,8 @@ impl Session {
             reading: None,
             count: 0,
             generation: 0,
+            config_revision: 0,
+            saved_config_revision: None,
             mode: crate::ArmMode::Ride,
             armed: true,
             config: Config::default(),
@@ -221,7 +253,6 @@ impl Session {
             firmware_fault_code: 0,
             resistance_ohm: 0.05,
             eeprom_persist: vescpkg_rs::DeferredPersistence::default(),
-            persisted: false,
             observed_hz: 0,
             active_fault_code: 0,
             fault_events: 0,
@@ -741,7 +772,7 @@ impl vescpkg_rs::Worker for Worker {
     fn start(ctx: &mut vescpkg_rs::ThreadContext<Session>) -> Option<Self> {
         let mut self_ = Self::default();
         let fw = ctx.firmware();
-        let (config, resistance) =
+        let (config, resistance, persisted) =
             ctx.with_effects(|effects| config_store::load_or_calibrate(fw, effects));
         let _ = ctx.with_state_mut(|s| {
             if !s.driving && !s.eeprom_persist.is_busy() && !s.eeprom_persist.has_pending() {
@@ -752,7 +783,9 @@ impl vescpkg_rs::Worker for Worker {
                 s.sync_config_image();
                 if changed {
                     s.generation = s.generation.wrapping_add(1);
+                    s.config_revision = s.config_revision.wrapping_add(1);
                 }
+                s.saved_config_revision = persisted.then_some(s.config_revision);
             }
         });
         self_.firmware = Some(fw);
@@ -818,8 +851,11 @@ impl vescpkg_rs::Worker for Worker {
                     ctx.with_effects(|effects| config_store::persist(fw, effects, cfg, res));
                 let _ = ctx.with_state_mut(|s| {
                     s.eeprom_persist.finish((cfg, res), stored);
-                    if stored {
-                        s.persisted = true;
+                    if stored
+                        && cfg == s.config
+                        && s.eeprom_persist.status() == vescpkg_rs::DeferredPersistenceStatus::Clean
+                    {
+                        s.saved_config_revision = Some(s.config_revision);
                     }
                 });
             }

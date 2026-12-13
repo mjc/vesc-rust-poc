@@ -213,6 +213,29 @@ fn decode_config(bytes: &[u8], opcode: u8) -> Result<(bool, Config), String> {
     ))
 }
 
+fn decode_config_persistence(bytes: &[u8]) -> Result<(&'static str, u32), String> {
+    valid_header(bytes, 13, 64)?;
+    if bytes[6] > 1 {
+        return Err("invalid Keel persistence reply".to_owned());
+    }
+    if bytes[6] == 0 {
+        return Err("Keel rejected persistence status request".to_owned());
+    }
+    let state = match bytes[7] {
+        0 => "saved",
+        1 => "pending",
+        2 => "writing",
+        3 => "writing-with-pending",
+        4 => "failed",
+        5 => "unsaved",
+        _ => return Err("invalid Keel persistence state".to_owned()),
+    };
+    if bytes[12..].iter().any(|value| *value != 0) {
+        return Err("invalid Keel persistence reserved bytes".to_owned());
+    }
+    Ok((state, u32_at(bytes, 8)))
+}
+
 fn decode_trace_row(bytes: &[u8]) -> Result<TraceRow, String> {
     if bytes.len() != 24 {
         return Err("invalid Keel trace row length".to_owned());
@@ -324,9 +347,11 @@ pub(super) fn run_config(command: KeelConfigArgs) -> ExitCode {
                 return Err("Keel config RAM readback mismatch".to_owned());
             }
         }
+        let save_status = exchange(link, b"KEEL\x02\x0d")?;
+        let (persistence, generation) = decode_config_persistence(&save_status)?;
         println!(
-            "Keel config: eq_mode={} values={:?} pole_pairs={}",
-            config.eq_mode, config.values, config.pole_pairs
+            "Keel config: eq_mode={} values={:?} pole_pairs={} persistence={} generation={}",
+            config.eq_mode, config.values, config.pole_pairs, persistence, generation
         );
         Ok(())
     }) {
@@ -481,6 +506,21 @@ mod tests {
         assert_eq!(decode_config(&response, 11), Ok((true, config)));
     }
     #[test]
+    fn config_persistence_readback_decodes_state_and_revision() {
+        let mut response = [0; 64];
+        response[..6].copy_from_slice(b"KEEL\x02\x0d");
+        response[6] = 1;
+        response[7] = 3;
+        response[8..12].copy_from_slice(&17_u32.to_le_bytes());
+        assert_eq!(
+            decode_config_persistence(&response),
+            Ok(("writing-with-pending", 17))
+        );
+
+        response[7] = 9;
+        assert!(decode_config_persistence(&response).is_err());
+    }
+    #[test]
     fn trace_row_uses_signed_high_range_scales() {
         let mut raw = [0; 24];
         raw[4..6].copy_from_slice(&2000i16.to_le_bytes());
@@ -616,6 +656,13 @@ mod tests {
                 Some(b"KEEL\x02\x0c") => {
                     response[..6].copy_from_slice(b"KEEL\x02\x0c");
                     response[6] = 1;
+                    Ok(response)
+                }
+                Some(b"KEEL\x02\x0d") => {
+                    response[..6].copy_from_slice(b"KEEL\x02\x0d");
+                    response[6] = 1;
+                    response[7] = 0;
+                    response[8..12].copy_from_slice(&1_u32.to_le_bytes());
                     Ok(response)
                 }
                 Some(b"KEEL\x02\x0a") => {

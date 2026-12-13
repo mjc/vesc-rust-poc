@@ -1,4 +1,6 @@
-use super::wire::{ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, StatusReply};
+use super::wire::{
+    ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, PersistenceReply, StatusReply,
+};
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Output, Pads, Panel, Session,
     StatefulCallbackContext, now,
@@ -73,6 +75,7 @@ impl Session {
                 return self.trace.packet(action);
             }
             [10] => return Some(self.encode_config(10, true)),
+            [13] => return Some(self.encode_persistence(true)),
             [11, eq, ..] => {
                 let accepted = (!self.armed
                     || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3))
@@ -191,6 +194,17 @@ impl Session {
         }
         .to_wire_bytes()
     }
+
+    fn encode_persistence(&self, accepted: bool) -> [u8; 64] {
+        PersistenceReply {
+            accepted,
+            status: self.config_persistence_status() as u8,
+            generation: self.config_revision,
+            reserved: [0; 52],
+        }
+        .to_wire_bytes()
+    }
+
     fn decode_config(&mut self, eq: u8, p: &[u8]) -> bool {
         if p.len() != 49
             || eq > 1
@@ -258,6 +272,7 @@ impl Session {
                 .eeprom_persist
                 .request((self.config, self.resistance_ohm), false);
             self.generation = self.generation.wrapping_add(1);
+            self.config_revision = self.config_revision.wrapping_add(1);
             self.challenge = None;
         }
         valid

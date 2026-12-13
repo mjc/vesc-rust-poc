@@ -179,6 +179,21 @@ enum WriteState<T> {
     Failed(T),
 }
 
+/// Status of the latest value requested from [`DeferredPersistence`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferredPersistenceStatus {
+    /// The latest requested value has been stored successfully.
+    Clean,
+    /// The latest value is waiting for package policy to allow a write.
+    Pending,
+    /// The latest value is currently being written.
+    Writing,
+    /// A write is active and a newer value is queued behind it.
+    WritingWithPending,
+    /// The last write for the latest value failed and can be retried.
+    Failed,
+}
+
 /// Latest-value-wins persistence state with mutually exclusive EEPROM reads.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DeferredPersistence<T> {
@@ -187,6 +202,18 @@ pub struct DeferredPersistence<T> {
 }
 
 impl<T> DeferredPersistence<T> {
+    /// Describe whether the latest requested value has reached storage.
+    #[must_use]
+    pub const fn status(&self) -> DeferredPersistenceStatus {
+        match self.write {
+            WriteState::Clean => DeferredPersistenceStatus::Clean,
+            WriteState::Pending(_) => DeferredPersistenceStatus::Pending,
+            WriteState::Writing(None) => DeferredPersistenceStatus::Writing,
+            WriteState::Writing(Some(_)) => DeferredPersistenceStatus::WritingWithPending,
+            WriteState::Failed(_) => DeferredPersistenceStatus::Failed,
+        }
+    }
+
     /// Request persistence, beginning now when allowed and otherwise retaining the latest value.
     #[must_use]
     #[cfg_attr(target_arch = "arm", inline(never))]
