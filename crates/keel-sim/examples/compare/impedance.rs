@@ -202,7 +202,55 @@ impl Trace {
     }
 }
 
-fn sweep<const R: usize>(case: Case) {
+#[derive(Clone, Copy)]
+pub(super) struct Forward {
+    rider: f64,
+    board: f64,
+    height: f64,
+    radius: f64,
+}
+
+impl Forward {
+    pub(super) fn parse(args: [&str; 4]) -> Option<Self> {
+        let [Some(rider), Some(board), Some(height), Some(radius)] =
+            args.map(|v| v.parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.))
+        else {
+            return None;
+        };
+        let total = rider + board;
+        (total.is_finite() && total > rider && total > board).then_some(Self {
+            rider,
+            board,
+            height,
+            radius,
+        })
+    }
+
+    fn case(self) -> Case {
+        Case {
+            mass: self.rider + self.board,
+            direction: 1.,
+            maneuver: Maneuver::Coast,
+            ..Case::default()
+        }
+    }
+
+    fn model(self, terrain: Terrain, case: Case) -> Model {
+        Model {
+            rider_mass: self.rider,
+            height: self.height,
+            radius: self.radius,
+            ..terrain.model(case)
+        }
+    }
+
+    pub(super) fn report(self) {
+        println!("{HEADER},rider_kg,board_kg,com_height_m,radius_m,peak_shift_m");
+        sweep_riders(self.case(), Some(self));
+    }
+}
+
+fn sweep<const R: usize>(case: Case, setup: Option<Forward>) {
     for profile in [Profile::Original, Profile::Reduced] {
         for (name, mode) in [
             ("Predictive", Mode::Predictive),
@@ -233,17 +281,33 @@ fn sweep<const R: usize>(case: Case) {
                 Terrain::Dip,
                 Terrain::Crest,
             ] {
-                let model = terrain.model(case);
+                let model = match setup {
+                    Some(inputs) => inputs.model(terrain, case),
+                    None => terrain.model(case),
+                };
+                let emit = |run: &Trace, active: Case, reference: Option<&Trace>| {
+                    let mut fields = run.outcome(active, model, reference);
+                    if let Some(inputs) = setup {
+                        write!(
+                            fields,
+                            ",{},{},{},{},{:.8}",
+                            model.rider_mass,
+                            inputs.board,
+                            model.height,
+                            model.radius,
+                            run.score.peak_shift
+                        )
+                        .unwrap();
+                    }
+                    println!("{key},{terrain:?},{:?},{fields}", active.maneuver);
+                };
                 let coast = Trace::run::<R>(case, mode, profile, model);
                 let reference = if model.feature.is_some() {
                     level.as_ref()
                 } else {
                     None
                 };
-                println!(
-                    "{key},{terrain:?},Coast,{}",
-                    coast.outcome(case, model, reference)
-                );
+                emit(&coast, case, reference);
                 if model.feature.is_some() {
                     continue;
                 }
@@ -260,10 +324,7 @@ fn sweep<const R: usize>(case: Case) {
                     }
                     let active = Case { maneuver, ..case };
                     let run = Trace::run::<R>(active, mode, profile, model);
-                    println!(
-                        "{key},{terrain:?},{maneuver:?},{}",
-                        run.outcome(active, model, Some(&coast))
-                    );
+                    emit(&run, active, Some(&coast));
                 }
                 if matches!(terrain, Terrain::Level) {
                     level = Some(coast);
@@ -273,25 +334,31 @@ fn sweep<const R: usize>(case: Case) {
     }
 }
 
+const HEADER: &str = "mass_kg,direction,rider_ms,rider_rate_gain_s,profile,controller,terrain,maneuver,status,peak_deck_deg,rms_a,limit_ms,release_ms,final_mean_deg,final_range_deg,final_peak_rate_deg_s,ankle_abs_work_j,settle_ms,paired_com_dv_mps,paired_ankle_rms_nm,paired_signed_ns,paired_abs_ns,final_axle_dv_mps,final_mean_accel_mps2";
+
+fn sweep_riders(mut case: Case, setup: Option<Forward>) {
+    for gain in [0.05, 0.1, 0.2, 0.4] {
+        case.rider_rate_gain = gain;
+        sweep::<0>(case, setup);
+        sweep::<10>(case, setup);
+        sweep::<20>(case, setup);
+        sweep::<40>(case, setup);
+    }
+}
+
 pub(super) fn report() {
-    println!(
-        "mass_kg,direction,rider_ms,rider_rate_gain_s,profile,controller,terrain,maneuver,status,peak_deck_deg,rms_a,limit_ms,release_ms,final_mean_deg,final_range_deg,final_peak_rate_deg_s,ankle_abs_work_j,settle_ms,paired_com_dv_mps,paired_ankle_rms_nm,paired_signed_ns,paired_abs_ns,final_axle_dv_mps,final_mean_accel_mps2"
-    );
+    println!("{HEADER}");
     for mass in [55., 85., 115.] {
         for direction in [1., -1.] {
-            for rider_rate_gain in [0.05, 0.1, 0.2, 0.4] {
-                let case = Case {
+            sweep_riders(
+                Case {
                     mass,
                     direction,
-                    rider_rate_gain,
                     maneuver: Maneuver::Coast,
                     ..Case::default()
-                };
-                sweep::<0>(case);
-                sweep::<10>(case);
-                sweep::<20>(case);
-                sweep::<40>(case);
-            }
+                },
+                None,
+            );
         }
     }
 }

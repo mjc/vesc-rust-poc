@@ -276,3 +276,31 @@ fn the_same_rider_can_damp_a_small_perturbation_and_fail_the_climb() {
         Some((_, keel_sim::Exit::Angle))
     ));
 }
+
+#[test]
+fn forward_inputs_preserve_separate_masses_and_geometry_on_a_rise() {
+    let setup = Forward::parse(["65", "12", "0.94", "0.128"]).unwrap();
+    let case = setup.case();
+    let model = setup.model(Terrain::Rise, case);
+    assert!((case.direction - 1.).abs() < 1e-12);
+    assert!((case.mass - 77.).abs() < 1e-12);
+    assert!((model.mass - 77.).abs() < 1e-12);
+    assert!((model.rider_mass - 65.).abs() < 1e-12);
+    assert!((model.height - 0.94).abs() < 1e-12);
+    assert!((model.radius - 0.128).abs() < 1e-12);
+    assert!(model.feature.unwrap().center > 0.);
+    let trace = Trace::run::<10>(case, Mode::Predictive, Profile::Reduced, model);
+    assert!(trace.score.peak_shift > 0.);
+    assert!(trace.release(case, model).is_some());
+}
+
+#[test]
+fn invalid_forward_parameters_are_rejected_before_simulation() {
+    for value in ["NaN", "inf", "0", "-2", "oops"] {
+        for index in 0..4 {
+            let mut args = ["70", "15", "1", "0.1325"];
+            args[index] = value;
+            assert!(Forward::parse(args).is_none());
+        }
+    }
+}

@@ -18,6 +18,18 @@ cargo run -p keel-sim --release --example compare -- --climbs compare > grade-co
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
 
+## Forward runs with separate rider and board masses
+
+Use `--forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M` to run the impedance comparisons in one travel direction, including braking. For example, these inputs reproduce the 85 kg forward subset of `--impedance`.
+
+```sh
+cargo run -p keel-sim --release --example compare -- --forward 70 15 1 0.1325 > forward.csv
+```
+
+The first two inputs add up to the total translating mass. Height is the distance from the axle to the rider’s center of mass. Radius is the effective rolling radius. Vary these independently if you only know standing height and tire pressure. The model keeps the inertias, joint properties and controller parameters fixed. It has no left/right stance or tire compliance.
+
+The CSV appends all four inputs and `peak_shift_m`, the maximum absolute horizontal displacement of the simulated rider’s center of mass relative to the axle. This includes deliberate lean. For an early exit the peak covers only the simulated interval.
+
 ## How to interpret the experiments
 
 The rider policies and terrain profiles are synthetic. A case that exceeds the rolling model's limits tells us where that particular simulation stopped. Even the level Refloat reference can exit on a small disturbance when the rider overcorrects. Compare identical cases, record which controllers completed each one, and compare effort only at similar achieved motion. Keep cases where both controllers exit visible. An exit count alone cannot rank ride quality.

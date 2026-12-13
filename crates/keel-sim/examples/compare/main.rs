@@ -477,12 +477,21 @@ fn main() {
         [arg] if arg == "--climbs" => return climbs::report(false),
         [arg, mode] if arg == "--climbs" && mode == "compare" => return climbs::report(true),
         [arg] if arg == "--impedance" => return impedance::report(),
+        [arg, rider, board, height, radius] if arg == "--forward" => {
+            let Some(setup) = impedance::Forward::parse([rider, board, height, radius]) else {
+                eprintln!(
+                    "expected positive finite rider kg, board kg, axle-to-COM height m and rolling radius m"
+                );
+                std::process::exit(2)
+            };
+            return setup.report();
+        }
         [arg] if arg == "--terrain" => return terrain::report(),
         [arg] if arg == "--momentum" => Output::Momentum,
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --climbs [compare]]"
+                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }
