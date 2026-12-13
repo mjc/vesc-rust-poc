@@ -32,6 +32,53 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
 }
 
 #[test]
+fn handtest_timeout_uses_wrapping_firmware_ticks() {
+    let mut rig = Rig::default();
+    let start = 42_949_670_u32;
+    let mut time = start.wrapping_mul(100);
+    rig.session.armed = true;
+    rig.session.mode = ArmMode::Handtest;
+    rig.session.selected = time;
+    rig.session.selected_timer = Some(vescpkg_rs::WrappingTimer::started_at(
+        vescpkg_rs::TimestampTicks::from_ticks(start),
+    ));
+    rig.session.reading = Some(Reading {
+        frame: Frame {
+            acquired_us: time,
+            ..rig.input
+        },
+        adc: [0.; 2],
+        volts: 59.,
+        erpm: 0.,
+        margin: 1.,
+        duty: 0.,
+        motor_c: 25.,
+        fet_c: 25.,
+        unloaded: false,
+        config_generation: rig.session.generation,
+    });
+    time = 42_949_675_u32.wrapping_mul(100);
+    rig.session.watchdog_at(
+        time,
+        Some(vescpkg_rs::TimestampTicks::from_ticks(42_949_675)),
+        &rig.motor,
+    );
+    assert!(rig.session.armed);
+    let expired_ticks = start + 300_001;
+    time = expired_ticks.wrapping_mul(100);
+    if let Some(reading) = rig.session.reading.as_mut() {
+        reading.frame.acquired_us = time;
+    }
+    rig.session.watchdog_at(
+        time,
+        Some(vescpkg_rs::TimestampTicks::from_ticks(expired_ticks)),
+        &rig.motor,
+    );
+    assert!(!rig.session.armed);
+    assert_eq!(rig.session.stage, 12);
+}
+
+#[test]
 fn firmware_test_starts_real_package_and_worker_callbacks() {
     use vescpkg_rs::test_support::FirmwareTest;
 
@@ -42,9 +89,9 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
     let mut worker = package.worker::<Worker>().expect("start Keel worker");
 
     let default_image = package
-        .current_custom_config::<config_store::KeelCustomConfig, 64>()
+        .current_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>()
         .expect("installed custom config");
-    assert_eq!(&default_image[..4], b"KL02");
+    assert_eq!(default_image.len(), config_store::VESC_TOOL_CONFIG_LEN);
 
     fw.set_clock_ticks(20);
     assert!(
@@ -59,22 +106,23 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
         .expect("registered Panel callback");
     assert_eq!(status.as_bytes().unwrap().len(), 64);
 
-    let (mut config, resistance) = config_store::decode_image(&default_image).unwrap();
+    let (mut config, resistance) = config_store::decode_vesc_tool_config(&default_image)
+        .expect("decode installed VESC Tool config");
     config.drive_a = 54.0;
-    let updated = config_store::encode_image(config, resistance);
+    let updated = config_store::encode_vesc_tool_config(config, resistance);
     assert!(
         package
-            .set_custom_config::<config_store::KeelCustomConfig, 64>(&updated)
+            .set_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(&updated)
             .is_some_and(|result| result.is_ok())
     );
     assert_eq!(
-        package.current_custom_config::<config_store::KeelCustomConfig, 64>(),
+        package.current_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(),
         Some(updated)
     );
     package.with_state_mut(|state| state.driving = true);
     assert!(
         package
-            .set_custom_config::<config_store::KeelCustomConfig, 64>(&updated)
+            .set_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(&updated)
             .is_some_and(|result| result.is_err())
     );
     package.with_state_mut(|state| state.driving = false);
@@ -82,7 +130,7 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
     foreign[..4].copy_from_slice(b"FOB1");
     assert!(
         package
-            .set_custom_config::<config_store::KeelCustomConfig, 64>(&foreign)
+            .set_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(&foreign)
             .is_some_and(|result| result.is_err())
     );
 
@@ -512,7 +560,7 @@ impl Rig {
             );
             let job = self
                 .worker
-                .take(&mut self.session, time, &self.motor)
+                .take(&mut self.session, time, None, &self.motor)
                 .unwrap();
             let result = self.worker.solve(&job, time);
             self.session.finish(
@@ -789,7 +837,7 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
             package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
             let time = ticks * 100;
             let job = package
-                .with_state_mut(|s| worker.take(s, time, &fw.motor()))
+                .with_state_mut(|s| worker.take(s, time, Some(fw.clock().now()), &fw.motor()))
                 .unwrap()
                 .unwrap();
             let decision = worker.solve(&job, time);
@@ -913,6 +961,88 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
             .unwrap();
         assert_eq!(report[7], if superseded { 4 } else { 5 });
     }
+}
+
+#[test]
+fn ride_stop_before_first_command_resets_rolling_proposals() {
+    let mut rig = Rig::default();
+    let mut worker = Worker::default();
+    rig.session.mode = ArmMode::Ride;
+    rig.session.armed = true;
+    let mut frame = rig.input;
+    let mut decision = Decision::Waiting;
+    for _ in 0..55 {
+        frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+        decision = worker.solve(
+            &Job {
+                frame,
+                armed: true,
+                generation: rig.session.generation,
+                count: 0,
+                issued: 0.,
+                mode: ArmMode::Ride,
+                config: rig.session.config,
+                margin: 1.,
+                unloaded: false,
+                speed: frame.sample.speed,
+                duty: 0.,
+                motor_c: 25.,
+                fet_c: 25.,
+            },
+            frame.acquired_us,
+        );
+    }
+    frame.pads = Pads::Both;
+    for _ in 0..100 {
+        frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+        decision = worker.solve(
+            &Job {
+                frame,
+                armed: true,
+                generation: rig.session.generation,
+                count: 0,
+                issued: 0.,
+                mode: ArmMode::Ride,
+                config: rig.session.config,
+                margin: 1.,
+                unloaded: false,
+                speed: frame.sample.speed,
+                duty: 0.,
+                motor_c: 25.,
+                fet_c: 25.,
+            },
+            frame.acquired_us,
+        );
+        if matches!(decision, Decision::Request(_)) {
+            break;
+        }
+    }
+    assert!(matches!(decision, Decision::Request(_)));
+    assert!(!rig.session.driving);
+
+    rig.session.disengage_ride(4, &rig.motor);
+    frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+    let after_stop = worker.solve(
+        &Job {
+            frame,
+            armed: true,
+            generation: rig.session.generation,
+            count: 0,
+            issued: 0.,
+            mode: ArmMode::Ride,
+            config: rig.session.config,
+            margin: 1.,
+            unloaded: false,
+            speed: frame.sample.speed,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
+        },
+        frame.acquired_us,
+    );
+    assert!(!matches!(after_stop, Decision::Request(_)));
+    assert_eq!(worker.generation, rig.session.generation);
+    assert_eq!(rig.motor.calls.get(), 0);
 }
 
 #[test]
@@ -1064,7 +1194,10 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
             &rig.motor,
         );
         let now = rig.input.acquired_us;
-        let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
+        let job = rig
+            .worker
+            .take(&mut rig.session, now, None, &rig.motor)
+            .unwrap();
         let result = rig.worker.solve(&job, now);
         let mut diagnostics = Diagnostics {
             speed: job.speed,
@@ -1248,7 +1381,7 @@ fn ride_step(rig: &mut Rig, pads: Pads, unloaded: bool, protection: Protection) 
         time,
         &rig.motor,
     );
-    let Some(job) = rig.worker.take(&mut rig.session, time, &rig.motor) else {
+    let Some(job) = rig.worker.take(&mut rig.session, time, None, &rig.motor) else {
         return;
     };
     let result = rig.worker.solve(&job, time);
@@ -1324,7 +1457,10 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
     };
     rig.session.publish(reading, t, &rig.motor);
     rig.session.publish(reading, t, &rig.motor);
-    let _job = rig.worker.take(&mut rig.session, t, &rig.motor).unwrap();
+    let _job = rig
+        .worker
+        .take(&mut rig.session, t, None, &rig.motor)
+        .unwrap();
     assert_eq!(rig.session.transient_timing_faults, 1);
     assert!(rig.session.armed && rig.session.driving);
     assert!(rig.session.issued.abs() > 0.);
@@ -1348,7 +1484,10 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
             time,
             &rig.motor,
         );
-        let _job = rig.worker.take(&mut rig.session, time, &rig.motor).unwrap();
+        let _job = rig
+            .worker
+            .take(&mut rig.session, time, None, &rig.motor)
+            .unwrap();
         if expected_faults == 2 {
             assert!(rig.session.armed);
             assert_eq!(rig.session.transient_timing_faults, 2);

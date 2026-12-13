@@ -323,7 +323,7 @@ impl ImuReadHandler for Sample {
             s.firmware_fault = Some(fault);
             s.firmware_fault_code = fault.active_and_wire_code().1.wire_code();
             s.attitude = attitude;
-            s.publish(reading, now(fw), &fw.motor());
+            s.publish_at(reading, now(fw), Some(fw.clock().now()), &fw.motor());
         });
     }
 }

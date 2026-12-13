@@ -59,7 +59,7 @@ impl Session {
         now_ticks: Option<vescpkg_rs::TimestampTicks>,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
-        self.watchdog(time, motor);
+        self.watchdog_at(time, now_ticks, motor);
         let action = data.strip_prefix(b"KEEL\x02")?;
         let mut accepted = true;
         match action {

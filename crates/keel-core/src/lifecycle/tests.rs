@@ -715,15 +715,45 @@ fn rolling_tolerates_two_timing_glitches_but_stops_on_third_or_long_gap() {
 
 #[test]
 fn rolling_unloaded_grace_period_does_not_disarm_until_150_ms() {
-    let (mut runtime, f) = rolling_engaged();
-    assert_eq!(runtime.tick_unloaded(f.acquired_us), Decision::Request(0.));
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.dt = 0.001;
+    for _ in 0..150 {
+        f.acquired_us = f.acquired_us.wrapping_add(1000);
+        assert_eq!(
+            runtime.tick_unloaded(f, f.acquired_us),
+            Decision::Request(0.)
+        );
+    }
+    f.acquired_us = f.acquired_us.wrapping_add(1000);
     assert_eq!(
-        runtime.tick_unloaded(f.acquired_us + 149_999),
-        Decision::Request(0.)
-    );
-    assert_eq!(
-        runtime.tick_unloaded(f.acquired_us + 150_000),
+        runtime.tick_unloaded(f, f.acquired_us),
         Decision::Stopped(Stop::Limits)
+    );
+}
+
+#[test]
+fn rolling_reloads_after_brief_unload_without_timing_stop() {
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.dt = 0.001;
+    for _ in 0..50 {
+        f.acquired_us = f.acquired_us.wrapping_add(1000);
+        assert_eq!(
+            runtime.tick_unloaded(f, f.acquired_us),
+            Decision::Request(0.)
+        );
+    }
+    f.acquired_us = f.acquired_us.wrapping_add(1000);
+    assert!(matches!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Request(_)
+    ));
+
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.dt = 0.001;
+    f.acquired_us = f.acquired_us.wrapping_add(11_000);
+    assert_eq!(
+        runtime.tick_unloaded(f, f.acquired_us),
+        Decision::Stopped(Stop::Timing)
     );
 }
 

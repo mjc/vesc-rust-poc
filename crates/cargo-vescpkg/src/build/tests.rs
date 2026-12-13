@@ -628,6 +628,7 @@ fn nested_build_script_command_isolates_target_dir_and_rustflags() {
         payload_kind: PayloadKind::Binary,
         qml_fullscreen: false,
         audit_builtins: true,
+        deny_panic: false,
     };
     let options = BuildOptions {
         package: "keel".to_owned(),

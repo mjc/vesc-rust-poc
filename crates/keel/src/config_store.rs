@@ -3,11 +3,125 @@
 
 use keel_core::ride::{BoardParams, EquilibriumMode};
 use vescpkg_rs::{
-    ConfigBytes, ConfigXml, Firmware, FirmwareEffects, StatefulCallbackContext,
+    ConfigBytes, ConfigXml, EepromWordOffset, Firmware, FirmwareEffects, StatefulCallbackContext,
     StatefulCustomConfigCallback, VescConfig,
 };
 
 const IMAGE_LEN: usize = 64;
+pub(crate) const VESC_TOOL_CONFIG_LEN: usize = 55;
+const KEEL_EEPROM_START: EepromWordOffset = EepromWordOffset::from_index(112);
+
+#[derive(Clone, Copy)]
+pub(crate) struct VescToolConfigBytes(pub(crate) [u8; VESC_TOOL_CONFIG_LEN]);
+
+impl VescToolConfigBytes {
+    pub(crate) const fn as_bytes(&self) -> &[u8; VESC_TOOL_CONFIG_LEN] {
+        &self.0
+    }
+}
+
+impl Default for VescToolConfigBytes {
+    fn default() -> Self {
+        Self(VESC_TOOL_DEFAULT_CONFIG)
+    }
+}
+
+const VESC_TOOL_SIGNATURE: u32 = 0x4f6e_696c;
+pub(crate) const VESC_TOOL_DEFAULT_CONFIG: [u8; VESC_TOOL_CONFIG_LEN] = [
+    79, 110, 105, 108, 0, 0, 15, 62, 7, 174, 20, 63, 32, 180, 57, 66, 160, 146, 91, 61, 117, 194,
+    143, 0, 0, 0, 0, 66, 92, 0, 0, 66, 12, 0, 0, 65, 176, 0, 0, 64, 192, 0, 0, 66, 52, 0, 0, 66,
+    132, 0, 0, 61, 76, 204, 205,
+];
+
+pub(crate) fn encode_vesc_tool_config(
+    config: super::Config,
+    resistance_ohm: f32,
+) -> [u8; VESC_TOOL_CONFIG_LEN] {
+    let mut bytes = [0; VESC_TOOL_CONFIG_LEN];
+    crate::copy_bytes(&mut bytes, 0, &VESC_TOOL_SIGNATURE.to_be_bytes());
+    bytes[4] = match config.board.mode {
+        EquilibriumMode::Physical => 0,
+        EquilibriumMode::Integral => 1,
+    };
+    crate::copy_bytes(&mut bytes, 5, &config.board.pole_pairs.to_be_bytes());
+    let values = [
+        config.board.radius_m,
+        config.board.kt_nm_per_a,
+        config.board.mass_kg,
+        config.board.wheel_inertia_kg_m2,
+        config.board.posture_gain_deg_per_grade,
+        config.drive_a,
+        config.brake_a,
+        config.discharge_a,
+        config.charge_a,
+        config.min_v,
+        config.max_v,
+        resistance_ohm,
+    ];
+    for (i, v) in values.into_iter().enumerate() {
+        crate::copy_bytes(
+            &mut bytes,
+            7 + i * 4,
+            &vesc_protocol::buffer::float32_auto_bits(v).to_be_bytes(),
+        );
+    }
+    bytes
+}
+
+pub(crate) fn decode_vesc_tool_config(
+    bytes: &[u8; VESC_TOOL_CONFIG_LEN],
+) -> Option<(super::Config, f32)> {
+    if u32::from_be_bytes(bytes.get(0..4)?.try_into().ok()?) != VESC_TOOL_SIGNATURE {
+        return None;
+    }
+    let mode = match *bytes.get(4)? {
+        0 => EquilibriumMode::Physical,
+        1 => EquilibriumMode::Integral,
+        _ => return None,
+    };
+    let pole_pairs = u16::from_be_bytes(bytes.get(5..7)?.try_into().ok()?);
+    let mut idx = 7;
+    let mut values = [0.0_f32; 12];
+    for value in &mut values {
+        *value = vesc_protocol::buffer::read_float32_auto(bytes, &mut idx)?;
+        if !value.is_finite() {
+            return None;
+        }
+    }
+    let board = BoardParams {
+        radius_m: values[0],
+        kt_nm_per_a: values[1],
+        mass_kg: values[2],
+        wheel_inertia_kg_m2: values[3],
+        posture_gain_deg_per_grade: values[4],
+        pole_pairs,
+        mode,
+    }
+    .validate()?;
+    if !valid(values[5], 0.0, 200.0)
+        || !valid(values[6], 0.0, 200.0)
+        || !valid(values[7], 0.0, 200.0)
+        || !valid(values[8], 0.0, 200.0)
+        || !valid(values[9], 1.0, 150.0)
+        || !valid(values[10], 1.0, 150.0)
+        || values[9] + 4.0 >= values[10]
+        || !valid(values[11], 0.005, 0.5)
+    {
+        return None;
+    }
+    Some((
+        super::Config {
+            board,
+            drive_a: values[5],
+            brake_a: values[6],
+            discharge_a: values[7],
+            charge_a: values[8],
+            min_v: values[9],
+            max_v: values[10],
+        },
+        values[11],
+    ))
+}
 
 /// Typed description of the Keel-owned `KL02` settings image.
 #[derive(Clone, Copy, VescConfig)]
@@ -146,7 +260,10 @@ fn read_f32(bytes: &[u8; IMAGE_LEN], offset: usize) -> Option<f32> {
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub(crate) fn load_or_calibrate(fw: Firmware, effects: &FirmwareEffects) -> (super::Config, f32) {
-    if let Ok(image) = fw.eeprom().with_effects(effects).read_image::<IMAGE_LEN>()
+    if let Ok(image) = fw
+        .eeprom()
+        .with_effects(effects)
+        .read_image_at::<IMAGE_LEN>(KEEL_EEPROM_START)
         && let Some(config) = decode_image(&image)
     {
         return config;
@@ -225,35 +342,30 @@ pub(crate) fn persist(
     let image = encode_image(config, resistance_ohm);
     fw.eeprom()
         .with_effects(effects)
-        .write_signature_committed_image(&image)
+        .write_signature_committed_image_at(KEEL_EEPROM_START, &image)
         .is_ok()
 }
 
 /// VESC Tool settings bridge for the active Keel session.
 pub(crate) struct KeelCustomConfig;
 
-impl StatefulCustomConfigCallback<IMAGE_LEN> for KeelCustomConfig {
+impl StatefulCustomConfigCallback<VESC_TOOL_CONFIG_LEN> for KeelCustomConfig {
     type State = super::Session;
     type Error = ();
 
-    fn default_config() -> ConfigBytes<'static, IMAGE_LEN> {
-        static DEFAULT: [u8; IMAGE_LEN] = [
-            75, 76, 48, 50, 1, 0, 15, 0, 20, 174, 7, 62, 57, 180, 32, 63, 91, 146, 160, 66, 143,
-            194, 117, 61, 0, 0, 0, 0, 0, 0, 92, 66, 0, 0, 12, 66, 0, 0, 176, 65, 0, 0, 192, 64, 0,
-            0, 52, 66, 0, 0, 132, 66, 205, 204, 76, 61, 0, 0, 0, 0, 198, 225, 194, 16,
-        ];
-        ConfigBytes::new(&DEFAULT)
+    fn default_config() -> ConfigBytes<'static, VESC_TOOL_CONFIG_LEN> {
+        ConfigBytes::new(&VESC_TOOL_DEFAULT_CONFIG)
     }
 
-    fn current_config(state: &Self::State) -> ConfigBytes<'_, IMAGE_LEN> {
-        ConfigBytes::new(state.config_image.as_bytes())
+    fn current_config(state: &Self::State) -> ConfigBytes<'_, VESC_TOOL_CONFIG_LEN> {
+        ConfigBytes::new(state.vesc_tool_config.as_bytes())
     }
 
     fn set_config(
         context: &mut StatefulCallbackContext<'_, Self::State>,
-        config: ConfigBytes<'_, IMAGE_LEN>,
+        config: ConfigBytes<'_, VESC_TOOL_CONFIG_LEN>,
     ) -> Result<(), Self::Error> {
-        let Some((cfg, resistance)) = decode_image(config.as_bytes()) else {
+        let Some((cfg, resistance)) = decode_vesc_tool_config(config.as_bytes()) else {
             return Err(());
         };
         context.with_state_mut(|state| {
@@ -271,7 +383,7 @@ impl StatefulCustomConfigCallback<IMAGE_LEN> for KeelCustomConfig {
     }
 
     fn config_xml() -> ConfigXml<'static> {
-        ConfigXml::new(include_bytes!("config_xml.xml"))
+        ConfigXml::new(include_bytes!("config_xml.dat"))
     }
 }
 
@@ -307,13 +419,14 @@ mod tests {
     extern crate alloc;
 
     use super::{
-        KeelConfigImage, KeelConfigSchema, KeelCustomConfig, decode_image, encode_image,
-        load_or_calibrate, persist,
+        KeelConfigImage, KeelConfigSchema, KeelCustomConfig, VESC_TOOL_CONFIG_LEN,
+        VESC_TOOL_DEFAULT_CONFIG, decode_image, decode_vesc_tool_config, encode_image,
+        encode_vesc_tool_config, load_or_calibrate, persist,
     };
     use alloc::format;
     use vescpkg_rs::{
-        BatteryCellCount, Current, InputCurrentLimit, InputVoltage, MotorCurrentLimit,
-        StatefulCustomConfigCallback, Voltage, test_support::FirmwareTest,
+        BatteryCellCount, Current, EepromWord, EepromWordOffset, InputCurrentLimit, InputVoltage,
+        MotorCurrentLimit, StatefulCustomConfigCallback, Voltage, test_support::FirmwareTest,
     };
 
     fn set_pack_settings(
@@ -400,10 +513,115 @@ mod tests {
     #[test]
     fn default_image_is_a_valid_keel_configuration() {
         let bytes = KeelCustomConfig::default_config().as_bytes();
-        assert_eq!(&bytes[..4], b"KL02");
-        let (config, resistance) = decode_image(bytes).expect("valid defaults");
+        assert_eq!(&bytes[..4], &VESC_TOOL_DEFAULT_CONFIG[..4]);
+        let (config, resistance) = super::decode_vesc_tool_config(bytes).expect("valid defaults");
         assert_eq!(config.drive_a.to_bits(), 55.0_f32.to_bits());
         assert_eq!(resistance.to_bits(), 0.05_f32.to_bits());
+    }
+
+    #[test]
+    fn vesc_tool_default_bytes_match_encoder_and_round_trip() {
+        assert_eq!(
+            KeelCustomConfig::default_config().as_bytes(),
+            &encode_vesc_tool_config(super::super::Config::default(), 0.05)
+        );
+
+        let config = super::super::Config {
+            drive_a: 42.0,
+            min_v: 48.0,
+            max_v: 72.0,
+            ..super::super::Config::default()
+        };
+        let bytes = encode_vesc_tool_config(config, 0.073);
+        let (decoded, resistance) = decode_vesc_tool_config(&bytes).expect("valid config");
+        assert_eq!(decoded.drive_a.to_bits(), config.drive_a.to_bits());
+        assert_eq!(decoded.min_v.to_bits(), config.min_v.to_bits());
+        assert_eq!(decoded.max_v.to_bits(), config.max_v.to_bits());
+        assert_eq!(resistance.to_bits(), 0.073_f32.to_bits());
+
+        let mut wrong_signature = bytes;
+        wrong_signature[0] ^= 1;
+        assert!(decode_vesc_tool_config(&wrong_signature).is_none());
+
+        let out_of_range = encode_vesc_tool_config(
+            super::super::Config {
+                drive_a: 201.0,
+                ..super::super::Config::default()
+            },
+            0.05,
+        );
+        assert!(decode_vesc_tool_config(&out_of_range).is_none());
+    }
+
+    #[test]
+    fn compressed_config_xml_matches_source_and_vesc_tool_schema() {
+        let compressed = KeelCustomConfig::config_xml();
+        let bytes = compressed.as_bytes();
+        let source = include_bytes!("config_xml.xml");
+        assert_eq!(
+            u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize,
+            source.len()
+        );
+        assert_eq!(bytes[4], 0x78);
+
+        let xml = core::str::from_utf8(source).unwrap();
+        for marker in ["<SerOrder>", "<type>4</type>", "<vTx>9</vTx>"] {
+            assert!(xml.contains(marker), "missing schema marker {marker}");
+        }
+        for name in [
+            "equilibrium_mode",
+            "pole_pairs",
+            "radius_m",
+            "kt_nm_per_a",
+            "mass_kg",
+            "wheel_inertia_kg_m2",
+            "posture_gain_deg_per_grade",
+            "drive_a",
+            "brake_a",
+            "discharge_a",
+            "charge_a",
+            "min_v",
+            "max_v",
+            "resistance_ohm",
+        ] {
+            assert!(
+                xml.contains(&format!("<{name}>")),
+                "missing parameter {name}"
+            );
+        }
+        assert_eq!(VESC_TOOL_DEFAULT_CONFIG.len(), VESC_TOOL_CONFIG_LEN);
+    }
+
+    #[test]
+    fn keel_eeprom_offset_112_preserves_word_zero() {
+        let fw = FirmwareTest::new();
+        let sentinel = EepromWord::from_u32(0x464f_4231);
+        let zero = EepromWordOffset::from_index(0);
+        fw.with_effects(|effects| {
+            fw.firmware()
+                .eeprom()
+                .with_effects(effects)
+                .write(zero, sentinel)
+                .expect("write sentinel word");
+        });
+        let stored = super::super::Config {
+            drive_a: 41.0,
+            min_v: 50.0,
+            max_v: 75.0,
+            ..super::super::Config::default()
+        };
+        assert!(persist(*fw.firmware(), fw.effects(), stored, 0.061));
+        fw.with_effects(|effects| {
+            assert_eq!(
+                fw.firmware().eeprom().with_effects(effects).read(zero),
+                Some(sentinel)
+            );
+        });
+        let (loaded, resistance) = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert_eq!(loaded.drive_a.to_bits(), stored.drive_a.to_bits());
+        assert_eq!(loaded.min_v.to_bits(), stored.min_v.to_bits());
+        assert_eq!(loaded.max_v.to_bits(), stored.max_v.to_bits());
+        assert_eq!(resistance.to_bits(), 0.061_f32.to_bits());
     }
 
     #[test]
@@ -420,10 +638,9 @@ mod tests {
 
     #[test]
     fn config_xml_describes_the_schema_and_is_well_formed() {
-        let xml = KeelCustomConfig::config_xml();
-        let xml = core::str::from_utf8(xml.as_bytes()).unwrap();
+        let xml = core::str::from_utf8(include_bytes!("config_xml.xml")).unwrap();
         assert!(xml.starts_with("<?xml"));
-        for tag in ["ConfigParams", "Params", "SerializationOrder", "Grouping"] {
+        for tag in ["ConfigParams", "Params", "SerOrder", "Grouping"] {
             assert!(xml.contains(&format!("<{tag}>")));
             assert!(xml.contains(&format!("</{tag}>")));
         }

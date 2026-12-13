@@ -84,7 +84,7 @@ pub struct Session {
     mode: ArmMode,
     armed: bool,
     config: Config,
-    config_image: config_store::KeelConfigImage,
+    pub(crate) vesc_tool_config: config_store::VescToolConfigBytes,
     selected: u32,
     selected_timer: Option<vescpkg_rs::WrappingTimer>,
     stage: u8,
@@ -202,8 +202,8 @@ impl Session {
             mode: crate::ArmMode::Ride,
             armed: true,
             config: Config::default(),
-            config_image: config_store::KeelConfigImage::from_raw_bytes(
-                config_store::encode_image(Config::default(), 0.05),
+            vesc_tool_config: config_store::VescToolConfigBytes(
+                config_store::encode_vesc_tool_config(Config::default(), 0.05),
             ),
             selected: 0,
             selected_timer: None,
@@ -243,14 +243,14 @@ impl Session {
         resistance_ohm: f32,
         recorder: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
     ) -> Result<Self, PackageStartError> {
-        let config_image = config_store::KeelConfigImage::from_raw_bytes(
-            config_store::encode_image(config, resistance_ohm),
+        let vesc_tool_config = config_store::VescToolConfigBytes(
+            config_store::encode_vesc_tool_config(config, resistance_ohm),
         );
         Ok(Self {
             attitude: vescpkg_rs::CentripetalAttitude::default(),
             trace: trace::Trace::new_with_recorder(recorder)?,
             config,
-            config_image,
+            vesc_tool_config,
             resistance_ohm,
             armed: true,
             mode: ArmMode::Ride,
@@ -260,8 +260,8 @@ impl Session {
     }
 
     fn sync_config_image(&mut self) {
-        self.config_image = config_store::KeelConfigImage::from_raw_bytes(
-            config_store::encode_image(self.config, self.resistance_ohm),
+        self.vesc_tool_config = config_store::VescToolConfigBytes(
+            config_store::encode_vesc_tool_config(self.config, self.resistance_ohm),
         );
     }
 
@@ -277,8 +277,8 @@ impl Session {
         if self.driving {
             motor.release();
             self.trace.freeze(Some(stage));
-            self.generation = self.generation.wrapping_add(1);
         }
+        self.generation = self.generation.wrapping_add(1);
         self.driving = false;
         self.issued = 0.;
         self.stage = stage;
@@ -318,6 +318,15 @@ impl Session {
     }
 
     fn watchdog(&mut self, time: u32, motor: &impl Output) {
+        self.watchdog_at(time, None, motor);
+    }
+
+    fn watchdog_at(
+        &mut self,
+        time: u32,
+        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+        motor: &impl Output,
+    ) {
         if !self.armed {
             return;
         }
@@ -337,18 +346,27 @@ impl Session {
             self.timing.stop = timing::Cause::Command;
             self.lifecycle_stop(5, motor);
         } else if self.mode == ArmMode::Handtest
-            && self.selected_timer.map_or_else(
-                || time.wrapping_sub(self.selected) > 30_000_000,
-                |timer| {
-                    timer.older_than_secs(vescpkg_rs::TimestampTicks::from_ticks(time / 100), 30)
-                },
-            )
+            && match (self.selected_timer, now_ticks) {
+                (Some(timer), Some(ticks)) => timer.older_than_secs(ticks, 30),
+                _ => time.wrapping_sub(self.selected) > 30_000_000,
+            }
         {
             self.stop(12, motor);
         }
     }
 
+    #[cfg(test)]
     fn publish(&mut self, reading: Reading, time: u32, motor: &impl Output) {
+        self.publish_at(reading, time, None, motor);
+    }
+
+    fn publish_at(
+        &mut self,
+        reading: Reading,
+        time: u32,
+        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+        motor: &impl Output,
+    ) {
         if reading.config_generation != self.generation {
             return;
         }
@@ -356,7 +374,7 @@ impl Session {
         // over writing the terminal sample, including a one-zone contact loss.
         let recording = !self.trace.frozen();
         let previous = self.driving.then_some((self.last_command, self.issued));
-        self.watchdog(time, motor);
+        self.watchdog_at(time, now_ticks, motor);
         if let Some(last) = self.reading {
             self.timing.acquire(last.frame.acquired_us, &reading.frame);
         }
@@ -535,8 +553,14 @@ impl Default for Worker {
 }
 
 impl Worker {
-    fn take(&mut self, state: &mut Session, time: u32, motor: &impl Output) -> Option<Job> {
-        state.watchdog(time, motor);
+    fn take(
+        &mut self,
+        state: &mut Session,
+        time: u32,
+        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+        motor: &impl Output,
+    ) -> Option<Job> {
+        state.watchdog_at(time, now_ticks, motor);
         let reading = state.reading?;
         if self.last == state.count {
             return None;
@@ -597,7 +621,7 @@ impl Worker {
                     Rolling::with_params(job.config.board).unwrap_or_default()
                 });
                 if job.unloaded {
-                    rolling.tick_unloaded(time)
+                    rolling.tick_unloaded(frame, time)
                 } else {
                     rolling.tick(frame, time, job.margin)
                 }
@@ -612,7 +636,7 @@ impl Worker {
     ) -> Option<()> {
         let motor = fw.motor();
         let job = ctx
-            .with_state_mut(|s| self.take(s, now(fw), &motor))
+            .with_state_mut(|s| self.take(s, now(fw), Some(fw.clock().now()), &motor))
             .flatten();
         if let Some(job) = job {
             let stamp = fw.clock().now();
@@ -927,7 +951,11 @@ impl VescPackage for Keel {
             3072,
         >(vescpkg_rs::thread_name!("Keel"))])?;
         runtime.register_imu_read_callback::<Sample>()?;
-        runtime.register_callbacks::<config_store::KeelCustomConfig, Panel, 64>()?;
+        runtime.register_callbacks::<
+            config_store::KeelCustomConfig,
+            Panel,
+            { config_store::VESC_TOOL_CONFIG_LEN },
+        >()?;
         runtime.register_extensions([bms_guard::bms_extension_descriptor()])?;
         Ok(runtime)
     }
@@ -938,6 +966,6 @@ vescpkg_rs::vesc_package!(
     state = Session,
     app_data = Panel,
     imu_read = Sample,
-    custom_config = (config_store::KeelCustomConfig, 64),
+    custom_config = (config_store::KeelCustomConfig, 55),
     library
 );

@@ -90,14 +90,17 @@ impl Rolling {
     }
 
     /// Hold a zero-current proposal during brief unloading, stopping after 150 ms.
-    pub fn tick_unloaded(&mut self, now_us: u32) -> Decision {
+    pub fn tick_unloaded(&mut self, f: Frame, now: u32) -> Decision {
         if !matches!(self.session.phase, Phase::Engaged) {
             return Decision::Stopped(Stop::Limits);
         }
-        let since = *self.unloaded_since.get_or_insert(now_us);
-        if now_us.wrapping_sub(since) >= 150_000 {
-            let cleared = self.session.controller.cleared();
-            *self = Self::with_ride(cleared);
+        if let Err(reason) = self.validate_timing(f, now) {
+            *self = Self::with_ride(self.session.controller.cleared());
+            return Decision::Stopped(reason);
+        }
+        let since = *self.unloaded_since.get_or_insert(now);
+        if now.wrapping_sub(since) >= 150_000 {
+            *self = Self::with_ride(self.session.controller.cleared());
             return Decision::Stopped(Stop::Limits);
         }
         Decision::Request(0.0)
@@ -137,29 +140,7 @@ impl Rolling {
         now: u32,
         margin: f32,
     ) -> Result<crate::balance::Bounds, Stop> {
-        let time = f.acquired_us;
-        let age = now.wrapping_sub(time);
-        let gap = self
-            .session
-            .last_acquired
-            .map_or(2000, |last| time.wrapping_sub(last));
-        let clean =
-            age <= 4000 && (500..=3000).contains(&gap) && (0.0005..=0.003).contains(&f.sample.dt);
-        let glitch =
-            age <= 8000 && (500..=10_000).contains(&gap) && (0.0005..=0.010).contains(&f.sample.dt);
-        if clean {
-            self.timing_glitches = 0;
-        } else {
-            if !glitch || self.timing_glitches >= 2 {
-                return Err(Stop::Timing);
-            }
-            self.timing_glitches += 1;
-        }
-        if age > 8000 {
-            return Err(Stop::Timing);
-        }
-        self.session.last_acquired = Some(time);
-        self.session.last_arrival = Some(now);
+        self.validate_timing(f, now)?;
         let Protection::Available(bounds) = f.protection else {
             return Err(Stop::Limits);
         };
@@ -183,6 +164,33 @@ impl Rolling {
             return Err(Stop::Limits);
         }
         Ok(bounds)
+    }
+
+    fn validate_timing(&mut self, f: Frame, now: u32) -> Result<(), Stop> {
+        let time = f.acquired_us;
+        let age = now.wrapping_sub(time);
+        let gap = self
+            .session
+            .last_acquired
+            .map_or(2000, |last| time.wrapping_sub(last));
+        let clean =
+            age <= 4000 && (500..=3000).contains(&gap) && (0.0005..=0.003).contains(&f.sample.dt);
+        let glitch =
+            age <= 8000 && (500..=10_000).contains(&gap) && (0.0005..=0.010).contains(&f.sample.dt);
+        if clean {
+            self.timing_glitches = 0;
+        } else {
+            if !glitch || self.timing_glitches >= 2 {
+                return Err(Stop::Timing);
+            }
+            self.timing_glitches += 1;
+        }
+        if age > 8000 {
+            return Err(Stop::Timing);
+        }
+        self.session.last_acquired = Some(time);
+        self.session.last_arrival = Some(now);
+        Ok(())
     }
 
     fn advance(&mut self, f: Frame, now: u32, margin: f32) -> Result<Decision, Stop> {
