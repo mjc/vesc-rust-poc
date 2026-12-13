@@ -2,8 +2,35 @@
 
 use vescpkg_rs::{
     BmsFaults, BmsMonitor, BmsPolicy, BmsSample, BmsTemperature, BmsTemperaturePolicy,
-    BmsThresholds, TimestampTicks, VescSeconds, Voltage,
+    BmsThresholds, ExtensionDescriptor, LispArgs, LispValue, StatefulLbmExtension, TimestampTicks,
+    VescSeconds, Voltage,
 };
+
+pub(crate) struct ExtKeelBms;
+
+fn bms_sample_from_lisp_args(args: &LispArgs<'_>) -> Option<BmsSample> {
+    let (min_cell_v, max_cell_v, min_temp_c, max_temp_c, bms_temp_c, age_s) =
+        args.extract::<(f32, f32, i32, i32, i32, f32)>()?;
+    BmsSample::try_from_telemetry(
+        min_cell_v, max_cell_v, min_temp_c, max_temp_c, bms_temp_c, age_s,
+    )
+}
+
+impl StatefulLbmExtension for ExtKeelBms {
+    type State = super::Session;
+
+    fn call(state: &mut Self::State, args: LispArgs<'_>) -> LispValue {
+        let Some(sample) = bms_sample_from_lisp_args(&args) else {
+            return LispValue::boolean(false);
+        };
+        state.record_bms_sample(sample);
+        LispValue::boolean(true)
+    }
+}
+
+pub(crate) fn bms_extension_descriptor() -> ExtensionDescriptor<super::Session> {
+    ExtensionDescriptor::stateful::<ExtKeelBms>(vescpkg_rs::extension_name!("ext-keel-bms"))
+}
 
 const POLICY: BmsPolicy = BmsPolicy::new(
     VescSeconds::ZERO,
@@ -124,12 +151,60 @@ impl Default for BmsGuard {
 
 #[cfg(test)]
 mod tests {
-    use super::BmsGuard;
-    use vescpkg_rs::{BmsSample, TimestampTicks, VescSeconds};
+    use super::{BmsGuard, bms_sample_from_lisp_args};
+    use vescpkg_rs::test_support::FirmwareTest;
+    use vescpkg_rs::{BmsSample, LispArgs, LispValue, TimestampTicks, VescSeconds};
 
     fn sample(low: f32, high: f32, cell_temp: i32, bms_temp: i32) -> BmsSample {
         BmsSample::try_from_telemetry(low, high, 20, cell_temp, bms_temp, 0.0)
             .expect("valid test sample")
+    }
+
+    #[test]
+    fn decodes_six_lisp_bms_arguments() {
+        let _firmware = FirmwareTest::new();
+        let values = [
+            LispValue::from_f32(3.1),
+            LispValue::from_f32(4.2),
+            LispValue::from_i32(-2),
+            LispValue::from_i32(43),
+            LispValue::from_i32(55),
+            LispValue::from_f32(0.5),
+        ];
+        let args = LispArgs::from_values(&values);
+        assert_eq!(
+            bms_sample_from_lisp_args(&args),
+            BmsSample::try_from_telemetry(3.1, 4.2, -2, 43, 55, 0.5)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_extra_and_invalid_lisp_bms_arguments() {
+        let _firmware = FirmwareTest::new();
+        let valid = [
+            LispValue::from_f32(3.1),
+            LispValue::from_f32(4.2),
+            LispValue::from_i32(-2),
+            LispValue::from_i32(43),
+            LispValue::from_i32(55),
+            LispValue::from_f32(0.5),
+        ];
+        assert!(bms_sample_from_lisp_args(&LispArgs::from_values(&valid[..5])).is_none());
+        assert!(bms_sample_from_lisp_args(&LispArgs::from_values(&valid)).is_some());
+
+        let mut extra = [LispValue::nil(); 7];
+        extra[..6].copy_from_slice(&valid);
+        assert!(bms_sample_from_lisp_args(&LispArgs::from_values(&extra)).is_none());
+
+        let invalid = [
+            LispValue::from_f32(f32::NAN),
+            LispValue::from_f32(4.2),
+            LispValue::from_i32(-2),
+            LispValue::from_i32(43),
+            LispValue::from_i32(55),
+            LispValue::from_f32(0.5),
+        ];
+        assert!(bms_sample_from_lisp_args(&LispArgs::from_values(&invalid)).is_none());
     }
 
     #[test]

@@ -92,6 +92,128 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
 }
 
 #[test]
+fn worker_starts_and_steps_when_terminal_slot_is_already_owned() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    let terminal = fw
+        .terminal()
+        .register_stateful::<terminal_cmd::KeelTerminal>(c"other", c"occupied", c"")
+        .expect("claim terminal slot");
+    let package = fw.start_package::<KeelBalance>().expect("start package");
+    let mut worker = package
+        .worker::<Worker>()
+        .expect("start worker despite busy terminal");
+    assert!(worker.step().is_some());
+    drop(terminal);
+    assert!(package.stop());
+}
+
+#[test]
+fn worker_ingests_bms_sample_at_firmware_clock_time() {
+    use vescpkg_rs::{BmsSample, TimestampTicks, test_support::FirmwareTest};
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_clock_ticks(1234);
+    let package = fw.start_package::<KeelBalance>().expect("start package");
+    let mut worker = package.worker::<Worker>().expect("start worker");
+    let sample =
+        BmsSample::try_from_telemetry(3.2, 4.35, 20, 25, 30, 0.0).expect("valid BMS sample");
+    package.with_state_mut(|session| session.record_bms_sample(sample));
+
+    assert!(worker.step().is_some());
+    let bms = worker
+        .inner_mut()
+        .bms
+        .refresh(TimestampTicks::from_ticks(1234));
+    assert!(bms.hv_alert());
+    assert!(bms.warning_active());
+    assert!(package.stop());
+}
+
+#[test]
+fn worker_led_inputs_use_live_reading_and_battery_voltage() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(2.0, 0.2);
+    let package = fw.start_package::<KeelBalance>().expect("start package");
+    fw.set_clock_ticks(20);
+    package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+    package.with_state_mut(|session| {
+        assert!(session.armed);
+        session.reading.as_mut().unwrap().volts = 55.5;
+    });
+    let mut worker = package.worker::<Worker>().expect("start worker");
+    assert!(worker.step().is_some());
+    assert!((worker.inner().battery_fraction - 0.1 * ((55.5 - 45.0) / (66.0 - 45.0))).abs() < 1e-6);
+
+    let mut pixels = [[0; 3]; leds::LED_COUNT];
+    let snapshot = package
+        .with_state_mut(|s| leds::StatusLedSnapshot {
+            armed: s.armed,
+            driving: false,
+            ride_mode: true,
+            warning: false,
+            fault: false,
+            pad_left: s.reading.unwrap().adc[0] >= 1.5,
+            pad_right: s.reading.unwrap().adc[1] >= 1.5,
+            battery_fraction: worker.inner().battery_fraction,
+        })
+        .unwrap();
+    leds::encode_status_bar(snapshot, &mut pixels);
+    assert_eq!(pixels[0], [0, 90, 255]);
+    assert_eq!(pixels[5], [220, 0, 0]);
+    assert!(package.stop());
+}
+
+#[test]
+fn worker_enables_and_emits_real_plot_sample() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_clock_ticks(20);
+    let package = fw.start_package::<KeelBalance>().expect("start package");
+    package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+    package.with_state_mut(|session| {
+        session.plot_enabled = true;
+        let reading = session.reading.as_mut().unwrap();
+        reading.frame.sample.pitch = 0.1;
+        session.diagnostics.equilibrium = 12.0;
+        session.diagnostics.attitude = -3.0;
+        session.diagnostics.margin = 0.4;
+        session.diagnostics.pushback = 1.5;
+    });
+    let mut worker = package.worker::<Worker>().expect("start worker");
+    worker.inner_mut().last = package.with_state_mut(|session| session.count).unwrap();
+    assert!(worker.step().is_some());
+    assert!(worker.inner().plot.is_enabled());
+    assert!(
+        package
+            .with_state_mut(|session| {
+                let sample = rt_plot::PlotSample {
+                    pitch_deg: session.reading.unwrap().frame.sample.pitch.to_degrees(),
+                    eq_amps: session.diagnostics.equilibrium,
+                    att_amps: session.diagnostics.attitude,
+                    margin: session.diagnostics.margin,
+                    pushback_deg: session.diagnostics.pushback,
+                };
+                sample.pitch_deg != 0.0
+                    && sample.eq_amps != 0.0
+                    && sample.att_amps != 0.0
+                    && sample.margin != 0.0
+                    && sample.pushback_deg != 0.0
+            })
+            .unwrap()
+    );
+    assert!(package.stop());
+}
+
+#[test]
 fn ready_timing_stop_survives_disarm_until_next_session() {
     for expected in [1, 3, 6] {
         let mut rig = Rig::default();
@@ -221,7 +343,6 @@ fn handtest_requires_release_then_contact_and_cancels_on_loss() {
     }
 }
 
-use super::inputs::VescMath;
 use core::cell::Cell;
 use keel_core::balance::Bounds;
 extern crate alloc;
@@ -260,7 +381,7 @@ fn deferred_eeprom_persist_waits_until_stationary_and_retries_failures() {
 fn ride_attitude_stays_level_through_a_banked_carve() {
     let mut rig = Rig::engaged();
     rig.arm_ride();
-    rig.session.attitude = keel_core::attitude::Attitude::default();
+    rig.session.attitude = vescpkg_rs::CentripetalAttitude::default();
 
     let bank = 25_f32.to_radians();
     let half = bank / 2.;
@@ -278,31 +399,23 @@ fn ride_attitude_stays_level_through_a_banked_carve() {
         let gyro = [0., yaw_rate * u[1] / yz, yaw_rate * u[2] / yz];
         let lateral = [0., u[2] / yz, -u[1] / yz];
         let accel = core::array::from_fn(|i| u[i] + speed * yaw_rate / 9.81 * lateral[i]);
-        let ok = rig
-            .session
-            .attitude
-            .update::<VescMath>(gyro, accel, speed, 0.002, q);
+        let ok = rig.session.attitude.update(gyro, accel, speed, 0.002, q);
         assert!(ok);
         let attitude = &rig.session.attitude;
-        rig.input.sample.pitch = attitude.pitch_rad::<VescMath>();
-        rig.input.sample.rate = attitude.pitch_rate_rad_s::<VescMath>(gyro);
+        rig.input.sample.pitch = attitude.pitch_rad();
+        rig.input.sample.rate = attitude.pitch_rate_rad_s(gyro);
         rig.input.sample.speed = speed;
         rig.input.sample.dt = 0.002;
         rig.input.vertical = attitude.vertical_mps2(accel);
-        rig.input.roll = attitude.roll_rad::<VescMath>();
+        rig.input.roll = attitude.roll_rad();
         rig.input.protection = Protection::Available(Bounds::symmetric(55.));
         rig.run(1, Pads::Both);
     }
 
     assert!(
-        rig.session
-            .attitude
-            .pitch_rad::<VescMath>()
-            .to_degrees()
-            .abs()
-            < 0.15,
+        rig.session.attitude.pitch_rad().to_degrees().abs() < 0.15,
         "pitch={}",
-        rig.session.attitude.pitch_rad::<VescMath>().to_degrees()
+        rig.session.attitude.pitch_rad().to_degrees()
     );
     assert!(rig.session.diagnostics.equilibrium.abs() < 0.5);
     assert!(rig.session.issued.abs() < 1.5);

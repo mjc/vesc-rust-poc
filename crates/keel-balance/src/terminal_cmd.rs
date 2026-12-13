@@ -4,20 +4,24 @@
 use core::ffi::CStr;
 use vescpkg_rs::{FirmwareLog, StatefulCallbackContext, StatefulTerminalHandler, TerminalArgs};
 
-const USAGE: &[u8] = b"keel [status|config]";
+const USAGE: &[u8] = b"keel [status|config|plot on|plot off]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     Status,
     Config,
+    Plot(Option<bool>),
     Usage,
 }
 
-fn parse_command(arg: Option<&CStr>) -> Command {
-    match arg.map(CStr::to_bytes) {
-        None | Some(b"status") => Command::Status,
-        Some(b"config") => Command::Config,
-        Some(_) => Command::Usage,
+fn parse_command(arg: Option<&CStr>, subarg: Option<&CStr>) -> Command {
+    match (arg.map(CStr::to_bytes), subarg.map(CStr::to_bytes)) {
+        (None, _) | (Some(b"status"), None) => Command::Status,
+        (Some(b"config"), None) => Command::Config,
+        (Some(b"plot"), None) => Command::Plot(None),
+        (Some(b"plot"), Some(b"on")) => Command::Plot(Some(true)),
+        (Some(b"plot"), Some(b"off")) => Command::Plot(Some(false)),
+        _ => Command::Usage,
     }
 }
 
@@ -54,8 +58,9 @@ impl StatefulTerminalHandler for KeelTerminal {
 
     fn run(ctx: &mut StatefulCallbackContext<'_, Self::State>, mut args: TerminalArgs<'_>) {
         let arg = args.next();
+        let subarg = args.next();
         let mut log = FirmwareLog::<192>::new();
-        match parse_command(arg) {
+        match parse_command(arg, subarg) {
             Command::Status => {
                 let snapshot = ctx.with_state(|s| Status {
                     mode: s.mode as u8,
@@ -84,12 +89,26 @@ impl StatefulTerminalHandler for KeelTerminal {
                 });
                 format_config_line(&mut log, snapshot);
             }
+            Command::Plot(setting) => {
+                let enabled = if let Some(enabled) = setting {
+                    ctx.with_state_mut(|s| s.plot_enabled = enabled);
+                    enabled
+                } else {
+                    ctx.with_state(|s| s.plot_enabled)
+                };
+                format_plot_line(&mut log, enabled);
+            }
             Command::Usage => log.write_bytes(USAGE),
         }
         ctx.with_effects(|effects| {
             let _ = log.flush(effects);
         });
     }
+}
+
+fn format_plot_line<const N: usize>(log: &mut FirmwareLog<N>, enabled: bool) {
+    log.write_bytes(b"keel plot: ");
+    log.write_bytes(if enabled { b"on" } else { b"off" });
 }
 
 fn bool_byte(value: bool) -> u8 {
@@ -172,7 +191,8 @@ fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapsho
 #[cfg(test)]
 mod tests {
     use super::{
-        Command, ConfigSnapshot, Status, format_config_line, format_status_line, parse_command,
+        Command, ConfigSnapshot, Status, format_config_line, format_plot_line, format_status_line,
+        parse_command,
     };
 
     #[test]
@@ -219,10 +239,38 @@ mod tests {
 
     #[test]
     fn usage_for_help_or_unknown_argument() {
-        assert_eq!(super::USAGE, b"keel [status|config]");
-        assert_eq!(parse_command(None), Command::Status);
-        assert_eq!(parse_command(Some(c"config")), Command::Config);
-        assert_eq!(parse_command(Some(c"help")), Command::Usage);
-        assert_eq!(parse_command(Some(c"unknown")), Command::Usage);
+        assert_eq!(super::USAGE, b"keel [status|config|plot on|plot off]");
+        assert_eq!(parse_command(None, None), Command::Status);
+        assert_eq!(parse_command(Some(c"config"), None), Command::Config);
+        assert_eq!(parse_command(Some(c"help"), None), Command::Usage);
+        assert_eq!(parse_command(Some(c"unknown"), None), Command::Usage);
+        assert_eq!(
+            parse_command(Some(c"plot"), Some(c"unknown")),
+            Command::Usage
+        );
+    }
+
+    #[test]
+    fn parses_plot_toggle_and_query() {
+        assert_eq!(parse_command(Some(c"plot"), None), Command::Plot(None));
+        assert_eq!(
+            parse_command(Some(c"plot"), Some(c"on")),
+            Command::Plot(Some(true))
+        );
+        assert_eq!(
+            parse_command(Some(c"plot"), Some(c"off")),
+            Command::Plot(Some(false))
+        );
+    }
+
+    #[test]
+    fn formats_plot_state() {
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_plot_line(&mut log, true);
+        assert_eq!(log.as_bytes(), b"keel plot: on");
+
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_plot_line(&mut log, false);
+        assert_eq!(log.as_bytes(), b"keel plot: off");
     }
 }

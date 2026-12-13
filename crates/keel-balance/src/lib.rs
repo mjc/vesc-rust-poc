@@ -42,7 +42,7 @@ struct Reading {
 /// The worker owns the footpad engagement sequence.
 #[derive(Default)]
 pub struct Session {
-    attitude: keel_core::attitude::Attitude,
+    attitude: vescpkg_rs::CentripetalAttitude,
     trace: trace::Trace,
     timing: timing::Timing,
     reading: Option<Reading>,
@@ -72,6 +72,8 @@ pub struct Session {
     observed_hz: u32,
     active_fault_code: u8,
     fault_events: u32,
+    pub(crate) plot_enabled: bool,
+    bms_sample: Option<vescpkg_rs::BmsSample>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,9 +152,12 @@ fn now(fw: Firmware) -> u32 {
 }
 
 impl Session {
+    pub(crate) fn record_bms_sample(&mut self, sample: vescpkg_rs::BmsSample) {
+        self.bms_sample = Some(sample);
+    }
     fn boot_in_place() -> impl vescpkg_rs::pin_init::Init<Self, core::convert::Infallible> {
         vescpkg_rs::init_in_place!(Session {
-            attitude: keel_core::attitude::Attitude::default(),
+            attitude: vescpkg_rs::CentripetalAttitude::default(),
             trace: trace::Trace::default(),
             timing: timing::Timing::default(),
             reading: None,
@@ -184,6 +189,8 @@ impl Session {
             observed_hz: 0,
             active_fault_code: 0,
             fault_events: 0,
+            plot_enabled: false,
+            bms_sample: None,
         })
     }
 
@@ -201,7 +208,7 @@ impl Session {
             config_store::encode_image(config, resistance_ohm),
         );
         Ok(Self {
-            attitude: keel_core::attitude::Attitude::default(),
+            attitude: vescpkg_rs::CentripetalAttitude::default(),
             trace: trace::Trace::new_with_recorder(recorder)?,
             config,
             config_image,
@@ -447,6 +454,7 @@ struct Worker {
     bms: bms_guard::BmsGuard,
     plot: rt_plot::RtPlot,
     leds: leds::StatusLeds,
+    battery_fraction: f32,
     terminal: Option<vescpkg_rs::StatefulTerminalRegistration<terminal_cmd::KeelTerminal>>,
     owns: bool,
     firmware: Option<Firmware>,
@@ -466,6 +474,7 @@ impl Default for Worker {
             bms: bms_guard::BmsGuard::new(),
             plot: rt_plot::RtPlot::new(),
             leds: leds::StatusLeds::new(),
+            battery_fraction: 0.0,
             terminal: None,
             owns: false,
             firmware: None,
@@ -571,15 +580,14 @@ impl vescpkg_rs::Worker for Worker {
             .leds
             .open(fw, vescpkg_rs::stm32::ws2812::OutputPin::B6);
         self_.plot.set_enabled(false);
-        self_.terminal = Some(
-            fw.terminal()
-                .register_stateful::<terminal_cmd::KeelTerminal>(
-                    c"keel",
-                    c"Keel Balance status and configuration",
-                    c"[status|config]",
-                )
-                .ok()?,
-        );
+        self_.terminal = fw
+            .terminal()
+            .register_stateful::<terminal_cmd::KeelTerminal>(
+                c"keel",
+                c"Keel Balance status, config, and plot",
+                c"[status|config|plot on|plot off]",
+            )
+            .ok();
         Some(self_)
     }
 
@@ -588,6 +596,11 @@ impl vescpkg_rs::Worker for Worker {
         ctx: &mut vescpkg_rs::ThreadContext<Session>,
     ) -> Option<core::time::Duration> {
         let fw = ctx.firmware();
+        let plot_enabled = ctx.with_state(|s| s.plot_enabled)?;
+        self.plot.set_enabled(plot_enabled);
+        if let Some(sample) = ctx.with_state_mut(|s| s.bms_sample.take()).flatten() {
+            self.bms.record_sample(sample, fw.clock().now());
+        }
         let motor = fw.motor();
         let next = ctx
             .with_state_mut(|s| self.take(s, now(fw), &motor))
@@ -635,6 +648,7 @@ impl vescpkg_rs::Worker for Worker {
             self.owns = driving;
         }
         self.owns = ctx.with_state(|s| s.driving)?;
+        let mut warning_active = false;
         let owns = self.owns;
         if owns && self.shutdown_guard.is_none() {
             self.shutdown_guard = fw.inputs().inhibit_shutdown().ok();
@@ -702,21 +716,47 @@ impl vescpkg_rs::Worker for Worker {
                 bms.over_temp,
                 stamp,
             );
+            warning_active = warning.is_some();
             self.haptic.update(warning, speed, stamp, &fw.audio());
-            let _ = self
-                .plot
-                .emit(&fw.plot(), stamp, rt_plot::PlotSample::default());
-            let _ = self.leds.paint(leds::StatusLedSnapshot {
-                armed: true,
-                driving: self.owns,
-                ride_mode: true,
-                warning: warning.is_some(),
-                fault: bms.warning_active(),
-                pad_left: false,
-                pad_right: false,
-                battery_fraction: 0.5,
-            });
+            let _ = warning;
         }
+        let stamp = fw.clock().now();
+        let status = self.bms.refresh(stamp);
+        let (armed, ride_mode, reading, diagnostics, min_v, max_v) = ctx.with_state(|s| {
+            (
+                s.armed,
+                s.mode == ArmMode::Ride,
+                s.reading,
+                s.diagnostics,
+                s.config.min_v,
+                s.config.max_v,
+            )
+        })?;
+        let volts = reading.map_or(0.0, |r| r.volts);
+        let target_battery = if max_v > min_v {
+            ((volts - min_v) / (max_v - min_v)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.battery_fraction += 0.1 * (target_battery - self.battery_fraction);
+        let plot_sample = rt_plot::PlotSample {
+            pitch_deg: reading.map_or(0.0, |r| r.frame.sample.pitch.to_degrees()),
+            eq_amps: diagnostics.equilibrium,
+            att_amps: diagnostics.attitude,
+            margin: diagnostics.margin,
+            pushback_deg: diagnostics.pushback,
+        };
+        let _ = self.plot.emit(&fw.plot(), stamp, plot_sample);
+        let _ = self.leds.paint(leds::StatusLedSnapshot {
+            armed,
+            driving: self.owns,
+            ride_mode,
+            warning: warning_active,
+            fault: status.warning_active(),
+            pad_left: reading.is_some_and(|r| r.adc[0] >= 1.5),
+            pad_right: reading.is_some_and(|r| r.adc[1] >= 1.5),
+            battery_fraction: self.battery_fraction,
+        });
         Some(feedback::next_worker_sleep(&mut self.loop_timing, fw))
     }
 }
@@ -767,6 +807,7 @@ impl VescPackage for KeelBalance {
         >(vescpkg_rs::thread_name!("Keel"))])?;
         runtime.register_imu_read_callback::<Sample>()?;
         runtime.register_callbacks::<config_store::KeelCustomConfig, Panel, 64>()?;
+        runtime.register_extensions([bms_guard::bms_extension_descriptor()])?;
         Ok(runtime)
     }
 }

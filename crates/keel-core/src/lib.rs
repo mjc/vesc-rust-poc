@@ -2,7 +2,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub mod attitude;
 pub mod balance;
 pub mod lifecycle;
 pub mod ride;

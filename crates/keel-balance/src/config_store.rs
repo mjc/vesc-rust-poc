@@ -272,7 +272,10 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeelCustomConfig, decode_image, encode_image};
+    extern crate alloc;
+
+    use super::{KeelConfigImage, KeelConfigSchema, KeelCustomConfig, decode_image, encode_image};
+    use alloc::format;
     use vescpkg_rs::StatefulCustomConfigCallback;
 
     #[test]
@@ -294,5 +297,61 @@ mod tests {
         let (config, resistance) = decode_image(bytes).expect("valid defaults");
         assert_eq!(config.drive_a, 55.0);
         assert_eq!(resistance, 0.05);
+    }
+
+    #[test]
+    fn image_reads_and_writes_are_zero_copy() {
+        let mut image = KeelConfigImage::from_raw_bytes([0; 64]);
+        let source = image.as_bytes().as_ptr();
+        {
+            let mut editor = KeelConfigSchema::edit(image.inner_mut());
+            editor.set_version(0x5a);
+        }
+        assert_eq!(image.as_bytes().as_ptr(), source);
+        assert_eq!(image.as_bytes()[4], 0x5a);
+    }
+
+    #[test]
+    fn config_xml_describes_the_schema_and_is_well_formed() {
+        let xml = KeelCustomConfig::config_xml();
+        let xml = core::str::from_utf8(xml.as_bytes()).unwrap();
+        assert!(xml.starts_with("<?xml"));
+        for tag in ["ConfigParams", "Params", "SerializationOrder", "Grouping"] {
+            assert!(xml.contains(&format!("<{tag}>")));
+            assert!(xml.contains(&format!("</{tag}>")));
+        }
+        for name in [
+            "equilibrium_mode",
+            "pole_pairs",
+            "radius_m",
+            "kt_nm_per_a",
+            "mass_kg",
+            "wheel_inertia_kg_m2",
+            "posture_gain_deg_per_grade",
+            "drive_a",
+            "brake_a",
+            "discharge_a",
+            "charge_a",
+            "min_v",
+            "max_v",
+            "resistance_ohm",
+        ] {
+            assert!(
+                xml.contains(&format!("<{name}>")),
+                "missing parameter {name}"
+            );
+        }
+        let _schema_type_check: Option<KeelConfigSchema> = None;
+        assert!(xml.contains("KeelBalanceConfig"));
+        assert!(xml.contains("Keel Balance"));
+    }
+
+    #[test]
+    fn out_of_range_values_are_rejected() {
+        let config = super::super::Config {
+            drive_a: 201.0,
+            ..super::super::Config::default()
+        };
+        assert!(decode_image(&encode_image(config, 0.05)).is_none());
     }
 }
