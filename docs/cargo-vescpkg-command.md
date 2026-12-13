@@ -50,9 +50,9 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
 | `custom-app-data` | package-specific | Send decimal payload bytes to the installed package and wait for app-data |
-| `keel-status` | read-only, package-specific | Read Keel status and diagnostics from the installed Keel Balance package |
-| `keel-config` | package-specific | Read or update Keel Balance runtime configuration in RAM and verify it by readback |
-| `keel-trace` | package-specific | Export retained Keel Balance trace samples to CSV, optionally resuming the trace afterward |
+| `keel-status` | read-only, package-specific | Read Keel status and diagnostics, including named equilibrium and preview currents, from the installed Keel Balance package |
+| `keel-config` | package-specific | Read or update Keel Balance configuration; persist it as a signature-committed `KL02` EEPROM image when stationary, and auto-calibrate an uninitialized image from VESC motor settings (with no Float Out Boy import) |
+| `keel-trace` | package-specific | Export retained Keel Balance trace samples to CSV, using optional CCM data-recorder backing, and optionally resume the trace afterward |
 | `custom-config` | read-only | Fetch custom-config index 0 as raw bytes |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
