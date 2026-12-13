@@ -5,6 +5,7 @@ import Vedder.vesc.vescinterface 1.0
 
 Rectangle {
     id: root
+    anchors.fill: parent
     property string tabTitle: "Keel Balance"
     readonly property var commands: VescIf.commands()
     property bool connected: VescIf.isPortConnected()
@@ -21,7 +22,8 @@ Rectangle {
     readonly property color ink: "#f1f5ed"
     readonly property color mint: "#7be5bf"
     readonly property color amber: "#ffd08a"
-    readonly property bool selectable: live && !pending && mode === 0 && sampleAgeUs <= 3000 &&
+    readonly property bool disarmed: live && !pending && mode === 0
+    readonly property bool selectable: disarmed && sampleAgeUs <= 3000 &&
         values[0] <= 0.6 && values[1] <= 0.6
     readonly property var states: ["Disarmed","Waiting for level and clear pads","Ready for both pads",
         "Checking contact","Balancing","Timing fault","Check sensors","Electrical or motion limit",
@@ -110,16 +112,34 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 12
-        Text { text: "Keel Balance"; font.pixelSize: 26; font.bold: true; color: root.ink }
+        Text { text: "Keel Balance  ·  ±7 A"; font.pixelSize: 24; font.bold: true; color: root.ink }
         Text {
             Layout.fillWidth: true
-            text: !root.live ? "Board status unknown" :
+            text: !root.live ? "Board status unknown" : root.pending ? root.notice :
                 (root.mode === 1 ? "Armed  ·  " : "") + root.states[root.stage]
-            color: root.live && root.mode === 0 && root.stage === 0 ? root.mint : root.amber
+            color: root.disarmed && root.stage === 0 ? root.mint : root.amber
             font.pixelSize: 19; font.bold: true; wrapMode: Text.Wrap
         }
         Button {
+            objectName: "handtest"
+            visible: root.disarmed
+            enabled: root.selectable
+            Layout.fillWidth: true
+            Layout.preferredHeight: 54
+            text: "Arm handtest  ·  ±7 A"
+            contentItem: Text {
+                text: parent.text; color: root.color; font.bold: true; font.pixelSize: 18
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                color: !parent.enabled ? "#879da0" : parent.down ? "#46c39c" : root.mint
+                radius: 8
+            }
+            onClicked: root.send(4)
+        }
+        Button {
             objectName: "stop"
+            visible: !root.disarmed
             Layout.fillWidth: true
             Layout.preferredHeight: 54
             text: "Disarm"
@@ -132,9 +152,11 @@ Rectangle {
             onClicked: root.send(3)
         }
         Flickable {
+            objectName: "telemetry"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            contentWidth: width
             contentHeight: body.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             ColumnLayout {
@@ -145,6 +167,12 @@ Rectangle {
                     Layout.fillWidth: true
                     text: "Bench only. Do not ride. Both footpad zones must engage together. Releasing either zone stops output. Each session ends after 30 seconds."
                     color: root.amber; font.pixelSize: 15; wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: root.notice || (!root.disarmed ? "Closing this panel does not disarm the board." :
+                        root.sampleAgeUs > 3000 ? "Waiting for a fresh sample." : "Arm with both pads clear.")
+                    color: root.ink; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Repeater {
                     model: ["ADC 1", "ADC 2", "Pitch", "Roll", "Wheel", "Measured Iq", "Command", "Battery"]
@@ -166,17 +194,6 @@ Rectangle {
                         " s on board clock  ·  " + (root.sampleAgeUs / 1000).toFixed(1) + " ms before reply" : ""
                     color: root.sampleAgeUs <= 3000 ? root.ink : root.amber
                     font.pixelSize: 13; wrapMode: Text.Wrap
-                }
-                Button {
-                    objectName: "handtest"; text: "Arm handtest  ·  ±7 A"
-                    Layout.fillWidth: true; Layout.preferredHeight: 48
-                    enabled: root.selectable
-                    onClicked: root.send(4)
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: root.notice || "Arm with both pads clear. Closing this panel does not disarm the board."
-                    color: root.ink; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
             }
         }

@@ -9,14 +9,33 @@ TestCase {
     height: 740
     visible: true
     property var panel
+    Item { id: host }
 
     function init() {
         VescIf.portConnected = true
         VescIf.writes = []
         var component = Qt.createComponent("../package/ui.qml")
         compare(component.status, Component.Ready, component.errorString())
-        panel = createTemporaryObject(component, this, {width: width, height: height})
+        // VESC Tool sizes the parent Item and leaves sizing to the loaded QML.
+        host.width = width
+        host.height = height
+        panel = createTemporaryObject(component, host, {})
         verify(panel !== null)
+    }
+
+    function test_mobile_host_sizes_the_panel_and_telemetry() {
+        respond(0,0,321)
+        for (var size of [[427, 767], [320, 320], [740, 300]]) {
+            host.width = size[0]
+            host.height = size[1]
+            waitForRendering(panel)
+            compare(panel.width,host.width)
+            compare(panel.height,host.height)
+            var telemetry = findChild(panel,"telemetry")
+            verify(telemetry.width > 0 && telemetry.height > 0)
+            var pitch = findChild(panel,"pitch")
+            verify(pitch.mapToItem(telemetry,0,pitch.height).y <= telemetry.contentHeight)
+        }
     }
 
     function respond(mode, stage, tick, age = 500) {
@@ -44,6 +63,31 @@ TestCase {
         panel.clear()
         VescIf.customAppDataReceived(reply.slice(0,56))
         verify(!panel.live)
+    }
+
+    function test_action_is_visible_without_scrolling() {
+        host.width = 320
+        host.height = 320
+        var arm = findChild(panel,"handtest")
+        var stop = findChild(panel,"stop")
+        respond(0,0,321)
+        waitForRendering(panel)
+        verify(arm.visible && arm.enabled)
+        verify(arm.mapToItem(panel,0,arm.height).y <= panel.height, "Arm is below the viewport")
+        verify(!stop.visible)
+        mouseClick(arm)
+        compare(VescIf.writes.length,1)
+        verify(stop.visible && stop.enabled)
+        respond(1,1,600)
+        waitForRendering(panel)
+        verify(!arm.visible)
+        verify(stop.visible && stop.enabled)
+        verify(stop.mapToItem(panel,0,stop.height).y <= panel.height)
+        mouseClick(stop)
+        compare(VescIf.writes[1].join(),"75,69,69,76,2,3")
+        respond(0,0,800)
+        verify(arm.visible && !stop.visible)
+        compare(VescIf.writes.length,2)
     }
 
     function test_select_does_not_claim_engagement() {
