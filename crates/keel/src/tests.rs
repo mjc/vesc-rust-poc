@@ -176,6 +176,12 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
     assert_eq!(accepted[6], 1);
     assert_eq!(accepted[8..12], 0.133_f32.to_le_bytes());
 
+    request[28..32].copy_from_slice(&42.0_f32.to_le_bytes());
+    let second_edit = package
+        .dispatch_app_data(&request)
+        .expect("second production config edit");
+    assert_eq!(second_edit.as_bytes().expect("config reply")[6], 1);
+
     fw.set_clock_ticks(40);
     assert!(worker.step().is_some());
     let saved_reply = package
@@ -183,15 +189,43 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
         .expect("persistence reply");
     let saved = saved_reply.as_bytes().expect("status bytes");
     assert_eq!(saved[7], ConfigPersistenceStatus::Saved as u8);
-    assert_eq!(u32::from_le_bytes(saved[8..12].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(saved[8..12].try_into().unwrap()), 3);
     assert_eq!(saved[12], 1);
-    assert_eq!(u32::from_le_bytes(saved[13..17].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(saved[13..17].try_into().unwrap()), 3);
+
+    request[28..32].copy_from_slice(&43.0_f32.to_le_bytes());
+    let third_edit = package
+        .dispatch_app_data(&request)
+        .expect("third production config edit");
+    assert_eq!(third_edit.as_bytes().expect("config reply")[6], 1);
+    fw.fail_eeprom_write_after(0);
+    fw.set_clock_ticks(60);
+    assert!(worker.step().is_some());
+    let failed_reply = package
+        .dispatch_app_data(b"KEEL\x02\x0d")
+        .expect("failed persistence reply");
+    let failed = failed_reply.as_bytes().expect("status bytes");
+    assert_eq!(failed[7], ConfigPersistenceStatus::Failed as u8);
+    assert_eq!(u32::from_le_bytes(failed[8..12].try_into().unwrap()), 4);
+    assert_eq!(failed[12], 1);
+    assert_eq!(u32::from_le_bytes(failed[13..17].try_into().unwrap()), 3);
+
+    fw.set_clock_ticks(80);
+    assert!(worker.step().is_some());
+    let retried_reply = package
+        .dispatch_app_data(b"KEEL\x02\x0d")
+        .expect("retried persistence reply");
+    let retried = retried_reply.as_bytes().expect("status bytes");
+    assert_eq!(retried[7], ConfigPersistenceStatus::Saved as u8);
+    assert_eq!(u32::from_le_bytes(retried[8..12].try_into().unwrap()), 4);
+    assert_eq!(retried[12], 1);
+    assert_eq!(u32::from_le_bytes(retried[13..17].try_into().unwrap()), 4);
 
     let (persisted, _, restored) =
         fw.with_effects(|effects| config_store::load_or_calibrate(*fw.firmware(), effects));
     assert!(restored);
     assert_eq!(persisted.charge_a.to_bits(), 0.0_f32.to_bits());
-    assert_eq!(persisted.drive_a.to_bits(), 41.0_f32.to_bits());
+    assert_eq!(persisted.drive_a.to_bits(), 43.0_f32.to_bits());
 
     drop(worker);
     assert!(package.stop());
@@ -203,7 +237,7 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
     );
     assert_eq!(
         restarted.with_state(|state| state.config.drive_a.to_bits()),
-        Some(41.0_f32.to_bits())
+        Some(43.0_f32.to_bits())
     );
     restarted_worker.step();
 }
