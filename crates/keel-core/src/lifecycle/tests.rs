@@ -1,5 +1,67 @@
 use super::*;
 
+#[test]
+fn free_deck_returns_to_level_and_spin_budget_resets_on_contact_loss() {
+    for sign in [-1., 1.] {
+        let mut handtest = Handtest::default();
+        let mut f = frame();
+        f.sample.pitch = sign * 0.01;
+        f.protection = Protection::Available(Bounds::symmetric(7.));
+        let mut issued = 0.;
+        let mut first = None;
+        for k in 0..500 {
+            f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+            f.acquired_us += 2000;
+            match handtest.tick(f, f.acquired_us, issued) {
+                Decision::Request(a) => {
+                    first.get_or_insert(a);
+                    issued = a;
+                }
+                _ if k < 130 => continue,
+                other => panic!("{other:?}"),
+            }
+            // Equal and opposite torques, no external hand or ankle torque.
+            let s = &mut f.sample;
+            s.iq += 0.5 * (issued - s.iq);
+            let torque = 0.62775 * s.iq;
+            s.speed += s.dt * 0.1325 * torque / 0.06;
+            s.pitch += s.dt * (s.rate - 0.5 * s.dt * torque / 0.5);
+            s.rate -= s.dt * torque / 0.5;
+            assert!(s.speed.abs() < Handtest::SPEED_LIMIT);
+        }
+        assert!(f.sample.pitch.abs() < 0.0001 && f.sample.rate.abs() < 0.001);
+        assert!(f.sample.speed.abs() < 0.001);
+        // Build up momentum, release, then engage again from rest.
+        f.sample.pitch = sign * 0.01;
+        f.sample.iq = sign * 5.;
+        for _ in 0..40 {
+            f.acquired_us += 2000;
+            let Decision::Request(a) = handtest.tick(f, f.acquired_us, issued) else {
+                panic!("lost engagement");
+            };
+            issued = a;
+        }
+        assert!(issued.abs() < 0.001);
+        f.pads = Pads::One;
+        f.acquired_us += 2000;
+        assert_eq!(
+            handtest.tick(f, f.acquired_us, issued),
+            Decision::Stopped(Stop::Contact)
+        );
+        f.sample.iq = 0.;
+        f.sample.rate = 0.;
+        f.sample.speed = 0.;
+        for k in 0..=130 {
+            f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+            f.acquired_us += 2000;
+            let result = handtest.tick(f, f.acquired_us, 0.);
+            if k == 130 {
+                assert_eq!(result, Decision::Request(first.unwrap()));
+            }
+        }
+    }
+}
+
 fn frame() -> Frame {
     Frame {
         sample: Observation {

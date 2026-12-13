@@ -257,6 +257,69 @@ impl Rig {
 }
 
 #[test]
+fn free_wheel_motion_cannot_drive_a_level_deck_or_reverse_a_held_tilt() {
+    for sign in [-1., 1.] {
+        let mut rig = Rig::default();
+        rig.input.sample.pitch = 0.;
+        rig.arm();
+        rig.run(55, Pads::Released);
+        rig.run(80, Pads::Both);
+        assert!(rig.session.issued.abs() < 1e-5);
+        // PintV handtest 5 reported a fast speed transition near 181 ms.
+        for speed in [-0.3305, -0.2008, -0.1502, 0.0017, 0.0444] {
+            rig.input.sample.speed = sign * speed;
+            rig.run(1, Pads::Both);
+            assert!(rig.session.driving);
+            assert!(rig.session.issued.abs() < 1e-5, "{}", rig.session.issued);
+        }
+        rig.input.sample.pitch = -sign * 0.0074;
+        for speed in [0., -0.1371, -0.3305, -0.6, -0.70] {
+            rig.input.sample.speed = sign * speed;
+            rig.run(1, Pads::Both);
+            assert!(rig.session.issued * sign < 0.);
+        }
+        assert!(rig.session.issued.abs() < 0.5);
+        rig.input.sample.speed = -sign * 0.73;
+        rig.run(1, Pads::Both);
+        assert!(rig.session.driving && rig.session.issued.abs() < f32::EPSILON);
+        rig.input.sample.speed = -sign * 0.76;
+        rig.run(1, Pads::Both);
+        assert_eq!(rig.session.stage, 10);
+        assert!(!rig.session.armed);
+        assert_eq!(rig.motor.releases.get(), 1);
+    }
+}
+
+#[test]
+fn held_pintv_tilt_sheds_current_even_when_reported_speed_lags() {
+    for sign in [-1., 1.] {
+        let mut rig = Rig::default();
+        rig.input.sample.pitch = sign * 0.00779;
+        rig.arm();
+        rig.run(55, Pads::Released);
+        rig.run(76, Pads::Both);
+        assert!(sign * rig.session.issued > 1.);
+        // A held deck with a free rotor. Delay speed by the 64 ms for
+        // which handtest 5 reported zero. Give the current a 4 ms lag.
+        let mut history = [0_f32; 32];
+        let mut speed = 0_f32;
+        let mut iq = 0.;
+        for index in (0..32).cycle().take(250) {
+            iq += 0.4 * (rig.session.issued - iq);
+            speed += 0.002 * iq * 0.62775 * 0.1325 / 0.04;
+            rig.input.sample.iq = iq;
+            rig.input.sample.speed = core::mem::replace(&mut history[index], speed);
+            rig.run(1, Pads::Both);
+            assert!(speed.abs() < 0.74, "{speed}");
+            assert!(rig.session.driving && rig.session.issued * sign >= 0.);
+        }
+        assert!(rig.session.issued.abs() < 0.05);
+        rig.run(1, Pads::One);
+        assert_eq!(rig.motor.releases.get(), 1);
+    }
+}
+
+#[test]
 fn one_zone_or_interrupted_contact_never_engages() {
     let mut rig = Rig::default();
     rig.arm();

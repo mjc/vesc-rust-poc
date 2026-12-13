@@ -91,18 +91,105 @@ pub const IMU_PERIOD: core::ops::RangeInclusive<f32> = 0.0005..=0.003;
 
 /// One session of the near-stationary rig. Drop on unload.
 #[derive(Default)]
-pub struct Bench {
+pub struct Fixture<C> {
     phase: Phase,
     last_acquired: Option<u32>,
     last_arrival: Option<u32>,
-    controller: Controller,
+    controller: C,
+}
+
+/// Rolling fixture with the coupled rider model.
+pub type Bench = Fixture<Controller>;
+/// Unloaded handtest with a free rotor.
+pub type Handtest = Fixture<FreeRotor>;
+
+/// Estimate rotor momentum from delivered current over one engagement.
+#[derive(Default)]
+pub struct FreeRotor {
+    surface_speed: Option<f32>,
 }
 
 impl Bench {
     /// Consume each acquisition at most once. The simulator supplies the
     /// previous issued current. Inhibition discards all queued predictions.
     pub fn tick(&mut self, f: Frame, now_us: u32, issued: f32) -> Decision {
-        match self.advance(f, now_us, issued) {
+        self.tick_with(f, now_us, issued, Controller::update)
+    }
+}
+
+impl Handtest {
+    /// Apply the same contact and freshness checks as the rolling fixture.
+    pub fn tick(&mut self, f: Frame, now_us: u32, issued: f32) -> Decision {
+        self.tick_with(f, now_us, issued, |rotor, s, _, bounds| {
+            rotor.update(s, bounds)
+        })
+    }
+
+    /// Wheel surface speed limit in m/s, also enforced by the IMU callback.
+    pub const SPEED_LIMIT: f32 = 0.75;
+
+    /// Disarmed first move from rest, without accumulating a simulated command.
+    #[must_use]
+    pub fn preview(s: Observation, bounds: Bounds) -> Option<f32> {
+        FreeRotor::default().update(s, bounds)
+    }
+}
+
+impl FreeRotor {
+    /// Replan a two-interval free-deck maneuver on each measured frame.
+    pub fn update(&mut self, s: Observation, bounds: Bounds) -> Option<f32> {
+        const DECK: f32 = 0.5;
+        const RADIUS: f32 = 0.1325;
+        const KT: f32 = 0.62775;
+        const H: f32 = 0.05;
+        // Low end of the free-wheel inertia sweep, kg m². 800 electrical
+        // rpm at 15 pole pairs is ~0.74 m/s. Leave room below both cutoffs.
+        const WHEEL: f32 = 0.04;
+        const TARGET: f32 = 0.73;
+        const ACCEL_PER_AMP: f32 = KT * RADIUS / WHEEL;
+        if !(IMU_PERIOD.contains(&s.dt)
+            && s.pitch.abs() <= 0.27
+            && s.rate.abs() <= 12.
+            && s.iq.abs() <= 150.
+            && s.speed.abs() <= Handtest::SPEED_LIMIT
+            && (-60. ..0.).contains(&bounds.low)
+            && bounds.high > 0.
+            && bounds.high <= 60.)
+        {
+            self.surface_speed = None;
+            return None;
+        }
+        // The first Iq predates engagement. After that, integrate directional
+        // current because ERPM may still read zero while the wheel spins up.
+        let predicted = self
+            .surface_speed
+            .map_or(s.speed, |v| v + s.dt * s.iq * ACCEL_PER_AMP);
+        self.surface_speed = Some(predicted);
+        // Two constant accelerations over H each, ending at zero pitch and
+        // zero rate. Solving for the first gives -pitch/H² - 1.5*rate/H.
+        let request = DECK / KT * (s.pitch / (H * H) + 1.5 * s.rate / H);
+        // Limit further spin by the angular impulse available for one move.
+        // Wheel speed can only reduce a request, never create or reverse one.
+        let amps_per_mps = 1. / (ACCEL_PER_AMP * H);
+        let low = bounds
+            .low
+            .max((-TARGET - s.speed.min(predicted)).min(0.) * amps_per_mps);
+        let high = bounds
+            .high
+            .min((TARGET - s.speed.max(predicted)).max(0.) * amps_per_mps);
+        Some(request.clamp(low, high))
+    }
+}
+
+impl<C: Default> Fixture<C> {
+    fn tick_with(
+        &mut self,
+        f: Frame,
+        now_us: u32,
+        issued: f32,
+        solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
+    ) -> Decision {
+        match self.advance(f, now_us, issued, solve) {
             Ok(d) => d,
             Err(reason) => {
                 *self = Self::default();
@@ -111,7 +198,13 @@ impl Bench {
         }
     }
 
-    fn advance(&mut self, f: Frame, now: u32, issued: f32) -> Result<Decision, Stop> {
+    fn advance(
+        &mut self,
+        f: Frame,
+        now: u32,
+        issued: f32,
+        solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
+    ) -> Result<Decision, Stop> {
         let time = f.acquired_us;
         let s = f.sample;
         if now.wrapping_sub(time) > MAX_AGE_US
@@ -187,9 +280,7 @@ impl Bench {
                 };
                 if time.wrapping_sub(since) >= 150_000 {
                     self.phase = Phase::Engaged;
-                    return self
-                        .controller
-                        .update(s, 0., bounds)
+                    return solve(&mut self.controller, s, 0., bounds)
                         .map(Decision::Request)
                         .ok_or(Stop::Sensor);
                 }
@@ -206,8 +297,7 @@ impl Bench {
                 if s.speed.abs() > 1.5 {
                     return Err(Stop::Speed);
                 }
-                self.controller
-                    .update(s, issued, bounds)
+                solve(&mut self.controller, s, issued, bounds)
                     .map(Decision::Request)
                     .ok_or(Stop::Sensor)
             }
@@ -221,7 +311,7 @@ mod tests;
 mod protection;
 pub use protection::{Electrical, Envelope};
 
-impl Bench {
+impl<C: Default> Fixture<C> {
     /// Check from the independent recorder clock, even if callbacks stop.
     /// A resumed stream must pass the full release sequence.
     pub fn expire(&mut self, now_us: u32) -> Option<Stop> {

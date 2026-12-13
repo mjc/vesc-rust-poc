@@ -2,7 +2,7 @@ use super::{
     Firmware, Frame, HANDTEST_AMPS, Observation, Pads, Protection, Reading, Sample, Session,
     StatefulCallbackContext, now,
 };
-use keel_core::lifecycle::{Electrical, Envelope, IMU_PERIOD};
+use keel_core::lifecycle::{Electrical, Envelope, Handtest, IMU_PERIOD};
 use vescpkg_rs::{AnalogPin, ImuReadHandler, ImuReadSample};
 
 fn pads(adc: [f32; 2]) -> Pads {
@@ -112,7 +112,7 @@ impl Reading {
         {
             return Some(6);
         }
-        if !(self.erpm.abs() <= 800. && s.speed.abs() <= 0.75) {
+        if !(self.erpm.abs() <= 800. && s.speed.abs() <= Handtest::SPEED_LIMIT) {
             return Some(10);
         }
         if driving && (s.pitch.abs() > 0.12 || f.roll.abs() > 0.12) {

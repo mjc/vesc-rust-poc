@@ -2,8 +2,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use keel_core::balance::{Controller, Observation};
-use keel_core::lifecycle::{Bench, Decision, Frame, Pads, Protection, Stop};
+use keel_core::balance::Observation;
+use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Stop};
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::{Current, Firmware, MotorCurrent};
 mod inputs;
@@ -25,7 +25,7 @@ struct Reading {
 }
 
 /// The IMU callback and panel only share snapshots and output ownership.
-/// The worker owns the predictive solver and its delay line.
+/// The worker owns the footpad engagement sequence.
 #[derive(Default)]
 pub struct Session {
     trace: trace::Trace,
@@ -223,8 +223,7 @@ struct Job {
 struct Worker {
     generation: u32,
     last: u32,
-    bench: Bench,
-    passive: Controller,
+    bench: Handtest,
 }
 
 impl Worker {
@@ -252,25 +251,20 @@ impl Worker {
 
     fn solve(&mut self, job: &Job, time: u32) -> Decision {
         if self.generation != job.generation {
-            self.bench = Bench::default();
-            self.passive = Controller::default();
+            self.bench = Handtest::default();
             self.generation = job.generation;
         }
         let mut frame = job.frame;
-        if !job.armed {
-            // Exercise the same solver on the device without feeding its proposal back.
-            if let Protection::Available(bounds) = frame.protection {
-                return self
-                    .passive
-                    .update(frame.sample, 0., bounds)
-                    .map_or(Decision::Waiting, Decision::Request);
-            }
-            self.passive = Controller::default();
-            return Decision::Waiting;
-        }
         if let Protection::Available(ref mut bounds) = frame.protection {
             bounds.low = bounds.low.max(-HANDTEST_AMPS);
             bounds.high = bounds.high.min(HANDTEST_AMPS);
+        }
+        if !job.armed {
+            return match frame.protection {
+                Protection::Available(bounds) => Handtest::preview(frame.sample, bounds)
+                    .map_or(Decision::Waiting, Decision::Request),
+                Protection::Blocked => Decision::Waiting,
+            };
         }
         self.bench.tick(frame, time, job.issued)
     }
