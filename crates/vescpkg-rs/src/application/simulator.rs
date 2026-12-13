@@ -9,6 +9,8 @@ use core::time::Duration;
 use std::vec::Vec;
 
 mod simulation;
+#[allow(unused_imports)]
+pub use simulation::run_simulation_cli_with_config;
 pub use simulation::{
     CsvRideReplay, ReplayError, ReplayFrame, ReplayOptions, ScenarioBuilder, ScenarioError,
     ScenarioFrame, SimulatedFailure, SimulationCliError, SimulationScenario, run_simulation_cli,

@@ -236,6 +236,55 @@ fn typed_choice_fields_round_trip_with_checked_variant_metadata() {
 }
 
 #[test]
+fn host_field_overrides_parse_supported_types_and_validate_as_a_group() {
+    let mut tuning = Tuning::default();
+    tuning.set_field_str("enabled", "false").unwrap();
+    tuning.set_field_str("limit", "4096").unwrap();
+    tuning.set_field_str("offset", "-17").unwrap();
+    tuning.set_field_str("gain", "1.75").unwrap();
+    assert!(!tuning.enabled);
+    assert_eq!(tuning.limit, 4096);
+    assert_eq!(tuning.offset, -17);
+    assert_eq!(tuning.gain.to_bits(), 1.75_f32.to_bits());
+    assert_eq!(
+        tuning.set_field_str("missing", "1"),
+        Err(ConfigError::InvalidValue("unknown"))
+    );
+    assert_eq!(
+        tuning.set_field_str("limit", "nope"),
+        Err(ConfigError::InvalidValue("limit"))
+    );
+
+    let mut typed = TypedTuning::default();
+    typed.set_field_str("mode", "1").unwrap();
+    assert_eq!(typed.mode, DriveMode::Brake);
+    typed.set_field_str("mode", "cOaSt").unwrap();
+    assert_eq!(typed.mode, DriveMode::Coast);
+    assert_eq!(
+        typed.set_field_str("mode", "unknown"),
+        Err(ConfigError::InvalidValue("mode"))
+    );
+
+    let mut physical = PhysicalSettings::default();
+    physical.set_field_str("voltage", "52.5").unwrap();
+    physical.set_field_str("current", "31.25").unwrap();
+    assert_eq!(physical.voltage.as_volts().to_bits(), 52.5_f32.to_bits());
+    assert_eq!(physical.current.as_amps().to_bits(), 31.25_f32.to_bits());
+    assert_eq!(
+        physical.set_field_str("voltage", "NaN"),
+        Err(ConfigError::InvalidValue("voltage"))
+    );
+
+    let mut checked = CheckedSettings::default();
+    checked.set_field_str("cutoff_voltage", "70").unwrap();
+    checked.set_field_str("warn_voltage", "60").unwrap();
+    assert_eq!(
+        Settings::<CheckedSettings>::default().replace(checked),
+        Err(ConfigError::InvalidValue("cutoff_voltage"))
+    );
+}
+
+#[test]
 fn message_choices_and_units_round_trip_with_wire_f32_metadata() {
     let value = TypedMessage {
         mode: MessageMode::On,

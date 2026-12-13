@@ -244,6 +244,7 @@ fn expand_fields(input: &DeriveInput, hooks: Hooks) -> Result<TokenStream> {
     let uncompressed_xml = syn::LitByteStr::new(&uncompressed_xml, name.span());
     let image = syn::LitByteStr::new(&default_bytes, name.span());
     let metadata = metadata_tokens(&schema);
+    let set_field_str = set_field_tokens(fields, &schema);
     let validation = hooks.validate.map_or_else(
         || quote!(),
         |validate| {
@@ -282,6 +283,18 @@ fn expand_fields(input: &DeriveInput, hooks: Hooks) -> Result<TokenStream> {
             const FIELDS: &'static [::vescpkg_rs::ConfigField] = &[#(#metadata),*];
             const PREVIEW: bool = #preview;
 
+            #[cfg(not(target_arch = "arm"))]
+            fn set_field_str(
+                &mut self,
+                name: &str,
+                value: &str,
+            ) -> ::core::result::Result<(), ::vescpkg_rs::ConfigError> {
+                match name {
+                    #(#set_field_str),*,
+                    _ => Err(::vescpkg_rs::ConfigError::InvalidValue("unknown")),
+                }
+            }
+
             fn validate(&self) -> ::core::result::Result<(), ::vescpkg_rs::ConfigError> {
                 #checks
                 #validation
@@ -310,6 +323,65 @@ fn expand_fields(input: &DeriveInput, hooks: Hooks) -> Result<TokenStream> {
             }
         }
     })
+}
+
+fn set_field_tokens(fields: &syn::FieldsNamed, schema: &[Field]) -> Vec<TokenStream> {
+    fields
+        .named
+        .iter()
+        .zip(schema)
+        .map(|(syntax, field)| {
+            let ident = syntax.ident.as_ref().unwrap();
+            let name = ident.to_string();
+            let ty = &syntax.ty;
+            let invalid = quote!(::vescpkg_rs::ConfigError::InvalidValue(#name));
+            let assignment = if field.kind == Kind::Bool {
+                quote! {
+                    self.#ident = match value {
+                        "true" | "1" => true,
+                        "false" | "0" => false,
+                        _ => return Err(#invalid),
+                    };
+                }
+            } else if field.typed_choice {
+                quote! {
+                    self.#ident = if let Ok(tag) = value.parse::<u8>() {
+                        <#ty as ::vescpkg_rs::VescChoice>::from_u8(tag).ok_or(#invalid)?
+                    } else {
+                        <#ty as ::vescpkg_rs::VescChoice>::CHOICES
+                            .iter()
+                            .find(|choice| choice.label.eq_ignore_ascii_case(value))
+                            .and_then(|choice| u8::try_from(choice.value).ok())
+                            .and_then(<#ty as ::vescpkg_rs::VescChoice>::from_u8)
+                            .ok_or(#invalid)?
+                    };
+                }
+            } else if let Some((_, constructor, _)) = parse::unit_mapping(ty) {
+                let constructor = syn::Ident::new(&constructor, ident.span());
+                quote! {
+                    let parsed = value.parse::<f32>().map_err(|_| #invalid)?;
+                    if !parsed.is_finite() { return Err(#invalid); }
+                    self.#ident = <#ty>::#constructor(parsed);
+                }
+            } else if field.kind == Kind::F32 {
+                quote! {
+                    let parsed = value.parse::<f32>().map_err(|_| #invalid)?;
+                    if !parsed.is_finite() { return Err(#invalid); }
+                    self.#ident = parsed;
+                }
+            } else {
+                quote! {
+                    self.#ident = value.parse::<#ty>().map_err(|_| #invalid)?;
+                }
+            };
+            quote! {
+                #name => {
+                    #assignment
+                    Ok(())
+                }
+            }
+        })
+        .collect()
 }
 
 struct CodecTokens {

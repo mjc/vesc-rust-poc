@@ -14,6 +14,7 @@ struct Scalar {
     max: Option<TokenStream>,
     choice: bool,
     unit: Option<(String, String, String, String)>,
+    bytes: bool,
 }
 
 fn message_bounds(field: &syn::Field) -> Result<(bool, Option<TokenStream>, Option<TokenStream>)> {
@@ -105,6 +106,60 @@ fn scalar(field: &syn::Field) -> Result<Scalar> {
         .ident
         .clone()
         .ok_or_else(|| Error::new_spanned(field, "message fields must be named"))?;
+    if let Type::Array(array) = &field.ty {
+        let Type::Path(element) = array.elem.as_ref() else {
+            return Err(Error::new_spanned(
+                &array.elem,
+                "VescMessage byte arrays must use u8 elements",
+            ));
+        };
+        let is_u8 = element
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "u8");
+        if !is_u8 {
+            return Err(Error::new_spanned(
+                &array.elem,
+                "VescMessage byte arrays must use u8 elements",
+            ));
+        }
+        let syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(length),
+            ..
+        }) = &array.len
+        else {
+            return Err(Error::new_spanned(
+                &array.len,
+                "VescMessage byte array length must be an integer literal from 1 to 64",
+            ));
+        };
+        let width = length.base10_parse::<usize>()?;
+        if !(1..=64).contains(&width) {
+            return Err(Error::new_spanned(
+                length,
+                "VescMessage byte array length must be between 1 and 64",
+            ));
+        }
+        let (choice, min, max) = message_bounds(field)?;
+        if choice || min.is_some() || max.is_some() {
+            return Err(Error::new_spanned(
+                field,
+                "min, max and choice attributes are not supported on byte arrays",
+            ));
+        }
+        return Ok(Scalar {
+            ident,
+            ty: field.ty.clone(),
+            wire: "bytes".to_owned(),
+            width,
+            min: None,
+            max: None,
+            choice: false,
+            unit: None,
+            bytes: true,
+        });
+    }
     let Type::Path(path) = &field.ty else {
         return Err(Error::new_spanned(
             &field.ty,
@@ -136,6 +191,7 @@ fn scalar(field: &syn::Field) -> Result<Scalar> {
         max,
         choice,
         unit,
+        bytes: false,
     })
 }
 
@@ -206,7 +262,9 @@ fn validation(field: &Scalar, value: &TokenStream) -> TokenStream {
 
 fn encode_field(field: &Scalar, offset: usize, value: &TokenStream) -> TokenStream {
     let end = offset + field.width;
-    if field.choice {
+    if field.bytes {
+        quote! { output.get_mut(#offset..#end).ok_or(::vescpkg_rs::MessageError::LengthMismatch)?.copy_from_slice(&#value); }
+    } else if field.choice {
         quote! { output[#offset] = ::vescpkg_rs::VescChoice::to_u8(#value); }
     } else if let Some((_, getter, _, _)) = &field.unit {
         let getter = Ident::new(getter, field.ident.span());
@@ -232,7 +290,9 @@ fn decode_value(field: &Scalar, offset: usize) -> TokenStream {
     let end = offset + field.width;
     let ident = &field.ident;
     let ty = &field.ty;
-    if field.choice {
+    if field.bytes {
+        quote! { input.get(#offset..#end).ok_or(::vescpkg_rs::MessageError::LengthMismatch)?.try_into().map_err(|_| ::vescpkg_rs::MessageError::LengthMismatch)? }
+    } else if field.choice {
         let ty = &field.ty;
         quote! { <#ty as ::vescpkg_rs::VescChoice>::from_u8(*input.get(#offset).ok_or(::vescpkg_rs::MessageError::LengthMismatch)?).ok_or(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident)))? }
     } else if let Some((_, _, constructor, _)) = &field.unit {
@@ -309,9 +369,12 @@ fn struct_expand(input: &DeriveInput, id: u16, fields: &[Scalar]) -> TokenStream
                 "u32" => "getUint32",
                 "i32" => "getInt32",
                 "f32" => "getFloat32",
+                "bytes" => "",
                 _ => unreachable!(),
             };
-            if field.wire == "bool" {
+            if field.bytes {
+                format!("{property}: bytes.slice({offset}, {})", offset + field.width)
+            } else if field.wire == "bool" {
                 format!("{property}: (() => {{ const value = view.getUint8({offset}); if (value > 1) throw new TypeError('invalid {property}'); return value === 1; }})()")
             } else {
                 let endian = if field.width == 1 { String::new() } else { ", false".to_owned() };
@@ -356,7 +419,9 @@ fn struct_expand(input: &DeriveInput, id: u16, fields: &[Scalar]) -> TokenStream
         .join(" ");
     let setters = fields.iter().map(|(field, offset)| {
         let property = field.ident.to_string();
-        if field.wire == "bool" {
+        if field.bytes {
+            format!("if (value.{property} == null || typeof value.{property}.length !== 'number') throw new TypeError('invalid {property}'); if (value.{property}.length !== {}) throw new RangeError('invalid {property} length'); for (let index = 0; index < {}; index++) {{ const byte = value.{property}[index]; if (!Number.isInteger(byte) || byte < 0 || byte > 255) throw new RangeError('invalid {property} byte'); }} bytes.set(value.{property}, {offset});", field.width, field.width)
+        } else if field.wire == "bool" {
             format!("if (typeof value.{property} !== 'boolean') throw new TypeError('invalid {property}'); view.setUint8({offset}, value.{property} ? 1 : 0);")
         } else {
             let setter = match field.wire.as_str() {
@@ -427,6 +492,13 @@ fn variant_tag(variant: &syn::Variant) -> Result<u8> {
 }
 
 fn js_read(field: &Scalar, offset: usize) -> String {
+    if field.bytes {
+        return format!(
+            "{}: bytes.slice({offset}, {})",
+            field.ident,
+            offset + field.width
+        );
+    }
     let getter = match field.wire.as_str() {
         "bool" | "u8" | "choice" => "getUint8",
         "i8" => "getInt8",
@@ -453,6 +525,13 @@ fn js_read(field: &Scalar, offset: usize) -> String {
 }
 
 fn js_write(field: &Scalar, offset: usize, value: &str) -> String {
+    if field.bytes {
+        let property = field.ident.to_string();
+        return format!(
+            "if ({value}.{property} == null || typeof {value}.{property}.length !== 'number') throw new TypeError('invalid {property}'); if ({value}.{property}.length !== {}) throw new RangeError('invalid {property} length'); for (let index = 0; index < {}; index++) {{ const byte = {value}.{property}[index]; if (!Number.isInteger(byte) || byte < 0 || byte > 255) throw new RangeError('invalid {property} byte'); }} bytes.set({value}.{property}, {offset});",
+            field.width, field.width
+        );
+    }
     let getter = match field.wire.as_str() {
         "u8" | "choice" => "setUint8",
         "i8" => "setInt8",

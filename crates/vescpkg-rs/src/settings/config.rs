@@ -143,6 +143,19 @@ pub trait VescConfig: Default + Send + 'static {
     /// Returns the first invalid field.
     fn validate(&self) -> Result<(), ConfigError>;
 
+    /// Parse and assign one field value by name for host simulation tools.
+    ///
+    /// Call [`validate`](Self::validate) or [`Settings::replace`] after applying
+    /// one or more field overrides to enforce field bounds and cross-field rules.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError::InvalidValue`] when the field name is unknown or
+    /// the string cannot be parsed for that field type.
+    #[cfg(not(target_arch = "arm"))]
+    fn set_field_str(&mut self, _name: &str, _value: &str) -> Result<(), ConfigError> {
+        Err(ConfigError::InvalidValue("unsupported"))
+    }
+
     /// Encode valid settings or return the first invalid field.
     ///
     /// # Errors

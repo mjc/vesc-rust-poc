@@ -1,6 +1,8 @@
 //! Fixed-layout typed application messages.
 
 use crate::{AppDataPacket, AppDataReply, AppDataReplyError};
+#[cfg(not(target_arch = "arm"))]
+use std::io::Write as _;
 
 /// Failure returned by a generated message codec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +224,24 @@ pub fn render_qml_message_bundle(codecs: &[&str]) -> std::string::String {
         output.push('\n');
     }
     output
+}
+
+/// Print combined QML JavaScript message codecs when invoked with `--vescpkg-message-bundle`.
+///
+/// Returns `Ok(false)` when the first argument is not `--vescpkg-message-bundle`.
+///
+/// # Errors
+/// Returns an I/O error if writing to stdout fails.
+#[cfg(not(target_arch = "arm"))]
+pub fn run_message_bundle_cli(codecs: &[&str]) -> std::io::Result<bool> {
+    if std::env::args().nth(1).as_deref() != Some("--vescpkg-message-bundle") {
+        return Ok(false);
+    }
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    output.write_all(render_qml_message_bundle(codecs).as_bytes())?;
+    output.flush()?;
+    Ok(true)
 }
 
 /// Stateless host-side transport helper for request/response round trips.

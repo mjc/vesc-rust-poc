@@ -174,7 +174,7 @@ pub use application::simulator::{
     AppSimulator, CsvRideReplay, ReplayError, ReplayFrame, ReplayOptions,
     SIMULATOR_SNAPSHOT_CAPACITY, ScenarioBuilder, ScenarioError, ScenarioFrame, SimulatedFailure,
     SimulationCliError, SimulationFailureRecord, SimulationScenario, SimulationSnapshot,
-    SimulatorSettingsRecord, run_simulation_cli,
+    SimulatorSettingsRecord, run_simulation_cli, run_simulation_cli_with_config,
 };
 pub use application::{
     APP_OUTPUT_CAPACITY, AppClock, AppContext, AppEvent, AppFailure, AppInputs, AppOutputs,
@@ -212,6 +212,7 @@ mod pwm;
 #[cfg(feature = "math")]
 pub use math::{asin, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
 mod message;
+pub mod ring_buffer;
 mod runtime;
 mod sample_rate_tracker;
 mod settings;
@@ -346,12 +347,12 @@ pub use data_recorder::{
 };
 #[cfg(not(target_arch = "arm"))]
 pub use message::HostMessageClient;
-#[cfg(not(target_arch = "arm"))]
-pub use message::render_qml_message_bundle;
 pub use message::{
     MessageDispatchError, MessageError, MessageField, MessageRouter, VescMessage,
     dispatch_typed_message,
 };
+#[cfg(not(target_arch = "arm"))]
+pub use message::{render_qml_message_bundle, run_message_bundle_cli};
 #[cfg(not(target_arch = "arm"))]
 pub use settings::run_settings_preview_cli;
 pub use settings::{
@@ -410,6 +411,7 @@ pub use numeric::{
     SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection, SmoothSetpointMultiplier,
     SmoothedAngleSlew, WrappedAngleMotion, angle_step, ema_alpha, ema_alpha_elapsed, slew_toward,
 };
+pub use ring_buffer::{MovingAverage, RingBuffer, RingBufferIter};
 
 // Exported macros need public implementation hooks after downstream expansion.
 // Keep those hooks in one hidden namespace instead of the package-author root.
@@ -553,6 +555,7 @@ pub mod prelude {
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};
+    pub use crate::{MovingAverage, RingBuffer, RingBufferIter};
 }
 
 /// VESC-domain semantic wrappers over generic embedded units.

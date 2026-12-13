@@ -4,6 +4,8 @@
 use vescpkg_rs::{
     AppContext, AppInputs, AppReadings, AppSimulator, CsvRideReplay, SimulationScenario, VescApp,
 };
+#[cfg(feature = "config-derive")]
+use vescpkg_rs::{Settings, VescConfig};
 
 #[derive(Default)]
 struct Probe {
@@ -23,6 +25,35 @@ impl VescApp for Probe {
         self.deltas.push(ctx.clock().delta.as_millis());
     }
 }
+
+#[cfg(feature = "config-derive")]
+#[derive(Debug, PartialEq, VescConfig)]
+struct SimConfig {
+    #[vesc(default = 1.0, min = 0.0, max = 10.0)]
+    gain: f32,
+}
+
+#[cfg(feature = "config-derive")]
+struct ConfiguredProbe {
+    settings: Settings<SimConfig>,
+}
+
+#[cfg(feature = "config-derive")]
+impl VescApp for ConfiguredProbe {
+    fn start() -> Self {
+        Self {
+            settings: Settings::default(),
+        }
+    }
+}
+
+#[cfg(feature = "config-derive")]
+vescpkg_rs::vesc_app!(
+    ConfiguredProbePackage,
+    state = ConfiguredProbe,
+    config = (settings, SimConfig),
+    library
+);
 
 #[test]
 fn rich_and_legacy_csv_parse_and_replay() {
@@ -82,4 +113,17 @@ fn rich_builtin_scenarios_have_monotonic_clock_and_readings() {
             );
         }
     }
+}
+
+#[test]
+#[cfg(feature = "config-derive")]
+fn field_overrides_initialize_a_configurable_simulator_with_validated_settings() {
+    let mut config = SimConfig::default();
+    config.set_field_str("gain", "2.5").unwrap();
+    let simulator = AppSimulator::<ConfiguredProbe>::with_settings(config).unwrap();
+    assert_eq!(simulator.settings().gain.to_bits(), 2.5_f32.to_bits());
+
+    let mut invalid = SimConfig::default();
+    invalid.set_field_str("gain", "11").unwrap();
+    assert!(AppSimulator::<ConfiguredProbe>::with_settings(invalid).is_err());
 }

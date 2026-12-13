@@ -1,5 +1,8 @@
 use super::{CsvRideReplay, ReplayError, SimulationScenario};
-use crate::{AppSimulator, SIMULATOR_SNAPSHOT_CAPACITY, SimulationSnapshot, VescApp};
+use crate::{
+    AppSimulator, ConfigurableApp, SIMULATOR_SNAPSHOT_CAPACITY, SimulationSnapshot, VescApp,
+    VescConfig,
+};
 use std::{
     borrow::ToOwned,
     env,
@@ -44,6 +47,37 @@ impl Error for SimulationCliError {}
 /// Returns an error for unsupported options, invalid scenarios, unreadable
 /// replay files, or malformed ride data.
 pub fn run_simulation_cli<A: VescApp>() -> Result<bool, SimulationCliError> {
+    run_cli::<A>(|request| {
+        if !request.overrides.is_empty() {
+            return Err(SimulationCliError::Arguments(
+                "--set requires an app using run_simulation_cli_with_config".to_owned(),
+            ));
+        }
+        Ok(AppSimulator::<A>::new())
+    })
+}
+
+/// Run the simulation CLI with validated overrides for a configurable app.
+///
+/// # Errors
+/// Returns an error for invalid arguments, configuration values, scenarios,
+/// replay files or ride data.
+pub fn run_simulation_cli_with_config<A: ConfigurableApp>() -> Result<bool, SimulationCliError> {
+    run_cli::<A>(|request| {
+        let mut config = A::Config::default();
+        for (field, value) in &request.overrides {
+            config
+                .set_field_str(field, value)
+                .map_err(|error| SimulationCliError::Arguments(error.to_string()))?;
+        }
+        AppSimulator::<A>::with_settings(config)
+            .map_err(|error| SimulationCliError::Arguments(error.to_string()))
+    })
+}
+
+fn run_cli<A: VescApp>(
+    make_simulator: impl FnOnce(&Request) -> Result<AppSimulator<A>, SimulationCliError>,
+) -> Result<bool, SimulationCliError> {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.first().is_none_or(|arg| arg != "simulate") {
         return Ok(false);
@@ -56,7 +90,7 @@ pub fn run_simulation_cli<A: VescApp>() -> Result<bool, SimulationCliError> {
         return Ok(true);
     }
     let request = Request::parse(&args)?;
-    let mut simulator = AppSimulator::<A>::new();
+    let mut simulator = make_simulator(&request)?;
     if let Some(path) = request.replay {
         let csv = fs::read_to_string(path).map_err(SimulationCliError::Io)?;
         let replay = CsvRideReplay::parse(&csv).map_err(SimulationCliError::Replay)?;
@@ -114,6 +148,7 @@ struct Request {
     replay: Option<PathBuf>,
     samples: usize,
     interval_ms: u64,
+    overrides: Vec<(String, String)>,
 }
 
 impl Request {
@@ -123,6 +158,7 @@ impl Request {
             replay: None,
             samples: 100,
             interval_ms: 100,
+            overrides: Vec::new(),
         };
         let mut cursor = 0;
         while cursor < args.len() {
@@ -139,6 +175,17 @@ impl Request {
                 "--replay" => request.replay = Some(PathBuf::from(value)),
                 "--samples" => request.samples = parse_number(flag, value)?,
                 "--interval-ms" => request.interval_ms = parse_number(flag, value)?,
+                "--set" => {
+                    let (field, value) = value.split_once('=').ok_or_else(|| {
+                        SimulationCliError::Arguments("--set value must be field=value".to_owned())
+                    })?;
+                    if field.is_empty() {
+                        return Err(SimulationCliError::Arguments(
+                            "--set field name cannot be empty".to_owned(),
+                        ));
+                    }
+                    request.overrides.push((field.to_owned(), value.to_owned()));
+                }
                 _ => {
                     return Err(SimulationCliError::Arguments(format!(
                         "unknown simulator option {flag:?}"
@@ -306,5 +353,31 @@ mod tests {
             validate_sample_count(SIMULATOR_SNAPSHOT_CAPACITY + 1),
             Err(SimulationCliError::Arguments(_))
         ));
+    }
+
+    #[test]
+    fn cli_parser_accepts_repeated_field_overrides_and_rejects_malformed_values() {
+        let args = [
+            "--set".to_owned(),
+            "enabled=false".to_owned(),
+            "--set".to_owned(),
+            "gain=1.25".to_owned(),
+        ];
+        let request = Request::parse(&args).unwrap();
+        assert_eq!(
+            request.overrides,
+            [
+                ("enabled".to_owned(), "false".to_owned()),
+                ("gain".to_owned(), "1.25".to_owned())
+            ]
+        );
+
+        for value in ["missing-equals", "=value"] {
+            let args = ["--set".to_owned(), value.to_owned()];
+            assert!(matches!(
+                Request::parse(&args),
+                Err(SimulationCliError::Arguments(_))
+            ));
+        }
     }
 }
