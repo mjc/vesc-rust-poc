@@ -23,6 +23,7 @@ impl Session {
         self.generation = self.generation.wrapping_add(1);
         self.selected = time;
         self.timing.stop = super::timing::Cause::None;
+        self.trace.reset();
         self.armed = true;
         self.stage = 1;
         self.predicted = 0.;
@@ -42,6 +43,7 @@ impl Session {
             [0] => {}
             [3] => self.stop(0, motor),
             [5] => return self.timing.encode(self.count, self.armed).ok(),
+            [6..=8, ..] if !self.armed => return self.trace.packet(action),
             // Old clients label commands 1 and 2 as 2 A and 6 A. Reject both.
             [4, a, b, c, d] => {
                 let token = u32::from_le_bytes([*a, *b, *c, *d]);

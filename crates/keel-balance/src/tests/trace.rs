@@ -1,0 +1,125 @@
+use super::*;
+
+fn request(r: &mut Rig, op: &[u8]) -> Option<[u8; 64]> {
+    r.session
+        .packet(op, r.input.acquired_us.wrapping_add(600), &r.motor)
+}
+fn page(header: &[u8; 64], index: u16) -> [u8; 12] {
+    let mut op = *b"KEEL\x02\x07\0\0\0\0\0\0";
+    op[6..10].copy_from_slice(&header[8..12]);
+    op[10..].copy_from_slice(&index.to_le_bytes());
+    op
+}
+fn word(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+}
+fn signed(b: &[u8], i: usize) -> i16 {
+    i16::from_le_bytes(b[i..i + 2].try_into().unwrap())
+}
+
+#[test]
+fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
+    let mut r = Rig::default();
+    r.input.acquired_us = u32::MAX - 1_000_000;
+    r.input.sample.rate = -0.25;
+    r.input.sample.speed = 0.125;
+    r.input.sample.iq = -1.5;
+    r.run(641, Pads::Released);
+    let head = request(&mut r, b"KEEL\x02\x06").unwrap();
+    assert_eq!(&head[..8], b"KEEL\x02\x06\0\0");
+    let count = u16::from_le_bytes([head[12], head[13]]);
+    assert_eq!(count, 448);
+    r.run(550, Pads::Released);
+    for index in (0..count).step_by(2) {
+        let bytes = request(&mut r, &page(&head, index)).unwrap();
+        assert_eq!(&head[..14], &bytes[..14]);
+        assert_eq!(&bytes[14..16], &index.to_le_bytes());
+        for j in 0..2 {
+            let row = &bytes[16 + 24 * j..];
+            let k = 641 - u32::from(count) + 1 + u32::from(index) + u32::try_from(j).unwrap();
+            assert_eq!(word(row, 0), (u32::MAX - 1_000_000).wrapping_add(k * 2000));
+            assert_eq!(signed(row, 4), 2000);
+            assert_eq!(signed(row, 6), -1);
+            assert_eq!(signed(row, 8), 1000);
+            assert_eq!(signed(row, 10), -2500);
+            assert_eq!(signed(row, 12), 1250);
+            assert_eq!(signed(row, 16), -1500);
+            assert_eq!(signed(row, 18), 0);
+        }
+    }
+    assert!(request(&mut r, &page(&head, count)).is_none());
+    assert_eq!(r.motor.calls.get(), 0);
+    r.input.sample.speed = 0.;
+    r.input.sample.iq = 0.;
+    r.input.sample.rate = 0.;
+    r.run(1, Pads::Released);
+    r.arm();
+    assert!(r.session.armed);
+    assert!(request(&mut r, b"KEEL\x02\x06").is_none());
+    assert!(request(&mut r, &page(&head, 0)).is_none());
+    r.run(5, Pads::Released);
+    request(&mut r, b"KEEL\x02\x03").unwrap();
+    assert!(request(&mut r, &page(&head, 0)).is_none());
+    let new = request(&mut r, b"KEEL\x02\x06").unwrap();
+    assert_eq!(&new[6..8], &[1, 0]);
+    assert_eq!(signed(&new, 12), 5);
+    let odd = request(&mut r, &page(&new, 4)).unwrap();
+    assert_eq!(&odd[40..], &[0; 24]);
+}
+
+#[test]
+fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
+    let mut r = Rig::engaged();
+    let command = r.session.issued;
+    let mut f = r.input;
+    f.acquired_us = f.acquired_us.wrapping_add(2000);
+    f.pads = Pads::One;
+    r.session.publish(
+        Reading {
+            frame: f,
+            adc: [0.125, 3.125],
+            erpm: -201.5,
+            volts: 59.,
+        },
+        f.acquired_us,
+        &r.motor,
+    );
+    assert_eq!(r.motor.releases.get(), 1);
+    r.run(20, Pads::Released);
+    request(&mut r, b"KEEL\x02\x03").unwrap();
+    let head = request(&mut r, b"KEEL\x02\x06").unwrap();
+    assert_eq!(&head[6..8], &[1, 8]);
+    let count = u16::from_le_bytes([head[12], head[13]]);
+    let last = request(&mut r, &page(&head, count - 1)).unwrap();
+    assert_eq!(word(&last, 16), f.acquired_us);
+    assert_eq!(signed(&last, 22), 1600);
+    assert_eq!(signed(&last, 30), -2015);
+    assert!((f32::from(signed(&last, 34)) * 0.001 - command).abs() < 0.0011);
+    assert_eq!(signed(&last, 36), 125);
+    assert_eq!(signed(&last, 38), 3125);
+    assert_eq!(r.motor.releases.get(), 1);
+}
+
+#[test]
+fn trace_requires_matching_id_to_resume_and_keeps_the_arm_challenge() {
+    let mut r = Rig::default();
+    let status = request(&mut r, b"KEEL\x02\x00").unwrap();
+    let snapshot = request(&mut r, b"KEEL\x02\x06").unwrap();
+    let mut resume = *b"KEEL\x02\x08\0\0\0\0";
+    assert!(request(&mut r, &resume).is_none());
+    resume[6..].copy_from_slice(&snapshot[8..12]);
+    assert_eq!(request(&mut r, &resume).unwrap()[5], 8);
+    assert!(request(&mut r, &resume).is_none());
+    assert!(request(&mut r, &page(&snapshot, 0)).is_none());
+    r.run(3, Pads::Released);
+    let next = request(&mut r, b"KEEL\x02\x06").unwrap();
+    assert_ne!(&snapshot[8..12], &next[8..12]);
+    assert_eq!(signed(&next, 12), 3);
+    assert!(request(&mut r, &resume).is_none());
+    let mut arm = *b"KEEL\x02\x04\0\0\0\0";
+    arm[6..].copy_from_slice(&status[8..12]);
+    assert_eq!(request(&mut r, &arm).unwrap()[6], 1);
+    resume[6..].copy_from_slice(&next[8..12]);
+    assert!(request(&mut r, &resume).is_none());
+    assert_eq!(r.motor.calls.get(), 0);
+}

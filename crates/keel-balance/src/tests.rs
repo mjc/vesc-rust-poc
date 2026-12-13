@@ -157,7 +157,7 @@ struct Rig {
 impl Default for Rig {
     fn default() -> Self {
         let mut rig = Self {
-            session: Session::default(),
+            session: Session::new().unwrap(),
             motor: Recorder::default(),
             worker: Worker::default(),
             input: Frame {
@@ -489,3 +489,5 @@ fn old_panel_requests_cannot_arm_the_higher_limit() {
         assert!(!rig.session.armed);
     }
 }
+
+mod trace;

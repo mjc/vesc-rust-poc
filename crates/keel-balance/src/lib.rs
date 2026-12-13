@@ -11,6 +11,7 @@ mod panel;
 #[cfg(test)]
 mod tests;
 mod timing;
+mod trace;
 
 // Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
 const HANDTEST_AMPS: f32 = 7.;
@@ -27,6 +28,7 @@ struct Reading {
 /// The worker owns the predictive solver and its delay line.
 #[derive(Default)]
 pub struct Session {
+    trace: trace::Trace,
     timing: timing::Timing,
     reading: Option<Reading>,
     count: u32,
@@ -69,9 +71,19 @@ fn now(fw: Firmware) -> u32 {
 }
 
 impl Session {
+    fn new() -> Result<Self, PackageStartError> {
+        Ok(Self {
+            trace: trace::Trace::new()?,
+            ..Self::default()
+        })
+    }
+
     fn stop(&mut self, stage: u8, motor: &impl Output) {
         if self.driving {
             motor.release();
+        }
+        if self.armed {
+            self.trace.freeze(Some(stage));
         }
         self.driving = false;
         self.issued = 0.;
@@ -100,6 +112,10 @@ impl Session {
     }
 
     fn publish(&mut self, reading: Reading, time: u32, motor: &impl Output) {
+        // Capture the command in force at acquisition. Release takes priority
+        // over writing the terminal sample, including a one-zone contact loss.
+        let recording = !self.trace.frozen();
+        let previous = self.driving.then_some((self.last_command, self.issued));
         self.watchdog(time, motor);
         if let Some(last) = self.reading {
             self.timing.acquire(last.frame.acquired_us, &reading.frame);
@@ -110,6 +126,9 @@ impl Session {
             && let Some(reason) = reading.reject(self.driving)
         {
             self.stop(reason, motor);
+        }
+        if recording {
+            self.trace.record(reading, previous);
         }
     }
 
@@ -299,7 +318,7 @@ impl VescPackage for KeelBalance {
     fn start(
         start: PackageStart<'_>,
     ) -> Result<StatefulPackageStart<'_, Session>, PackageStartError> {
-        let mut runtime = start.install_runtime_state(Session::default())?;
+        let mut runtime = start.install_runtime_state(Session::new()?)?;
         runtime.spawn_threads([vescpkg_rs::ThreadSpec::stateful::<Worker, 3072>(
             vescpkg_rs::thread_name!("Keel"),
         )])?;
