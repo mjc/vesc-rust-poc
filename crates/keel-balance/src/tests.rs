@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+fn passive_timing_separates_sensor_interval_from_worker_latency() {
+    let mut rig = Rig::default();
+    let target = rig.input.acquired_us;
+    let status = rig
+        .session
+        .packet(b"KEEL\x02\x00", target, &rig.motor)
+        .unwrap();
+    // A late callback followed by an early one. Both sensor intervals are 2 ms.
+    rig.input.acquired_us = target.wrapping_add(300);
+    rig.run(1, Pads::Released);
+    rig.input.acquired_us = rig.input.acquired_us.wrapping_sub(300);
+    rig.run(1, Pads::Released);
+    let bytes = rig
+        .session
+        .packet(b"KEEL\x02\x05", rig.input.acquired_us, &rig.motor)
+        .unwrap();
+    let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    assert_eq!(&bytes[..8], b"KEEL\x02\x05\0\0");
+    assert_eq!(word(12), 2300);
+    assert_eq!(word(16), 300);
+    assert_eq!(word(20), 2);
+    assert_eq!(word(28), 400);
+    assert_eq!(word(32), 0);
+    assert_eq!(
+        rig.session.challenge,
+        Some(u32::from_le_bytes(status[8..12].try_into().unwrap()))
+    );
+    assert_eq!(rig.motor.calls.get(), 0);
+}
+
+#[test]
+fn ready_timing_stop_survives_disarm_until_next_session() {
+    for expected in [1, 3, 6] {
+        let mut rig = Rig::default();
+        rig.arm();
+        rig.run(60, Pads::Released);
+        assert_eq!(rig.session.stage, 2);
+        match expected {
+            1 => rig.input.acquired_us = rig.input.acquired_us.wrapping_add(1100),
+            3 => rig.session.count += 1,
+            _ => rig.input.sample.dt = 0.0016,
+        }
+        rig.run(1, Pads::Released);
+        assert_eq!(rig.session.stage, 5);
+        assert!(!rig.session.armed);
+        let time = rig.input.acquired_us;
+        rig.session
+            .packet(b"KEEL\x02\x03", time, &rig.motor)
+            .unwrap();
+        let report = rig
+            .session
+            .packet(b"KEEL\x02\x05", time, &rig.motor)
+            .unwrap();
+        assert_eq!(report[7], expected);
+        rig.input.sample.dt = 0.002;
+        rig.run(3, Pads::Released);
+        rig.arm();
+        let report = rig
+            .session
+            .packet(
+                b"KEEL\x02\x05",
+                rig.input.acquired_us.wrapping_add(600),
+                &rig.motor,
+            )
+            .unwrap();
+        assert_eq!(&report[6..8], &[1, 0]);
+        assert_eq!(rig.motor.calls.get(), 0);
+    }
+}
+
+#[test]
 fn status_pairs_both_angles_with_acquisition_across_clock_wrap() {
     let mut rig = Rig::default();
     rig.input.acquired_us = u32::MAX - 2200;
@@ -362,6 +433,11 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
         assert_eq!(rig.motor.calls.get(), issued);
         assert_eq!(rig.motor.releases.get(), 1);
         assert!(!rig.session.armed);
+        let report = rig
+            .session
+            .packet(b"KEEL\x02\x05", now.wrapping_add(delay), &rig.motor)
+            .unwrap();
+        assert_eq!(report[7], if superseded { 4 } else { 5 });
     }
 }
 

@@ -10,6 +10,7 @@ mod inputs;
 mod panel;
 #[cfg(test)]
 mod tests;
+mod timing;
 
 // Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
 const HANDTEST_AMPS: f32 = 7.;
@@ -26,6 +27,7 @@ struct Reading {
 /// The worker owns the predictive solver and its delay line.
 #[derive(Default)]
 pub struct Session {
+    timing: timing::Timing,
     reading: Option<Reading>,
     count: u32,
     generation: u32,
@@ -86,8 +88,11 @@ impl Session {
         if self
             .reading
             .is_none_or(|r| time.wrapping_sub(r.frame.acquired_us) > 3000)
-            || (self.driving && time.wrapping_sub(self.last_command) > 3000)
         {
+            self.timing.stop = timing::Cause::Acquisition;
+            self.stop(5, motor);
+        } else if self.driving && time.wrapping_sub(self.last_command) > 3000 {
+            self.timing.stop = timing::Cause::Command;
             self.stop(5, motor);
         } else if time.wrapping_sub(self.selected) > 30_000_000 {
             self.stop(12, motor);
@@ -96,6 +101,9 @@ impl Session {
 
     fn publish(&mut self, reading: Reading, time: u32, motor: &impl Output) {
         self.watchdog(time, motor);
+        if let Some(last) = self.reading {
+            self.timing.acquire(last.frame.acquired_us, &reading.frame);
+        }
         self.count = self.count.wrapping_add(1);
         self.reading = Some(reading);
         if self.armed
@@ -115,6 +123,8 @@ impl Session {
         motor: &impl Output,
     ) {
         self.max_work_us = self.max_work_us.max(elapsed);
+        let age = time.wrapping_sub(job.frame.acquired_us);
+        self.timing.finish(age, job.count != self.count);
         if job.generation != self.generation {
             return;
         }
@@ -131,7 +141,12 @@ impl Session {
         if !self.armed {
             return;
         }
-        if job.count != self.count || time.wrapping_sub(job.frame.acquired_us) > 1500 {
+        if job.count != self.count || age > 1500 {
+            self.timing.stop = if job.count == self.count {
+                timing::Cause::Late
+            } else {
+                timing::Cause::Superseded
+            };
             self.stop(5, motor);
             return;
         }
@@ -139,7 +154,12 @@ impl Session {
             Decision::Waiting => self.stage = 1,
             Decision::Ready => self.stage = 2,
             Decision::Settling => self.stage = 3,
-            Decision::Stopped(reason) => self.stop(stop_code(reason), motor),
+            Decision::Stopped(reason) => {
+                if reason == Stop::Timing {
+                    self.timing.stop = timing::Cause::Lifecycle;
+                }
+                self.stop(stop_code(reason), motor);
+            }
             Decision::Request(amps) => {
                 if job.frame.pads != Pads::Both || !(-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps)
                 {
@@ -195,7 +215,10 @@ impl Worker {
         if self.last == state.count {
             return None;
         }
-        if self.last.wrapping_add(1) != state.count && state.armed {
+        let skipped = state.count.wrapping_sub(self.last).wrapping_sub(1);
+        state.timing.take(time, reading.frame.acquired_us, skipped);
+        if skipped != 0 && state.armed {
+            state.timing.stop = timing::Cause::Skipped;
             state.stop(5, motor);
         }
         self.last = state.count;

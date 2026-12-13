@@ -1,0 +1,97 @@
+//! Read-only timing history. Record the same events during disarmed previews so
+//! the bench can expose scheduler jitter without requesting motor output.
+use keel_core::lifecycle::Frame;
+use vesc_protocol::buffer::{CursorError, LeWriter, saturating_trunc_f32_to_u32};
+
+#[derive(Clone, Copy, Default)]
+#[repr(u8)]
+pub(super) enum Cause {
+    #[default]
+    None = 0,
+    Acquisition = 1,
+    Command = 2,
+    Skipped = 3,
+    Superseded = 4,
+    Late = 5,
+    Lifecycle = 6,
+}
+
+#[derive(Default)]
+pub(super) struct Timing {
+    pub stop: Cause,
+    max_callback_gap: u32,
+    max_period_error: u32,
+    period_errors: u32,
+    max_wait: u32,
+    max_age: u32,
+    late: u32,
+    skipped: u32,
+    superseded: u32,
+    max_worker_gap: u32,
+    worker_gaps: u32,
+    callback_gaps: u32,
+    min_callback_gap: Option<u32>,
+    max_sensor_period: u32,
+    last_take: Option<u32>,
+}
+
+impl Timing {
+    pub fn acquire(&mut self, last: u32, frame: &Frame) {
+        let gap = frame.acquired_us.wrapping_sub(last);
+        let period = frame.sample.dt * 1e6;
+        let error = (period - f32::from(u16::try_from(gap).unwrap_or(u16::MAX))).abs();
+        self.max_callback_gap = self.max_callback_gap.max(gap);
+        self.min_callback_gap = Some(self.min_callback_gap.unwrap_or(gap).min(gap));
+        self.max_sensor_period = self
+            .max_sensor_period
+            .max(saturating_trunc_f32_to_u32(period));
+        self.max_period_error = self
+            .max_period_error
+            .max(saturating_trunc_f32_to_u32(error));
+        self.period_errors = self.period_errors.saturating_add(u32::from(error > 250.));
+        self.callback_gaps = self.callback_gaps.saturating_add(u32::from(gap > 3000));
+    }
+
+    pub fn take(&mut self, now: u32, acquired: u32, skipped: u32) {
+        self.skipped = self.skipped.saturating_add(skipped);
+        self.max_wait = self.max_wait.max(now.wrapping_sub(acquired));
+        if let Some(last) = self.last_take.replace(now) {
+            let gap = now.wrapping_sub(last);
+            self.max_worker_gap = self.max_worker_gap.max(gap);
+            self.worker_gaps = self.worker_gaps.saturating_add(u32::from(gap > 3000));
+        }
+    }
+
+    pub fn finish(&mut self, age: u32, superseded: bool) {
+        self.max_age = self.max_age.max(age);
+        self.late = self.late.saturating_add(u32::from(age > 1500));
+        self.superseded = self.superseded.saturating_add(u32::from(superseded));
+    }
+
+    pub fn encode(&self, count: u32, armed: bool) -> Result<[u8; 64], CursorError> {
+        let mut bytes = [0; 64];
+        let mut w = LeWriter::new(&mut bytes);
+        w.write_bytes(b"KEEL\x02\x05")?;
+        w.write_u8(u8::from(armed))?;
+        w.write_u8(self.stop as u8)?;
+        for value in [
+            count,
+            self.max_callback_gap,
+            self.max_period_error,
+            self.period_errors,
+            self.max_wait,
+            self.max_age,
+            self.late,
+            self.skipped,
+            self.superseded,
+            self.max_worker_gap,
+            self.worker_gaps,
+            self.callback_gaps,
+            self.min_callback_gap.unwrap_or(0),
+            self.max_sensor_period,
+        ] {
+            w.write_u32(value)?;
+        }
+        Ok(bytes)
+    }
+}
