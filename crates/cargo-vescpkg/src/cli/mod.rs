@@ -41,6 +41,15 @@ enum Command {
     CustomAppData(CustomAppDataArgs),
     CustomConfig(DeviceArgs),
     FirmwareValues(DeviceArgs),
+    /// Stream read-only firmware IMU and wheel observations to a new CSV.
+    MotionLog {
+        #[command(flatten)]
+        device: DeviceArgs,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value = "100")]
+        samples: NonZeroU16,
+    },
     FirmwareImu(FirmwareImuArgs),
     FobLog(FobLogArgs),
     #[command(name = "fob-trail-config")]
@@ -433,6 +442,20 @@ where
         Ok(Command::CustomAppData(command)) => probes::run_custom_app_data(command),
         Ok(Command::CustomConfig(command)) => probes::run_custom_config(command),
         Ok(Command::FirmwareValues(command)) => probes::run_firmware_values(command),
+        Ok(Command::MotionLog {
+            device,
+            output,
+            samples,
+        }) => match crate::package_transport::motion::log(device.into_target(), &output, samples) {
+            Ok(()) => {
+                println!("Recorded {samples} motion samples in {}", output.display());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Motion capture failed: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(Command::FirmwareImu(command)) => probes::run_firmware_imu(command),
         Ok(Command::FobLog(command)) => fob::run_fob_log(command),
         Ok(Command::FobTrailConfig(command)) => fob::run_fob_trail_config(command),

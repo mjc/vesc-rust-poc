@@ -16,6 +16,7 @@ use crate::package_install::PackageInstallError;
 use crate::vesc_uart::{PacketDecoder, encode_packet};
 
 mod ble;
+pub(crate) mod motion;
 mod serial;
 #[cfg(test)]
 mod tests;

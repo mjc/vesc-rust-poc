@@ -600,3 +600,12 @@ fn parse_args_supports_size_report_options() {
         "--features must conflict with --vescpkg"
     );
 }
+
+#[test]
+fn motion_log_requires_a_fresh_destination_and_nonzero_count() {
+    let args = ["cargo-vescpkg", "motion-log", "--device", "VESC BLE UART"];
+    assert!(parse_args(args).is_err());
+    let with_file = args.into_iter().chain(["--output", "session.csv"]);
+    assert!(parse_args(with_file.clone().chain(["--samples", "0"])).is_err());
+    assert!(parse_args(with_file.chain(["--samples", "5"])).is_ok());
+}

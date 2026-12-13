@@ -52,6 +52,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `custom-app-data` | package-specific | Send decimal payload bytes to the installed package and wait for app-data |
 | `custom-config` | read-only | Fetch custom-config index 0 as raw bytes |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
+| `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
 | `firmware-imu` | read-only or firmware-config-mutating | Read IMU gains, update them live, or update and store them |
 | `fob-log` | read-only, package-specific | Capture bounded Float Out Boy command 31 responses to stdout or a host CSV file |
 | `fob-trail-config` | read-only or package-config-mutating | Read or update Trail Feel companion config (`SetTrailConfig` saves to EEPROM when stopped) |
@@ -130,6 +131,7 @@ firmware configuration:
 ```console
 cargo run -p cargo-vescpkg -- custom-config --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- firmware-values --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- motion-log --device "Floatwheel PintV" --samples 100 --output motion.csv
 cargo run -p cargo-vescpkg -- firmware-imu --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- lisp-stats --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
