@@ -1,3 +1,4 @@
+use super::threads::{FloatOutBoyAuxWorker, FloatOutBoyMainWorker};
 use super::{FloatOutBoyPackageState, start, stop, stop_with};
 use crate::{
     package::test_support::default_float_out_boy_config_bytes, protocol::FloatOutBoyAllDataPayloads,
@@ -57,6 +58,38 @@ fn start_installs_state_and_returns_ok_with_loader() {
     assert!(package.is_state_installed());
     assert!(package.stop());
     assert!(!is_package_state_installed::<FloatOutBoyPackageState>());
+}
+
+#[test]
+fn firmware_test_starts_and_steps_float_out_boy_workers_and_callbacks() {
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut main = pkg
+        .worker::<FloatOutBoyMainWorker>()
+        .expect("FOB main worker");
+    let mut aux = pkg
+        .worker::<FloatOutBoyAuxWorker>()
+        .expect("FOB aux worker");
+
+    fw.advance_us(2_000);
+    assert!(
+        pkg.dispatch_imu_read(crate::package::test_support::stationary_imu_sample(
+            vescpkg_rs::Angle::ZERO
+        ))
+    );
+    assert!(main.step().is_some());
+    assert!(aux.step().is_some());
+
+    let reply = pkg
+        .dispatch_app_data(&[101, 31])
+        .expect("registered app-data callback");
+    let bytes = reply.as_bytes().expect("realtime response");
+    assert_eq!(&bytes[..2], &[101, 31]);
+    assert!(bytes.len() > 2, "realtime response has a payload");
+    assert!(pkg.stop());
 }
 
 #[test]

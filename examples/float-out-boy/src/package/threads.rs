@@ -34,10 +34,10 @@ const FLOAT_OUT_BOY_WORKING_AREA_BYTES: usize = 3_072;
 /// third_party/vesc/lispBM/lispif_c_lib.c:98-125.
 fn float_out_boy_runtime_threads() -> impl vescpkg_rs::ThreadSpecGroup<FloatOutBoyPackageState> {
     (
-        vescpkg_rs::ThreadSpec::stateful::<FloatOutBoyMainThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
+        vescpkg_rs::ThreadSpec::worker::<FloatOutBoyMainWorker, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
             vescpkg_rs::thread_name!("FOB main"),
         ),
-        vescpkg_rs::ThreadSpec::stateful::<FloatOutBoyAuxThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
+        vescpkg_rs::ThreadSpec::worker::<FloatOutBoyAuxWorker, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
             vescpkg_rs::thread_name!("FOB aux"),
         ),
     )
@@ -401,90 +401,94 @@ fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackag
     });
 }
 
-#[derive(Default)]
-struct FloatOutBoyMainThread;
+pub(crate) struct FloatOutBoyMainWorker {
+    timing: FixedRateLoopTiming,
+    loop_timer: vescpkg_rs::TimerInstant,
+}
 
-impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
+impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
     type State = FloatOutBoyPackageState;
 
-    fn run(self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) {
-        // C map: Float Out Boy v1.2.1 `float_out_boy_thd` starts at
-        // `third_party/float-out-boy/src/main.c:767`.
+    fn start(ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Self> {
         run_main_thread_startup(ctx);
+        Some(Self {
+            timing: FixedRateLoopTiming::from_sample_rate(
+                crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
+            ),
+            loop_timer: ctx.firmware().clock().timer_now(),
+        })
+    }
 
-        let timing = FixedRateLoopTiming::from_sample_rate(
-            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
-        );
-        let mut next_sleep = timing.nominal_sleep();
-        let mut loop_timer = ctx.firmware().clock().timer_now();
-        while !ctx.firmware().threads().should_terminate() {
+    fn initial_sleep(&self) -> Duration {
+        self.timing.nominal_sleep()
+    }
+
+    fn step(&mut self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Duration> {
+        let firmware = ctx.firmware();
+        let elapsed = firmware.clock().timer_elapsed_since(self.loop_timer);
+        self.loop_timer = firmware.clock().timer_now();
+        // C map: Float Out Boy `footpad_sensor_update` reads ADC1/ADC2 at
+        // `third_party/float-out-boy/src/footpad_sensor.c:28-31`; VESC
+        // defines those enum slots at `third_party/vesc/lispBM/c_libs/vesc_c_if.h:219-220`.
+        let tick = {
             let firmware = ctx.firmware();
-            firmware.threads().sleep_for(next_sleep);
-            let elapsed = firmware.clock().timer_elapsed_since(loop_timer);
-            loop_timer = firmware.clock().timer_now();
-            // C map: Float Out Boy `footpad_sensor_update` reads ADC1/ADC2 at
-            // `third_party/float-out-boy/src/footpad_sensor.c:28-31`; VESC
-            // defines those enum slots at `third_party/vesc/lispBM/c_libs/vesc_c_if.h:219-220`.
-            let tick = {
-                let firmware = ctx.firmware();
-                let (footpad_voltage1, footpad_voltage2) =
-                    read_float_out_boy_footpads(firmware.gpio());
-                let source = ctx.with_state_mut(|state| state.controller_input_source());
-                if let Some(source) = source {
-                    let telemetry = firmware.telemetry();
-                    let telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
-                    let firmware_inputs = firmware.inputs();
-                    let input = super::state::ControllerInputSnapshot::sample(
-                        source,
-                        firmware_inputs,
-                        || firmware.clock().timer_now(),
-                    );
-                    let imu = firmware.imu();
-                    let motor = firmware.motor();
-                    let tick_or_pending = ctx.with_state_mut(|state| {
-                        prepare_main_thread_state_tick(
-                            state,
-                            &MainThreadStateTickInputs {
-                                input,
-                                telemetry: &telemetry_snapshot,
-                                imu: &imu,
-                                motor: &motor,
-                                footpads: (footpad_voltage1, footpad_voltage2),
-                                elapsed,
-                            },
-                            || firmware.clock().now(),
-                            || firmware.clock().timer_elapsed_since(input.sampled_at),
-                        )
+            let (footpad_voltage1, footpad_voltage2) = read_float_out_boy_footpads(firmware.gpio());
+            let source = ctx.with_state_mut(|state| state.controller_input_source());
+            if let Some(source) = source {
+                let telemetry = firmware.telemetry();
+                let telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
+                let firmware_inputs = firmware.inputs();
+                let input =
+                    super::state::ControllerInputSnapshot::sample(source, firmware_inputs, || {
+                        firmware.clock().timer_now()
                     });
+                let imu = firmware.imu();
+                let motor = firmware.motor();
+                let tick_or_pending = ctx.with_state_mut(|state| {
+                    prepare_main_thread_state_tick(
+                        state,
+                        &MainThreadStateTickInputs {
+                            input,
+                            telemetry: &telemetry_snapshot,
+                            imu: &imu,
+                            motor: &motor,
+                            footpads: (footpad_voltage1, footpad_voltage2),
+                            elapsed,
+                        },
+                        || firmware.clock().now(),
+                        || firmware.clock().timer_elapsed_since(input.sampled_at),
+                    )
+                });
 
-                    match tick_or_pending {
-                        Some(MainThreadTickOutcome::Finished(tick, foc_audio)) => {
-                            if let Some(command) = foc_audio {
-                                command.apply(firmware.audio());
-                            }
-                            Some(tick)
+                match tick_or_pending {
+                    Some(MainThreadTickOutcome::Finished(tick, foc_audio)) => {
+                        if let Some(command) = foc_audio {
+                            command.apply(firmware.audio());
                         }
-                        Some(MainThreadTickOutcome::Pending {
-                            system_time_ticks,
-                            prepared,
-                        }) => {
-                            if let Some(command) = prepared.foc_audio {
-                                command.apply(firmware.audio());
-                            }
-                            finish_pending_main_thread_tick(ctx, system_time_ticks, prepared)
-                        }
-                        None => None,
+                        Some(tick)
                     }
-                } else {
-                    None
+                    Some(MainThreadTickOutcome::Pending {
+                        system_time_ticks,
+                        prepared,
+                    }) => {
+                        if let Some(command) = prepared.foc_audio {
+                            command.apply(firmware.audio());
+                        }
+                        finish_pending_main_thread_tick(ctx, system_time_ticks, prepared)
+                    }
+                    None => None,
                 }
-            };
-            if let Some(level) = tick.and_then(|tick| tick.beeper_pin_level) {
-                let _ = ctx.firmware().gpio().write_digital(DigitalPin::PPM, level);
+            } else {
+                None
             }
-            next_sleep =
-                timing.sleep_after_work(ctx.firmware().clock().timer_elapsed_since(loop_timer));
+        };
+        if let Some(level) = tick.and_then(|tick| tick.beeper_pin_level) {
+            let _ = ctx.firmware().gpio().write_digital(DigitalPin::PPM, level);
         }
+        Some(
+            self.timing
+                .sleep_after_work(ctx.firmware().clock().timer_elapsed_since(self.loop_timer)),
+        )
     }
 }
 
@@ -605,27 +609,29 @@ fn run_aux_thread_tick(
     run_aux_housekeeping_step(ctx, odometer, system_time_ticks);
 }
 
-#[derive(Default)]
-struct FloatOutBoyAuxThread;
+pub(crate) struct FloatOutBoyAuxWorker {
+    last_imu_sample_rate: vescpkg_rs::prelude::SampleRate,
+}
 
-impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
+impl vescpkg_rs::Worker for FloatOutBoyAuxWorker {
     type State = FloatOutBoyPackageState;
 
-    fn run(self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) {
+    fn start(ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Self> {
         // C map: Float Out Boy v1.2.1 `aux_thd` starts at
         // `third_party/float-out-boy/src/main.c:1130`.
         if !run_aux_thread_startup(ctx) {
-            return;
+            return None;
         }
-        let mut last_imu_sample_rate = ctx.firmware().settings().imu_sample_rate();
-        while !ctx.firmware().threads().should_terminate() {
-            run_aux_thread_tick(ctx, &mut last_imu_sample_rate);
-            ctx.firmware()
-                .threads()
-                .sleep_for(Duration::from_micros(u64::from(
-                    FLOAT_OUT_BOY_AUX_LOOP_TIME_US,
-                )));
-        }
+        Some(Self {
+            last_imu_sample_rate: ctx.firmware().settings().imu_sample_rate(),
+        })
+    }
+
+    fn step(&mut self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Duration> {
+        run_aux_thread_tick(ctx, &mut self.last_imu_sample_rate);
+        Some(Duration::from_micros(u64::from(
+            FLOAT_OUT_BOY_AUX_LOOP_TIME_US,
+        )))
     }
 }
 
