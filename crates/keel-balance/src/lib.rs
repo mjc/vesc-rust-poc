@@ -27,6 +27,8 @@ struct Reading {
     duty: f32,
     motor_c: f32,
     fet_c: f32,
+    unloaded: bool,
+    config_generation: u32,
 }
 
 /// The IMU callback and panel only share snapshots and output ownership.
@@ -51,6 +53,8 @@ pub struct Session {
     processed: u32,
     challenge: Option<u32>,
     diagnostics: Diagnostics,
+    transient_timing_faults: u8,
+    late_timing_faults: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,27 +149,44 @@ impl Session {
         self.mode = ArmMode::Disarmed;
         self.generation = self.generation.wrapping_add(1);
         self.challenge = None;
+        self.transient_timing_faults = 0;
+        self.late_timing_faults = 0;
+        self.diagnostics.equilibrium = 0.;
+        self.diagnostics.attitude = 0.;
+        self.diagnostics.pushback = 0.;
+        self.diagnostics.grade = 0.;
+        self.diagnostics.margin = 0.;
     }
 
     fn watchdog(&mut self, time: u32, motor: &impl Output) {
         if !self.armed {
             return;
         }
+        let acquisition_limit = if self.mode == ArmMode::Ride && self.driving {
+            10_000
+        } else {
+            3000
+        };
         if self
             .reading
-            .is_none_or(|r| time.wrapping_sub(r.frame.acquired_us) > 3000)
+            .is_none_or(|r| time.wrapping_sub(r.frame.acquired_us) > acquisition_limit)
         {
             self.timing.stop = timing::Cause::Acquisition;
             self.stop(5, motor);
-        } else if self.driving && time.wrapping_sub(self.last_command) > 3000 {
+        } else if self.driving && time.wrapping_sub(self.last_command) > acquisition_limit {
             self.timing.stop = timing::Cause::Command;
             self.stop(5, motor);
-        } else if self.mode == ArmMode::Handtest && time.wrapping_sub(self.selected) > 30_000_000 {
+        } else if (self.mode == ArmMode::Handtest || (self.mode == ArmMode::Ride && !self.driving))
+            && time.wrapping_sub(self.selected) > 30_000_000
+        {
             self.stop(12, motor);
         }
     }
 
     fn publish(&mut self, reading: Reading, time: u32, motor: &impl Output) {
+        if reading.config_generation != self.generation {
+            return;
+        }
         // Capture the command in force at acquisition. Release takes priority
         // over writing the terminal sample, including a one-zone contact loss.
         let recording = !self.trace.frozen();
@@ -176,10 +197,6 @@ impl Session {
         }
         self.count = self.count.wrapping_add(1);
         self.reading = Some(reading);
-        self.diagnostics.speed = reading.frame.sample.speed;
-        self.diagnostics.duty = reading.duty;
-        self.diagnostics.motor_c = reading.motor_c;
-        self.diagnostics.fet_c = reading.fet_c;
         if self.armed
             && let Some(reason) = reading.reject(self.driving, self.mode == ArmMode::Ride)
         {
@@ -197,6 +214,7 @@ impl Session {
         result: Decision,
         time: u32,
         elapsed: u32,
+        diagnostics: Diagnostics,
         motor: &impl Output,
     ) {
         self.max_work_us = self.max_work_us.max(elapsed);
@@ -219,6 +237,12 @@ impl Session {
             return;
         }
         if job.count != self.count || age > 1500 {
+            if self.mode == ArmMode::Ride && self.driving && age <= 8000 {
+                self.late_timing_faults = self.late_timing_faults.saturating_add(1);
+                if self.late_timing_faults <= 2 {
+                    return;
+                }
+            }
             self.timing.stop = if job.count == self.count {
                 timing::Cause::Late
             } else {
@@ -227,6 +251,8 @@ impl Session {
             self.stop(5, motor);
             return;
         }
+        self.late_timing_faults = 0;
+        self.diagnostics = diagnostics;
         match result {
             Decision::Waiting => self.stage = 1,
             Decision::Ready => self.stage = 2,
@@ -245,6 +271,7 @@ impl Session {
                     }
                     ArmMode::Ride => {
                         matches!(job.frame.protection, Protection::Available(b) if (b.low..=b.high).contains(&amps))
+                            || (job.unloaded && amps == 0.)
                     }
                     ArmMode::Disarmed => false,
                 };
@@ -287,6 +314,11 @@ struct Job {
     mode: ArmMode,
     config: Config,
     margin: f32,
+    unloaded: bool,
+    speed: f32,
+    duty: f32,
+    motor_c: f32,
+    fet_c: f32,
 }
 
 #[derive(Default)]
@@ -306,9 +338,21 @@ impl Worker {
         }
         let skipped = state.count.wrapping_sub(self.last).wrapping_sub(1);
         state.timing.take(time, reading.frame.acquired_us, skipped);
+        if skipped == 0 {
+            state.transient_timing_faults = 0;
+        }
         if skipped != 0 && state.armed {
-            state.timing.stop = timing::Cause::Skipped;
-            state.stop(5, motor);
+            if state.mode == ArmMode::Ride && state.driving && skipped <= 2 {
+                state.transient_timing_faults = state
+                    .transient_timing_faults
+                    .saturating_add(skipped.min(255) as u8);
+            } else {
+                state.transient_timing_faults = 3;
+            }
+            if state.transient_timing_faults > 2 {
+                state.timing.stop = timing::Cause::Skipped;
+                state.stop(5, motor);
+            }
         }
         self.last = state.count;
         Some(Job {
@@ -320,6 +364,11 @@ impl Worker {
             mode: state.mode,
             config: state.config,
             margin: reading.margin,
+            unloaded: reading.unloaded,
+            speed: reading.frame.sample.speed,
+            duty: reading.duty,
+            motor_c: reading.motor_c,
+            fet_c: reading.fet_c,
         })
     }
 
@@ -342,7 +391,11 @@ impl Worker {
                 let rolling = self.rolling.get_or_insert_with(|| {
                     Rolling::with_params(job.config.board).unwrap_or_default()
                 });
-                rolling.tick(frame, time, job.margin)
+                if job.unloaded {
+                    rolling.tick_unloaded(time)
+                } else {
+                    rolling.tick(frame, time, job.margin)
+                }
             }
             ArmMode::Disarmed => Decision::Waiting,
         }
@@ -365,15 +418,22 @@ impl vescpkg_rs::FirmwareThread for Worker {
                 let elapsed = vesc_protocol::buffer::saturating_trunc_f32_to_u32(
                     fw.clock().timer_elapsed_since(start).as_seconds() * 1e6,
                 );
+                let mut diagnostics = Diagnostics {
+                    speed: job.speed,
+                    duty: job.duty,
+                    motor_c: job.motor_c,
+                    fet_c: job.fet_c,
+                    ..Diagnostics::default()
+                };
+                if let Some(r) = self.rolling.as_ref() {
+                    diagnostics.equilibrium = r.equilibrium_amps();
+                    diagnostics.attitude = r.attitude_amps();
+                    diagnostics.pushback = r.pushback_deg();
+                    diagnostics.grade = r.estimated_grade();
+                }
+                diagnostics.margin = job.margin;
                 let Some(driving) = ctx.with_state_mut(|s| {
-                    if let Some(r) = self.rolling.as_ref() {
-                        s.diagnostics.equilibrium = r.equilibrium_amps();
-                        s.diagnostics.attitude = r.attitude_amps();
-                        s.diagnostics.pushback = r.pushback_deg();
-                        s.diagnostics.grade = r.estimated_grade();
-                    }
-                    s.diagnostics.margin = job.margin;
-                    s.finish(&job, result, now(fw), elapsed, &motor);
+                    s.finish(&job, result, now(fw), elapsed, diagnostics, &motor);
                     s.driving
                 }) else {
                     break;

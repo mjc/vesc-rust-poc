@@ -84,6 +84,8 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
             duty: 0.,
             motor_c: 25.,
             fet_c: 25.,
+            unloaded: false,
+            config_generation: r.session.generation,
         },
         f.acquired_us,
         &r.motor,

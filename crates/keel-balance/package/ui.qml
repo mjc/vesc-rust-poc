@@ -11,6 +11,10 @@ Rectangle {
     property bool connected: VescIf.isPortConnected()
     property bool live: false
     property bool pending: false
+    property int pendingTargetMode: -1
+    property int pendingReplies: 0
+    property double diagTick: 0
+    property int diagMode: -1
     property int mode: 0
     property int stage: 0
     property double tick: 0
@@ -25,8 +29,8 @@ Rectangle {
     readonly property color mint: "#7be5bf"
     readonly property color amber: "#ffd08a"
     readonly property bool disarmed: live && !pending && mode === 0
-    readonly property bool selectable: disarmed && sampleAgeUs <= 3000 &&
-        values[0] <= 0.6 && values[1] <= 0.6
+    readonly property bool selectable: disarmed && sampleAgeUs <= 3000 && values.length >= 2 &&
+        values[0] <= 0.6 && values[1] <= 0.6 && Math.abs(values[3]) <= 70
     readonly property var states: ["Disarmed","Waiting for level and clear pads","Ready for both pads",
         "Checking contact","Balancing","Timing fault","Check sensors","Electrical or motion limit",
         "Footpad released","Tilt limit","Speed limit","Output fault","Session ended"]
@@ -41,6 +45,9 @@ Rectangle {
         count = 0
         notice = ""
         rideValues = []
+        diagMode = -1
+        diagTick = 0
+        pendingTargetMode = -1
         expiry.stop()
     }
     function send(op) {
@@ -52,6 +59,8 @@ Rectangle {
             new DataView(data.buffer).setUint32(6, tick, true)
         if (op !== 0 && op !== 12) {
             pending = true
+            pendingTargetMode = op === 3 ? 0 : op === 4 ? 1 : 2
+            pendingReplies = 0
             notice = "Waiting for the board…"
         }
         commands.sendCustomAppData(data.buffer)
@@ -61,10 +70,13 @@ Rectangle {
             return
         var v = new DataView(data)
         if (v.getUint32(0) === 0x4b45454c && v.getUint8(4) === 2 && v.getUint8(5) === 12) {
-            if (v.getUint8(6) > 2) return
+            var dm = v.getUint8(6), dt = v.getUint32(8,true), margin = v.getFloat32(28,true)
+            if (dm > 2 || dm !== root.mode || !isFinite(margin) || margin < 0 || margin > 1 ||
+                (diagMode === dm && diagTick !== 0 && (((dt-diagTick)>>>0) >= 0x80000000))) return
             var d=[]
             for (var j=12;j<48;j+=4) { var n=v.getFloat32(j,true); if (!isFinite(n)) return; d.push(n) }
             rideValues=d
+            diagMode=dm; diagTick=dt; diagExpiry.restart()
             return
         }
         if (v.getUint32(0) !== 0x4b45454c || v.getUint8(4) !== 2 ||
@@ -81,8 +93,17 @@ Rectangle {
             readings.push(value)
         }
         var samples = v.getUint32(12,true)
-        if (samples === 0 || (live && samples === count))
+        if (samples === 0 || (live && samples === count && !pending))
             return
+        var replyMode = v.getUint8(6), accepted = v.getUint8(5) !== 0
+        if (pending) {
+            pendingReplies++
+            if (!accepted) notice = "Board declined the change. Check both pads, motion and limits."
+            else if (replyMode === pendingTargetMode) notice = ""
+            else if (pendingReplies < 5) { tick=v.getUint32(8,true); return }
+            else notice = "No confirmation received. Check board readiness."
+        }
+        if (replyMode !== mode) { rideValues=[]; diagMode=-1; diagExpiry.stop() }
         tick = next
         sampleUs = v.getUint32(60,true)
         count = samples
@@ -91,9 +112,9 @@ Rectangle {
         // Display roll beside pitch. Omit the solver preview from the command readout.
         values = [readings[0], readings[1], readings[2], readings[8],
                   readings[3], readings[4], readings[5], readings[6]]
-        if (pending)
-            notice = v.getUint8(5) ? "" : "Board declined the change. Check both pads, motion and limits."
-        pending = false
+        if (pending && (!accepted || replyMode === pendingTargetMode || pendingReplies >= 5)) {
+            pending = false; pendingTargetMode = -1
+        }
         live = true
         expiry.restart()
     }
@@ -117,6 +138,7 @@ Rectangle {
         onTriggered: { root.pollCount++; root.send(root.pollCount % 5 === 0 && root.mode === 2 ? 12 : 0) }
     }
     Timer { id: expiry; interval: 900; onTriggered: root.clear() }
+    Timer { id: diagExpiry; interval: 1800; onTriggered: { root.rideValues=[]; root.diagMode=-1 } }
 
     ColumnLayout {
         anchors.fill: parent
@@ -158,7 +180,7 @@ Rectangle {
             enabled: root.selectable
             Layout.fillWidth: true
             Layout.preferredHeight: 54
-            text: "Arm ride"
+            text: "Arm Ride  ·  rolling mount"
             contentItem: Text {
                 text: parent.text; color: root.color; font.bold: true; font.pixelSize: 18
                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
@@ -198,13 +220,13 @@ Rectangle {
                 spacing: 12
                 Text {
                     Layout.fillWidth: true
-                    text: root.mode === 2 ? "Ride mode uses the rolling mount, carve and dismount lifecycle." : "Handtest only. ±7 A, low speed, both footpad zones together, 30 second session."
+                    text: root.mode === 2 ? "Ride mode uses the rolling mount, carve and dismount lifecycle." : root.mode === 0 ? "Handtest (±7 A, 30 s, both pads) or Ride (rolling mount, carve, dismount)." : "Handtest uses ±7 A, low speed, both pads, for up to 30 seconds."
                     color: root.amber; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Text {
                     Layout.fillWidth: true
                     text: root.notice || (!root.disarmed ? "Closing this panel does not disarm the board." :
-                        root.sampleAgeUs > 3000 ? "Waiting for a fresh sample." : "Arm with both pads clear.")
+                        root.sampleAgeUs > 3000 ? "Waiting for a fresh sample (3 ms limit)." : root.values.length < 2 ? "Waiting for pad voltage readings." : root.values[0] > 0.6 || root.values[1] > 0.6 ? "Clear both pads (each must be at or below 0.6 V)." : Math.abs(root.values[3]) > 70 ? "Wheel moving: |ERPM| must be at or below 70." : "Both pads clear; board is ready to select a mode.")
                     color: root.ink; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Repeater {

@@ -174,6 +174,7 @@ impl Session {
                 max_v,
             };
             self.generation = self.generation.wrapping_add(1);
+            self.challenge = None;
         }
         valid
     }

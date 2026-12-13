@@ -14,8 +14,10 @@ fn pads(adc: [f32; 2]) -> Pads {
         Pads::Both
     } else if a <= 0.6 && b <= 0.6 {
         Pads::Released
-    } else {
+    } else if a >= 1.5 || b >= 1.5 {
         Pads::One
+    } else {
+        Pads::Indeterminate
     }
 }
 
@@ -45,7 +47,13 @@ fn project([w, x, y, z]: [f32; 4], [ax, ay, az]: [f32; 3], gy: f32, gz: f32) -> 
 
 impl Reading {
     #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
-    fn read(fw: Firmware, imu: ImuReadSample, config: super::Config, ride: bool) -> Self {
+    fn read(
+        fw: Firmware,
+        imu: ImuReadSample,
+        config: super::Config,
+        ride: bool,
+        config_generation: u32,
+    ) -> Self {
         let acquired_us = now(fw);
         let attitude = fw.imu();
         let pitch = -attitude.pitch().as_radians();
@@ -109,6 +117,9 @@ impl Reading {
             ),
             max_abs_duty: if ride { 0.95 } else { 0.12 },
         };
+        let a = imu.acceleration();
+        let (ax, ay, az) = (a.x().as_g(), a.y().as_g(), a.z().as_g());
+        let n2 = ax * ax + ay * ay + az * az;
         let electrical = Electrical {
             volts,
             motor_c: motor.motor_temperature().temperature().as_degrees_celsius(),
@@ -119,12 +130,7 @@ impl Reading {
             duty: motor.duty_cycle().ratio().as_ratio(),
             // Reject abnormal vertical acceleration. This cannot prove tire contact.
             traction: if ride {
-                let a = imu.acceleration();
-                let x = a.x().as_g();
-                let y = a.y().as_g();
-                let z = a.z().as_g();
-                let n2 = x * x + y * y + z * z;
-                n2.is_finite() && n2 <= 64.
+                n2.is_finite() && (0.25..=64.).contains(&n2)
             } else {
                 (0.7..=1.3).contains(&imu.acceleration().z().as_g())
             },
@@ -160,6 +166,20 @@ impl Reading {
             duty: electrical.duty,
             motor_c: electrical.motor_c,
             fet_c: electrical.fet_c,
+            unloaded: ride
+                && n2.is_finite()
+                && n2 < 0.25
+                && electrical.volts.is_finite()
+                && electrical.volts >= limits.min_v
+                && electrical.volts <= limits.max_v
+                && electrical.motor_c.is_finite()
+                && electrical.motor_c <= limits.max_motor_c
+                && electrical.fet_c.is_finite()
+                && electrical.fet_c <= limits.max_fet_c
+                && electrical.duty.is_finite()
+                && electrical.duty.abs() <= limits.max_abs_duty
+                && !electrical.firmware_fault,
+            config_generation,
         }
     }
 
@@ -187,6 +207,9 @@ impl Reading {
             return Some(9);
         }
         if let Protection::Blocked = f.protection {
+            if ride && driving && self.unloaded {
+                return None;
+            }
             return Some(7);
         }
         None
@@ -197,8 +220,9 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let (config, ride) = ctx.with_state(|s| (s.config, s.mode == super::ArmMode::Ride));
-        let reading = Reading::read(fw, sample, config, ride);
+        let (config, ride, generation) =
+            ctx.with_state(|s| (s.config, s.mode == super::ArmMode::Ride, s.generation));
+        let reading = Reading::read(fw, sample, config, ride, generation);
         ctx.with_state_mut(|s| s.publish(reading, now(fw), &fw.motor()));
     }
 }
@@ -211,6 +235,8 @@ fn both_channels_must_cross_the_active_threshold() {
         (2., 0., Pads::One),
         (1.49, 2., Pads::One),
         (2., 1.49, Pads::One),
+        (1., 1., Pads::Indeterminate),
+        (1., 0.2, Pads::Indeterminate),
         (2., 2., Pads::Both),
         (f32::NAN, 2., Pads::Invalid),
         (2., 3.5, Pads::Invalid),

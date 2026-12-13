@@ -238,6 +238,8 @@ impl Rig {
                     duty: 0.,
                     motor_c: 25.,
                     fet_c: 25.,
+                    unloaded: false,
+                    config_generation: self.session.generation,
                 },
                 time,
                 &self.motor,
@@ -247,8 +249,14 @@ impl Rig {
                 .take(&mut self.session, time, &self.motor)
                 .unwrap();
             let result = self.worker.solve(&job, time);
-            self.session
-                .finish(&job, result, time.wrapping_add(400), 300, &self.motor);
+            self.session.finish(
+                &job,
+                result,
+                time.wrapping_add(400),
+                300,
+                Diagnostics::default(),
+                &self.motor,
+            );
         }
     }
     fn engaged() -> Self {
@@ -379,6 +387,11 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             mode: s.mode,
             config: s.config,
             margin: 1.,
+            unloaded: false,
+            speed: rig.input.sample.speed,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
         };
         match cause {
             0 => s.watchdog(t.wrapping_add(3100), &rig.motor),
@@ -409,8 +422,14 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
         }
         assert_eq!(rig.motor.releases.get(), 1);
         let before = rig.motor.calls.get();
-        rig.session
-            .finish(&old, Decision::Request(1.), t, 100, &rig.motor);
+        rig.session.finish(
+            &old,
+            Decision::Request(1.),
+            t,
+            100,
+            Diagnostics::default(),
+            &rig.motor,
+        );
         assert_eq!(rig.motor.calls.get(), before);
         assert!(!rig.session.driving && !rig.session.armed);
     }
@@ -505,7 +524,16 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
                 .unwrap();
             let decision = worker.solve(&job, time);
             package
-                .with_state_mut(|s| s.finish(&job, decision, time + 200, 200, &fw.motor()))
+                .with_state_mut(|s| {
+                    s.finish(
+                        &job,
+                        decision,
+                        time + 200,
+                        200,
+                        Diagnostics::default(),
+                        &fw.motor(),
+                    )
+                })
                 .unwrap();
         }
     };
@@ -587,6 +615,11 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
             mode: rig.session.mode,
             config: rig.session.config,
             margin: 1.,
+            unloaded: false,
+            speed: rig.input.sample.speed,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
         };
         let issued = rig.motor.calls.get();
         if superseded {
@@ -598,6 +631,7 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
             Decision::Request(1.),
             now.wrapping_add(delay),
             delay,
+            Diagnostics::default(),
             &rig.motor,
         );
         assert_eq!(rig.motor.calls.get(), issued);
@@ -752,6 +786,8 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
                 duty: 0.85,
                 motor_c: 25.,
                 fet_c: 26.,
+                unloaded: false,
+                config_generation: rig.session.generation,
             },
             rig.input.acquired_us,
             &rig.motor,
@@ -759,12 +795,22 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
         let now = rig.input.acquired_us;
         let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
         let result = rig.worker.solve(&job, now);
+        let mut diagnostics = Diagnostics {
+            speed: job.speed,
+            duty: job.duty,
+            motor_c: job.motor_c,
+            fet_c: job.fet_c,
+            ..Diagnostics::default()
+        };
         if let Some(rolling) = rig.worker.rolling.as_ref() {
-            rig.session.diagnostics.equilibrium = rolling.equilibrium_amps();
-            rig.session.diagnostics.attitude = rolling.attitude_amps();
-            rig.session.diagnostics.pushback = rolling.pushback_deg();
+            diagnostics.equilibrium = rolling.equilibrium_amps();
+            diagnostics.attitude = rolling.attitude_amps();
+            diagnostics.pushback = rolling.pushback_deg();
+            diagnostics.grade = rolling.estimated_grade();
         }
-        rig.session.finish(&job, result, now + 400, 300, &rig.motor);
+        diagnostics.margin = job.margin;
+        rig.session
+            .finish(&job, result, now + 400, 300, diagnostics, &rig.motor);
     }
     assert!(rig.session.armed);
     assert!(rig.session.diagnostics.pushback.abs() > f32::EPSILON);
@@ -806,7 +852,7 @@ fn ride_fault_stops_release_the_motor() {
                 assert_eq!(rig.session.stage, 7);
             }
             _ => {
-                let t = rig.input.acquired_us.wrapping_add(3101);
+                let t = rig.input.acquired_us.wrapping_add(10_001);
                 rig.session.watchdog(t, &rig.motor);
                 assert_eq!(rig.session.stage, 5);
             }
@@ -907,6 +953,242 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
         };
     }
     assert!((after_stop / after_stop_standard - 0.62775 / 0.4).abs() < 0.02);
+}
+
+fn ride_step(rig: &mut Rig, pads: Pads, unloaded: bool, protection: Protection) {
+    rig.input.acquired_us = rig.input.acquired_us.wrapping_add(2000);
+    rig.input.pads = pads;
+    rig.input.protection = protection;
+    let time = rig.input.acquired_us;
+    rig.session.publish(
+        Reading {
+            frame: rig.input,
+            adc: [0.; 2],
+            volts: 59.,
+            erpm: 0.,
+            margin: 1.,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
+            unloaded,
+            config_generation: rig.session.generation,
+        },
+        time,
+        &rig.motor,
+    );
+    let Some(job) = rig.worker.take(&mut rig.session, time, &rig.motor) else {
+        return;
+    };
+    let result = rig.worker.solve(&job, time);
+    rig.session.finish(
+        &job,
+        result,
+        time + 400,
+        300,
+        Diagnostics::default(),
+        &rig.motor,
+    );
+}
+
+#[test]
+fn ride_tolerates_brief_unloaded_and_stops_on_sustained_freefall() {
+    let mut rig = Rig::default();
+    rig.arm_ride();
+    rig.run(55, Pads::Released);
+    rig.run(85, Pads::Both);
+    assert!(rig.session.driving);
+    for _ in 0..25 {
+        ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
+    }
+    assert!(rig.session.armed && rig.session.driving);
+    assert_eq!(rig.session.issued, 0.);
+    for _ in 0..51 {
+        ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
+    }
+    assert_eq!(rig.session.stage, 7);
+    assert!(!rig.session.armed && !rig.session.driving);
+    assert_eq!(rig.motor.releases.get(), 1);
+}
+
+#[test]
+fn ride_treats_indeterminate_pads_as_absent_at_speed() {
+    let mut rig = Rig::default();
+    rig.arm_ride();
+    rig.run(55, Pads::Released);
+    rig.run(85, Pads::Both);
+    rig.input.sample.speed = 2.;
+    rig.run(1, Pads::Both);
+    for _ in 0..126 {
+        ride_step(
+            &mut rig,
+            Pads::Indeterminate,
+            false,
+            Protection::Available(Bounds::symmetric(55.)),
+        );
+    }
+    assert_eq!(rig.session.stage, 8);
+    assert!(!rig.session.armed && !rig.session.driving);
+    assert_eq!(rig.motor.releases.get(), 1);
+}
+
+#[test]
+fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
+    let mut rig = Rig::engaged();
+    rig.session.mode = ArmMode::Ride;
+    let t = rig.input.acquired_us.wrapping_add(2000);
+    let reading = Reading {
+        frame: rig.input,
+        adc: [0.; 2],
+        volts: 59.,
+        erpm: 0.,
+        margin: 1.,
+        duty: 0.,
+        motor_c: 25.,
+        fet_c: 25.,
+        unloaded: false,
+        config_generation: rig.session.generation,
+    };
+    rig.session.publish(reading, t, &rig.motor);
+    rig.session.publish(reading, t, &rig.motor);
+    let _job = rig.worker.take(&mut rig.session, t, &rig.motor).unwrap();
+    assert_eq!(rig.session.transient_timing_faults, 1);
+    assert!(rig.session.armed && rig.session.driving);
+    assert!(rig.session.issued.abs() > 0.);
+    let calls = rig.motor.calls.get();
+    let mut time = t;
+    for expected_faults in [2, 3] {
+        time = time.wrapping_add(2000);
+        rig.session.publish(
+            Reading {
+                frame: rig.input,
+                ..reading
+            },
+            time,
+            &rig.motor,
+        );
+        rig.session.publish(
+            Reading {
+                frame: rig.input,
+                ..reading
+            },
+            time,
+            &rig.motor,
+        );
+        let _job = rig.worker.take(&mut rig.session, time, &rig.motor).unwrap();
+        if expected_faults == 2 {
+            assert!(rig.session.armed);
+            assert_eq!(rig.session.transient_timing_faults, 2);
+        } else {
+            assert!(!rig.session.armed);
+        }
+    }
+    assert_eq!(rig.session.stage, 5);
+    assert!(!rig.session.armed && !rig.session.driving);
+    assert_eq!(rig.motor.releases.get(), 1);
+    assert_eq!(rig.motor.calls.get(), calls);
+}
+
+#[test]
+fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
+    let mut rig = Rig::engaged();
+    let count = rig.session.count;
+    let mut stale = rig.session.reading.unwrap();
+    stale.config_generation = rig.session.generation.wrapping_sub(1);
+    rig.session
+        .publish(stale, rig.input.acquired_us, &rig.motor);
+    assert_eq!(rig.session.count, count);
+    rig.session.diagnostics = Diagnostics {
+        equilibrium: 1.,
+        attitude: 2.,
+        pushback: 3.,
+        grade: 4.,
+        margin: 5.,
+        ..Diagnostics::default()
+    };
+    let job = Job {
+        frame: rig.input,
+        armed: true,
+        generation: rig.session.generation.wrapping_sub(1),
+        count,
+        issued: 1.,
+        mode: rig.session.mode,
+        config: rig.session.config,
+        margin: 1.,
+        unloaded: false,
+        speed: 0.,
+        duty: 0.,
+        motor_c: 0.,
+        fet_c: 0.,
+    };
+    rig.session.finish(
+        &job,
+        Decision::Request(2.),
+        rig.input.acquired_us,
+        10,
+        Diagnostics::default(),
+        &rig.motor,
+    );
+    assert_eq!(rig.session.diagnostics.pushback, 3.);
+    rig.session.stop(5, &rig.motor);
+    let d = rig.session.diagnostics;
+    assert_eq!(
+        [d.equilibrium, d.attitude, d.pushback, d.grade, d.margin],
+        [0.; 5]
+    );
+}
+
+#[test]
+fn config_write_invalidates_challenge_and_reload_resets_defaults() {
+    let mut rig = Rig::default();
+    let t = rig.input.acquired_us.wrapping_add(500);
+    let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
+    let mut write = [0; 56];
+    write[..6].copy_from_slice(b"KEEL\x02\x0b");
+    for (i, v) in [
+        0.1325_f32,
+        0.62775,
+        80.5 * 0.45359237,
+        0.06,
+        0.,
+        54.,
+        35.,
+        22.,
+        6.,
+        45.,
+        63.,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write[8 + i * 4..12 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    write[52..54].copy_from_slice(&15_u16.to_le_bytes());
+    assert_eq!(rig.session.packet(&write, t, &rig.motor).unwrap()[6], 1);
+    let mut arm = *b"KEEL\x02\x09\0\0\0\0";
+    arm[6..10].copy_from_slice(&status[8..12]);
+    assert_eq!(rig.session.packet(&arm, t, &rig.motor).unwrap()[5], 0);
+    let reloaded = Session::new().unwrap();
+    assert!(!reloaded.armed);
+    assert_eq!(reloaded.config.board.radius_m, BoardParams::pint().radius_m);
+    assert_eq!(
+        reloaded.config.board.kt_nm_per_a,
+        BoardParams::pint().kt_nm_per_a
+    );
+}
+
+#[test]
+fn ride_pre_engagement_expires_after_30s_without_mounting() {
+    let mut rig = Rig::default();
+    rig.arm_ride();
+    rig.run(15_001, Pads::Released);
+    assert_eq!(rig.session.stage, 12);
+    assert!(!rig.session.armed);
+    let mut mounted = Rig::default();
+    mounted.arm_ride();
+    mounted.run(55, Pads::Released);
+    mounted.run(85, Pads::Both);
+    mounted.run(15_001, Pads::Both);
+    assert!(mounted.session.armed && mounted.session.driving);
 }
 
 mod trace;

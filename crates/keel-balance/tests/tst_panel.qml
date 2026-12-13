@@ -58,6 +58,7 @@ TestCase {
         var view = new DataView(data.buffer)
         for (var i = 0; i < 9; i++)
             view.setFloat32(12 + i * 4, i + 0.25, true)
+        view.setFloat32(28, 0.42, true)
         if (invalid)
             view.setFloat32(20, NaN, true)
         VescIf.customAppDataReceived(data.buffer)
@@ -146,10 +147,20 @@ TestCase {
         var diagnostics = findChild(panel,"rideDiagnostics")
         rideDiagnostics()
         waitForRendering(panel)
-        compare(diagnostics.text, "Equilibrium 1.3 A  ·  Pushback 3.3°  ·  Margin 425%")
+        compare(diagnostics.text, "Equilibrium 1.3 A  ·  Pushback 3.3°  ·  Margin 42%")
         var previousDiagnostics = diagnostics.text
         panel.receive(rideDiagnostics(true))
         compare(diagnostics.text, previousDiagnostics)
+        var badMargin = rideDiagnostics()
+        new DataView(badMargin).setFloat32(28, 1.5, true)
+        panel.receive(badMargin)
+        compare(diagnostics.text, previousDiagnostics)
+        var wrongMode = rideDiagnostics()
+        new DataView(wrongMode).setUint8(6, 1)
+        panel.receive(wrongMode)
+        compare(diagnostics.text, previousDiagnostics)
+        wait(1850)
+        verify(!diagnostics.visible)
         mouseClick(stop)
         var previous=panel.mode
         var bad=respond(3,0,500)
@@ -167,5 +178,19 @@ TestCase {
         verify(!panel.live)
         verify(!findChild(panel,"handtest").enabled)
         compare(VescIf.writes.length,0)
+    }
+
+    function test_pending_requires_matching_ack_and_accepts_same_sample_count() {
+        respond(0,0,321)
+        var ride = findChild(panel,"ride")
+        mouseClick(ride)
+        verify(panel.pending)
+        var unrelated = respond(0,0,400)
+        verify(panel.pending)
+        var ack = respond(2,1,400)
+        new DataView(ack).setUint32(12, panel.count, true)
+        panel.receive(ack)
+        verify(!panel.pending)
+        compare(panel.mode,2)
     }
 }
