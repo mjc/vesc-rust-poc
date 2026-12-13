@@ -45,6 +45,66 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Error, Fields, Path, Result, parse_macro_input};
 
+fn contract_record<T: serde::Serialize>(
+    kind: vescpkg_schema::contract::ContractRecordKind,
+    value: &T,
+) -> TokenStream {
+    let bytes = vescpkg_schema::contract::encode_contract_record(kind, value)
+        .expect("contract records serialize");
+    let asm = vescpkg_schema::contract::format_asm_bytes(&bytes);
+    let asm = syn::LitStr::new(&asm, proc_macro2::Span::call_site());
+    quote!(::vescpkg_rs::__vescpkg_contract_record!(#asm);)
+}
+
+fn settings_record(
+    name: &str,
+    signature: u32,
+    byte_len: usize,
+    preview: bool,
+    fields: &[Field],
+) -> TokenStream {
+    use vescpkg_schema::contract::{SettingsContract, SettingsFieldContract};
+    let fields = fields
+        .iter()
+        .map(|field| SettingsFieldContract {
+            name: field.name.clone(),
+            label: field.label.clone(),
+            kind: match field.kind {
+                Kind::Bool => "bool",
+                Kind::U8 => "u8",
+                Kind::U16 => "u16",
+                Kind::I32 => "i32",
+                Kind::F32 => "f32",
+            }
+            .into(),
+            unit: field.unit.clone(),
+            default: field.default.clone(),
+            min: Some(field.min.clone()),
+            max: Some(field.max.clone()),
+            step: field.step.clone(),
+            decimals: field.decimals,
+            group: field.group.clone(),
+            subgroup: field.subgroup.clone(),
+            visible_if: field.visible_if.clone(),
+            choices: field
+                .choices
+                .iter()
+                .map(|(value, label)| (*value, label.clone()))
+                .collect(),
+        })
+        .collect();
+    contract_record(
+        vescpkg_schema::contract::ContractRecordKind::Settings,
+        &SettingsContract {
+            type_name: name.into(),
+            signature,
+            byte_len,
+            preview,
+            fields,
+        },
+    )
+}
+
 /// Generate defaults, validated serialization and VESC XML for named settings.
 ///
 /// To keep an existing VESC wire layout, wrap `CustomConfigImage<LEN>` in a
@@ -295,7 +355,9 @@ fn expand_fields(input: &DeriveInput, hooks: Hooks) -> Result<TokenStream> {
         },
     );
     let preview = hooks.preview;
+    let contract = settings_record(&name.to_string(), signature, len, preview, &schema);
     Ok(quote! {
+        #contract
         impl ::core::default::Default for #name {
             fn default() -> Self { Self { #defaults } }
         }
@@ -453,6 +515,216 @@ fn codec_tokens(fields: &syn::FieldsNamed, schema: &[Field]) -> Result<CodecToke
         encode: bodies.encode,
         decode: bodies.decode,
     })
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use quote::quote;
+    use vescpkg_schema::contract::{
+        EventContract, EventVariantContract, InputFieldContract, InputsContract, MessageContract,
+        MessageFieldContract, SettingsContract, SettingsFieldContract, TelemetryContract,
+        TelemetryFieldContract,
+    };
+
+    fn record_bytes(tokens: TokenStream) -> Vec<u8> {
+        fn find(group: &proc_macro2::Group) -> Option<String> {
+            for token in group.stream() {
+                match token {
+                    proc_macro2::TokenTree::Literal(literal) => {
+                        let literal: syn::LitStr = syn::parse_str(&literal.to_string()).ok()?;
+                        if literal.value().starts_with(".byte ") {
+                            return Some(literal.value());
+                        }
+                    }
+                    proc_macro2::TokenTree::Group(group) => {
+                        if let Some(found) = find(&group) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        let asm = tokens
+            .into_iter()
+            .find_map(|token| match token {
+                proc_macro2::TokenTree::Group(group) => find(&group),
+                _ => None,
+            })
+            .expect("generated record macro has assembler bytes");
+        asm.lines()
+            .flat_map(|line| line.trim_start_matches(".byte ").split(", "))
+            .map(|value| u8::from_str_radix(value.trim_start_matches("0x"), 16).unwrap())
+            .collect()
+    }
+
+    fn decoded(tokens: TokenStream) -> vescpkg_schema::contract::PackageContract {
+        let bytes = record_bytes(tokens);
+        vescpkg_schema::contract::decode_contract_section(&bytes).unwrap()
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "checks every derive record against its complete decoded contract"
+    )]
+    fn every_derive_emits_a_decodable_exact_contract_record() {
+        let settings = syn::parse2(quote! {
+            struct Settings { #[vesc(default = 1, min = 0, max = 3)] level: u8 }
+        })
+        .unwrap();
+        let settings_fields = named_fields(&settings)
+            .unwrap()
+            .named
+            .iter()
+            .map(Field::parse)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let signature = xml::generate(&settings_fields).0;
+        let settings_contract = SettingsContract {
+            type_name: "Settings".into(),
+            signature,
+            byte_len: 5,
+            preview: false,
+            fields: vec![SettingsFieldContract {
+                name: "level".into(),
+                label: "level".into(),
+                kind: "u8".into(),
+                unit: String::new(),
+                default: "1".into(),
+                min: Some("0".into()),
+                max: Some("3".into()),
+                step: None,
+                decimals: None,
+                group: "General".into(),
+                subgroup: "Settings".into(),
+                visible_if: None,
+                choices: vec![],
+            }],
+        };
+        let config_expansion = expand_fields(&settings, Hooks::default()).unwrap();
+        assert!(
+            config_expansion
+                .to_string()
+                .contains("__vescpkg_contract_record")
+        );
+        assert_eq!(decoded(config_expansion).settings, vec![settings_contract]);
+
+        let message = syn::parse2(quote! {
+            #[vesc_message(id = 7)] struct Ping { value: u16 }
+        })
+        .unwrap();
+        let message_expansion = message::expand(&message).unwrap();
+        assert!(
+            message_expansion
+                .to_string()
+                .contains("__vescpkg_contract_record")
+        );
+        assert_eq!(decoded(message_expansion).messages, vec![MessageContract {
+            type_name: "Ping".into(), id: 7, byte_len: 4,
+            fields: vec![MessageFieldContract { name: "value".into(), wire_type: "u16".into(), offset: 2, length: 2 }],
+            qml_js: "export const PingId = 7;\nexport function encodePing(value) { const bytes = new Uint8Array(4); const view = new DataView(bytes.buffer); view.setUint16(0, 7, false);  view.setUint16(2, value.value, false); return bytes; }\nexport function decodePing(bytes) { if (bytes.byteLength !== 4) throw new RangeError('invalid Ping length'); const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); if (view.getUint16(0, false) !== 7) throw new TypeError('invalid Ping id'); const value = {value: view.getUint16(2, false)};  return value; }".into(),
+        }]);
+
+        let tagged_message = syn::parse2(quote! {
+            #[vesc_message(id = 8)] enum Command {
+                #[vesc_message(tag = 1)] Start { value: u8 },
+                #[vesc_message(tag = 2)] Set { value: u8 },
+            }
+        })
+        .unwrap();
+        let tagged_expansion = message::expand(&tagged_message).unwrap();
+        assert!(
+            tagged_expansion
+                .to_string()
+                .contains("__vescpkg_contract_record")
+        );
+        let tagged_contract = decoded(tagged_expansion).messages;
+        assert_eq!(tagged_contract.len(), 1);
+        assert_eq!(tagged_contract[0].type_name, "Command");
+        assert_eq!(tagged_contract[0].id, 8);
+        assert_eq!(tagged_contract[0].byte_len, 4);
+        assert_eq!(
+            tagged_contract[0].fields,
+            vec![
+                MessageFieldContract {
+                    name: "Start.value".into(),
+                    wire_type: "u8".into(),
+                    offset: 3,
+                    length: 1,
+                },
+                MessageFieldContract {
+                    name: "Set.value".into(),
+                    wire_type: "u8".into(),
+                    offset: 3,
+                    length: 1,
+                },
+            ]
+        );
+        assert!(tagged_contract[0].qml_js.contains("encodeCommand"));
+
+        let telemetry =
+            syn::parse2(quote! { struct Metrics { #[metric(id = 1, name = "bus")] bus: Voltage } })
+                .unwrap();
+        let telemetry_expansion = telemetry::expand_telemetry(&telemetry).unwrap();
+        assert!(
+            telemetry_expansion
+                .to_string()
+                .contains("__vescpkg_contract_record")
+        );
+        assert_eq!(
+            decoded(telemetry_expansion).telemetry,
+            vec![TelemetryContract {
+                type_name: "Metrics".into(),
+                fields: vec![TelemetryFieldContract {
+                    id: 1,
+                    name: "bus".into(),
+                    unit: "V".into()
+                }]
+            }]
+        );
+
+        let event = syn::parse2(quote! { enum Events { #[event(id = 2)] Started } }).unwrap();
+        let event_expansion = telemetry::expand_event(&event).unwrap();
+        assert!(
+            event_expansion
+                .to_string()
+                .contains("__vescpkg_contract_record")
+        );
+        assert_eq!(
+            decoded(event_expansion).events,
+            vec![EventContract {
+                type_name: "Events".into(),
+                variants: vec![EventVariantContract {
+                    id: 2,
+                    name: "Started".into()
+                }]
+            }]
+        );
+
+        let inputs =
+            syn::parse2(quote! { struct Inputs { #[required] speed: Reading<ElectricalSpeed> } })
+                .unwrap();
+        let inputs_expansion = inputs::expand(&inputs).unwrap();
+        assert!(
+            inputs_expansion
+                .to_string()
+                .contains("__vescpkg_contract_record")
+        );
+        assert_eq!(
+            decoded(inputs_expansion).inputs,
+            vec![InputsContract {
+                type_name: "Inputs".into(),
+                fields: vec![InputFieldContract {
+                    field: "speed".into(),
+                    signal: "ElectricalSpeed".into(),
+                    required: true
+                }]
+            }]
+        );
+    }
 }
 
 #[derive(Default)]

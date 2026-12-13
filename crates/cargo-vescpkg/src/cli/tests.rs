@@ -59,6 +59,23 @@ fn parse_args_builds_typed_package_options() {
 }
 
 #[test]
+fn parses_contract_show_with_json_flag() {
+    let Command::Contract(args) =
+        parse_args(["cargo-vescpkg", "contract", "show", "image.elf", "--json"])
+            .expect("contract show parses")
+    else {
+        panic!("expected Contract");
+    };
+    assert_eq!(
+        args.command,
+        super::ContractSubcommand::Show {
+            elf: PathBuf::from("image.elf"),
+            json: true
+        }
+    );
+}
+
+#[test]
 fn parse_args_builds_check_options_with_defaults_and_overrides() {
     let Command::Check(defaults) = parse_args(["cargo-vescpkg", "check"]).expect("parse check")
     else {

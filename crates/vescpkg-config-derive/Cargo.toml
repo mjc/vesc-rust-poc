@@ -17,4 +17,6 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 proc-macro2 = "1"
 quote = "1"
 roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
 syn = { version = "2", features = ["full"] }
+vescpkg-schema = { version = "0.1.0", path = "../vescpkg-schema" }

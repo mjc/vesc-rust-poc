@@ -4,6 +4,10 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::HashSet;
 use syn::{Data, DeriveInput, Error, Fields, LitInt, LitStr, Result};
+use vescpkg_schema::contract::{
+    ContractRecordKind, EventContract, EventVariantContract, TelemetryContract,
+    TelemetryFieldContract,
+};
 
 /// Expand `VescTelemetry` for a named struct.
 pub(crate) fn expand_telemetry(input: &DeriveInput) -> Result<TokenStream> {
@@ -27,6 +31,7 @@ pub(crate) fn expand_telemetry(input: &DeriveInput) -> Result<TokenStream> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     let mut metadata = Vec::new();
+    let mut contract_fields = Vec::new();
     for field in &fields.named {
         let mut parsed = None;
         for attr in &field.attrs {
@@ -54,11 +59,24 @@ pub(crate) fn expand_telemetry(input: &DeriveInput) -> Result<TokenStream> {
         }
         let field_name = &metric_name;
         let unit = unit.unwrap_or_else(|| LitStr::new(infer_unit(&field.ty), field.ty.span()));
+        contract_fields.push(TelemetryFieldContract {
+            id,
+            name: metric_name.value(),
+            unit: unit.value(),
+        });
         metadata.push(quote! {
             ::vescpkg_rs::TelemetryFieldMeta { id: #id, name: #field_name, unit: #unit }
         });
     }
+    let contract = crate::contract_record(
+        ContractRecordKind::Telemetry,
+        &TelemetryContract {
+            type_name: name.to_string(),
+            fields: contract_fields,
+        },
+    );
     Ok(quote! {
+        #contract
         impl ::vescpkg_rs::TelemetrySchema for #name {
             const FIELDS: &'static [::vescpkg_rs::TelemetryFieldMeta] = &[#(#metadata),*];
         }
@@ -104,20 +122,7 @@ fn infer_unit(ty: &syn::Type) -> &'static str {
     let Some(segment) = last_segment(ty) else {
         return "";
     };
-    match segment.ident.to_string().as_str() {
-        "Voltage" => "V",
-        "Current" => "A",
-        "ElectricalSpeed" | "MechanicalSpeed" | "Rpm" => "RPM",
-        "Speed" => "m/s",
-        "Temperature" | "MosfetTemperature" | "MotorTemperature" => "C",
-        "Angle" => "rad",
-        "Distance" => "m",
-        "Power" => "W",
-        "Energy" => "Wh",
-        "Charge" => "Ah",
-        "DutyCycle" => "ratio",
-        _ => "",
-    }
+    vescpkg_schema::units::telemetry_unit_suffix(&segment.ident.to_string())
 }
 
 fn inner_type(ty: &syn::Type) -> &syn::Type {
@@ -155,6 +160,7 @@ pub(crate) fn expand_event(input: &DeriveInput) -> Result<TokenStream> {
     let mut names = HashSet::new();
     let mut metadata = Vec::new();
     let mut arms = Vec::new();
+    let mut contract_variants = Vec::new();
     for variant in &data.variants {
         let ident = &variant.ident;
         let mut parsed = None;
@@ -187,6 +193,10 @@ pub(crate) fn expand_event(input: &DeriveInput) -> Result<TokenStream> {
         metadata.push(quote! {
             ::vescpkg_rs::EventVariantMeta { id: #id, name: #event_name }
         });
+        contract_variants.push(EventVariantContract {
+            id,
+            name: event_name.value(),
+        });
         let pattern = match &variant.fields {
             Fields::Unit => quote!(Self::#ident),
             Fields::Unnamed(_) => quote!(Self::#ident(..)),
@@ -194,7 +204,15 @@ pub(crate) fn expand_event(input: &DeriveInput) -> Result<TokenStream> {
         };
         arms.push(quote!(#pattern => #id));
     }
+    let contract = crate::contract_record(
+        ContractRecordKind::Event,
+        &EventContract {
+            type_name: name.to_string(),
+            variants: contract_variants,
+        },
+    );
     Ok(quote! {
+        #contract
         impl ::vescpkg_rs::EventSchema for #name {
             const VARIANTS: &'static [::vescpkg_rs::EventVariantMeta] = &[#(#metadata),*];
             fn event_id(self) -> u16 {

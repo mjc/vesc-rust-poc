@@ -54,6 +54,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `preview` | host only; runs package code | Run the opted-in package executable to generate a VESC QML settings panel and interactive HTML preview; `--qml-output package/ui.qml` writes the panel to the package asset path for the next build, `--messages-output package/messages.js` writes a QML message bundle; `--overwrite`/`-f` replaces existing output files |
 | `inspect` | host only | Inspect a `.vescpkg` package name, description size, Lisp/native payload sizes, and QML UI size/fullscreen metadata; `--json` emits machine-readable output |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
+| `contract` | host only | Show the package contract embedded in an ARM ELF with `contract show <ELF>`; `--json` emits the complete contract as JSON |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
 | `package-pack` | read-only on the controller; host output only | Pack an external `pkgdesc.qml` descriptor and its Lisp, QML, markdown, and native assets into a `.vescpkg` archive |
@@ -146,6 +147,11 @@ or linker tools are reported with a pointer to `cargo vescpkg setup`.
 
 Pass `--size` to include the native ELF and archive size report after a
 successful check.
+
+## Show an ELF package contract
+
+Use `cargo vescpkg contract show <ELF>` to read the contract metadata embedded
+in an ARM ELF. Add `--json` to emit the complete contract as JSON.
 
 Run `cargo vescpkg upgrade` in a generated project to update its SDK Git pins
 to the revision used by the installed `cargo-vescpkg`. The command updates

@@ -82,8 +82,10 @@ pub(super) fn expand(input: &DeriveInput, attr: &Attribute) -> Result<TokenStrea
     let constants = layout(&schema.fields, &file)?;
     let name = &input.ident;
     let signature = schema.signature;
+    let contract = crate::settings_record(&name.to_string(), signature, len, false, &[]);
     let defaults = syn::LitByteStr::new(&schema.defaults, file.span());
     Ok(quote! {
+        #contract
         // Keep Cargo's dependency tracking without embedding the uncompressed XML.
         const _: &[u8] = include_bytes!(#source);
         impl #name { #constants }

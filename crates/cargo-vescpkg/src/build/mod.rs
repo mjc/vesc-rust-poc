@@ -105,6 +105,23 @@ fn build_package_artifacts(
     }
     fs::create_dir_all(output_dir.join("src"))?;
     let flat_bin_path = output_dir.join("src/package_lib.bin");
+    let elf_bytes = fs::read(&artifacts.elf)?;
+    if let Some(mut contract) = crate::elf_audit::extract_contract_section(&elf_bytes)
+        .map_err(|error| BuildError(error.to_string()))?
+    {
+        contract.package_name = Some(package.name.clone());
+        let package_record = vescpkg_schema::contract::encode_contract_record(
+            vescpkg_schema::contract::ContractRecordKind::Package,
+            &contract,
+        )
+        .map_err(|error| BuildError(format!("failed to encode package contract: {error}")))?;
+        contract = vescpkg_schema::contract::decode_contract_section(&package_record).map_err(
+            |error| BuildError(format!("failed to update package contract digest: {error}")),
+        )?;
+        let json = serde_json::to_string_pretty(&contract)
+            .map_err(|error| BuildError(error.to_string()))?;
+        fs::write(output_dir.join("contract.json"), format!("{json}\n"))?;
+    }
     write_flattened_elf(&artifacts.elf, &flat_bin_path)?;
     let generated = artifacts.out_dir.as_ref().map(|path| path.join("vescpkg"));
     if let Some(generated) = generated.as_ref() {

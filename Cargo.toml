@@ -2,6 +2,7 @@
 members = [
     "crates/vescpkg-rs-sys",
     "crates/vescpkg-rs-units",
+    "crates/vescpkg-schema",
     "crates/vescpkg-build-support",
     "crates/vescpkg-config-derive",
     "crates/vescpkg-rs",

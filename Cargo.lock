@@ -201,6 +201,7 @@ dependencies = [
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs-units",
+ "vescpkg-schema",
  "zopfli",
 ]
 
@@ -1483,7 +1484,9 @@ dependencies = [
  "proc-macro2",
  "quote",
  "roxmltree",
+ "serde",
  "syn 2.0.119",
+ "vescpkg-schema",
 ]
 
 [[package]]
@@ -1517,6 +1520,14 @@ name = "vescpkg-rs-units"
 version = "0.1.0"
 dependencies = [
  "fugit",
+]
+
+[[package]]
+name = "vescpkg-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

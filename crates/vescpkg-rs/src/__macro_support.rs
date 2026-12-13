@@ -75,6 +75,24 @@ macro_rules! __vescpkg_stack_audit_record {
     };
 }
 
+/// Emit a serialized package contract record into the contract metadata section on ARM.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __vescpkg_contract_record {
+    ($asm_bytes:literal) => {
+        #[cfg(all(not(test), target_arch = "arm"))]
+        const _: () = {
+            mod __vescpkg_contract_asm {
+                core::arch::global_asm!(
+                    ".pushsection .vescpkg.contract,\"R\",%progbits",
+                    $asm_bytes,
+                    ".popsection",
+                );
+            }
+        };
+    };
+}
+
 /// Build package state access from a macro-generated firmware lookup.
 ///
 /// # Safety

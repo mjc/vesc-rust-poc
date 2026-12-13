@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::package_format::PackageCompression;
 
 mod check;
+mod contract;
 mod doctor;
 mod fob;
 mod init;
@@ -52,6 +53,8 @@ enum Command {
     Preview(PreviewArgs),
     /// Inspect a built `.vescpkg` archive's metadata, native payload, QML UI, and embedded config summary.
     Inspect(InspectArgs),
+    /// Show the non-loadable package contract embedded in an ARM ELF.
+    Contract(ContractArgs),
     /// Update generated Git SDK pins in the current Cargo manifest.
     Upgrade(UpgradeArgs),
     #[command(name = "elf-audit")]
@@ -114,6 +117,21 @@ struct BuildArgs {
     /// Compression strategy for `.vescpkg` and QML `qCompress` payloads.
     #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
     compression: PackageCompression,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct ContractArgs {
+    #[command(subcommand)]
+    command: ContractSubcommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum ContractSubcommand {
+    Show {
+        elf: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -603,6 +621,7 @@ where
         Ok(Command::Simulate(args)) => simulate::run(&args),
         Ok(Command::Preview(args)) => preview::run(args),
         Ok(Command::Inspect(args)) => inspect::run(&args),
+        Ok(Command::Contract(args)) => contract::run(args),
         Ok(Command::Upgrade(args)) => setup::run_upgrade(args),
         Ok(Command::ElfAudit(args)) => packages::run_elf_audit(&args),
         Ok(Command::SizeReport(args)) => packages::run_size_report(&args),

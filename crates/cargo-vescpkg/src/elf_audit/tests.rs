@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::fs;
 
 use super::{
     AuditOptions, IMAGE_OFFSET_MARKER_PREFIX, IMAGE_OFFSET_SECTION, R_ARM_ABS32, R_ARM_GOT_PREL,
@@ -260,6 +261,124 @@ fn valid_sections() -> [TestSection<'static>; 3] {
         TestSection::alloc(".init_fun", 0x6, 0x4, &[5, 6, 7, 8]),
         TestSection::alloc(".text", 0x6, 0x8, &[9, 10, 11, 12]),
     ]
+}
+
+#[test]
+fn contract_section_is_non_loadable_audited_and_decoded() {
+    let records =
+        vescpkg_schema::contract::decode_contract_section(&[]).expect("empty valid contract");
+    let data = vescpkg_schema::contract::encode_contract_record(
+        vescpkg_schema::contract::ContractRecordKind::Package,
+        &records,
+    )
+    .expect("encode package record");
+    let sections = [
+        valid_sections().as_slice(),
+        &[TestSection::progbits(
+            vescpkg_schema::contract::CONTRACT_SECTION_NAME,
+            0,
+            &data,
+        )],
+    ]
+    .concat();
+    let elf = build_arm_elf(
+        2,
+        40,
+        &sections,
+        &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+    );
+    audit_elf_bytes(&elf, false).expect("non-alloc contract is accepted");
+    let decoded = super::extract_contract_section(&elf)
+        .expect("extract contract")
+        .expect("contract present");
+    assert_eq!(
+        decoded,
+        vescpkg_schema::contract::decode_contract_section(&data).unwrap()
+    );
+    assert_eq!(
+        decoded.digest,
+        vescpkg_schema::contract::decode_contract_section(&data)
+            .unwrap()
+            .digest
+    );
+
+    let alloc = [
+        valid_sections().as_slice(),
+        &[TestSection::alloc(
+            vescpkg_schema::contract::CONTRACT_SECTION_NAME,
+            2,
+            0x20,
+            &data,
+        )],
+    ]
+    .concat();
+    let alloc_elf = build_arm_elf(2, 40, &alloc, &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)]);
+    assert!(audit_elf_bytes(&alloc_elf, false).is_err());
+
+    let corrupt = [
+        valid_sections().as_slice(),
+        &[TestSection::progbits(
+            vescpkg_schema::contract::CONTRACT_SECTION_NAME,
+            0,
+            b"bad",
+        )],
+    ]
+    .concat();
+    let corrupt_elf = build_arm_elf(2, 40, &corrupt, &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)]);
+    assert!(super::extract_contract_section(&corrupt_elf).is_err());
+}
+
+#[test]
+fn contract_metadata_does_not_change_objcopy_flattened_loadable_image() {
+    use std::process::Command;
+
+    let base = valid_sections();
+    let symbols = [("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)];
+    let short = [
+        base.as_slice(),
+        &[TestSection::progbits(
+            vescpkg_schema::contract::CONTRACT_SECTION_NAME,
+            0,
+            b"x",
+        )],
+    ]
+    .concat();
+    let long = [
+        base.as_slice(),
+        &[TestSection::progbits(
+            vescpkg_schema::contract::CONTRACT_SECTION_NAME,
+            0,
+            &[0x5a; 4096],
+        )],
+    ]
+    .concat();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let flatten = |sections: &[TestSection<'_>], name: &str| {
+        let elf = temp.path().join(format!("{name}.elf"));
+        let bin = temp.path().join(format!("{name}.bin"));
+        fs::write(&elf, build_arm_elf(2, 40, sections, &symbols)).expect("write fixture ELF");
+        let result = Command::new("arm-none-eabi-objcopy")
+            .arg(&elf)
+            .args(["-O", "binary"])
+            .arg(&bin)
+            .output()
+            .expect("arm-none-eabi-objcopy is installed for cargo-vescpkg tests");
+        assert!(
+            result.status.success(),
+            "objcopy failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::read(bin).expect("read flattened image")
+    };
+    let baseline = flatten(&base, "baseline");
+    let with_short_contract = flatten(&short, "short");
+    let with_long_contract = flatten(&long, "long");
+    assert!(
+        !baseline.is_empty(),
+        "fixture must contain a loadable image"
+    );
+    assert_eq!(with_short_contract, baseline);
+    assert_eq!(with_long_contract, baseline);
 }
 
 #[test]

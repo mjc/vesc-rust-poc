@@ -70,6 +70,12 @@ SECTIONS
         KEEP(*(.vescpkg.stack_audit))
     }
 
+    .vescpkg.contract 0 (INFO) :
+    {
+        KEEP(*(.vescpkg.contract))
+        KEEP(*(.vescpkg.contract.*))
+    }
+
     /DISCARD/ :
     {
         *(.ARM.exidx*)

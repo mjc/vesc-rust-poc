@@ -27,6 +27,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 vesc-protocol = { version = "0.1.0", path = "../vesc-protocol", features = ["fmt", "ble-loopback", "audio-smoke", "control-loop"] }
 vescpkg-build-support = { version = "0.1.0", path = "../vescpkg-build-support" }
+vescpkg-schema = { version = "0.1.0", path = "../vescpkg-schema" }
 vescpkg-rs-units = { version = "0.1.0", path = "../vescpkg-rs-units", features = ["fmt"] }
 uuid = "1"
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }

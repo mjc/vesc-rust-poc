@@ -82,6 +82,7 @@ const R_ARM_THM_GOT_BREL12: u8 = 131;
 const IMAGE_OFFSET_SECTION: &str = ".vescpkg.image_offsets";
 const IMAGE_OFFSET_MARKER_PREFIX: &str = "__vescpkg_image_offset_";
 const STACK_AUDIT_SECTION: &str = ".vescpkg.stack_audit";
+const CONTRACT_SECTION: &str = vescpkg_schema::contract::CONTRACT_SECTION_NAME;
 const STACK_AUDIT_RECORD_SIZE: usize = 12;
 const STACK_AUDIT_KIND_PACKET_CALLBACK: u32 = 1;
 const STACK_AUDIT_KIND_IMU_CALLBACK: u32 = 2;
@@ -221,6 +222,23 @@ pub(crate) fn has_writable_switch_table(path: &Path) -> bool {
 /// Audit raw ARM ELF32 flat-image bytes in memory.
 pub(crate) fn audit_elf_bytes(bytes: &[u8], options: AuditOptions) -> Result<(), String> {
     let sections = parse_elf32(bytes)?;
+    for (index, section) in sections.iter().enumerate() {
+        if section.name == CONTRACT_SECTION {
+            if section.sh_flags & SHF_ALLOC != 0 {
+                return Err(format!(
+                    "`{CONTRACT_SECTION}` section must be non-allocated (found flags={:#x})",
+                    section.sh_flags
+                ));
+            }
+            if sections.iter().any(|rel| {
+                matches!(rel.sh_type, SHT_REL | SHT_RELA) && rel.sh_info as usize == index
+            }) {
+                return Err(format!(
+                    "`{CONTRACT_SECTION}` section must not have relocations"
+                ));
+            }
+        }
+    }
     let allow_got = validate_relocations_and_got(&sections, options.strict_writable_and_got)?;
     validate_sections(&sections, allow_got, options.strict_writable_and_got)?;
     validate_loader_entrypoints(&sections)?;
@@ -228,6 +246,49 @@ pub(crate) fn audit_elf_bytes(bytes: &[u8], options: AuditOptions) -> Result<(),
         validate_builtin_symbols(&sections)?;
     }
     Ok(())
+}
+
+#[derive(Debug)]
+pub(crate) struct ElfAuditError(pub(crate) String);
+
+impl std::fmt::Display for ElfAuditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Decode the optional, non-loadable contract section from an ARM ELF32 image.
+pub(crate) fn extract_contract_section(
+    bytes: &[u8],
+) -> Result<Option<vescpkg_schema::contract::PackageContract>, ElfAuditError> {
+    let sections = parse_elf32(bytes).map_err(ElfAuditError)?;
+    let Some(section) = sections
+        .iter()
+        .find(|section| section.name == CONTRACT_SECTION)
+    else {
+        return Ok(None);
+    };
+    if section.sh_flags & SHF_ALLOC != 0 {
+        return Err(ElfAuditError(format!(
+            "`{CONTRACT_SECTION}` section must be non-allocated (found flags={:#x})",
+            section.sh_flags
+        )));
+    }
+    if sections.iter().any(|rel| {
+        matches!(rel.sh_type, SHT_REL | SHT_RELA)
+            && rel.sh_info as usize
+                == sections
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, section))
+                    .unwrap_or(usize::MAX)
+    }) {
+        return Err(ElfAuditError(format!(
+            "`{CONTRACT_SECTION}` section must not have relocations"
+        )));
+    }
+    vescpkg_schema::contract::decode_contract_section(section.data)
+        .map(Some)
+        .map_err(|error| ElfAuditError(format!("failed to decode `{CONTRACT_SECTION}`: {error}")))
 }
 
 fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, String> {
@@ -964,7 +1025,9 @@ fn validate_sections(
     for section in sections {
         let is_alloc = (section.sh_flags & SHF_ALLOC) != 0;
         let is_write = (section.sh_flags & SHF_WRITE) != 0;
-        if [IMAGE_OFFSET_SECTION, STACK_AUDIT_SECTION].contains(&section.name) && is_alloc {
+        if [IMAGE_OFFSET_SECTION, STACK_AUDIT_SECTION, CONTRACT_SECTION].contains(&section.name)
+            && is_alloc
+        {
             problems.push(format!(
                 "`{}` section must be non-allocated (found flags={:#x})",
                 section.name, section.sh_flags

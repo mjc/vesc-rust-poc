@@ -3,6 +3,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Error, Fields, Ident, Result, Type};
+use vescpkg_schema::contract::{ContractRecordKind, MessageContract, MessageFieldContract};
 
 #[derive(Clone)]
 struct Scalar {
@@ -47,35 +48,13 @@ fn message_bounds(field: &syn::Field) -> Result<(bool, Option<TokenStream>, Opti
 }
 
 fn unit_mapping(type_name: &str) -> Option<(String, String, String, String)> {
-    let (name, getter, constructor, unit) = match type_name {
-        "Speed" => (
-            "Speed",
-            "as_meters_per_second",
-            "from_meters_per_second",
-            "m/s",
-        ),
-        "Voltage" => ("Voltage", "as_volts", "from_volts", "V"),
-        "Current" => ("Current", "as_amps", "from_amps", "A"),
-        "Temperature" => (
-            "Temperature",
-            "as_degrees_celsius",
-            "from_degrees_celsius",
-            "C",
-        ),
-        "Angle" => ("Angle", "as_radians", "from_radians", "rad"),
-        "Distance" => ("Distance", "as_meters", "from_meters", "m"),
-        "Power" => ("Power", "as_watts", "from_watts", "W"),
-        "Energy" => ("Energy", "as_watt_hours", "from_watt_hours", "Wh"),
-        "Charge" => ("Charge", "as_amp_hours", "from_amp_hours", "Ah"),
-        "Rpm" => (
-            "Rpm",
-            "as_revolutions_per_minute",
-            "from_revolutions_per_minute",
-            "rpm",
-        ),
-        _ => return None,
-    };
-    Some((name.into(), getter.into(), constructor.into(), unit.into()))
+    let spec = vescpkg_schema::units::unit_spec(type_name)?;
+    Some((
+        spec.type_name.into(),
+        spec.getter.into(),
+        spec.constructor.into(),
+        spec.message_unit.into(),
+    ))
 }
 
 fn scalar_wire(
@@ -435,7 +414,29 @@ fn struct_expand(input: &DeriveInput, id: u16, fields: &[Scalar]) -> TokenStream
     let js = format!(
         "export const {name}Id = {id};\nexport function encode{name}(value) {{ const bytes = new Uint8Array({len}); const view = new DataView(bytes.buffer); view.setUint16(0, {id}, false); {js_checks} {setters} return bytes; }}\nexport function decode{name}(bytes) {{ if (bytes.byteLength !== {len}) throw new RangeError('invalid {name} length'); const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); if (view.getUint16(0, false) !== {id}) throw new TypeError('invalid {name} id'); const value = {{{decoder}}}; {js_checks} return value; }}"
     );
+    let contract = crate::contract_record(
+        ContractRecordKind::Message,
+        &MessageContract {
+            type_name: name.to_string(),
+            id,
+            byte_len: len,
+            qml_js: js.clone(),
+            fields: fields
+                .iter()
+                .map(|(field, offset)| MessageFieldContract {
+                    name: field.ident.to_string(),
+                    wire_type: field
+                        .unit
+                        .as_ref()
+                        .map_or(field.wire.clone(), |unit| unit.3.clone()),
+                    offset: *offset,
+                    length: field.width,
+                })
+                .collect(),
+        },
+    );
     quote! {
+        #contract
         impl ::vescpkg_rs::VescMessage for #name {
             const ID: u16 = #id;
             const LEN: usize = #len;
@@ -787,7 +788,34 @@ fn enum_expand(input: &DeriveInput, id: u16, data: &syn::DataEnum) -> Result<Tok
     let js = format!(
         "export const {name}Id = {id};\nexport function encode{name}(value) {{ const bytes = new Uint8Array({len}); const view = new DataView(bytes.buffer); view.setUint16(0, {id}, false); switch (value.kind) {{ {js_encode} default: throw new TypeError('unknown {name} variant'); }} return bytes; }}\nexport function decode{name}(bytes) {{ if (bytes.byteLength !== {len}) throw new RangeError('invalid {name} length'); const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); if (view.getUint16(0, false) !== {id}) throw new TypeError('invalid {name} id'); switch (view.getUint8(2)) {{ {js_decode} default: throw new TypeError('invalid {name} tag'); }} }}"
     );
+    let contract = crate::contract_record(
+        ContractRecordKind::Message,
+        &MessageContract {
+            type_name: name.to_string(),
+            id,
+            byte_len: len,
+            qml_js: js.clone(),
+            fields: layouts
+                .iter()
+                .zip(&variants)
+                .flat_map(|(fields, variant)| {
+                    fields
+                        .iter()
+                        .map(move |(field, offset)| MessageFieldContract {
+                            name: format!("{}.{}", variant.ident, field.ident),
+                            wire_type: field
+                                .unit
+                                .as_ref()
+                                .map_or(field.wire.clone(), |unit| unit.3.clone()),
+                            offset: *offset,
+                            length: field.width,
+                        })
+                })
+                .collect(),
+        },
+    );
     Ok(quote! {
+        #contract
         impl ::vescpkg_rs::VescMessage for #name {
             const ID: u16 = #id;
             const LEN: usize = #len;

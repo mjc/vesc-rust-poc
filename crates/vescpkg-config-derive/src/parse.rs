@@ -182,24 +182,12 @@ pub(super) fn unit_mapping(ty: &Type) -> Option<(String, String, String)> {
         return None;
     };
     let name = path.path.segments.last()?.ident.to_string();
-    let (getter, constructor, suffix) = match name.as_str() {
-        "Voltage" => ("as_volts", "from_volts", "V"),
-        "Current" => ("as_amps", "from_amps", "A"),
-        "Speed" => ("as_meters_per_second", "from_meters_per_second", "m/s"),
-        "Temperature" => ("as_degrees_celsius", "from_degrees_celsius", "C"),
-        "Angle" => ("as_radians", "from_radians", "rad"),
-        "Distance" => ("as_meters", "from_meters", "m"),
-        "Power" => ("as_watts", "from_watts", "W"),
-        "Energy" => ("as_watt_hours", "from_watt_hours", "Wh"),
-        "Charge" => ("as_amp_hours", "from_amp_hours", "Ah"),
-        "Rpm" => (
-            "as_revolutions_per_minute",
-            "from_revolutions_per_minute",
-            "RPM",
-        ),
-        _ => return None,
-    };
-    Some((getter.to_owned(), constructor.to_owned(), suffix.to_owned()))
+    let spec = vescpkg_schema::units::unit_spec(&name)?;
+    Some((
+        spec.getter.to_owned(),
+        spec.constructor.to_owned(),
+        spec.config_unit.to_owned(),
+    ))
 }
 
 #[derive(Default)]

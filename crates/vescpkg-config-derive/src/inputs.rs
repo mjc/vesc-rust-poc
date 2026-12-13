@@ -3,6 +3,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Error, Fields, GenericArgument, PathArguments, Result, Type};
+use vescpkg_schema::contract::{ContractRecordKind, InputFieldContract, InputsContract};
 
 /// Expand `VescInputs` for a named struct of `Reading<T>` fields.
 pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
@@ -23,14 +24,21 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let mut requirements = Vec::new();
     let mut required_abi = Vec::new();
     let mut samples = Vec::new();
+    let mut contract_fields = Vec::new();
     for field in &fields.named {
         let field_name = field.ident.as_ref().expect("named field");
         let required = requiredness(field)?;
         let inner = reading_inner(&field.ty)?;
         let signal = signal_for(inner)?;
         let field_label = field_name.to_string();
+        let signal_name = signal.variant.to_string();
         let variant = signal.variant;
         let sample_method = signal.sample_method;
+        contract_fields.push(InputFieldContract {
+            field: field_label.clone(),
+            signal: signal_name,
+            required,
+        });
         requirements.push(quote! {
             ::vescpkg_rs::typed_inputs::InputRequirement {
                 field: #field_label,
@@ -71,7 +79,15 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     } else {
         quote!(#(#required_abi)|*)
     };
+    let contract = crate::contract_record(
+        ContractRecordKind::Inputs,
+        &InputsContract {
+            type_name: name.to_string(),
+            fields: contract_fields,
+        },
+    );
     Ok(quote! {
+        #contract
         impl ::vescpkg_rs::typed_inputs::TypedInputs for #name {
             const REQUIREMENTS: &'static [::vescpkg_rs::typed_inputs::InputRequirement] = &[#(#requirements),*];
 
