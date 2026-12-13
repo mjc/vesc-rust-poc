@@ -1,6 +1,6 @@
 /// Convert a float to VESC's automatic 32-bit wire representation.
 #[must_use]
-pub fn float32_auto_bits(value: f32) -> u32 {
+pub const fn float32_auto_bits(value: f32) -> u32 {
     let value = if value.abs() < 1.5e-38 { 0.0 } else { value };
     value.to_bits()
 }

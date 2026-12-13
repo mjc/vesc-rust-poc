@@ -133,21 +133,19 @@ struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self::defaults()
+        Self::DEFAULT
     }
 }
 impl Config {
-    const fn defaults() -> Self {
-        Self {
-            board: BoardParams::pint(),
-            drive_a: 55.,
-            brake_a: 35.,
-            discharge_a: 22.,
-            charge_a: 6.,
-            min_v: 45.,
-            max_v: 66.,
-        }
-    }
+    pub(crate) const DEFAULT: Self = Self {
+        board: BoardParams::pint(),
+        drive_a: 55.,
+        brake_a: 35.,
+        discharge_a: 22.,
+        charge_a: 6.,
+        min_v: 45.,
+        max_v: 66.,
+    };
 }
 #[derive(Clone, Copy, Default)]
 struct Diagnostics {
