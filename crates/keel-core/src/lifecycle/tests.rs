@@ -1,7 +1,37 @@
 use super::*;
 
 #[test]
-fn free_deck_returns_to_level_and_spin_budget_resets_on_contact_loss() {
+fn pintv_startup_matches_refloat_and_trail_handtest_feedback() {
+    // First ten session 7 inputs, nose-down positive. Expected amps from
+    // Refloat e96ddab pid_control at 500 Hz and Float Out Boy's HandTest
+    // balance loop at measured dt. Both use 30 deg/s centering and zero Ki.
+    let mut feedback = HandtestFeedback::default();
+    for (pitch, rate, dt, refloat, trail) in [
+        (-0.01736, 0., 0.001749, 0., 0.),
+        (-0.01736, 0., 0.002044, -0.31429, -0.32594),
+        (-0.01737, -0.003, 0.001930, -0.87148, -0.87316),
+        (-0.01734, 0.0139, 0.001951, -1.42340, -1.42286),
+        (-0.01732, 0.0139, 0.001893, -2.11437, -2.09415),
+        (-0.01728, 0.0256, 0.001893, -2.79861, -2.76397),
+        (-0.01724, 0.0192, 0.002272, -3.69564, -3.79110),
+        (-0.01718, 0.0267, 0.001978, -4.57067, -4.64809),
+        (-0.01716, 0.0085, 0.001879, -5.21399, -5.24920),
+        (-0.01714, 0.0053, 0.001914, -5.68694, -5.70382),
+    ] {
+        let s = Observation {
+            pitch,
+            rate,
+            dt,
+            ..frame().sample
+        };
+        let amps = feedback.update(s, Bounds::symmetric(7.)).unwrap();
+        assert!((amps - trail).abs() < 0.0001);
+        assert!((amps - refloat).abs() < 0.1);
+    }
+}
+
+#[test]
+fn free_deck_returns_to_level_and_centering_resets_on_contact_loss() {
     for sign in [-1., 1.] {
         let mut handtest = Handtest::default();
         let mut f = frame();
@@ -31,7 +61,7 @@ fn free_deck_returns_to_level_and_spin_budget_resets_on_contact_loss() {
         }
         assert!(f.sample.pitch.abs() < 0.0001 && f.sample.rate.abs() < 0.001);
         assert!(f.sample.speed.abs() < 0.001);
-        // Build up momentum, release, then engage again from rest.
+        // Hold off level, release under load, then engage again from rest.
         f.sample.pitch = sign * 0.01;
         f.sample.iq = sign * 5.;
         for _ in 0..40 {
@@ -41,7 +71,7 @@ fn free_deck_returns_to_level_and_spin_budget_resets_on_contact_loss() {
             };
             issued = a;
         }
-        assert!(issued.abs() < 0.001);
+        assert!(issued * sign > 6.99);
         f.pads = Pads::One;
         f.acquired_us += 2000;
         assert_eq!(

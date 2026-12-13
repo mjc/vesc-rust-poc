@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use keel_core::balance::Observation;
-use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Stop};
+use keel_core::lifecycle::{Decision, Frame, Handtest, HandtestFeedback, Pads, Protection, Stop};
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::{Current, Firmware, MotorCurrent};
 mod inputs;
@@ -14,7 +14,7 @@ mod timing;
 mod trace;
 
 // Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
-const HANDTEST_AMPS: f32 = 7.;
+const HANDTEST_AMPS: f32 = Handtest::CURRENT_LIMIT;
 
 #[derive(Clone, Copy)]
 struct Reading {
@@ -224,6 +224,7 @@ struct Worker {
     generation: u32,
     last: u32,
     bench: Handtest,
+    preview: HandtestFeedback,
 }
 
 impl Worker {
@@ -252,6 +253,7 @@ impl Worker {
     fn solve(&mut self, job: &Job, time: u32) -> Decision {
         if self.generation != job.generation {
             self.bench = Handtest::default();
+            self.preview = HandtestFeedback::default();
             self.generation = job.generation;
         }
         let mut frame = job.frame;
@@ -261,9 +263,14 @@ impl Worker {
         }
         if !job.armed {
             return match frame.protection {
-                Protection::Available(bounds) => Handtest::preview(frame.sample, bounds)
+                Protection::Available(bounds) => self
+                    .preview
+                    .update(frame.sample, bounds)
                     .map_or(Decision::Waiting, Decision::Request),
-                Protection::Blocked => Decision::Waiting,
+                Protection::Blocked => {
+                    self.preview = HandtestFeedback::default();
+                    Decision::Waiting
+                }
             };
         }
         self.bench.tick(frame, time, job.issued)

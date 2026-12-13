@@ -257,70 +257,81 @@ impl Rig {
 }
 
 #[test]
-fn free_wheel_motion_cannot_drive_a_level_deck_or_reverse_a_held_tilt() {
+fn held_tilt_reaches_the_handtest_limit_until_the_actual_speed_trip() {
     for sign in [-1., 1.] {
-        let mut rig = Rig::default();
-        rig.input.sample.pitch = 0.;
-        rig.arm();
-        rig.run(55, Pads::Released);
-        rig.run(80, Pads::Both);
-        assert!(rig.session.issued.abs() < 1e-5);
-        // PintV handtest 5 reported a fast speed transition near 181 ms.
-        for speed in [-0.3305, -0.2008, -0.1502, 0.0017, 0.0444] {
-            rig.input.sample.speed = sign * speed;
-            rig.run(1, Pads::Both);
-            assert!(rig.session.driving);
-            assert!(rig.session.issued.abs() < 1e-5, "{}", rig.session.issued);
+        for erpm_trip in [false, true] {
+            let mut rig = Rig::default();
+            rig.input.sample.pitch = sign * 0.01736;
+            rig.arm();
+            rig.run(55, Pads::Released);
+            rig.run(76, Pads::Both);
+            assert!(rig.session.driving && rig.session.issued.abs() < 1e-5);
+            // Session 7 had both pads pressed at 113 ms, a held one-degree
+            // tilt and a coasting rotor. Stay engaged through the entire trace.
+            for k in 0..325 {
+                rig.input.sample.speed = sign
+                    * match k {
+                        0..=12 => 0.,
+                        13..=65 => 0.37,
+                        66..=120 => 0.31,
+                        121..=175 => 0.02,
+                        _ => 0.,
+                    };
+                rig.input.sample.iq = if k < 56 { sign * 4. } else { 0. };
+                rig.run(1, Pads::Both);
+                assert!(rig.session.driving && rig.session.issued.abs() <= 7.);
+                if k >= 35 {
+                    assert!(
+                        sign * rig.session.issued > 6.99,
+                        "k={k}, command={}",
+                        rig.session.issued
+                    );
+                }
+            }
+            let mut r = rig.session.reading.unwrap();
+            r.frame.acquired_us += 2000;
+            if erpm_trip {
+                r.erpm = sign * 801.;
+            } else {
+                r.frame.sample.speed = sign * 0.751;
+            }
+            let calls = rig.motor.calls.get();
+            rig.session.publish(r, r.frame.acquired_us, &rig.motor);
+            assert_eq!(rig.session.stage, 10);
+            assert!(!rig.session.armed && !rig.session.driving);
+            assert!(rig.session.issued.abs() < f32::EPSILON);
+            assert_eq!(rig.motor.releases.get(), 1);
+            rig.input.acquired_us = r.frame.acquired_us;
+            rig.run(5, Pads::Both);
+            assert_eq!(rig.motor.calls.get(), calls);
         }
-        rig.input.sample.pitch = -sign * 0.0074;
-        for speed in [0., -0.1371, -0.3305, -0.39] {
-            rig.input.sample.speed = sign * speed;
-            rig.run(1, Pads::Both);
-            assert!(rig.session.issued * sign < 0.);
-        }
-        assert!(rig.session.issued.abs() < 0.5);
-        for speed in [-0.4, -0.6, -0.73] {
-            rig.input.sample.speed = sign * speed;
-            rig.run(1, Pads::Both);
-            assert!(rig.session.driving && rig.session.issued.abs() < f32::EPSILON);
-        }
-        rig.input.sample.speed = -sign * 0.76;
-        rig.run(1, Pads::Both);
-        assert_eq!(rig.session.stage, 10);
-        assert!(!rig.session.armed);
-        assert_eq!(rig.motor.releases.get(), 1);
     }
 }
 
 #[test]
-fn held_pintv_tilt_sheds_current_even_when_reported_speed_lags() {
-    // Both measured engagement angles and their mirrors, including the
-    // 1.014 degree hold that crossed the logger threshold after 101.5 ms.
-    for pitch in [-0.01769_f32, -0.00779, 0.00779, 0.01769] {
-        let sign = pitch.signum();
+fn handtest_free_wheel_accelerates_into_speed_stop_in_both_directions() {
+    for sign in [-1., 1.] {
         let mut rig = Rig::default();
-        rig.input.sample.pitch = pitch;
+        rig.input.sample.pitch = sign * 0.01769;
         rig.arm();
         rig.run(55, Pads::Released);
         rig.run(76, Pads::Both);
-        assert!(sign * rig.session.issued > 1.);
-        // A held deck with a free rotor. Delay speed by the 64 ms for
-        // which handtest 5 reported zero. Give the current a 4 ms lag.
-        let mut history = [0_f32; 32];
-        let mut speed = 0_f32;
+        let mut history = [0_f32; 16];
+        let mut speed = 0.;
         let mut iq = 0.;
-        for index in (0..32).cycle().take(250) {
+        for index in (0..16).cycle().take(150) {
             iq += 0.4 * (rig.session.issued - iq);
-            speed += 0.002 * iq * 0.62775 * 0.1325 / 0.04;
+            speed += 0.002 * iq * 0.62775 * 0.1325 / 0.043;
             rig.input.sample.iq = iq;
             rig.input.sample.speed = core::mem::replace(&mut history[index], speed);
             rig.run(1, Pads::Both);
-            let erpm = speed * 15. * 60. / (core::f32::consts::TAU * 0.1325);
-            assert!(erpm.abs() < 500., "pitch {pitch}, erpm {erpm}");
-            assert!(rig.session.driving && rig.session.issued * sign >= 0.);
+            if !rig.session.armed {
+                break;
+            }
+            assert!(rig.session.issued * sign >= 0.);
         }
-        assert!(rig.session.issued.abs() < 0.05);
-        rig.run(1, Pads::One);
+        assert_eq!(rig.session.stage, 10);
+        assert!(rig.motor.peak.get() > 6.99 && rig.motor.peak.get() <= 7.);
         assert_eq!(rig.motor.releases.get(), 1);
     }
 }

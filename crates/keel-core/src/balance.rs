@@ -58,7 +58,7 @@ pub struct Controller {
 }
 
 // 1 - exp(-x), via the [2/2] Pade approximation. Only used for 0 <= x <= 2.
-fn relax(x: f32) -> f32 {
+pub(crate) fn relax(x: f32) -> f32 {
     12. * x / (12. + x * (6. + x))
 }
 

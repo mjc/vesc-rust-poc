@@ -101,12 +101,14 @@ pub struct Fixture<C> {
 /// Rolling fixture with the coupled rider model.
 pub type Bench = Fixture<Controller>;
 /// Unloaded handtest with a free rotor.
-pub type Handtest = Fixture<FreeRotor>;
+pub type Handtest = Fixture<HandtestFeedback>;
 
-/// Estimate rotor momentum from delivered current over one engagement.
+/// Handtest only. Center from the engagement angle and filter pitch feedback.
 #[derive(Default)]
-pub struct FreeRotor {
-    surface_speed: Option<f32>,
+pub struct HandtestFeedback {
+    center: Option<f32>,
+    rate_limit: f32,
+    filtered: f32,
 }
 
 impl Bench {
@@ -120,33 +122,24 @@ impl Bench {
 impl Handtest {
     /// Apply the same contact and freshness checks as the rolling fixture.
     pub fn tick(&mut self, f: Frame, now_us: u32, issued: f32) -> Decision {
-        self.tick_with(f, now_us, issued, |rotor, s, _, bounds| {
-            rotor.update(s, bounds)
+        self.tick_with(f, now_us, issued, |feedback, s, _, bounds| {
+            feedback.update(s, bounds)
         })
     }
 
+    /// Refloat MODE_HANDTEST phase-current ceiling, in amps.
+    pub const CURRENT_LIMIT: f32 = 7.;
+
     /// Wheel surface speed limit in m/s, also enforced by the IMU callback.
     pub const SPEED_LIMIT: f32 = 0.75;
-
-    /// Disarmed first move from rest, without accumulating a simulated command.
-    #[must_use]
-    pub fn preview(s: Observation, bounds: Bounds) -> Option<f32> {
-        FreeRotor::default().update(s, bounds)
-    }
 }
 
-impl FreeRotor {
-    /// Replan a two-interval free-deck maneuver on each measured frame.
+impl HandtestFeedback {
+    /// Refloat handtest profile with the Trail Feel elapsed-time feedback filter.
     pub fn update(&mut self, s: Observation, bounds: Bounds) -> Option<f32> {
-        const DECK: f32 = 0.5;
-        const RADIUS: f32 = 0.1325;
-        const KT: f32 = 0.62775;
-        const H: f32 = 0.05;
-        // Low end of the free-wheel inertia sweep, kg m². The bench logger
-        // stops at 500 ERPM (~0.463 m/s). Aim below it to allow for lag.
-        const WHEEL: f32 = 0.04;
-        const TARGET: f32 = 0.40;
-        const ACCEL_PER_AMP: f32 = KT * RADIUS / WHEEL;
+        // Refloat e96ddab: reset_runtime_vars, SAT_CENTERING, cmd_handtest
+        // and pid_control. The selected motor model uses 0.62775 N m/A.
+        const SCALE: f32 = 0.6075 / 0.62775;
         if !(IMU_PERIOD.contains(&s.dt)
             && s.pitch.abs() <= 0.27
             && s.rate.abs() <= 12.
@@ -156,29 +149,25 @@ impl FreeRotor {
             && bounds.high > 0.
             && bounds.high <= 60.)
         {
-            self.surface_speed = None;
+            *self = Self::default();
             return None;
         }
-        // The first Iq predates engagement. After that, integrate directional
-        // current because ERPM may still read zero while the wheel spins up.
-        let predicted = self
-            .surface_speed
-            .map_or(s.speed, |v| v + s.dt * s.iq * ACCEL_PER_AMP);
-        self.surface_speed = Some(predicted);
-        // Two constant accelerations over H each, ending at zero pitch and
-        // zero rate. Solving for the first gives -pitch/H² - 1.5*rate/H.
-        let request = DECK / KT * (s.pitch / (H * H) + 1.5 * s.rate / H);
-        // Budget the impulse of a linear ramp from the request to zero
-        // over one move (average current = half the initial current).
-        // Wheel speed can only reduce a request, never create or reverse one.
-        let amps_per_mps = 2. / (ACCEL_PER_AMP * H);
-        let low = bounds
-            .low
-            .max((-TARGET - s.speed.min(predicted)).min(0.) * amps_per_mps);
-        let high = bounds
-            .high
-            .min((TARGET - s.speed.max(predicted)).max(0.) * amps_per_mps);
-        Some(request.clamp(low, high))
+        let pitch = s.pitch.to_degrees();
+        let center = self.center.map_or(pitch, |previous| {
+            (previous.abs() - 30. * s.dt).max(0.).copysign(previous)
+        });
+        self.center = Some(center);
+        let rate = (0.6 * s.rate.to_degrees() * SCALE).clamp(-self.rate_limit, self.rate_limit);
+        self.rate_limit = (self.rate_limit + 100. * s.dt).min(60.);
+        let request = 20. * (pitch - center) * SCALE + rate;
+        // Clamp on both sides of the 25 Hz EMA so a lower hardware limit
+        // takes effect immediately. Speed and contact stops bypass this path.
+        let low = bounds.low.max(-Handtest::CURRENT_LIMIT);
+        let high = bounds.high.min(Handtest::CURRENT_LIMIT);
+        let alpha = crate::balance::relax(core::f32::consts::TAU * 25. * s.dt);
+        self.filtered =
+            (self.filtered + alpha * (request.clamp(low, high) - self.filtered)).clamp(low, high);
+        Some(self.filtered)
     }
 }
 
