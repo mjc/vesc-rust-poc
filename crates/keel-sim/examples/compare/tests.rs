@@ -150,3 +150,80 @@ fn equal_inputs_do_not_require_equal_current_or_pitch() {
     assert!(flags(&reference, &candidate).is_empty());
     assert!(differences(&reference, &candidate).unwrap().peak < 0.0);
 }
+
+#[test]
+fn predictive_replays_only_aligned_delayed_measurements() {
+    let case = Case {
+        maneuver: Maneuver::Accelerate,
+        rider_rate_gain: 0.05,
+        ..Case::default()
+    };
+    let mut rows = Vec::new();
+    run::<2, 10>(case, Mode::Predictive, |r| rows.push(r));
+    let mut replay = predictive::Predictive::default();
+    let mut motor = Drive::<3>::default();
+    let mut peak = 0_f64;
+    for (tick, row) in rows.iter().enumerate() {
+        let expected = if let Some(t) = tick.checked_sub(2) {
+            let s = rows[t].state;
+            let rotor = s.speed / case.model().radius - s.deck_rate;
+            let iq = t.checked_sub(1).map_or(0., |k| rows[k].current);
+            replay.command(s.deck, s.deck_rate, rotor, iq)
+        } else {
+            0.
+        };
+        assert!(expected.is_finite() && expected.abs() <= LIMIT);
+        assert!(
+            (row.request - expected).abs() < 1e-10,
+            "request at tick {tick}"
+        );
+        let delivered = motor.advance(expected, (-LIMIT, LIMIT), DT, 0.002).unwrap();
+        assert!(
+            (row.current - delivered.mean).abs() < 1e-10,
+            "motor at tick {tick}"
+        );
+        peak = peak.max(expected.abs());
+    }
+    assert!(peak > 0.1);
+}
+
+#[test]
+fn predictor_preserves_uniform_motion_and_mirrors_slope_and_rider_inputs() {
+    use terrain::Terrain;
+    for (surface, maneuver) in [
+        (Terrain::Level, Maneuver::Coast),
+        (Terrain::Uphill, Maneuver::Brake),
+        (Terrain::Downhill, Maneuver::Accelerate),
+        (Terrain::Rise, Maneuver::Coast),
+        (Terrain::Dip, Maneuver::Coast),
+    ] {
+        let [a, b] = [-1., 1.].map(|direction| {
+            let c = Case {
+                direction,
+                maneuver,
+                rider_rate_gain: 0.05,
+                ..Case::default()
+            };
+            let mut currents = Vec::new();
+            let score = trial_on::<2, 10>(
+                c,
+                Mode::Predictive,
+                riders::Profile::Original,
+                surface.model(c),
+                2500,
+                |row| {
+                    assert!(row.request.is_finite() && row.request.abs() <= LIMIT);
+                    currents.push(row.current);
+                },
+            );
+            if matches!(surface, Terrain::Level) {
+                assert!(score.exit.is_none());
+                assert!(score.delta_speed.abs() + score.rms_a.abs() < 1e-9);
+            }
+            (score.exit, currents)
+        });
+        assert_eq!(a.0, b.0);
+        assert_eq!(a.1.len(), b.1.len());
+        assert!(a.1.iter().zip(b.1).all(|(x, y)| (x + y).abs() < 1e-8));
+    }
+}

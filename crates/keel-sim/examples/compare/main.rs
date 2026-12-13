@@ -1,7 +1,9 @@
 //! Paired riding experiments on the host. No package or device I/O.
+mod climbs;
 mod impedance;
 mod loads;
 mod momentum;
+mod predictive;
 mod refloat;
 mod riders;
 mod terrain;
@@ -9,7 +11,7 @@ mod terrain;
 mod tests;
 use keel_sim::{
     Exit, Loads, Model, State,
-    timing::{Drive, Sensor},
+    timing::{Delivered, Drive, Sensor},
 };
 use refloat::Refloat;
 
@@ -24,6 +26,7 @@ const LIMIT: f64 = 60.0;
 enum Mode {
     Refloat,
     Keel,
+    Predictive,
     Impedance(impedance::Law),
     Study(momentum::Policy, momentum::Stress),
 }
@@ -133,7 +136,9 @@ struct Score {
 #[derive(Default)]
 struct Experiment<const N: usize, const R: usize> {
     imu: Sensor<(f64, f64), N>,
-    encoder: Sensor<f64, 2>,
+    encoder: Sensor<(f64, f64), 2>,
+    delivered_mean: f64,
+    prediction: predictive::Predictive,
     body: Sensor<(f64, f64), R>,
     motor: Drive<3>,
     reference: Refloat,
@@ -142,6 +147,12 @@ struct Experiment<const N: usize, const R: usize> {
 }
 
 impl<const N: usize, const R: usize> Experiment<N, R> {
+    fn apply(&mut self, request: f64) -> Option<Delivered> {
+        let delivered = self.motor.advance(request, (-LIMIT, LIMIT), DT, 0.002)?;
+        self.delivered_mean = delivered.mean;
+        Some(delivered)
+    }
+
     fn command(&mut self, tick: u32, s: State, model: Model, mode: Mode) -> f64 {
         let rotor = s.speed / model.radius - s.deck_rate;
         if let Mode::Study(policy, stress) = mode {
@@ -150,14 +161,27 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                 .command(tick, policy, stress, s.deck, s.deck_rate, rotor);
         }
         let imu = self.imu.sample(tick, Some((s.deck, s.deck_rate)));
-        let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
-        let motor = self.encoder.sample(tick, Some(erpm));
+        // Pair the rotor reading with current over the interval ending here.
+        let motor = self
+            .encoder
+            .sample(tick, Some((rotor, self.delivered_mean)));
         let (Some(angle), Some(speed)) = (imu, motor) else {
             return 0.0;
         };
         let (pitch, rate) = angle.value;
+        let (rotor, iq) = speed.value;
         match mode {
-            Mode::Refloat => self.reference.step(pitch, rate, speed.value, DT),
+            Mode::Refloat => {
+                let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
+                self.reference.step(pitch, rate, erpm, DT)
+            }
+            Mode::Predictive => {
+                assert_eq!(
+                    angle.tick, speed.tick,
+                    "predictive fixture requires aligned sensors"
+                );
+                self.prediction.command(pitch, rate, rotor, iq)
+            }
             Mode::Keel => keel(pitch, rate),
             Mode::Impedance(law) => {
                 (self.filter.torque(law, pitch, rate) / KT).clamp(-LIMIT, LIMIT)
@@ -215,7 +239,7 @@ fn trial_on<const N: usize, const R: usize>(
             loads.force = -case.direction * model.mass * 0.20;
         }
         let request = rig.command(tick, state, model, mode);
-        let Some(delivered) = rig.motor.advance(request, (-LIMIT, LIMIT), DT, 0.002) else {
+        let Some(delivered) = rig.apply(request) else {
             score.exit = Some((tick, Exit::Invalid));
             break;
         };
@@ -448,13 +472,14 @@ fn main() {
         [arg] if arg == "--runs" => Output::Runs,
         [arg] if arg == "--trace" => Output::Trace,
         [arg] if arg == "--riders" => Output::Riders,
+        [arg] if arg == "--climbs" => return climbs::report(),
         [arg] if arg == "--impedance" => return impedance::report(),
         [arg] if arg == "--terrain" => return terrain::report(),
         [arg] if arg == "--momentum" => Output::Momentum,
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain | --impedance]"
+                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --climbs]"
             );
             std::process::exit(2)
         }

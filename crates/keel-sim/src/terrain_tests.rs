@@ -157,3 +157,60 @@ fn reject_curvature_too_sharp_for_a_rolling_wheel() {
     };
     assert!(m.evaluate(State::default(), Loads::default()).is_none());
 }
+
+#[test]
+fn transition_starts_flat_and_reaches_the_full_slope_smoothly() {
+    for end in [-7., 7.] {
+        for grade in [-0.05, 0.05] {
+            let m = Model {
+                grade,
+                grade_entry: Some(end),
+                ..Model::default()
+            };
+            for (progress, expected) in [(-1., 0.), (0., 0.), (1., grade), (2., grade)] {
+                let path = m.path(end * progress);
+                assert!((path.angle - expected).abs() < 1e-12);
+                assert!(path.curvature.abs() < 1e-12);
+            }
+            for tick in 0..=100 {
+                let x = end * f64::from(tick) * 0.01;
+                let dx = 1e-5;
+                let before = m.path(x - dx);
+                let after = m.path(x + dx);
+                let here = m.path(x);
+                assert!(
+                    ((after.elevation - before.elevation) / (2. * dx) - here.angle.sin()).abs()
+                        < 1e-8
+                );
+                assert!(((after.angle - before.angle) / (2. * dx) - here.curvature).abs() < 1e-7);
+            }
+            let s = State {
+                x: 0.4 * end,
+                speed: end,
+                rider: 0.04,
+                rider_rate: 0.15,
+                ..State::default()
+            };
+            let l = Loads {
+                motor: 4.,
+                ankle: 2.,
+                force: 0.,
+            };
+            let rate = m.derivative(s, l).unwrap();
+            let dt = 1e-6;
+            let power = (m.energy(s.offset(rate, dt)) - m.energy(s.offset(rate, -dt))) / (2. * dt);
+            assert!((power - m.power(s, l)).abs() < 2e-5);
+        }
+    }
+}
+
+#[test]
+fn reject_invalid_entry_lengths() {
+    for end in [0., f64::NAN, f64::INFINITY] {
+        let model = Model {
+            grade_entry: Some(end),
+            ..Model::default()
+        };
+        assert!(model.evaluate(State::default(), Loads::default()).is_none());
+    }
+}

@@ -23,28 +23,39 @@ struct Path {
 impl Model {
     fn path(self, x: f64) -> Path {
         let incline = self.grade.sin();
-        let straight = Path {
+        let mut path = Path {
             elevation: x * incline,
             angle: self.grade,
             curvature: 0.,
         };
+        if let Some(end) = self.grade_entry {
+            // Integrate a smoothstep in dz/dx along signed arc length.
+            let u = (x / end).clamp(0., 1.);
+            let weight = u * u * (3. - 2. * u);
+            let angle = (incline * weight).asin();
+            path = Path {
+                elevation: incline * (end * u.powi(3) * (1. - 0.5 * u) + (x - end * u) * weight),
+                angle,
+                curvature: incline * 6. * u * (1. - u) / (end * angle.cos()),
+            };
+        }
         let Some(f) = self.feature else {
-            return straight;
+            return path;
         };
         let u = (x - f.center) / f.length;
         if u.abs() >= 0.5 {
-            return straight;
+            return path;
         }
         // cos^4 has continuous height, slope and curvature at both ends.
         // With arc length x, dz/dx = sin(angle), d(angle)/dx = curvature.
         let (sin, cos) = (core::f64::consts::PI * u).sin_cos();
         let k = core::f64::consts::PI / f.length;
-        let angle = (incline - 4. * f.height * k * cos.powi(3) * sin).asin();
+        let angle = (path.angle.sin() - 4. * f.height * k * cos.powi(3) * sin).asin();
         let second = 4. * f.height * k.powi(2) * cos.powi(2) * (3. * sin.powi(2) - cos.powi(2));
         Path {
-            elevation: straight.elevation + f.height * cos.powi(4),
+            elevation: path.elevation + f.height * cos.powi(4),
             angle,
-            curvature: second / angle.cos(),
+            curvature: (path.curvature * path.angle.cos() + second) / angle.cos(),
         }
     }
 }
@@ -80,6 +91,8 @@ pub struct Model {
     pub damping: f64,
     /// Positive uphill in the direction of increasing position (rad).
     pub grade: f64,
+    /// Signed distance from the flat origin to the full grade (m).
+    pub grade_entry: Option<f64>,
     /// Optional rise or dip superimposed on the grade.
     pub feature: Option<Feature>,
 }
@@ -98,6 +111,7 @@ impl Default for Model {
             stiffness: 120.0,
             damping: 6.0,
             grade: 0.0,
+            grade_entry: None,
             feature: None,
         }
     }
@@ -164,6 +178,9 @@ impl Model {
                 .into_iter()
                 .all(|p| p.is_finite() && p >= 0.0)
             && self.grade.abs() < core::f64::consts::FRAC_PI_2
+            && self
+                .grade_entry
+                .is_none_or(|end| end.is_finite() && end != 0.)
             && self.feature.is_none_or(|f| {
                 // Maximum absolute derivative of cos^4(pi x/L).
                 let slope = 0.75 * 3_f64.sqrt() * core::f64::consts::PI * f.height.abs() / f.length;

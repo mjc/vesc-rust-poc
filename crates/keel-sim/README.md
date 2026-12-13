@@ -12,6 +12,7 @@ cargo run -p keel-sim --release --example compare -- --riders > riders.csv
 cargo run -p keel-sim --release --example compare -- --momentum > momentum.csv
 cargo run -p keel-sim --release --example compare -- --terrain > terrain.csv
 cargo run -p keel-sim --release --example compare -- --impedance > impedance.csv
+cargo run -p keel-sim --release --example compare -- --climbs > climbs.csv
 ```
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
@@ -72,9 +73,30 @@ The features describe the axle path of a rigid wheel. Height varies as H cos⁴(
 - `min_normal_weight` and `max_normal_weight` give contact force divided by total weight. An exit includes the sample that exceeded a limit. The simulation stops at slip or lift. It cannot predict motion in flight, tire deformation or landing.
 - `final_deck_in_band` requires a complete run with the deck within 1° and 5°/s for the final 500 ms. Rider motion can persist inside this band.
 
+## How does the predictive experiment choose current?
+
+Every 2 ms, Predictive receives a synchronized sample taken 4 ms earlier. It uses the change in gyro rate and the measured interval current to estimate the torque acting on the deck. Relative rotor speed plus gyro rate gives axle speed under the rolling assumption.
+
+The controller predicts what the deck and wheel will be doing when the next command takes effect. It accounts for commands already in flight, then searches over four current commands spanning 100 ms. Longer blocks farther into the future keep the search small. The cost penalizes pitch, large pitch excursions, angular rate, changes in travel speed, current and abrupt changes in current. Each command is limited to ±60 A. The controller sends only the first move and repeats the calculation at the next sample.
+
+The prediction uses fixed nominal inertia, ankle compliance and mass. The simulated plant integrates rider motion independently. Estimated torque can include rider input or an external disturbance. The experiment cannot identify which one the rider intended. The solver has a fixed iteration budget and runs on the host.
+
+## Can Keel hold an established climb and enter the same grade?
+
+`--climbs` runs the predictive controller alone. The fixture chooses a steady posture for ±5% grades, a speed of ±7 m/s and each simulated mass. At constant speed the wheel supplies torque T = Mgr sin(grade). To balance gravity the rider leans by asin(T/(mgh)), with total mass M, rider mass m, height h and wheel radius r. The active ankle moment equals passive stiffness times the difference between lean and deck pitch, minus T.
+
+To find steady deck pitch, the fixture replays constant observations at trial pitches until the controller requests the required current. It fills the motor delay line and sensor histories before the first scored sample. The controller receives pitch, angular rate, relative rotor speed and delivered mean current. The fixture keeps the grade and rider posture private.
+
+- **Established** starts on the grade with this posture and torque.
+- **Entry** starts level. The path reaches the same grade over 7 m of travel. The synthetic rider anticipates the change over one second at nominal speed. If speed changes, posture and slope can get out of sync.
+
+Both rider profiles correct deviations from the prescribed lean. At 1.2 s the rider requests acceleration or braking, the axle receives the resisting pulse, or the trial continues without a disturbance. Each run lasts five seconds unless the rolling model exits. Compare the mean and range of deck pitch over the last half-second with acceleration and speed drift.
+
+`paired_axle_dv_mps` measures the effect of the request at release relative to a separate unperturbed run with the same approach. `ankle_rms_above_trim_nm` measures active torque relative to the steady requirement over the stimulus. `ankle_work_above_trim_j` integrates the absolute power of that torque difference through one second after release. Compare effort only for similar achieved motion. The posture is a synthetic test condition.
+
 ## Can the deck yield on impact and still support a climb?
 
-`--impedance` compares the Refloat level profile, Fixed, Rotor and six variations of the deck torque law. Use the Original and Reduced rider results separately. Each runs with paired 4 ms measurements, a 6 ms command delay and a 2 ms motor time constant. Runs last 5 s except for the 12.5 s Probe.
+`--impedance` compares Predictive with the Refloat level profile, Fixed, Rotor and six variations of the deck torque law. Use the Original and Reduced rider results separately. Each runs with paired 4 ms measurements, a 6 ms command delay and a 2 ms motor time constant. Runs last 5 s except for the 12.5 s Probe.
 
 | Variation | Change from Fixed (512 Nm/rad and 27.2 Nm s/rad) |
 | --- | --- |
