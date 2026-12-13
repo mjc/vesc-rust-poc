@@ -1,0 +1,221 @@
+use super::*;
+
+fn frame() -> Frame {
+    Frame {
+        sample: Observation {
+            pitch: 0.01,
+            rate: 0.,
+            speed: 0.,
+            iq: 0.,
+            dt: 0.002,
+        },
+        roll: 0.,
+        acquired_us: 0,
+        pads: Pads::Released,
+        protection: Protection::Available(Bounds {
+            low: -15.,
+            high: 25.,
+        }),
+    }
+}
+
+fn run(bench: &mut Bench, frame: &mut Frame, n: usize) -> Decision {
+    let mut decision = Decision::Waiting;
+    for _ in 0..n {
+        frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+        decision = bench.tick(*frame, frame.acquired_us, 0.);
+    }
+    decision
+}
+
+fn engaged() -> (Bench, Frame) {
+    let mut bench = Bench::default();
+    let mut f = frame();
+    f.acquired_us = u32::MAX - 200_000;
+    assert_eq!(run(&mut bench, &mut f, 55), Decision::Ready);
+    f.pads = Pads::Both;
+    assert_eq!(run(&mut bench, &mut f, 70), Decision::Settling);
+    assert!(matches!(run(&mut bench,&mut f,10), Decision::Request(i) if i>0.));
+    (bench, f)
+}
+
+#[test]
+fn require_release_then_continuous_level_contact_even_after_clock_wrap() {
+    let mut bench = Bench::default();
+    let mut f = frame();
+    f.pads = Pads::Both;
+    assert_eq!(run(&mut bench, &mut f, 500), Decision::Waiting);
+    f.pads = Pads::Released;
+    assert_eq!(run(&mut bench, &mut f, 55), Decision::Ready);
+    f.pads = Pads::One;
+    assert_eq!(run(&mut bench, &mut f, 100), Decision::Ready);
+    f.pads = Pads::Both;
+    f.sample.pitch = 0.09;
+    assert_eq!(run(&mut bench, &mut f, 120), Decision::Waiting);
+    f.sample.pitch = 0.;
+    assert_eq!(run(&mut bench, &mut f, 120), Decision::Waiting);
+    let (mut bench, mut f) = engaged();
+    f.pads = Pads::One;
+    assert_eq!(run(&mut bench, &mut f, 1), Decision::Stopped(Stop::Contact));
+    f.pads = Pads::Both;
+    assert_eq!(run(&mut bench, &mut f, 150), Decision::Waiting);
+}
+
+#[test]
+fn every_rejection_requires_a_new_release() {
+    for (fault, reason) in [
+        (0, Stop::Timing),
+        (1, Stop::Timing),
+        (2, Stop::Limits),
+        (3, Stop::Attitude),
+        (4, Stop::Contact),
+        (5, Stop::Sensor),
+        (6, Stop::Limits),
+        (7, Stop::Speed),
+        (8, Stop::Timing),
+        (9, Stop::Timing),
+        (10, Stop::Sensor),
+    ] {
+        let (mut bench, mut f) = engaged();
+        let mut bad = f;
+        bad.acquired_us = bad.acquired_us.wrapping_add(2000);
+        let mut now = bad.acquired_us;
+        match fault {
+            0 => bad.acquired_us = f.acquired_us,
+            1 => now += 6000,
+            2 => bad.protection = Protection::Blocked,
+            3 => bad.roll = 0.5,
+            4 => bad.pads = Pads::Invalid,
+            5 => bad.sample.rate = f32::NAN,
+            6 => bad.protection = Protection::Available(Bounds::symmetric(f32::NAN)),
+            7 => bad.sample.speed = 3.,
+            8 => bad.sample.dt = 0.,
+            9 => bad.acquired_us += 1,
+            _ => bad.sample.iq = f32::INFINITY,
+        }
+        assert_eq!(bench.tick(bad, now, 0.), Decision::Stopped(reason));
+        f.acquired_us = now;
+        assert_eq!(run(&mut bench, &mut f, 200), Decision::Waiting);
+    }
+}
+
+#[test]
+fn asymmetric_limits_follow_each_sample_and_drop_out_on_lost_authority() {
+    let (mut bench, mut f) = engaged();
+    f.protection = Protection::Available(Bounds { low: -1., high: 3. });
+    for i in 0..300 {
+        f.sample.pitch = if i % 2 == 0 { 0.12 } else { -0.12 };
+        assert!(
+            matches!(run(&mut bench,&mut f,1),Decision::Request(a) if (-1.0..=3.).contains(&a))
+        );
+    }
+    f.protection = Protection::Available(Bounds::symmetric(0.));
+    assert_eq!(run(&mut bench, &mut f, 1), Decision::Stopped(Stop::Limits));
+}
+
+#[test]
+fn stalled_stream_cancels_and_stale_arrivals_cannot_rearm() {
+    let (mut bench, f) = engaged();
+    assert_eq!(bench.expire(f.acquired_us + 3000), None);
+    assert_eq!(bench.expire(f.acquired_us + 3001), Some(Stop::Timing));
+    let mut next = f;
+    assert_eq!(run(&mut bench, &mut next, 200), Decision::Waiting);
+}
+
+#[test]
+fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
+    let ok = Envelope {
+        drive_a: 25.,
+        brake_a: 15.,
+        min_v: 48.,
+        max_v: 65.,
+        max_motor_c: 80.,
+        max_fet_c: 70.,
+        max_abs_duty: 0.7,
+    };
+    let sample = Electrical {
+        volts: 60.,
+        motor_c: 24.,
+        fet_c: 30.,
+        duty: 0.1,
+        traction: true,
+        firmware_fault: false,
+    };
+    for (speed, low, high) in [(0., -15., 15.), (0.5, -15., 25.), (-0.5, -25., 15.)] {
+        let Protection::Available(bounds) = ok.check(sample, speed) else {
+            panic!("unexpected inhibition")
+        };
+        assert!((bounds.low - low).abs() < 1e-6 && (bounds.high - high).abs() < 1e-6);
+    }
+    for bad in [
+        Electrical {
+            volts: 47.,
+            ..sample
+        },
+        Electrical {
+            volts: 66.,
+            ..sample
+        },
+        Electrical {
+            motor_c: 80.,
+            ..sample
+        },
+        Electrical {
+            fet_c: 70.,
+            ..sample
+        },
+        Electrical {
+            duty: -0.8,
+            ..sample
+        },
+        Electrical {
+            traction: false,
+            ..sample
+        },
+        Electrical {
+            firmware_fault: true,
+            ..sample
+        },
+        Electrical {
+            motor_c: f32::NAN,
+            ..sample
+        },
+    ] {
+        assert!(matches!(ok.check(bad, 0.), Protection::Blocked));
+    }
+    for bad in [
+        Envelope {
+            drive_a: f32::NAN,
+            ..ok
+        },
+        Envelope { brake_a: 0., ..ok },
+        Envelope {
+            max_fet_c: f32::INFINITY,
+            ..ok
+        },
+    ] {
+        assert!(matches!(bad.check(sample, 0.), Protection::Blocked));
+    }
+}
+
+#[test]
+fn acquisition_age_and_callback_expiry_use_separate_clocks() {
+    let mut bench = Bench::default();
+    let mut f = frame();
+    f.acquired_us = u32::MAX - 2000;
+    let arrival = f.acquired_us.wrapping_add(4000);
+    assert_eq!(bench.tick(f, arrival, 0.), Decision::Waiting);
+    assert_eq!(bench.expire(arrival + 3000), None);
+    assert_eq!(bench.expire(arrival + 3001), Some(Stop::Timing));
+    assert_eq!(
+        bench.tick(f, arrival + 1, 0.),
+        Decision::Stopped(Stop::Timing)
+    );
+
+    let (mut bench, mut f) = engaged();
+    f.acquired_us += 2000;
+    assert_eq!(
+        bench.tick(f, f.acquired_us + 1001, 0.),
+        Decision::Stopped(Stop::Timing)
+    );
+}
