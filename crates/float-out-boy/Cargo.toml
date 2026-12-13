@@ -22,7 +22,7 @@ test-support = ["vescpkg-rs/test-support"]
 bitflags = { version = "2.13.2", default-features = false }
 pin-init = "0.2.0"
 vesc-protocol = { path = "../vesc-protocol" }
-vescpkg-rs = { path = "../vescpkg-rs", features = ["alloc", "in-place-init", "math"] }
+vescpkg-rs = { path = "../vescpkg-rs", features = ["alloc", "config-derive", "in-place-init", "math"] }
 
 [build-dependencies]
 vescpkg-build-support = { path = "../vescpkg-build-support" }

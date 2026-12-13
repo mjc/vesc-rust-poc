@@ -2,7 +2,7 @@ use super::{FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
 use crate::config::FloatOutBoyMetadataConfig as Metadata;
 use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyConfigImage};
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
-use vescpkg_rs::{FirmwareEffects, TimestampTicks};
+use vescpkg_rs::{FirmwareEffects, TimestampTicks, VescConfig};
 
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
@@ -150,7 +150,7 @@ pub(in crate::package) fn load_persisted_config(
     let loaded = effects
         .eeprom()
         .read_validated_or_default::<FloatOutBoyConfigImage, FLOAT_OUT_BOY_EEPROM_LEN>(|image| {
-            FloatOutBoyConfigImage::from_serialized(&image[..FLOAT_OUT_BOY_CONFIG_LEN])
+            FloatOutBoyConfigImage::decode(&image[..FLOAT_OUT_BOY_CONFIG_LEN]).ok()
         });
     log_config_load_fallback(effects, loaded.outcome());
     loaded
@@ -331,7 +331,7 @@ impl FloatOutBoyPackageState {
         &self,
         config: &[u8],
     ) -> Option<FloatOutBoyConfigImage> {
-        let mut config = FloatOutBoyConfigImage::from_serialized(config)?;
+        let mut config = FloatOutBoyConfigImage::decode(config).ok()?;
         let ride_state = self.all_data_payloads.ride_state();
         if !matches!(ride_state.mode(), FloatOutBoyMode::Normal) {
             return None;
@@ -362,12 +362,7 @@ impl FloatOutBoyPackageState {
         if !matches!(ride_state.mode(), FloatOutBoyMode::Normal) {
             return None;
         }
-        let raw = <&[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN]>::try_from(bytes).ok()?;
-        let mut candidate = FloatOutBoyConfigImage::defaults();
-        candidate.copy_from_bytes(raw);
-        if !candidate.has_valid_startup_signature_and_semantics() {
-            return None;
-        }
+        let mut candidate = FloatOutBoyConfigImage::decode(bytes).ok()?;
         if ride_state.run_state() == FloatOutBoyRunState::Running {
             candidate.editor().keep_enabled_while_running();
         }

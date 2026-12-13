@@ -1,9 +1,9 @@
 use super::FloatOutBoyPackageState;
 use crate::config::{
-    FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_CONFIG_XML, FLOAT_OUT_BOY_DEFAULT_CONFIG,
+    FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage,
 };
 use vescpkg_rs::StatefulPackageStart;
-use vescpkg_rs::{ConfigBytes, ConfigXml};
+use vescpkg_rs::{ConfigBytes, ConfigXml, VescConfig};
 
 /// Float Out Boy's typed custom-config callback set.
 ///
@@ -66,7 +66,7 @@ impl vescpkg_rs::StatefulCustomConfigCallback<FLOAT_OUT_BOY_CONFIG_LEN>
 
     // C map: `get_cfg_xml` in upstream returns `data_float_out_boy_config_` directly.
     fn config_xml() -> ConfigXml<'static> {
-        runtime_float_out_boy_config_xml()
+        ConfigXml::new(<FloatOutBoyConfigImage as VescConfig>::XML)
     }
 }
 
@@ -88,14 +88,6 @@ pub(super) fn register_float_out_boy_callbacks(
         super::callbacks::FloatOutBoyAppData,
         FLOAT_OUT_BOY_CONFIG_LEN,
     >()
-}
-
-fn runtime_float_out_boy_config_xml() -> ConfigXml<'static> {
-    // C map: Float Out Boy returns generated `data_float_out_boy_config_` directly from
-    // `third_party/float-out-boy/src/main.c:2388-2396`. VESC calls this function from
-    // the loaded native image, so Rust's PC-relative static reference is already
-    // a loaded pointer; adding the loader base would double-rebase it.
-    ConfigXml::new(&FLOAT_OUT_BOY_CONFIG_XML)
 }
 
 #[cfg(test)]

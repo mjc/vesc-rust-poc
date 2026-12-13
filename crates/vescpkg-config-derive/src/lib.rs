@@ -1,6 +1,8 @@
 //! Compile settings metadata on the host so firmware only needs fixed-size data.
 #![forbid(unsafe_code)]
 
+mod image;
+mod import;
 mod xml;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,18 @@ use quote::quote;
 use syn::{Data, DeriveInput, Error, Fields, Result, parse_macro_input};
 
 /// Generate defaults, validated serialization and VESC XML for named settings.
+///
+/// To keep an existing VESC wire layout, wrap `CustomConfigImage<LEN>` in a
+/// tuple struct and supply `#[vesc(schema = "settings.xml", validate = Self::valid)]`.
+/// The validator accepts `&self` and returns `bool`. The SDK checks the length
+/// and signature before consulting it. The optional `descriptor = "settings.dat"`
+/// keeps a deployed compressed descriptor after verifying the serialized
+/// layout and defaults. File paths are relative to the crate manifest.
+///
+/// This form supports scaled 16-bit doubles, signed and unsigned 8-, 16- and
+/// 32-bit integers, byte enums and booleans. Each serialized parameter exposes
+/// `OFFSET_NAME` and `WIDTH_NAME` constants, plus `SCALE_NAME` for scaled doubles.
+/// Parameter names are uppercased with dots replaced by underscores.
 #[proc_macro_derive(VescConfig, attributes(vesc))]
 pub fn derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand(&parse_macro_input!(input as DeriveInput))
@@ -80,6 +94,20 @@ fn named_fields(input: &DeriveInput) -> Result<&syn::FieldsNamed> {
 }
 
 fn expand(input: &DeriveInput) -> Result<TokenStream> {
+    let mut options = input.attrs.iter().filter(|a| a.path().is_ident("vesc"));
+    if let Some(attr) = options.next() {
+        if let Some(extra) = options.next() {
+            return Err(Error::new_spanned(
+                extra,
+                "combine schema options into one #[vesc(...)] attribute",
+            ));
+        }
+        return image::expand(input, attr);
+    }
+    expand_fields(input)
+}
+
+fn expand_fields(input: &DeriveInput) -> Result<TokenStream> {
     let name = &input.ident;
     let fields = named_fields(input)?;
     let schema = fields

@@ -8,6 +8,10 @@ use super::{Field, Kind};
 pub(super) fn generate(fields: &[Field]) -> (u32, Vec<u8>) {
     let signature = signature(fields);
     let xml = config_params_xml(fields);
+    (signature, compress(xml.as_bytes()))
+}
+
+pub(super) fn compress(xml: &[u8]) -> Vec<u8> {
     let xml_len: u32 = xml
         .len()
         .try_into()
@@ -18,7 +22,7 @@ pub(super) fn generate(fields: &[Field]) -> (u32, Vec<u8>) {
     let mut compressed = xml_len.to_be_bytes().to_vec();
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder
-        .write_all(xml.as_bytes())
+        .write_all(xml)
         .expect("writing XML into an in-memory zlib encoder cannot fail");
     compressed.extend(
         encoder
@@ -26,7 +30,7 @@ pub(super) fn generate(fields: &[Field]) -> (u32, Vec<u8>) {
             .expect("finishing an in-memory zlib encoder cannot fail"),
     );
 
-    (signature, compressed)
+    compressed
 }
 
 fn config_params_xml(fields: &[Field]) -> String {
@@ -130,10 +134,7 @@ fn signature(fields: &[Field]) -> u32 {
             .chain(kind_type(field.kind).to_string().bytes())
             .chain(kind_tx(field.kind).to_string().bytes())
         {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0x82f6_3b78 & (0_u32.wrapping_sub(crc & 1)));
-            }
+            crc = crate::import::crc32c_byte(crc, byte);
         }
     }
     !crc

@@ -1,6 +1,6 @@
 use super::FloatOutBoyCustomConfig;
 use crate::FloatOutBoyPackage;
-use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_CONFIG_XML};
+use crate::config::FLOAT_OUT_BOY_CONFIG_LEN;
 use crate::package::FloatOutBoyPackageState;
 use crate::package::test_support::{
     FloatOutBoyConfigTestBytes, default_float_out_boy_config_bytes, editable_config_from_state,
@@ -11,7 +11,7 @@ use vescpkg_rs::test_support::{
     FirmwareTest, TestCallbackContext, invoke_stateful_custom_config_handler,
     is_package_state_installed,
 };
-use vescpkg_rs::{StatefulCustomConfigCallback, TimestampTicks};
+use vescpkg_rs::{Settings, StatefulCustomConfigCallback, TimestampTicks, VescConfig};
 
 fn nondefault_float_out_boy_config() -> [u8; FLOAT_OUT_BOY_CONFIG_LEN] {
     let mut config = default_float_out_boy_config_bytes();
@@ -40,12 +40,14 @@ fn set_config_direct(
 #[test]
 fn custom_config_xml_callback_returns_float_out_boy_settings_blob() {
     let bytes = FloatOutBoyCustomConfig::config_xml();
+    let expected = include_bytes!("../../../conf/float_out_boy_config.dat");
 
-    assert_eq!(bytes.as_bytes().len(), FLOAT_OUT_BOY_CONFIG_XML.len());
+    assert_eq!(bytes.as_bytes().len(), expected.len());
     assert_eq!(
         &bytes.as_bytes()[..6],
         &[0x00, 0x05, 0xb6, 0xba, 0x78, 0xda]
     );
+    assert_eq!(bytes.as_bytes(), expected);
 }
 
 #[test]
@@ -184,6 +186,34 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
         TimestampTicks::from_ticks(1_500)
     );
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.15));
+}
+
+#[test]
+fn sdk_settings_bytes_are_visible_through_the_runtime_callback() {
+    let _firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let bytes = nondefault_float_out_boy_config();
+
+    let mut settings = Settings::<crate::config::FloatOutBoyConfigImage>::default();
+    settings
+        .apply_bytes(&bytes)
+        .expect("the SDK settings decoder must accept a valid Float Out Boy image");
+    assert_eq!(settings.as_bytes(), &bytes);
+    assert!(set_config_direct(
+        &mut state,
+        settings.as_bytes().try_into().unwrap()
+    ));
+
+    assert_eq!(
+        FloatOutBoyCustomConfig::current_config(&state).as_bytes(),
+        settings.as_bytes()
+    );
+    assert_eq!(
+        <crate::config::FloatOutBoyConfigImage as VescConfig>::decode(settings.as_bytes())
+            .expect("the runtime callback must leave a decodable SDK image")
+            .as_bytes(),
+        settings.as_bytes()
+    );
 }
 
 #[test]

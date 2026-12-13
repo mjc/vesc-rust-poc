@@ -15,4 +15,5 @@ workspace = true
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 proc-macro2 = "1"
 quote = "1"
+roxmltree = "0.20"
 syn = { version = "2", features = ["full"] }
