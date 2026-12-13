@@ -28,7 +28,10 @@ use vescpkg_rs_sys::{CfgParam, FaultCode, HardwareType, LbmValue, VescPin, VescP
 const LBM_VALUE_SHIFT: u32 = 4;
 const LBM_VALUE_TAG_MASK: u32 = (1 << LBM_VALUE_SHIFT) - 1;
 const LBM_INT_TAG: u32 = 0x08;
-const LBM_FLOAT_VALUE: u32 = 0x10;
+const LBM_FLOAT_TAG: u32 = 0x05;
+const LBM_FLOAT_VALUE: u32 = LBM_FLOAT_TAG;
+const LBM_FLOAT_SLOT_SHIFT: u32 = 8;
+const LBM_FLOAT_SLOTS: usize = 64;
 const LOG_CAPACITY: usize = 128;
 const REGISTERED_EXTENSION_CAPACITY: usize = 16;
 const REGISTERED_EXTENSION_NAME_CAPACITY: usize = 48;
@@ -397,7 +400,9 @@ const NVM_BYTES: usize = 256;
 static NVM: [AtomicU8; NVM_BYTES] = [const { AtomicU8::new(0) }; NVM_BYTES];
 static NVM_FAILURE: AtomicBool = AtomicBool::new(false);
 static NVM_SUPPORTED: AtomicBool = AtomicBool::new(true);
-static LBM_FLOAT_BITS: AtomicU32 = AtomicU32::new(0);
+static LBM_FLOAT_TABLE: [AtomicU32; LBM_FLOAT_SLOTS] =
+    [const { AtomicU32::new(0) }; LBM_FLOAT_SLOTS];
+static LBM_FLOAT_NEXT: AtomicUsize = AtomicUsize::new(0);
 static LBM_CONS_CAR: AtomicU32 = AtomicU32::new(0);
 static LBM_CONS_CDR: AtomicU32 = AtomicU32::new(0);
 static LBM_SYMBOL_ID: AtomicU32 = AtomicU32::new(0);
@@ -886,7 +891,15 @@ pub(crate) fn set_nvm_supported(supported: bool) {
 }
 
 pub unsafe fn lbm_is_number(value: LbmValue) -> bool {
-    value.0 & LBM_VALUE_TAG_MASK == LBM_INT_TAG || value.0 == LBM_FLOAT_VALUE
+    value.0 & LBM_VALUE_TAG_MASK == LBM_INT_TAG || float_slot(value).is_some()
+}
+
+fn float_slot(value: LbmValue) -> Option<usize> {
+    if value.0 & LBM_VALUE_TAG_MASK != LBM_FLOAT_TAG {
+        return None;
+    }
+    let slot = (value.0 >> LBM_FLOAT_SLOT_SHIFT) as usize;
+    (slot < LBM_FLOAT_SLOTS).then_some(slot)
 }
 
 pub unsafe fn lbm_dec_as_u32(value: LbmValue) -> u32 {
@@ -898,8 +911,10 @@ pub unsafe fn lbm_dec_as_i32(value: LbmValue) -> i32 {
 }
 
 pub unsafe fn lbm_dec_as_float(value: LbmValue) -> f32 {
-    if value.0 == LBM_FLOAT_VALUE {
-        f32::from_bits(LBM_FLOAT_BITS.load(Ordering::Relaxed))
+    if let Some(slot) = float_slot(value) {
+        LBM_FLOAT_TABLE
+            .get(slot)
+            .map_or(0.0, |bits| f32::from_bits(bits.load(Ordering::Relaxed)))
     } else if value.0 & LBM_VALUE_TAG_MASK == LBM_INT_TAG {
         decode_lbm_integer(value) as f32
     } else {
@@ -916,8 +931,12 @@ pub unsafe fn lbm_enc_i(value: i32) -> LbmValue {
 }
 
 pub unsafe fn lbm_enc_float(value: f32) -> LbmValue {
-    LBM_FLOAT_BITS.store(value.to_bits(), Ordering::Relaxed);
-    LbmValue(LBM_FLOAT_VALUE)
+    let slot = LBM_FLOAT_NEXT.fetch_add(1, Ordering::Relaxed) % LBM_FLOAT_SLOTS;
+    if let Some(bits) = LBM_FLOAT_TABLE.get(slot) {
+        bits.store(value.to_bits(), Ordering::Relaxed);
+    }
+    let slot = u32::from(u8::try_from(slot).unwrap_or_default());
+    LbmValue((slot << LBM_FLOAT_SLOT_SHIFT) | LBM_FLOAT_VALUE)
 }
 
 pub unsafe fn lbm_dec_char(value: LbmValue) -> u8 {
@@ -1192,6 +1211,10 @@ pub(crate) fn advance_us(micros: u64) {
 }
 
 fn reset_registrations() {
+    LBM_FLOAT_NEXT.store(0, Ordering::Relaxed);
+    for slot in &LBM_FLOAT_TABLE {
+        slot.store(0, Ordering::Relaxed);
+    }
     REGISTERED_APP_DATA.store(0, Ordering::Relaxed);
     REGISTERED_IMU_READ.store(0, Ordering::Relaxed);
     REGISTERED_CUSTOM_GET.store(0, Ordering::Relaxed);
