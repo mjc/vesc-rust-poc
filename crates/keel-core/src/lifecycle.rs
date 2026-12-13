@@ -142,10 +142,10 @@ impl FreeRotor {
         const RADIUS: f32 = 0.1325;
         const KT: f32 = 0.62775;
         const H: f32 = 0.05;
-        // Low end of the free-wheel inertia sweep, kg m². 800 electrical
-        // rpm at 15 pole pairs is ~0.74 m/s. Leave room below both cutoffs.
+        // Low end of the free-wheel inertia sweep, kg m². The bench logger
+        // stops at 500 ERPM (~0.463 m/s). Aim below it to allow for lag.
         const WHEEL: f32 = 0.04;
-        const TARGET: f32 = 0.73;
+        const TARGET: f32 = 0.40;
         const ACCEL_PER_AMP: f32 = KT * RADIUS / WHEEL;
         if !(IMU_PERIOD.contains(&s.dt)
             && s.pitch.abs() <= 0.27
@@ -168,9 +168,10 @@ impl FreeRotor {
         // Two constant accelerations over H each, ending at zero pitch and
         // zero rate. Solving for the first gives -pitch/H² - 1.5*rate/H.
         let request = DECK / KT * (s.pitch / (H * H) + 1.5 * s.rate / H);
-        // Limit further spin by the angular impulse available for one move.
+        // Budget the impulse of a linear ramp from the request to zero
+        // over one move (average current = half the initial current).
         // Wheel speed can only reduce a request, never create or reverse one.
-        let amps_per_mps = 1. / (ACCEL_PER_AMP * H);
+        let amps_per_mps = 2. / (ACCEL_PER_AMP * H);
         let low = bounds
             .low
             .max((-TARGET - s.speed.min(predicted)).min(0.) * amps_per_mps);

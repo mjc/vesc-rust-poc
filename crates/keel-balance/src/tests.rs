@@ -273,15 +273,17 @@ fn free_wheel_motion_cannot_drive_a_level_deck_or_reverse_a_held_tilt() {
             assert!(rig.session.issued.abs() < 1e-5, "{}", rig.session.issued);
         }
         rig.input.sample.pitch = -sign * 0.0074;
-        for speed in [0., -0.1371, -0.3305, -0.6, -0.70] {
+        for speed in [0., -0.1371, -0.3305, -0.39] {
             rig.input.sample.speed = sign * speed;
             rig.run(1, Pads::Both);
             assert!(rig.session.issued * sign < 0.);
         }
         assert!(rig.session.issued.abs() < 0.5);
-        rig.input.sample.speed = -sign * 0.73;
-        rig.run(1, Pads::Both);
-        assert!(rig.session.driving && rig.session.issued.abs() < f32::EPSILON);
+        for speed in [-0.4, -0.6, -0.73] {
+            rig.input.sample.speed = sign * speed;
+            rig.run(1, Pads::Both);
+            assert!(rig.session.driving && rig.session.issued.abs() < f32::EPSILON);
+        }
         rig.input.sample.speed = -sign * 0.76;
         rig.run(1, Pads::Both);
         assert_eq!(rig.session.stage, 10);
@@ -292,9 +294,12 @@ fn free_wheel_motion_cannot_drive_a_level_deck_or_reverse_a_held_tilt() {
 
 #[test]
 fn held_pintv_tilt_sheds_current_even_when_reported_speed_lags() {
-    for sign in [-1., 1.] {
+    // Both measured engagement angles and their mirrors, including the
+    // 1.014 degree hold that crossed the logger threshold after 101.5 ms.
+    for pitch in [-0.01769_f32, -0.00779, 0.00779, 0.01769] {
+        let sign = pitch.signum();
         let mut rig = Rig::default();
-        rig.input.sample.pitch = sign * 0.00779;
+        rig.input.sample.pitch = pitch;
         rig.arm();
         rig.run(55, Pads::Released);
         rig.run(76, Pads::Both);
@@ -310,7 +315,8 @@ fn held_pintv_tilt_sheds_current_even_when_reported_speed_lags() {
             rig.input.sample.iq = iq;
             rig.input.sample.speed = core::mem::replace(&mut history[index], speed);
             rig.run(1, Pads::Both);
-            assert!(speed.abs() < 0.74, "{speed}");
+            let erpm = speed * 15. * 60. / (core::f32::consts::TAU * 0.1325);
+            assert!(erpm.abs() < 500., "pitch {pitch}, erpm {erpm}");
             assert!(rig.session.driving && rig.session.issued * sign >= 0.);
         }
         assert!(rig.session.issued.abs() < 0.05);
