@@ -13,9 +13,16 @@ cargo run -p keel-sim --release --example compare -- --momentum > momentum.csv
 cargo run -p keel-sim --release --example compare -- --terrain > terrain.csv
 cargo run -p keel-sim --release --example compare -- --impedance > impedance.csv
 cargo run -p keel-sim --release --example compare -- --climbs > climbs.csv
+cargo run -p keel-sim --release --example compare -- --climbs compare > grade-comparison.csv
 ```
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
+
+## How to interpret the experiments
+
+The rider policies and terrain profiles are synthetic. A case that exceeds the rolling model's limits tells us where that particular simulation stopped. Even the level Refloat reference can exit on a small disturbance when the rider overcorrects. Compare identical cases, record which controllers completed each one, and compare effort only at similar achieved motion. Keep cases where both controllers exit visible. An exit count alone cannot rank ride quality.
+
+The prescribed tilt test bypasses the mechanical plant. It supplies a constant 1° deck angle and zero wheel speed, then feeds the delayed motor response back into the controller. This isolates current feedback. The reference integrates the persistent error, so even a request above 30 A can follow directly from its control law. A real bump allows the wheel, deck and rider to move. The held-input test contributes no rows to the terrain or grade comparisons.
 
 ## What the comparison measures
 
@@ -83,15 +90,15 @@ The prediction uses fixed nominal inertia, ankle compliance and mass. The simula
 
 ### How does rider motion change the forecast?
 
-Predictive divides the rim force by a fixed effective mass. Coupled allows the rider to rotate as the axle accelerates. Both use the same measurements, motor model, horizon and objective.
+Predictive divides the rim force by a fixed effective mass. Coupled allows the rider to rotate as the axle accelerates. Both use the same measurements, motor model and horizon. Coupled scales the penalty on transient axle speed by the ratio of effective masses to keep the cost per joule of transient kinetic energy fixed.
 
 For an upright rider, horizontal momentum gives M a + B p″ = T/r and the rider equation gives B a + C p″ = J. Here M includes wheel inertia, B is rider mass times height, C is rider inertia about the axle, p is rider lean, T is motor torque and J is the ankle moment acting on the rider. Eliminating p″ gives an acceleration of (T/r − BJ/C) / (M − B²/C).
 
-Coupled infers J from measured motor current and the change in deck rate. It filters the force needed to explain the remaining difference from measured acceleration over 25 ms and holds that estimate during each forecast. Grade, rider lean, slip and calibration errors can all affect it. The optimizer recomputes how a candidate current changes acceleration under this model. Compare the two forecasts using `--impedance`, including the runs that exceed the model limits.
+Coupled infers J from measured motor current and the change in deck rate. It filters the force needed to explain the remaining difference from measured acceleration over 25 ms. The estimate decays with that same time constant over the forecast. Holding the estimate fixed caused a 1° tilted deck with the wheel blocked to demand the full 60 A in simulation. Grade, rider lean, slip and calibration errors can all affect it. The optimizer recomputes how a candidate current changes acceleration under this model. Compare the two forecasts using `--impedance`, including the runs that exceed the model limits.
 
 ## Can Keel hold an established climb and enter the same grade?
 
-`--climbs` runs the predictive controller alone. The fixture chooses a steady posture for ±5% grades, a speed of ±7 m/s and each simulated mass. At constant speed the wheel supplies torque T = Mgr sin(grade). To balance gravity the rider leans by asin(T/(mgh)), with total mass M, rider mass m, height h and wheel radius r. The active ankle moment equals passive stiffness times the difference between lean and deck pitch, minus T.
+`--climbs` runs Predictive alone. `--climbs compare` runs both Predictive and Coupled and prepends the controller name. Each controller gets its own equilibrium deck angle and ankle moment. The fixture chooses a steady posture for ±5% grades, a speed of ±7 m/s and each simulated mass. At constant speed the wheel supplies torque T = Mgr sin(grade). To balance gravity the rider leans by asin(T/(mgh)), with total mass M, rider mass m, height h and wheel radius r. The active ankle moment equals passive stiffness times the difference between lean and deck pitch, minus T.
 
 To find steady deck pitch, the fixture replays constant observations at trial pitches until the controller requests the required current. It fills the motor delay line and sensor histories before the first scored sample. The controller receives pitch, angular rate, relative rotor speed and delivered mean current. The fixture keeps the grade and rider posture private.
 

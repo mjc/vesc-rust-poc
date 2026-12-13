@@ -4,8 +4,8 @@ use core::f64::consts::TAU;
 
 // Use the same two-tick acquisition and three-tick command delays as the
 // coupled plant. Capture the *previous* interval current alongside motion.
-fn step(rig: &mut Experiment<2, 0>, tick: u32, state: State) -> (f64, f64) {
-    let requested = rig.command(tick, state, Model::default(), Mode::Predictive);
+fn step(rig: &mut Experiment<2, 0>, tick: u32, state: State, mode: Mode) -> (f64, f64) {
+    let requested = rig.command(tick, state, Model::default(), mode);
     assert!(requested.is_finite() && requested.abs() <= LIMIT);
     let delivered = rig.apply(requested).unwrap();
     (requested, KT * delivered.mean)
@@ -112,30 +112,32 @@ fn nonlinear_angle_envelope_stiffens_progressively_and_damps_slow_rocking() {
         u_large / large_angle
     );
 
-    let mut rig = Experiment::default();
-    let period = 1000_u32;
-    let omega = TAU / (f64::from(period) * DT);
-    let mut work = 0.0;
-    for tick in 0..2500 + period {
-        let phase = omega * f64::from(tick) * DT;
-        let state = State {
-            deck: 0.01 * phase.sin(),
-            deck_rate: 0.01 * omega * phase.cos(),
-            ..State::default()
-        };
-        let (_, torque) = step(&mut rig, tick, state);
-        if tick >= 2500 {
-            work -= torque * state.deck_rate * DT;
+    for mode in [Mode::Coupled, Mode::Predictive] {
+        let mut rig = Experiment::default();
+        let period = 1000_u32;
+        let omega = TAU / (f64::from(period) * DT);
+        let mut work = 0.0;
+        for tick in 0..2500 + period {
+            let phase = omega * f64::from(tick) * DT;
+            let state = State {
+                deck: 0.01 * phase.sin(),
+                deck_rate: 0.01 * omega * phase.cos(),
+                ..State::default()
+            };
+            let (_, torque) = step(&mut rig, tick, state, mode);
+            if tick >= 2500 {
+                work -= torque * state.deck_rate * DT;
+            }
         }
+        assert!(
+            work < 0.0,
+            "expected dissipative work on slow rocking, got {work}"
+        );
     }
-    assert!(
-        work < 0.0,
-        "expected dissipative work on slow rocking, got {work}"
-    );
 }
 
 #[test]
-fn wheel_surge_opposes_transient_speed_change_and_avoids_stalled_runaway() {
+fn wheel_surge_opposes_a_transient_speed_change() {
     let mut ctrl = Predictive::default();
     for _ in 0..20 {
         let _ = ctrl.command(0.0, 0.0, 50.0, 0.0);
@@ -153,18 +155,40 @@ fn wheel_surge_opposes_transient_speed_change_and_avoids_stalled_runaway() {
         settled.abs() < 0.05,
         "expected steady speed offset to decay, got {settled}"
     );
+}
 
-    let mut rig = Experiment::default();
+// This deliberately omits mechanics. An external fixture fixes both the
+// deck and wheel while we feed the delayed motor current back to each law.
+// It can expose a self-amplifying estimate. It cannot measure recovery.
+#[test]
+fn prescribed_tilt_exposes_current_feedback_without_claiming_ride_behavior() {
     let state = State {
         deck: 1_f64.to_radians(),
         ..State::default()
     };
-    for tick in 0..500 {
-        let (request, _) = step(&mut rig, tick, state);
-        assert!(
-            request.abs() < LIMIT * 0.5,
-            "stalled wheel runaway at {request} A"
-        );
+    for mode in [Mode::Refloat, Mode::Coupled, Mode::Predictive] {
+        let mut rig = Experiment::default();
+        let mut at_five_seconds = 0.;
+        let mut last = 0.;
+        for tick in 0..5000 {
+            (last, _) = step(&mut rig, tick, state, mode);
+            assert!(
+                last.abs() < LIMIT,
+                "{mode:?} hit the current limit at tick {tick}"
+            );
+            if tick == 2499 {
+                at_five_seconds = last;
+            }
+        }
+        if matches!(mode, Mode::Refloat) {
+            // Constant error keeps integrating up to the 30 A equivalent
+            // integral cap in addition to the 20 A equivalent angle term.
+            assert!((last - 50. * 0.6075 / KT).abs() < 1e-4);
+            assert!(at_five_seconds < last);
+        } else {
+            // A fixed tilt should have a finite equilibrium below clipping.
+            assert!(last > 0. && (last - at_five_seconds).abs() < 1e-5);
+        }
     }
 }
 
@@ -196,34 +220,37 @@ fn rotor_spin_glitch_stays_bounded_and_recovers() {
 
 #[test]
 fn closed_loop_delayed_deck_holds_against_sustained_load() {
-    let mut rig = Experiment::default();
-    let mut state = State {
-        deck: 5_f64.to_radians(),
-        speed: 7.,
-        ..State::default()
-    };
-    // Apply 10 Nm nose-down to a free axle with a passive deck spring.
-    for tick in 0..750 {
-        let (_, torque) = step(&mut rig, tick, state);
-        let alpha = (-torque - 120. * state.deck - 6. * state.deck_rate + 10.) / 0.5;
-        state.deck += state.deck_rate * DT + 0.5 * alpha * DT * DT;
-        state.deck_rate += alpha * DT;
-        state.speed += (torque / (0.1325 * 88.42)) * DT;
+    for mode in [Mode::Coupled, Mode::Predictive] {
+        let mut rig = Experiment::default();
+        let mut state = State {
+            deck: 5_f64.to_radians(),
+            speed: 7.,
+            ..State::default()
+        };
+        // Apply 10 Nm nose-down to a free axle with a passive deck spring.
+        for tick in 0..750 {
+            let (_, torque) = step(&mut rig, tick, state, mode);
+            let alpha = (-torque - 120. * state.deck - 6. * state.deck_rate + 10.) / 0.5;
+            state.deck += state.deck_rate * DT + 0.5 * alpha * DT * DT;
+            state.deck_rate += alpha * DT;
+            state.speed += (torque / (0.1325 * 88.42)) * DT;
+        }
+        let theta = state.deck;
+        let omega = state.deck_rate;
+        assert!(
+            theta.to_degrees().abs() < 1.5 && omega.to_degrees().abs() < 1.0,
+            "delayed deck failed to hold sustained load: theta={} deg, omega={} deg/s",
+            theta.to_degrees(),
+            omega.to_degrees()
+        );
     }
-    let theta = state.deck;
-    let omega = state.deck_rate;
-    assert!(
-        theta.to_degrees().abs() < 1.5 && omega.to_degrees().abs() < 1.0,
-        "delayed deck failed to hold sustained load: theta={} deg, omega={} deg/s",
-        theta.to_degrees(),
-        omega.to_degrees()
-    );
 }
 
 #[test]
 fn analytic_newton_terms_match_independent_cost_differences() {
     use super::{PlantState, Problem, SENS};
     let problem = Problem {
+        surge_weight: super::Q_SURGE,
         free_states: [PlantState {
             pitch: 0.08,
             rate: -0.7,
@@ -339,6 +366,7 @@ fn both_sensitivity_tables_reproduce_rollout_with_nonzero_force_and_torque() {
         let mut disturbance = 4.;
         let moves = [-60., 27., 60., -1.];
         let mut problem = Problem {
+            surge_weight: super::Q_SURGE,
             sens,
             free_states: [free; 4],
             u_prev: 0.,

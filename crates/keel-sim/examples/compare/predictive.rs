@@ -92,7 +92,7 @@ struct PlantState {
     iq: f64,
     /// Transient axle velocity excursion relative to slow travel baseline (m/s).
     surge: f64,
-    /// Net force omitted by the upright model, held over the horizon (N).
+    /// Estimated force omitted by the upright model (N).
     residual: f64,
 }
 
@@ -107,6 +107,7 @@ struct StepGains {
     alpha_v: f64,
     /// Horizon disturbance decay factor per tick `exp(-dt / tau_dist_horizon)`.
     alpha_d_hor: f64,
+    residual_decay: f64,
     coupled: bool,
 }
 
@@ -121,6 +122,10 @@ impl StepGains {
             gain_m,
             alpha_v: (-DT / TAU_VEL).exp(),
             alpha_d_hor: (-DT / TAU_DIST_HORIZON).exp(),
+            // Treat the residual as correlated only over the observation
+            // filter time. Holding it fixed can feed a constrained wheel's
+            // last measured torque back into every candidate move.
+            residual_decay: (-DT / TAU_DIST).exp(),
         }
     }
 }
@@ -145,7 +150,7 @@ fn step_plant(s: PlantState, u: f64, dist: f64, g: StepGains) -> PlantState {
         rate: next_rate,
         iq: next_iq,
         surge: next_surge,
-        residual: s.residual,
+        residual: s.residual * g.residual_decay,
     }
 }
 
@@ -392,6 +397,13 @@ impl Predictive {
 
         let problem = Problem {
             free_states,
+            // Keep the cost per joule of transient kinetic energy fixed
+            // as rider rotation changes the effective mass at the axle.
+            surge_weight: if gains.coupled {
+                Q_SURGE * (FREE_MASS / M_EFF)
+            } else {
+                Q_SURGE
+            },
             sens,
             weights,
             u_prev,
@@ -442,6 +454,7 @@ impl Predictive {
 type Moves = [f64; BLOCKS];
 
 struct Problem {
+    surge_weight: f64,
     free_states: [PlantState; BLOCKS],
     sens: &'static [[PlantState; BLOCKS]; BLOCKS],
     weights: Moves,
@@ -469,7 +482,7 @@ impl Problem {
                 * (0.5 * Q_PITCH * p2
                     + 0.25 * Q_PITCH4 * p2 * p2
                     + 0.5 * Q_RATE * state.rate * state.rate
-                    + 0.5 * Q_SURGE * state.surge * state.surge);
+                    + 0.5 * self.surge_weight * state.surge * state.surge);
             let prev = if j == 0 { self.u_prev } else { u[j - 1] };
             let du = u[j] - prev;
             cost +=
@@ -508,8 +521,8 @@ impl Problem {
             let d2p = w * (Q_PITCH + 3.0 * Q_PITCH4 * p2);
             let dr = w * Q_RATE * rate;
             let d2r = w * Q_RATE;
-            let dv = w * Q_SURGE * surge;
-            let d2v = w * Q_SURGE;
+            let dv = w * self.surge_weight * surge;
+            let d2v = w * self.surge_weight;
 
             for j in 0..=b {
                 let sj = self.sens[b][j];

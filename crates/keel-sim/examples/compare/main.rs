@@ -474,14 +474,15 @@ fn main() {
         [arg] if arg == "--runs" => Output::Runs,
         [arg] if arg == "--trace" => Output::Trace,
         [arg] if arg == "--riders" => Output::Riders,
-        [arg] if arg == "--climbs" => return climbs::report(),
+        [arg] if arg == "--climbs" => return climbs::report(false),
+        [arg, mode] if arg == "--climbs" && mode == "compare" => return climbs::report(true),
         [arg] if arg == "--impedance" => return impedance::report(),
         [arg] if arg == "--terrain" => return terrain::report(),
         [arg] if arg == "--momentum" => Output::Momentum,
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --climbs]"
+                "usage: compare [--runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --climbs [compare]]"
             );
             std::process::exit(2)
         }

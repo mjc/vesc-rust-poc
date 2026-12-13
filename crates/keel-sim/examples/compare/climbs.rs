@@ -1,8 +1,9 @@
 //! Find a mechanically consistent history for an established climb.
 //! Only the fixture knows the slope and the rider's equilibrium posture.
 use super::{CRUISE, Case, DT, Experiment, KT, LIMIT, Mode, Model, State};
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Trim {
+    mode: Mode,
     pitch: f64,
     lean: f64,
     ankle: f64,
@@ -54,6 +55,7 @@ impl Trim {
             return None;
         }
         Some(Self {
+            mode,
             pitch,
             lean,
             ankle: model.stiffness * (lean - pitch) - torque,
@@ -70,7 +72,7 @@ impl Trim {
         }
     }
 
-    fn initialize<const R: usize>(self, case: Case, mode: Mode, model: Model) -> Experiment<2, R> {
+    fn initialize<const R: usize>(self, case: Case, model: Model) -> Experiment<2, R> {
         let mut rig = Experiment::<2, R> {
             delivered_mean: self.iq,
             ..Experiment::default()
@@ -79,7 +81,7 @@ impl Trim {
         for t in 0..HISTORY {
             // Store deviation from the desired posture, already zero.
             rig.body.sample(t, Some((0., 0.)));
-            rig.command(t, state, model, mode);
+            rig.command(t, state, model, self.mode);
             rig.motor.advance(self.iq, (-LIMIT, LIMIT), DT, DT).unwrap();
         }
         rig
@@ -112,16 +114,22 @@ impl Run {
         approach: Approach,
         trim: Trim,
     ) -> Self {
-        use super::{Mode::Predictive, Row, riders::Rider};
+        use super::{Row, riders::Rider};
         let initial = match approach {
             Approach::Established => trim,
             Approach::Entry => {
                 model.grade_entry = Some(CRUISE * case.direction);
-                Trim::default()
+                Trim {
+                    mode: trim.mode,
+                    pitch: 0.,
+                    lean: 0.,
+                    ankle: 0.,
+                    iq: 0.,
+                }
             }
         };
         let mut state = initial.state(case);
-        let mut rig = initial.initialize::<R>(case, Predictive, model);
+        let mut rig = initial.initialize::<R>(case, model);
         let mut run = Self {
             rows: Vec::with_capacity(END as usize),
             exit: None,
@@ -147,7 +155,7 @@ impl Run {
                 .unwrap();
             let mut loads = rider.loads(case, tick.saturating_sub(LEAD), body.value, model);
             loads.ankle += weight * trim.ankle;
-            let request = rig.command(now, state, model, Predictive);
+            let request = rig.command(now, state, model, trim.mode);
             let Some(delivered) = rig.apply(request) else {
                 run.exit = Some((tick, keel_sim::Exit::Invalid));
                 break;
@@ -221,13 +229,13 @@ impl Run {
     }
 }
 
-fn compare<const R: usize>(case: Case, model: Model, trim: Trim) {
+fn compare<const R: usize>(case: Case, model: Model, trim: Trim, prefix: &str) {
     use super::{Maneuver, riders::Profile};
     for profile in [Profile::Original, Profile::Reduced] {
         for approach in [Approach::Established, Approach::Entry] {
             let coast = Run::simulate::<R>(case, model, profile, approach, trim);
             let key = format!(
-                "{},{},{:.2},{},{},{profile:?},{approach:?},{:.8},{:.8},{:.8},{:.8}",
+                "{prefix}{},{},{:.2},{},{},{profile:?},{approach:?},{:.8},{:.8},{:.8},{:.8}",
                 case.mass,
                 case.direction,
                 model.grade.tan() * case.direction,
@@ -248,7 +256,18 @@ fn compare<const R: usize>(case: Case, model: Model, trim: Trim) {
     }
 }
 
-pub(super) fn report() {
+pub(super) fn report(paired: bool) {
+    let controllers: &[(Mode, &str)] = if paired {
+        &[
+            (Mode::Predictive, "Predictive,"),
+            (Mode::Coupled, "Coupled,"),
+        ]
+    } else {
+        &[(Mode::Predictive, "")]
+    };
+    if paired {
+        print!("controller,");
+    }
     println!(
         "mass_kg,direction,grade,rider_ms,rider_rate_gain_s,profile,approach,trim_pitch_deg,trim_lean_deg,trim_ankle_nm,trim_motor_nm,maneuver,status,peak_deck_deg,final_dv_mps,final_accel_mps2,final_mean_deg,final_range_deg,paired_axle_dv_mps,ankle_rms_above_trim_nm,ankle_work_above_trim_j"
     );
@@ -265,17 +284,18 @@ pub(super) fn report() {
                     grade: direction * grade.atan(),
                     ..c.model()
                 };
-                let trim =
-                    Trim::solve(c, Mode::Predictive, model).expect("no steady pitch for grade");
-                for rider_rate_gain in [0.05, 0.1, 0.2, 0.4] {
-                    let case = Case {
-                        rider_rate_gain,
-                        ..c
-                    };
-                    compare::<0>(case, model, trim);
-                    compare::<10>(case, model, trim);
-                    compare::<20>(case, model, trim);
-                    compare::<40>(case, model, trim);
+                for &(mode, prefix) in controllers {
+                    let trim = Trim::solve(c, mode, model).expect("no steady pitch for grade");
+                    for rider_rate_gain in [0.05, 0.1, 0.2, 0.4] {
+                        let case = Case {
+                            rider_rate_gain,
+                            ..c
+                        };
+                        compare::<0>(case, model, trim, prefix);
+                        compare::<10>(case, model, trim, prefix);
+                        compare::<20>(case, model, trim, prefix);
+                        compare::<40>(case, model, trim, prefix);
+                    }
                 }
             }
         }

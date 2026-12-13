@@ -50,6 +50,12 @@ fn a_grade_requiring_more_than_the_phase_limit_has_no_trim() {
 
 #[test]
 fn no_hidden_startup_when_the_grade_is_already_established() {
+    for mode in [Mode::Predictive, Mode::Coupled] {
+        check_established(mode);
+    }
+}
+
+fn check_established(mode: Mode) {
     for direction in [1., -1.] {
         for mass in [55., 85., 115.] {
             let c = Case {
@@ -63,7 +69,7 @@ fn no_hidden_startup_when_the_grade_is_already_established() {
                     grade: grade.atan() * direction,
                     ..c.model()
                 };
-                let trim = Trim::solve(c, Mode::Predictive, m).unwrap();
+                let trim = Trim::solve(c, mode, m).unwrap();
                 let run = Run::simulate::<40>(
                     c,
                     m,
@@ -84,6 +90,12 @@ fn no_hidden_startup_when_the_grade_is_already_established() {
 
 #[test]
 fn matched_grade_requests_share_the_coast_history_and_report_signed_response() {
+    for mode in [Mode::Predictive, Mode::Coupled] {
+        check_response(mode);
+    }
+}
+
+fn check_response(mode: Mode) {
     use crate::{Maneuver, riders::Profile};
     let case = Case {
         maneuver: Maneuver::Coast,
@@ -94,7 +106,7 @@ fn matched_grade_requests_share_the_coast_history_and_report_signed_response() {
         grade: 0.05_f64.atan(),
         ..case.model()
     };
-    let trim = Trim::solve(case, Mode::Predictive, model).unwrap();
+    let trim = Trim::solve(case, mode, model).unwrap();
     for approach in [Approach::Entry, Approach::Established] {
         let simulate = |case| Run::simulate::<10>(case, model, Profile::Reduced, approach, trim);
         let coast = simulate(case);
