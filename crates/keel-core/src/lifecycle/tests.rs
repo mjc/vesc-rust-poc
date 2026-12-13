@@ -541,3 +541,47 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
         assert!(runtime.pushback_deg().abs() < f32::EPSILON);
     }
 }
+
+#[test]
+fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
+    use crate::ride::EquilibriumMode;
+
+    let mut runtime =
+        Rolling::with_ride(Ride::new(EquilibriumMode::Integral).with_posture_gain(15.));
+    let mut f = frame();
+    f.sample.pitch = 0.;
+    for k in 0..=130 {
+        f.acquired_us += 2000;
+        f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+        runtime.tick(f, f.acquired_us, 1.);
+    }
+    f.sample.pitch = 0.02;
+    for _ in 0..100 {
+        f.acquired_us += 2000;
+        assert!(matches!(
+            runtime.tick(f, f.acquired_us, 1.),
+            Decision::Request(_)
+        ));
+    }
+    assert!(runtime.equilibrium_amps() > 0.5);
+
+    // Stop via attitude limit must clear dynamic state while keeping Integral mode and posture gain.
+    f.sample.pitch = 0.35;
+    f.acquired_us += 2000;
+    assert_eq!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Stopped(Stop::Attitude)
+    );
+    assert!(runtime.equilibrium_amps().abs() < f32::EPSILON);
+    assert_eq!(runtime.ride().mode(), EquilibriumMode::Integral);
+    assert!((runtime.ride().posture_gain() - 15.).abs() < f32::EPSILON);
+
+    // Watchdog expiry after receiving a fresh frame must also preserve configuration.
+    f.sample.pitch = 0.;
+    f.pads = Pads::Released;
+    f.acquired_us += 2000;
+    assert_eq!(runtime.tick(f, f.acquired_us, 1.), Decision::Waiting);
+    assert_eq!(runtime.expire(f.acquired_us + 5000), Some(Stop::Timing));
+    assert_eq!(runtime.ride().mode(), EquilibriumMode::Integral);
+    assert!((runtime.ride().posture_gain() - 15.).abs() < f32::EPSILON);
+}

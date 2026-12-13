@@ -79,6 +79,19 @@ impl Ride {
         self.mode
     }
 
+    /// Configured posture gain in degrees per unit grade (`sin(grade)`).
+    #[must_use]
+    pub const fn posture_gain(&self) -> f32 {
+        self.posture_gain_deg_per_grade
+    }
+
+    /// Return a fresh controller with identical static configuration (`mode`
+    /// and `posture_gain`) and all dynamic history cleared.
+    #[must_use]
+    pub const fn cleared(&self) -> Self {
+        Self::new(self.mode).with_posture_gain(self.posture_gain_deg_per_grade)
+    }
+
     /// Last equilibrium current contribution in amps (physical load estimate or
     /// accumulated integral current).
     #[must_use]

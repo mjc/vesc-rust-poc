@@ -71,8 +71,8 @@ impl Rolling {
         match self.advance(f, now, margin) {
             Ok(result) => result,
             Err(reason) => {
-                let mode = self.session.controller.mode();
-                *self = Self::with_mode(mode);
+                let cleared = self.session.controller.cleared();
+                *self = Self::with_ride(cleared);
                 Decision::Stopped(reason)
             }
         }
@@ -80,10 +80,16 @@ impl Rolling {
 
     /// Independent watchdog for a completely silent acquisition stream.
     pub fn expire(&mut self, now: u32) -> Option<Stop> {
+        let cleared = self.session.controller.cleared();
         let reason = self.session.expire(now)?;
-        let mode = self.session.controller.mode();
-        *self = Self::with_mode(mode);
+        *self = Self::with_ride(cleared);
         Some(reason)
+    }
+
+    /// Access the configured `Ride` strategy and static posture settings.
+    #[must_use]
+    pub const fn ride(&self) -> &Ride {
+        &self.session.controller
     }
 
     fn advance(&mut self, f: Frame, now: u32, margin: f32) -> Result<Decision, Stop> {
