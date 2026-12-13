@@ -5,12 +5,12 @@ use core::time::Duration;
 
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
-    AppDataHandler, AppDataPacket, AppDataReply, ConfigBytes, ConfigXml, ImuAcceleration,
-    ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch,
-    ImuAngularRateRoll, ImuAngularRateYaw, ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY,
-    ImuMagneticFieldZ, ImuReadHandler, ImuReadSample, PackageStart, PackageStartError,
-    StatefulCallbackContext, StatefulCustomConfigCallback, StatefulPackageStart, ThreadContext,
-    VescPackage, VescSeconds, Worker,
+    AppDataHandler, AppDataPacket, AppDataReply, ConfigBytes, ConfigXml, DigitalOutputLevel,
+    DigitalPin, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
+    ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuMagneticField,
+    ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadHandler, ImuReadSample,
+    PackageStart, PackageStartError, StatefulCallbackContext, StatefulCustomConfigCallback,
+    StatefulPackageStart, ThreadContext, VescPackage, VescSeconds, Worker,
 };
 
 #[test]
@@ -37,6 +37,35 @@ fn advance_us_accumulates_fractional_ticks_and_wraps_both_clocks() {
         10,
         "set_clock_ticks resets fractional carry"
     );
+}
+
+#[test]
+fn firmware_test_observes_and_clears_digital_gpio_writes() {
+    let fw = FirmwareTest::new();
+    assert_eq!(fw.digital_write_count(), 0);
+    assert_eq!(fw.last_digital_write(), None);
+
+    fw.gpio()
+        .write_digital(DigitalPin::PPM, DigitalOutputLevel::High)
+        .expect("write PPM high");
+    assert_eq!(fw.digital_write_count(), 1);
+    assert_eq!(
+        fw.last_digital_write(),
+        Some((DigitalPin::PPM, DigitalOutputLevel::High))
+    );
+
+    fw.gpio()
+        .write_digital(DigitalPin::PPM, DigitalOutputLevel::Low)
+        .expect("write PPM low");
+    assert_eq!(fw.digital_write_count(), 2);
+    assert_eq!(
+        fw.last_digital_write(),
+        Some((DigitalPin::PPM, DigitalOutputLevel::Low))
+    );
+
+    fw.clear_digital_writes();
+    assert_eq!(fw.digital_write_count(), 0);
+    assert_eq!(fw.last_digital_write(), None);
 }
 
 struct QuietState;

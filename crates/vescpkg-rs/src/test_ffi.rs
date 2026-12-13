@@ -77,6 +77,9 @@ pub unsafe fn set_pad(_gpio: *mut c_void, _pin: u32) {}
 pub unsafe fn clear_pad(_gpio: *mut c_void, _pin: u32) {}
 
 pub unsafe fn io_write(_pin: VescPin, _level: i32) -> bool {
+    DIGITAL_WRITE_COUNT.fetch_add(1, Ordering::Relaxed);
+    LAST_DIGITAL_WRITE_PIN.store(_pin.0, Ordering::Relaxed);
+    LAST_DIGITAL_WRITE_LEVEL.store(_level, Ordering::Release);
     true
 }
 
@@ -115,6 +118,9 @@ static LOCKED: AtomicBool = AtomicBool::new(false);
 static RESET_TIMEOUT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_OFF_DELAY_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_COUNT: AtomicUsize = AtomicUsize::new(0);
+static DIGITAL_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LAST_DIGITAL_WRITE_PIN: AtomicU32 = AtomicU32::new(u32::MAX);
+static LAST_DIGITAL_WRITE_LEVEL: AtomicI32 = AtomicI32::new(0);
 static DUTY_COUNT: AtomicUsize = AtomicUsize::new(0);
 static BRAKE_CURRENT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_OFF_DELAY: AtomicU32 = AtomicU32::new(0);
@@ -390,6 +396,7 @@ fn reset_temperature_settings() {
 
 #[allow(clippy::too_many_lines, reason = "resets the flat fake-firmware state")]
 fn reset_motor_state() {
+    clear_digital_writes();
     RESET_TIMEOUT_COUNT.store(0, Ordering::Relaxed);
     CURRENT_OFF_DELAY_COUNT.store(0, Ordering::Relaxed);
     CURRENT_COUNT.store(0, Ordering::Relaxed);
@@ -599,6 +606,29 @@ pub(crate) fn copy_last_log(output: &mut [u8]) -> usize {
         *output = stored.load(Ordering::Relaxed);
     }
     len
+}
+
+pub(crate) fn digital_write_count() -> usize {
+    DIGITAL_WRITE_COUNT.load(Ordering::Acquire)
+}
+
+pub(crate) fn last_digital_write() -> Option<(crate::DigitalPin, crate::DigitalOutputLevel)> {
+    if DIGITAL_WRITE_COUNT.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    let pin = crate::DigitalPin::from_raw(LAST_DIGITAL_WRITE_PIN.load(Ordering::Relaxed))?;
+    let level = match LAST_DIGITAL_WRITE_LEVEL.load(Ordering::Acquire) {
+        0 => crate::DigitalOutputLevel::Low,
+        1 => crate::DigitalOutputLevel::High,
+        _ => return None,
+    };
+    Some((pin, level))
+}
+
+pub(crate) fn clear_digital_writes() {
+    DIGITAL_WRITE_COUNT.store(0, Ordering::Relaxed);
+    LAST_DIGITAL_WRITE_PIN.store(u32::MAX, Ordering::Relaxed);
+    LAST_DIGITAL_WRITE_LEVEL.store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn lock_firmware() -> FirmwareLockGuard {

@@ -718,6 +718,23 @@ impl FirmwareTest {
         self.firmware.gpio()
     }
 
+    /// Return how many digital GPIO writes the fake firmware has observed.
+    #[must_use]
+    pub fn digital_write_count(&self) -> usize {
+        crate::test_ffi::digital_write_count()
+    }
+
+    /// Return the most recent fake firmware digital GPIO write.
+    #[must_use]
+    pub fn last_digital_write(&self) -> Option<(crate::DigitalPin, crate::DigitalOutputLevel)> {
+        crate::test_ffi::last_digital_write()
+    }
+
+    /// Clear digital GPIO writes recorded by the fake firmware.
+    pub fn clear_digital_writes(&self) {
+        crate::test_ffi::clear_digital_writes();
+    }
+
     /// Configure the raw firmware values returned for ADC1 and ADC2.
     pub fn set_analog_voltages(&self, adc1: f32, adc2: f32) {
         crate::test_ffi::set_analog_voltages(adc1, adc2);
