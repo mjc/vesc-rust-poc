@@ -5,9 +5,13 @@ use std::process::ExitCode;
 
 use super::{InitArgs, InitTemplate};
 
-pub(super) const SDK_REV: &str = "686626fdc271fa5ed7e02e255ca0f18e5b155e59";
+pub(super) const SDK_REV: &str = "8eb07248069ec83a18dc386de31e4dec894d8a3a";
 
-pub(super) fn run_init(args: InitArgs) -> ExitCode {
+pub(super) fn run_init(args: &InitArgs) -> ExitCode {
+    if args.list_templates {
+        print!("{}", template_listing());
+        return ExitCode::SUCCESS;
+    }
     match initialize(
         &args.path,
         args.name.as_deref(),
@@ -41,6 +45,13 @@ pub(super) fn run_init(args: InitArgs) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn template_listing() -> &'static str {
+    "Available templates:\n\
+     starter    Host tests; message handler; no settings, typed context, simulator, or preview.\n\
+     monitor    Host tests; settings; typed context; messaging; simulator; preview.\n\
+     dashboard  Host tests; settings; typed context; messaging; simulator; preview.\n"
 }
 
 struct ProjectSource {
@@ -227,7 +238,37 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::{InitTemplate, SDK_REV, initialize};
+    use super::{InitTemplate, SDK_REV, initialize, run_init, template_listing};
+    use crate::cli::InitArgs;
+
+    #[test]
+    fn template_listing_describes_all_templates_without_filesystem_access() {
+        let listing = template_listing();
+        for name in ["starter", "monitor", "dashboard"] {
+            assert!(listing.contains(name));
+        }
+        assert!(listing.contains("Host tests"));
+        assert!(listing.contains("settings"));
+        assert!(listing.contains("typed context"));
+        assert!(listing.contains("messaging"));
+        assert!(listing.contains("simulator"));
+        assert!(listing.contains("preview"));
+    }
+
+    #[test]
+    fn list_templates_succeeds_without_creating_the_requested_path() {
+        let temp = tempdir().expect("temp dir");
+        let target = temp.path().join("nonexistent-project");
+        let status = run_init(&InitArgs {
+            path: target.clone(),
+            name: None,
+            sdk_path: None,
+            template: InitTemplate::Starter,
+            list_templates: true,
+        });
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+        assert!(!target.exists());
+    }
 
     #[test]
     fn initializes_a_standalone_package_with_pinned_sdk_and_workspace_boundary() {

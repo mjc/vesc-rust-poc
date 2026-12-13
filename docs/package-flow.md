@@ -1,6 +1,7 @@
 # Rust VESC package flow
 
-Run `cargo vescpkg init my-package` to create a standalone Rust package.
+Run `cargo vescpkg init my-package` to create a standalone Rust package. Use
+`cargo vescpkg init --list-templates` to see the available starter templates.
 From the generated directory, `cargo vescpkg build` selects that package
 and produces the STM32 archive. Use `-p` to select a member of a workspace.
 
@@ -78,7 +79,9 @@ physics, thread timing or the electrical behavior of the controller.
 On hardware the SDK waits `UPDATE_INTERVAL_MS` before each update, then
 reads the sensors and runs your code. Keep handlers short because messages
 and updates share exclusive access to your app. Use `cargo vescpkg build`
-to compile and audit the same app for STM32.
+to compile and audit the same app for STM32. `cargo vescpkg check` performs
+host and ARM compilation checks for a package without assembling the final
+archive.
 
 ## Define settings in Rust
 

@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::package_format::PackageCompression;
 
+mod check;
 mod doctor;
 mod fob;
 mod init;
@@ -40,6 +41,8 @@ enum Command {
     Setup(SetupArgs),
     /// Compile, audit, and pack a Rust crate for STM32.
     Build(BuildArgs),
+    /// Run host tests and audit the ARM ELF without packaging it.
+    Check(CheckArgs),
     /// Create a standalone Rust VESC package in a new or empty directory.
     Init(InitArgs),
     /// Run a deterministic host simulation of the current app.
@@ -110,6 +113,27 @@ struct BuildArgs {
     compression: PackageCompression,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[group(skip)]
+struct CheckArgs {
+    /// Package to check. The sole package is selected automatically.
+    #[arg(short = 'p', long)]
+    package: Option<String>,
+    /// Cargo manifest for the package or workspace.
+    #[arg(long)]
+    manifest_path: Option<PathBuf>,
+    #[arg(long, default_value = "thumbv7em-none-eabihf")]
+    target: String,
+    #[arg(long, default_value = "release")]
+    profile: String,
+    /// Comma-separated Cargo features.
+    #[arg(long)]
+    features: Option<String>,
+    /// Skip host cargo test and run only the ARM build and ELF audit.
+    #[arg(long)]
+    skip_host_tests: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum InitTemplate {
     /// Reply to messages with a single function.
@@ -134,6 +158,9 @@ struct InitArgs {
     /// Starter project to generate.
     #[arg(long, value_enum, default_value = "starter")]
     template: InitTemplate,
+    /// List available project templates without creating files.
+    #[arg(long)]
+    list_templates: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Args)]
@@ -155,7 +182,7 @@ struct SimulateArgs {
     /// Built-in ride scenario to simulate.
     #[arg(long, conflicts_with = "replay")]
     scenario: Option<String>,
-    /// CSV ride file with timestamp_ms,erpm,input_voltage,pitch_radians columns.
+    /// CSV ride file with `timestamp_ms,erpm,input_voltage,pitch_radians` columns.
     #[arg(long, value_name = "CSV", conflicts_with = "scenario")]
     replay: Option<PathBuf>,
     /// Run the same samples against another package's Cargo.toml.
@@ -541,7 +568,8 @@ where
         Ok(Command::Doctor) => doctor::run(),
         Ok(Command::Setup(args)) => setup::run(args),
         Ok(Command::Build(args)) => packages::run_build(args),
-        Ok(Command::Init(args)) => init::run_init(args),
+        Ok(Command::Check(args)) => check::run(&args),
+        Ok(Command::Init(args)) => init::run_init(&args),
         Ok(Command::Simulate(args)) => simulate::run(args),
         Ok(Command::Preview(args)) => preview::run(args),
         Ok(Command::Upgrade(args)) => setup::run_upgrade(args),

@@ -9,14 +9,14 @@ used by the generated monitor package.
 
 `AppInputs` remains the small compatibility view for electrical RPM, input
 voltage, and pitch. Set `USES_TYPED_CONTEXT` when an app needs richer sampled
-firmware data. `AppContext` supplies typed optional readings, configured
-controller values, elapsed time, and a bounded output sink. Missing or invalid
-samples are represented as `None`.
+firmware data. `AppContext` supplies typed optional readings, grouped domain
+views, configured controller values, an elapsed clock with per-update `delta`,
+and a bounded output sink. Use `ctx.motor()`, `ctx.battery()`, `ctx.imu()`,
+`ctx.controller()`, and `ctx.control_inputs()` to access related values.
+Missing or invalid samples are represented as `None`.
 
 ```rust
-use vescpkg_rs::{
-    AppContext, AppEvent, AppInputs, AppTelemetry, VescApp,
-};
+use vescpkg_rs::{AppContext, AppInputs, VescApp};
 
 struct SpeedMonitor;
 
@@ -26,23 +26,24 @@ impl VescApp for SpeedMonitor {
     fn start() -> Self { Self }
 
     fn update_with_context(&mut self, ctx: &mut AppContext<'_>) {
-        if let Some(speed) = ctx.readings().electrical_speed {
+        if let Some(speed) = ctx.motor().electrical_speed() {
             let erpm = speed.as_revolutions_per_minute();
-            ctx.outputs().record_telemetry(AppTelemetry {
-                key: 1,
-                value: erpm,
-            });
+            ctx.outputs().publish_named(1, "motor.erpm", erpm);
             if erpm.abs() > 10_000.0 {
-                ctx.outputs().emit_event(AppEvent { code: 1, value: erpm });
+                ctx.outputs().notify_named(1, "motor.alert", erpm);
             }
         }
+        let _elapsed = ctx.clock().elapsed;
+        let _delta = ctx.clock().delta;
     }
 
     fn update(&mut self, _inputs: AppInputs) {}
 }
 ```
 
-`AppOutputs` retains up to four events and four telemetry points for each
+`publish_named` and `notify_named` attach stable names to telemetry and event
+records; `record_telemetry` and `emit_event` remain available for unnamed
+records. `AppOutputs` retains up to four events and four telemetry points for each
 callback. Non-finite values and records beyond capacity are counted in the
 corresponding dropped counter. The SDK calls `on_outputs` after an update only
 when at least one record was emitted. Keep this hook short; it shares exclusive
@@ -54,11 +55,21 @@ pole count is supplied. Firmware also samples the optional telemetry getters
 that are present in the selected controller API. ADC and BMS values are only
 available when explicitly supplied by the application.
 
+`AppReadings` also accepts the expanded controller snapshot: motor and battery
+currents, duty cycle, temperatures, battery power and level, IMU orientation,
+acceleration and gyro, remote and PPM input snapshots, explicit ADC/BMS
+samples, trip and odometer distances, charge and energy counters, and firmware
+faults. Firmware populates supported passive readings; applications must
+explicitly supply ADC and BMS data.
+
 ## Run deterministic simulation and replay
 
 The simulator runs callbacks synchronously, without sleeping or requiring
 firmware. Use `advance_ms` to follow the app's `UPDATE_INTERVAL_MS` schedule;
-every completed interval runs one callback. Use `step_at` for sparse recorded
+every completed interval runs one callback. `step_readings(timestamp_ms,
+readings)` delivers typed readings at an exact time, while
+`step_with_readings(readings)` advances one update interval with a typed
+snapshot. Use `step_at` for sparse recorded
 data: each frame runs once at its recorded timestamp, regardless of the app's
 update interval.
 
@@ -211,8 +222,9 @@ applying it.
 
 `#[derive(VescMessage)]` generates fixed-length codecs, field metadata, JSON
 schema, and QML JavaScript helpers. Each type needs an ID. Primitive fields are
-encoded in network byte order; optional bounds validate unsigned and signed
-integer fields.
+encoded in network byte order; optional bounds validate numeric fields. The
+derive supports `VescChoice` fields and physical unit types including `Speed`,
+`Voltage`, `Current`, `Temperature`, `Angle`, `Distance`, and `Rpm`.
 
 ```rust
 use vescpkg_rs::VescMessage;
@@ -234,8 +246,30 @@ fn roundtrip() -> Result<(), vescpkg_rs::MessageError> {
 }
 ```
 
-`dispatch_typed_message<Request, Response>` decodes a request, calls a handler,
-and stages a bounded app-data reply. On the host, `HostMessageClient::roundtrip`
+`MessageRouter::new(packet, reply).on::<Request, Response>(handler).finish()`
+chains handlers by message ID and stages a bounded typed reply. On the host,
+`AppSimulator::send_message::<Req, Resp>(&request)` encodes and decodes the
+round trip without manual byte buffers. `render_qml_message_bundle(&[T::QML_JS])`
+combines generated QML codecs for host-side tooling. `dispatch_typed_message`
+remains available for a single route. `HostMessageClient::roundtrip`
 uses a transport closure so message handling can be exercised without a
 controller connection. Keep message handlers bounded and avoid I/O from app
 callbacks.
+
+`AppSimulator::with_settings(config)` constructs a simulator with validated
+configuration. `step_readings`, `step_with_readings`, and
+`send_message::<Req, Resp>` let tests use typed data and messages without
+wire-array setup. `configure` remains useful when a test needs to change
+settings after construction.
+
+For numeric `VescConfig` fields, `step` sets the QML control increment and
+`decimals` sets the displayed fractional precision. Both are optional and
+validated by the derive:
+
+```rust
+#[derive(vescpkg_rs::VescConfig)]
+struct Preferences {
+    #[vesc(default = 1.5, min = 0.0, max = 5.0, step = 0.25, decimals = 2)]
+    gain: f32,
+}
+```

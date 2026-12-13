@@ -1,7 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{
-    BuildArgs, Command, DeployArgs, DeviceArgs, PackageCompression, PackageEraseArgs,
+    BuildArgs, CheckArgs, Command, DeployArgs, DeviceArgs, PackageCompression, PackageEraseArgs,
     PackageInstallArgs, PackagePackArgs, parse_args,
 };
 
@@ -59,6 +59,75 @@ fn parse_args_builds_typed_package_options() {
 }
 
 #[test]
+fn parse_args_builds_check_options_with_defaults_and_overrides() {
+    let Command::Check(defaults) = parse_args(["cargo-vescpkg", "check"]).expect("parse check")
+    else {
+        panic!("expected check command");
+    };
+    assert_eq!(
+        defaults,
+        CheckArgs {
+            package: None,
+            manifest_path: None,
+            target: "thumbv7em-none-eabihf".to_owned(),
+            profile: "release".to_owned(),
+            features: None,
+            skip_host_tests: false,
+        }
+    );
+
+    let Command::Check(args) = parse_args([
+        "cargo-vescpkg",
+        "check",
+        "-p",
+        "demo",
+        "--manifest-path",
+        "demo/Cargo.toml",
+        "--features",
+        "alpha,beta",
+        "--skip-host-tests",
+    ])
+    .expect("parse configured check") else {
+        panic!("expected check command");
+    };
+    assert_eq!(args.package.as_deref(), Some("demo"));
+    assert_eq!(args.manifest_path, Some(PathBuf::from("demo/Cargo.toml")));
+    assert_eq!(args.features.as_deref(), Some("alpha,beta"));
+    assert!(args.skip_host_tests);
+}
+
+#[test]
+fn check_host_test_command_forwards_manifest_package_and_features() {
+    let args = CheckArgs {
+        package: Some("demo".to_owned()),
+        manifest_path: Some(PathBuf::from("alternate/Cargo.toml")),
+        target: "thumbv7em-none-eabihf".to_owned(),
+        profile: "release".to_owned(),
+        features: Some("alpha,beta".to_owned()),
+        skip_host_tests: false,
+    };
+    let command = super::check::host_test_command(Path::new("/workspace"), &args, "demo");
+    let arguments: Vec<_> = command
+        .get_args()
+        .map(|argument| argument.to_string_lossy())
+        .collect();
+
+    assert_eq!(
+        arguments,
+        [
+            "test",
+            "--manifest-path",
+            "alternate/Cargo.toml",
+            "--package",
+            "demo",
+            "--features",
+            "alpha,beta"
+        ]
+    );
+    assert_eq!(command.get_current_dir(), Some(Path::new("/workspace")));
+}
+
+#[test]
 fn parse_args_accepts_standalone_build_and_init_arguments() {
     assert!(parse_args(["cargo-vescpkg", "build"]).is_ok());
     let Command::Init(args) = parse_args([
@@ -93,6 +162,13 @@ fn parse_args_accepts_standalone_build_and_init_arguments() {
     };
     assert_eq!(args.template, super::InitTemplate::Dashboard);
     assert!(parse_args(["cargo-vescpkg", "init", "--template", "other"]).is_err());
+
+    let Command::Init(list) =
+        parse_args(["cargo-vescpkg", "init", "--list-templates"]).expect("parse template listing")
+    else {
+        panic!("expected init command");
+    };
+    assert!(list.list_templates);
 }
 
 #[test]

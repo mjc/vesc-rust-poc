@@ -32,10 +32,12 @@ instead. Create a project and send it a message on your computer.
 ```console
 $ cargo install --locked --path crates/cargo-vescpkg
 $ cargo vescpkg init my-controller
+$ cargo vescpkg init --list-templates
 $ cd my-controller
 $ cargo run -- ping
 pong
 $ cargo test
+$ cargo vescpkg check
 ```
 
 Open `src/app.rs` and change the reply from `pong` to something else. Run
@@ -93,13 +95,15 @@ executable. Pass `--qml-output my-monitor/package/ui.qml` to put the generated
 panel where the next package build will include it. Existing output files are
 left untouched; choose new paths to regenerate previews.
 
-The dashboard template combines typed readings, bounded telemetry and events,
-a typed app-data request/reply, settings preview metadata, and simulation:
+The dashboard template demonstrates grouped typed readings, named telemetry
+and events, typed routed messages, a choice setting with numeric step metadata,
+settings preview metadata, and simulation:
 
 ```console
 $ cargo vescpkg init my-dashboard --template dashboard
 $ cd my-dashboard
 $ cargo test
+$ cargo vescpkg check
 $ cargo vescpkg preview --qml-output package/ui.qml
 $ cargo vescpkg simulate --scenario hill-climb --samples 40
 $ cargo vescpkg build
@@ -107,6 +111,17 @@ $ cargo vescpkg build
 
 The generated QML panel is included in the package build. The template leaves
 settings changes in RAM and does not write NVM automatically.
+
+`AppContext` groups readings through `motor()`, `battery()`, `imu()`,
+`controller()`, and `control_inputs()`. `AppReadings` carries supported
+telemetry, controller snapshots, sensor readings, and energy counters; its
+clock exposes elapsed time and update `delta`. `publish_named` and
+`notify_named` add stable output names. `AppSimulator` provides typed
+`step_readings`, `step_with_readings`, `with_settings`, and
+`send_message::<Req, Resp>` helpers. `MessageRouter` chains typed handlers,
+and `render_qml_message_bundle` combines generated message codecs. The message
+derive supports choices and physical unit fields; the config derive supports
+numeric `step` and `decimals` metadata.
 
 See the [package guide](docs/package-flow.md) for simulated inputs, the
 [SDK application guide](docs/sdk-application-guide.md) for typed app APIs, and

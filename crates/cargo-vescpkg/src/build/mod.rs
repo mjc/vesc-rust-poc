@@ -88,10 +88,7 @@ fn build_package_artifacts(
     root: &Path,
     options: &BuildOptions,
 ) -> Result<PackageArtifactPaths, BuildError> {
-    validate_target(&options.target)?;
-    let metadata = cargo_metadata(root, options)?;
-    let package_root = package_root(root, options.manifest_path.as_deref())?;
-    let package = select_package_in(&package_root, &metadata, options.package.as_deref())?;
+    let (metadata, package) = resolve_selected_package(root, options)?;
     let artifacts = build_audited_payload(root, options, &package)?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
@@ -125,6 +122,29 @@ fn build_package_artifacts(
         flat_bin_path: Some(flat_bin_path),
         vescpkg_path: Some(output),
     })
+}
+
+/// Builds and audits the package's ARM ELF without staging or compressing a package archive.
+///
+/// Package selection and `audit-builtins` are resolved from Cargo metadata for the supplied
+/// manifest, matching [`build_package`].
+pub(crate) fn check_package_elf(
+    root: &Path,
+    options: &BuildOptions,
+) -> Result<PathBuf, BuildError> {
+    let (_, package) = resolve_selected_package(root, options)?;
+    Ok(build_audited_payload(root, options, &package)?.elf)
+}
+
+fn resolve_selected_package(
+    root: &Path,
+    options: &BuildOptions,
+) -> Result<(Value, PackageMetadata), BuildError> {
+    validate_target(&options.target)?;
+    let metadata = cargo_metadata(root, options)?;
+    let package_root = package_root(root, options.manifest_path.as_deref())?;
+    let package = select_package_in(&package_root, &metadata, options.package.as_deref())?;
+    Ok((metadata, package))
 }
 
 fn build_package_bytes(
@@ -286,7 +306,7 @@ fn validate_path_component(label: &str, value: &str) -> Result<(), BuildError> {
 fn command_output(command: &mut Command) -> Result<Output, BuildError> {
     let output = command
         .output()
-        .map_err(|error| process_error(command.get_program(), error))?;
+        .map_err(|error| process_error(command.get_program(), &error))?;
     if output.status.success() {
         if !output.stderr.is_empty() {
             let _ = std::io::stderr().write_all(&output.stderr);
@@ -841,7 +861,7 @@ fn write_flattened_elf_with_tools(
                 result.status,
                 String::from_utf8_lossy(&result.stderr).trim()
             )),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => failures.push(format!("{} failed to run: {error}", objcopy.display())),
         }
     }
@@ -856,7 +876,7 @@ fn write_flattened_elf_with_tools(
     )))
 }
 
-fn process_error(program: &std::ffi::OsStr, error: std::io::Error) -> BuildError {
+fn process_error(program: &std::ffi::OsStr, error: &std::io::Error) -> BuildError {
     if error.kind() == std::io::ErrorKind::NotFound {
         let tool = program.to_string_lossy();
         BuildError(missing_tool_message(&tool))

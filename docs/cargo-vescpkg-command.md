@@ -47,6 +47,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | --- | --- | --- |
 | `doctor` | host only | Check the Rust target and ARM build tools |
 | `setup` | host only | Check build tools and optionally install the Rust target with `--install-rust-target` |
+| `check` | host only | Run host tests, build the selected ARM target, and audit its ELF |
 | `init` | host only | Create a standalone Rust package for STM32 in a new or empty directory |
 | `upgrade` | host only | Update the generated Git SDK pins in the current manifest, or use `--revision` to choose a pin explicitly |
 | `simulate` | host only | Run `--scenario hill-climb`, `low-battery`, or `missing-sensors`, or replay CSV (`timestamp_ms,erpm,input_voltage,pitch_radians`); `--samples`/`--interval-ms` set sample count and pace, `--compare` runs a second package, and `--html` saves a report |
@@ -97,6 +98,11 @@ Pass `--sdk-path /path/to/vesc-rust-poc` to use a local SDK checkout in place
 of the pinned Git dependencies. The monitor template also uses the pinned Git
 SDK by default.
 
+Run `cargo vescpkg init --list-templates` to list templates without creating
+project files. `starter` includes host tests and a message handler. `monitor`
+and `dashboard` include host tests, settings, typed context, messaging, a
+simulator, and a settings preview.
+
 The default `--template starter` generates a message handler. For a periodic
 app with a desktop simulator, use `--template monitor`. See the
 [monitor walkthrough](package-flow.md#simulate-a-stateful-app).
@@ -117,6 +123,24 @@ It reports installation guidance and returns a nonzero status if a required
 tool is missing. Add `--install-rust-target` to explicitly ask rustup to install
 the Rust target. `cargo vescpkg doctor` performs the same checks without
 installation.
+
+## Check a package
+
+Run host tests, compile the ARM target, and audit the resulting ELF without
+building a `.vescpkg` archive:
+
+```console
+cargo vescpkg check
+cargo vescpkg check -p vesc-example-loopback --features telemetry
+cargo vescpkg check --manifest-path path/to/Cargo.toml --skip-host-tests
+```
+
+`-p, --package` selects a workspace member; a sole package is discovered
+automatically. `--manifest-path` selects another Cargo manifest. `--target`
+defaults to `thumbv7em-none-eabihf`, `--profile` defaults to `release`, and
+`--features` forwards the feature list to both Cargo steps. Use
+`--skip-host-tests` to run only the ARM build and ELF audit. Missing ARM target
+or linker tools are reported with a pointer to `cargo vescpkg setup`.
 
 Run `cargo vescpkg upgrade` in a generated project to update its SDK Git pins
 to the revision used by the installed `cargo-vescpkg`. The command updates

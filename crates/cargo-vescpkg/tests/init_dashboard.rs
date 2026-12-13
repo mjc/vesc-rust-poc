@@ -50,7 +50,7 @@ fn dashboard_template_runs_preview_simulation_messages_and_arm_package_build() {
             "--vescpkg-preview-metadata",
         ])
         .env("CARGO_TARGET_DIR", &target));
-    assert!(preview.contains("field\terpm_alert\tERPM alert"));
+    assert!(preview.contains("field\terpm_alert\tERPM threshold"));
     assert!(preview.contains("--xml--\n"));
     assert!(preview.contains("<ConfigParams>"));
 

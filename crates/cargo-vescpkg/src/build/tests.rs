@@ -1,9 +1,9 @@
 use super::{
     BuildOptions, PackageCompression, PackageMetadata, PayloadKind, VESC_TARGET,
-    build_package_bytes, cargo_build_command, cargo_message_artifacts, command_failure_message,
-    package_root, package_slug, select_package, select_package_in, stage_generated_assets,
-    staged_artifacts_match_stamp, validate_descriptor_fullscreen, validate_target,
-    write_build_stamp,
+    build_package_bytes, cargo_build_command, cargo_message_artifacts, check_package_elf,
+    command_failure_message, package_root, package_slug, select_package, select_package_in,
+    stage_generated_assets, staged_artifacts_match_stamp, validate_descriptor_fullscreen,
+    validate_target, write_build_stamp,
 };
 use crate::package::Package;
 use crate::package_wire::parse_vescpkg;
@@ -76,6 +76,27 @@ fn package_selection_infers_the_current_member_of_a_workspace() {
 }
 
 #[test]
+fn package_selection_preserves_audit_builtins_from_resolved_manifest_metadata() {
+    let package = json!({
+        "id": "path+file:///tmp/alternate/demo#demo@0.1.0",
+        "name": "demo",
+        "version": "0.1.0",
+        "manifest_path": "/tmp/alternate/demo/Cargo.toml",
+        "metadata": {"vescpkg": {"audit-builtins": true}},
+        "targets": [{"name": "demo", "kind": ["bin"], "crate_types": ["bin"]}],
+    });
+
+    let selected = select_package_in(
+        Path::new("/tmp/alternate/demo"),
+        &json!({"packages": [package]}),
+        Some("demo"),
+    )
+    .expect("metadata-selected package");
+
+    assert!(selected.audit_builtins);
+}
+
+#[test]
 fn explicit_member_manifest_selects_its_workspace_package() {
     let temp = tempfile::tempdir().expect("workspace tempdir");
     let member = temp.path().join("member-a");
@@ -128,6 +149,25 @@ fn rejects_non_vesc_build_targets() {
 #[test]
 fn accepts_the_vesc_build_target() {
     assert!(validate_target("thumbv7em-none-eabihf").is_ok());
+}
+
+#[test]
+fn check_package_elf_rejects_unsupported_targets_before_running_cargo() {
+    let options = BuildOptions {
+        package: Some("demo".to_owned()),
+        manifest_path: None,
+        target: "aarch64-apple-darwin".to_owned(),
+        profile: "release".to_owned(),
+        features: None,
+        compression: PackageCompression::Fast,
+    };
+
+    let error = check_package_elf(Path::new("."), &options).expect_err("unsupported target");
+
+    assert_eq!(
+        error.to_string(),
+        "unsupported VESC package target `aarch64-apple-darwin`"
+    );
 }
 
 #[test]
