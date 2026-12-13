@@ -43,6 +43,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 
 | Command | Classification | What it does |
 | --- | --- | --- |
+| `doctor` | host only | Check the Rust target and ARM build tools |
 | `init` | host only | Create a standalone Rust package for STM32 in a new or empty directory |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
@@ -78,7 +79,9 @@ supplies the Rust ARM target, GNU Arm toolchain, libclang for bindgen, and
 ```console
 cargo vescpkg init my-package
 cd my-package
+cargo run -- ping
 cargo test
+cargo vescpkg doctor
 cargo vescpkg build
 ```
 
@@ -87,11 +90,26 @@ The directory name supplies the Cargo package name unless you pass `--name`.
 Pass `--sdk-path /path/to/vesc-rust-poc` to use a local SDK checkout in place
 of the pinned Git dependencies.
 
-Edit `src/main.rs` for firmware behavior, `Cargo.toml` for package metadata,
-and `package/` for the assets bundled with the native payload. The generated
-`build.rs` prepares assets and linker arguments. Cargo can run the crate's
-tests on the host, while `cargo vescpkg build` performs the cross-build and
-packages the linked binary.
+Edit `src/app.rs` to change the reply. The starter responds to `ping` with
+`pong` and echoes other nonempty messages. Run `cargo run -- ping` to try it
+without hardware. Run `cargo test` to check the examples in that file.
+
+The generated `src/firmware.rs` connects the same handler to firmware.
+`Cargo.toml` holds the package name and version. The loader lives in
+`package/code.lisp`. The starter supplies the build script and
+linker configuration.
+
+## Check the build tools
+
+Run `cargo vescpkg doctor` in the environment you will use for the build.
+It checks the Rust target, ARM linker and binary tools without contacting
+a device. Correct any reported problems and run it again. It returns a
+nonzero status if a required tool is missing.
+
+The default Git revision also needs libclang for firmware builds. Use the
+development environment or point `LIBCLANG_PATH` at the directory containing
+the shared library. With `--sdk-path` pointing to this checkout, the SDK
+ships the bindings and only the SDK maintenance tests require libclang.
 
 ## Host-only build
 

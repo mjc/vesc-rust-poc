@@ -9,7 +9,7 @@ Strategy for the `vescpkg-rs-sys` crate: a `no_std` firmware ABI layer generated
 | Compile-fail | `unsafe` required, no `std` leak, crate-internal test harness | rustdoc contracts in `src/compile_fail_contracts.md` |
 | Layout / ABI pins | `LibInfo`, `VescIf` size/offsets, newtypes | `src/tests.rs` |
 | Raw dispatch | mock `VescIf` + stub call recording | `src/raw/dispatch_tests.rs` |
-| Header parity | independent libclang audit of generated slots | `src/raw/abi_audit.rs` |
+| Header parity | libclang layout audit + bindgen token parity | `src/raw/abi_audit.rs`, `tests/bindings.rs` |
 | Thumb/asm smoke | `ldr` offsets, optional branch, and indirect call vs generated manifest | `cargo xtask thumb-dispatch-smoke` |
 | Manifest gate | callable/scalar presence semantics and raw-shim reachability | `src/tests.rs`, `raw.rs` |
 
@@ -61,13 +61,12 @@ optional capabilities propagate absence or use their documented fallback.
 
 ## Generated header inventory
 
-The build script invokes bindgen against the vendored copy of the pinned
-`vesc_c_if.h` using the firmware's `arm-none-eabi` target configuration. A
-workspace build verifies that copy against the pinned `vesc_pkg_lib` submodule;
-the vendored copy keeps `cargo package` and relocated builds self-contained.
-The semantic slot manifest is derived from bindgen's generated `vesc_c_if`
-definition, so field names, order, signatures, and ABI structs come directly
-from the header.
+Normal builds compile the checked-in `vendor/vesc_pkg_lib/bindings.rs`, generated
+from the vendored `vesc_c_if.h` with the firmware's `arm-none-eabi` target
+configuration. `build.rs` classifies that Rust binding to generate the semantic
+slot manifest. A workspace build verifies the vendored header against the
+pinned `vesc_pkg_lib` submodule; vendored sources keep `cargo package` and
+relocated builds self-contained. Consumers do not need bindgen or libclang.
 
 Callable/scalar classification follows the generated Rust type rather than a
 typedef-name allowlist. Bare function types, `Option<fn(...)>` entries, and
@@ -76,13 +75,28 @@ scalar unless its inner type is itself a function. The build script checks this
 distinction with a small synthetic fixture so a future bindgen shape change
 cannot silently turn a data slot into a raw-callable shim.
 
-Libclang is therefore a build-time dependency and must be discoverable through
-`LIBCLANG_PATH`.
+The test-only parity check regenerates bindings from the pinned header and
+compares parsed Rust tokens, ignoring formatting. The independent layout audit
+also uses libclang, so those tests need access to libclang. Set `LIBCLANG_PATH` if the
+library is outside the default search paths.
 
-The complete host gate can be run directly with:
+After updating the pinned header, regenerate the checked-in bindings.
 
 ```bash
-cargo test -p vescpkg-rs-sys --lib -- --test-threads=1
+UPDATE_VESC_BINDINGS=1 cargo test -p vescpkg-rs-sys --test bindings checked_in_bindgen_output_matches_the_pinned_header
+```
+
+Review the generated diff, then run the sys crate test gate. To confirm the
+consumer dependency graph stays free of bindgen and libclang, run the following command.
+
+```bash
+cargo tree -p vescpkg-rs-sys -e normal,build
+```
+
+Run the full host suite in a single test thread.
+
+```bash
+cargo test -p vescpkg-rs-sys -- --test-threads=1
 ```
 
 The serial flag keeps the process-global libclang fixture deterministic when
@@ -109,7 +123,7 @@ default because each test binary runs in its own process.
 
 ## Adding a new `raw::*` wrapper
 
-1. Update the pinned header, then regenerate through the normal bindgen build.
+1. Update the pinned header and regenerate the bindings using the command above.
 2. Add the raw wrapper and choose explicit required or optional behavior.
 3. Add present/absent dispatch tests using `test_support`.
 4. Update this inventory table.

@@ -79,6 +79,14 @@ fn parse_args_accepts_standalone_build_and_init_arguments() {
 }
 
 #[test]
+fn parse_args_accepts_the_developer_toolchain_doctor() {
+    assert!(matches!(
+        parse_args(["cargo-vescpkg", "doctor"]),
+        Ok(Command::Doctor)
+    ));
+}
+
+#[test]
 fn parse_args_accepts_the_cargo_subcommand_shim() {
     let command = parse_args([
         "cargo-vescpkg",

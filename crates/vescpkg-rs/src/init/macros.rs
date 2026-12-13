@@ -1,7 +1,78 @@
+/// Turn an ordinary message handler into a stateless VESC package.
+///
+/// The function receives one packet. Return `Some(bytes)` to reply, or
+/// `None` to stay silent. The SDK copies up to 511 bytes before the callback
+/// returns. It discards an oversized response in full.
+///
+/// ```
+/// use vescpkg_rs::vesc_app;
+///
+/// fn handle_message(input: &[u8]) -> Option<&[u8]> {
+///     match input {
+///         b"ping" => Some(b"pong"),
+///         _ => None,
+///     }
+/// }
+///
+/// vesc_app!(MyApp, handle_message, library);
+/// assert_eq!(handle_message(b"ping"), Some(b"pong".as_slice()));
+/// ```
+///
+/// Omit `library` in a binary. For state, typed packet writers, sensors or
+/// configuration, use [`crate::vesc_package!`] with a [`crate::AppDataHandler`].
+#[macro_export]
+macro_rules! vesc_app {
+    ($package:ident, $handler:path $(, $mode:ident)? $(,)?) => {
+        $crate::vesc_package! {
+            struct $package { app_data: $package, } $(, $mode)?
+        }
+
+        impl $crate::AppDataHandler for $package {
+            type State = ();
+
+            fn handle(
+                _: &mut $crate::StatefulCallbackContext<'_, ()>,
+                packet: $crate::AppDataPacket<'_>,
+                reply: &mut $crate::AppDataReply<'_>,
+            ) {
+                if let Some(bytes) = $handler(packet.as_bytes()) {
+                    let _ = reply.write(bytes);
+                }
+            }
+        }
+    };
+}
+
 /// Define VESC firmware entrypoints, optional state storage, host `main`, and
 /// PIC callback trampolines for a [`crate::VescPackage`] implementation.
 ///
-/// Options (comma-separated, in any order):
+/// The `struct` form checks firmware capabilities, installs state, and registers
+/// each listed callback. A startup error rolls back earlier registrations.
+/// All fields are optional. Supply them in the order shown, with a trailing
+/// comma on each field. Omit `state` to use `()`. Each entry in `requires`
+/// names a fallible no-argument method on [`crate::FirmwareCapabilities`].
+/// All checks use the same firmware snapshot before evaluating the state
+/// initializer. A missing capability aborts startup with the first missing slot.
+///
+/// ```text
+/// vesc_package! {
+///     pub struct MyPackage {
+///         requires: [nvm, imu],
+///         state: State = State::default(),
+///         custom_config: (Settings, 32),
+///         app_data: Commands,
+///         imu_read: Samples,
+///     }
+/// }
+/// ```
+///
+/// For a library, write `}, library` after the fields. For a large state that
+/// needs in-place initialization, custom startup order, optional callbacks,
+/// or a stop hook, implement [`crate::VescPackage`] yourself. Pass the type
+/// to this macro with the options below. This form generates trampolines
+/// only, leaving registration to [`crate::VescPackage::start`].
+///
+/// Options for an existing package type (comma-separated, in any order):
 /// - `state = StateType`: declares private runtime state storage and implements
 ///   [`crate::PackageRuntimeState`] for `StateType` (omit for stateless `State = ()` packages).
 /// - `app_data = HandlerType`: emits the PIC app-data callback trampoline.
@@ -10,6 +81,59 @@
 /// - `library`: suppresses the host `fn main() {}` stub (use in `lib.rs` crates).
 #[macro_export]
 macro_rules! vesc_package {
+    (
+        $(#[doc = $doc:literal])*
+        $vis:vis struct $package:ident {
+            $(requires: [$($capability:ident),+ $(,)?],)?
+            $(state: $state:ty = $init:expr,)?
+            $(custom_config: ($config:ty, $len:expr),)?
+            $(app_data: $app:ty,)?
+            $(imu_read: $imu:ty,)?
+        } $(, $mode:ident)? $(,)?
+    ) => {
+        $(#[doc = $doc])*
+        $vis struct $package;
+
+        impl $crate::VescPackage for $package {
+            type State = $crate::vesc_package!(@state $($state)?);
+
+            fn start(start: $crate::PackageStart<'_>) -> $crate::PackageStartResult<'_, Self::State> {
+                $(
+                    let capabilities = start.firmware().capabilities();
+                    $(let _ = capabilities.$capability()?;)+
+                )?
+                let started = start.install_runtime_state::<Self::State>(
+                    $crate::vesc_package!(@initial $($init)?)
+                )?;
+                $(
+                    let mut started = started;
+                    started.register_custom_config::<$config, { $len }>()?;
+                )?
+                $(
+                    let mut started = started;
+                    started.register_app_data::<$app>()?;
+                )?
+                $(
+                    let mut started = started;
+                    started.register_imu_read_callback::<$imu>()?;
+                )?
+                Ok(started)
+            }
+        }
+
+        $crate::vesc_package!(
+            $package
+            $(, state = $state)?
+            $(, custom_config = ($config, $len))?
+            $(, app_data = $app)?
+            $(, imu_read = $imu)?
+            $(, $mode)?
+        );
+    };
+    (@state) => { () };
+    (@state $state:ty) => { $state };
+    (@initial) => { () };
+    (@initial $init:expr) => { $init };
     ($package:path $(, $($rest:tt)*)?) => {
         $crate::vesc_package!(@parse
             package = $package,

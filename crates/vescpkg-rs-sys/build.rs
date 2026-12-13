@@ -11,18 +11,20 @@ const HEADER_REPO: &str = "https://github.com/vedderb/bldc";
 const HEADER_COMMIT: &str = "0fc12dab64f2c06c2801bfdebf61256b0989ee06";
 const HEADER_PATH: &str = "lispBM/c_libs/vesc_c_if.h";
 const VENDORED_HEADER_PATH: &str = "vendor/vesc_pkg_lib/vesc_c_if.h";
+const VENDORED_BINDINGS_PATH: &str = "vendor/vesc_pkg_lib/bindings.rs";
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let header = manifest_dir.join(VENDORED_HEADER_PATH);
     let workspace_header = manifest_dir.join("../..").join(HEADER_PATH);
+    let bindings_path = manifest_dir.join(VENDORED_BINDINGS_PATH);
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
     let out = out_dir.join("c_vesc_if.rs");
     let raw_slots = out_dir.join("raw_slots.rs");
-    let bindings_path = out_dir.join("bindings.rs");
 
     println!("cargo::rustc-check-cfg=cfg(coverage)");
     println!("cargo::rerun-if-changed={}", header.display());
+    println!("cargo::rerun-if-changed={}", bindings_path.display());
     if workspace_header.exists() {
         println!("cargo::rerun-if-changed={}", workspace_header.display());
         assert_eq!(
@@ -32,22 +34,12 @@ fn main() {
         );
     }
 
-    let bindings = bindgen::Builder::default()
-        .header(header.to_string_lossy())
-        .allowlist_type("^(vesc_c_if|lbm_array_header_t)$")
-        .clang_arg("-DIS_VESC_LIB")
-        .clang_arg("--target=arm-none-eabi")
-        .clang_arg("-mcpu=cortex-m4")
-        .clang_arg("-mfpu=fpv4-sp-d16")
-        .clang_arg("-mfloat-abi=hard")
-        .use_core()
-        .layout_tests(false)
-        .generate_comments(false)
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
-        .generate()
-        .expect("generate VESC C ABI bindings");
-    let generated_bindings = bindings.to_string();
-    fs::write(&bindings_path, &generated_bindings).expect("write VESC C ABI bindings");
+    let generated_bindings = fs::read_to_string(&bindings_path).unwrap_or_else(|error| {
+        panic!(
+            "read vendored VESC bindings {}: {error}",
+            bindings_path.display()
+        )
+    });
 
     let mut slots = slots_from_bindings(&generated_bindings);
     let header_source = fs::read_to_string(&header).expect("read vendored VESC header");

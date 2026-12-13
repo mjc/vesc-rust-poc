@@ -2,27 +2,22 @@
 #![cfg_attr(target_arch = "arm", no_main)]
 #![forbid(unsafe_code)]
 
-use vescpkg_rs::{PackageStart, PackageStartError, StatefulPackageStart, VescPackage};
+mod app;
 
-struct Package;
+#[cfg(target_arch = "arm")]
+mod firmware;
 
-impl VescPackage for Package {
-    type State = ();
+#[cfg(not(target_arch = "arm"))]
+fn main() -> std::process::ExitCode {
+    const MAX_REPLY_LEN: usize = 511;
 
-    fn start(
-        start: PackageStart<'_>,
-    ) -> Result<StatefulPackageStart<'_, Self::State>, PackageStartError> {
-        start.install_stateless()
+    let message = std::env::args().nth(1).unwrap_or_else(|| "ping".to_owned());
+    if let Some(response) = app::handle_message(message.as_bytes()) {
+        if response.len() > MAX_REPLY_LEN {
+            eprintln!("reply exceeds the VESC 511-byte app-data limit");
+            return std::process::ExitCode::FAILURE;
+        }
+        println!("{}", String::from_utf8_lossy(response));
     }
-}
-
-vescpkg_rs::vesc_package!(Package);
-
-#[test]
-fn starts_under_simulated_firmware() {
-    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
-    let package = firmware
-        .start_package::<Package>()
-        .expect("package startup");
-    assert!(package.is_state_installed());
+    std::process::ExitCode::SUCCESS
 }

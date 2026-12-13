@@ -169,6 +169,8 @@ fn install_stop_hook(info: *mut ffi::LibInfo) -> Result<(), PackageStartError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PackageStartError {
+    /// A requested firmware subsystem is missing a required ABI entry.
+    FirmwareCapability(crate::AbiError),
     /// The firmware did not provide loader metadata for this package.
     LoaderUnavailable,
     /// Firmware could not allocate the requested package state.
@@ -206,6 +208,7 @@ pub enum PackageStartError {
 impl core::fmt::Display for PackageStartError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
+            Self::FirmwareCapability(error) => return core::fmt::Display::fmt(error, f),
             Self::LoaderUnavailable => "package loader metadata is unavailable",
             Self::AllocationFailed => "firmware could not allocate package state",
             Self::StateAlreadyInstalled => "package state is already installed",
@@ -231,7 +234,20 @@ impl core::fmt::Display for PackageStartError {
     }
 }
 
-impl core::error::Error for PackageStartError {}
+impl From<crate::AbiError> for PackageStartError {
+    fn from(error: crate::AbiError) -> Self {
+        Self::FirmwareCapability(error)
+    }
+}
+
+impl core::error::Error for PackageStartError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::FirmwareCapability(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl From<crate::ThreadWorkingAreaSizeError> for PackageStartError {
     fn from(_: crate::ThreadWorkingAreaSizeError) -> Self {
@@ -1158,6 +1174,10 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
     }
 }
 
+/// Result of installing a package with state `S`. Stateless packages can omit `S`.
+pub type PackageStartResult<'info, S = ()> =
+    Result<StatefulPackageStart<'info, S>, PackageStartError>;
+
 /// Package lifecycle entrypoint implemented by a VESC native package type.
 pub trait VescPackage {
     /// Runtime state owned by this package until unload.
@@ -1173,9 +1193,7 @@ pub trait VescPackage {
     /// # Errors
     ///
     /// Returns [`PackageStartError`] when startup fails and should roll back.
-    fn start(
-        start: PackageStart<'_>,
-    ) -> Result<StatefulPackageStart<'_, Self::State>, PackageStartError>;
+    fn start(start: PackageStart<'_>) -> PackageStartResult<'_, Self::State>;
 
     /// Stop package-owned resources on unload and report whether state can be dropped.
     fn stop(_state: &mut Self::State) -> crate::PackageStopDisposition {

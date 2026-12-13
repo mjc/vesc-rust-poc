@@ -6,7 +6,45 @@
 //! Device builds stay `no_std`; package crates must opt into the `alloc`
 //! feature before installing the VESC-backed global allocator.
 //!
-//! # Minimal stateless package
+//! # Start with a function
+//!
+//! In a project created with `cargo vescpkg init`, edit `src/app.rs`.
+//! Run `cargo run -- ping` to try a request locally. Run `cargo test`
+//! for the host tests and `cargo vescpkg build` to create the archive.
+//!
+//! [`vesc_app!`] wraps a function that takes a byte slice and returns
+//! an optional reply. Use [`vesc_package!`] to add state or other callbacks.
+//!
+//! # A package with one callback
+//!
+//! The declaration below installs stateless runtime storage and registers the
+//! app-data handler. The handler reads a big-endian counter and sends its
+//! successor. A truncated request produces no reply.
+//!
+//! ```
+//! use vescpkg_rs::prelude::*;
+//!
+//! struct Counter;
+//!
+//! impl AppDataHandler for Counter {
+//!     type State = ();
+//!
+//!     fn handle(
+//!         _: &mut StatefulCallbackContext<'_, ()>,
+//!         packet: AppDataPacket<'_>,
+//!         reply: &mut AppDataReply<'_>,
+//!     ) {
+//!         let Ok(count) = packet.be_reader().read_u32() else { return };
+//!         let _ = reply.write_be(|out| out.write_u32(count.wrapping_add(1)));
+//!     }
+//! }
+//!
+//! vesc_package! {
+//!     struct Example { app_data: Counter, }, library
+//! }
+//! ```
+//!
+//! # Custom startup
 //!
 //! A stateless package uses `()` as its runtime state and calls
 //! [`PackageStart::install_stateless`] before registering startup resources.
@@ -368,7 +406,9 @@ pub use imu::{
     Imu, ImuCalibration, ImuCalibrationError, ImuReadCallback, ImuReadCallbackError,
     ImuReadCallbackLease, ImuReadHandler, register_imu_read_callback,
 };
-pub use init::{PackageStart, PackageStartError, StatefulPackageStart, VescPackage};
+pub use init::{
+    PackageStart, PackageStartError, PackageStartResult, StatefulPackageStart, VescPackage,
+};
 pub use motor::{
     DirectionalCurrentLimits, FirmwareMotorOutput, FirmwareMotorTelemetry, MotorCommandError,
     MotorOutput, MotorReleaseOutcome, MotorTelemetry, current_limit_saturation,
@@ -442,16 +482,18 @@ pub mod prelude {
     #[cfg(feature = "math")]
     pub use crate::{Ahrs, AxisMahony, BiquadLowPass};
     pub use crate::{
-        AppDataHandler, AppDataPacket, AppDataReply, Eeprom, ExtensionDescriptor, ExtensionName,
-        ExtensionRegistration, Firmware, FirmwareClock, FirmwareEffects, FirmwareImu,
-        FirmwareMutex, FirmwareSemaphore, FirmwareThread, FirmwareThreadControl, FirmwareThreads,
-        FromLispArgs, FromLispValue, Imu, InputsEffects, IntoLispValue, LbmExtension, LispArgs,
-        LispCtx, LispValue, MotorOutput, MotorTelemetry, NvmEffects, PackageStart,
-        PackageStartError, PackageStopDisposition, PacketWriter, SemaphoreWaitOutcome, SettingsMut,
-        SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
-        StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
-        StatelessThread, StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec,
-        ThreadWorkingAreaSize, TypedThreadSpec, VescPackage,
+        AppDataHandler, AppDataPacket, AppDataReply, AppDataReplyError, AppDataReplyOutcome,
+        ConfigBytes, ConfigXml, Eeprom, ExtensionDescriptor, ExtensionName, ExtensionRegistration,
+        Firmware, FirmwareClock, FirmwareEffects, FirmwareImu, FirmwareMutex, FirmwareSemaphore,
+        FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs, FromLispValue, Imu,
+        ImuReadHandler, InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue,
+        MotorOutput, MotorTelemetry, NvmCapacity, NvmEffects, NvmError, NvmOffset, NvmRegion,
+        PackageStart, PackageStartError, PackageStartResult, PackageStopDisposition, PacketWriter,
+        SemaphoreWaitOutcome, SettingsMut, SpawnThreadSpec, StatefulCallbackContext,
+        StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart, StatefulThread,
+        StatelessFirmwareThread, StatelessThread, StatelessThreadContext, ThreadContext,
+        ThreadName, ThreadSpec, ThreadWorkingAreaSize, TypedThreadSpec, VescPackage, vesc_app,
+        vesc_package,
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};

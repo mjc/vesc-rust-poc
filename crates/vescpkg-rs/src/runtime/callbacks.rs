@@ -37,11 +37,10 @@ impl CallbackSlot {
     fn host_owner(self) -> &'static AtomicBool {
         static APP_DATA: AtomicBool = AtomicBool::new(false);
         static CUSTOM_CONFIG: AtomicBool = AtomicBool::new(false);
-        static IMU: AtomicBool = AtomicBool::new(false);
         match self {
             Self::AppData => &APP_DATA,
             Self::CustomConfig => &CUSTOM_CONFIG,
-            Self::Imu => &IMU,
+            Self::Imu => &crate::imu::IMU_READ_CALLBACK_REGISTERED,
         }
     }
 

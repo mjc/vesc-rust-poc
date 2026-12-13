@@ -591,3 +591,41 @@ fn staged_artifacts_stamp_requires_matching_elf_and_options() {
         &elf_path,
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn uses_arm_objcopy_when_rust_objcopy_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().expect("tempdir");
+    let rust_objcopy = directory.path().join("rust-objcopy");
+    let arm_objcopy = directory.path().join("arm-none-eabi-objcopy");
+    let elf = directory.path().join("input.elf");
+    let output = directory.path().join("output.bin");
+    fs::write(&rust_objcopy, "#!/bin/sh\nexit 1\n").expect("failing rust-objcopy");
+    fs::write(&arm_objcopy, "#!/bin/sh\ncp \"$1\" \"$4\"\n").expect("GNU objcopy mock");
+    for tool in [&rust_objcopy, &arm_objcopy] {
+        let mut permissions = fs::metadata(tool).expect("tool metadata").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(tool, permissions).expect("make tool executable");
+    }
+    fs::write(&elf, b"arm ELF fixture").expect("ELF fixture");
+
+    super::write_flattened_elf_with_tools(&elf, &output, &[rust_objcopy, arm_objcopy])
+        .expect("fall back to GNU objcopy");
+
+    assert_eq!(fs::read(output).expect("flat binary"), b"arm ELF fixture");
+}
+
+#[test]
+fn missing_build_tools_and_libclang_have_actionable_errors() {
+    let error = super::missing_tool_message("arm-none-eabi-gcc");
+    assert!(error.contains("GNU Arm Embedded Toolchain"));
+    assert!(error.contains("direnv allow"));
+
+    let error = super::command_failure_message(
+        br#"{"reason":"compiler-message","message":{"rendered":"error: bindgen failed\n"}}"#,
+        b"Unable to find libclang: couldn't find any valid shared libraries",
+    );
+    assert!(error.contains("LIBCLANG_PATH"));
+    assert!(error.contains("direnv allow"));
+}

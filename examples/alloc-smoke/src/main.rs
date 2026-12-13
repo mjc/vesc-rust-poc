@@ -36,20 +36,13 @@ use vescpkg_rs::prelude::*;
 
 const ALLOC_SMOKE_CANDIDATES: usize = 5;
 
-struct AllocSmokePackage;
 struct AllocSmokeAppData;
 
-impl VescPackage for AllocSmokePackage {
-    type State = ();
-
-    fn start(start: PackageStart<'_>) -> Result<StatefulPackageStart<'_, ()>, PackageStartError> {
-        let mut started = start.install_stateless()?;
-        started.register_app_data::<AllocSmokeAppData>()?;
-        Ok(started)
+vesc_package! {
+    struct AllocSmokePackage {
+        app_data: AllocSmokeAppData,
     }
 }
-
-vescpkg_rs::vesc_package!(AllocSmokePackage, app_data = AllocSmokeAppData);
 
 impl AppDataHandler for AllocSmokeAppData {
     type State = ();

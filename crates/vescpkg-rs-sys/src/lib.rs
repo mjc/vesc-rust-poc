@@ -45,10 +45,8 @@ mod c_vesc_if {
     include!(concat!(env!("OUT_DIR"), "/c_vesc_if.rs"));
 }
 
-// bindgen copies type names from the C header because those names are part of
-// the interface we must match. C uses names such as `systime_t` and `HW_TYPE`;
-// Rust normally spells types in `UpperCamelCase`. This expectation applies
-// only to generated declarations. Handwritten Rust remains fully linted.
+// Keep bindgen's C names because they are part of the ABI we must match. This
+// expectation applies only to these checked-in generated declarations.
 #[expect(
     clippy::type_complexity,
     non_camel_case_types,
@@ -56,9 +54,8 @@ mod c_vesc_if {
     non_upper_case_globals,
     reason = "generated declarations must preserve the VESC C ABI"
 )]
-mod bindgen {
-    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
-}
+#[path = "../vendor/vesc_pkg_lib/bindings.rs"]
+mod bindgen;
 mod loader;
 mod types;
 mod vesc_if;

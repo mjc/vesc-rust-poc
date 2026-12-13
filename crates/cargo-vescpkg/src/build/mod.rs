@@ -22,7 +22,8 @@ const DEFAULT_LOADER: &str = concat!(
     "(print \"vesc-rust-load-v7\")\n",
     "(print (load-native-lib package-lib))\n",
 );
-const VESC_TARGET: &str = "thumbv7em-none-eabihf";
+pub(crate) const OBJCOPY_CANDIDATES: [&str; 2] = ["arm-none-eabi-objcopy", "rust-objcopy"];
+pub(crate) const VESC_TARGET: &str = "thumbv7em-none-eabihf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuildOptions {
@@ -289,7 +290,9 @@ fn validate_path_component(label: &str, value: &str) -> Result<(), BuildError> {
 }
 
 fn command_output(command: &mut Command) -> Result<Output, BuildError> {
-    let output = command.output()?;
+    let output = command
+        .output()
+        .map_err(|error| process_error(command.get_program(), error))?;
     if output.status.success() {
         if !output.stderr.is_empty() {
             let _ = std::io::stderr().write_all(&output.stderr);
@@ -305,11 +308,23 @@ fn command_output(command: &mut Command) -> Result<Output, BuildError> {
 
 fn command_failure_message(stdout: &[u8], stderr: &[u8]) -> String {
     let rendered = cargo_rendered_diagnostics(stdout);
-    if rendered.is_empty() {
+    let mut message = if rendered.is_empty() {
         String::from_utf8_lossy(stderr).into_owned()
     } else {
         rendered
+    };
+    let diagnostics =
+        format!("{message}\n{}", String::from_utf8_lossy(stderr)).to_ascii_lowercase();
+    if diagnostics.contains("libclang")
+        && ["unable", "could not find", "couldn't find"]
+            .iter()
+            .any(|hint| diagnostics.contains(hint))
+    {
+        message.push_str(
+            "\n\nThe bindgen build needs the libclang shared library. Enable this repository's devenv with `direnv allow`, or set LIBCLANG_PATH to the directory containing libclang.",
+        );
     }
+    message
 }
 
 fn cargo_rendered_diagnostics(stdout: &[u8]) -> String {
@@ -721,17 +736,71 @@ fn link_staticlib(archive: &Path, allow_marked_got: bool) -> Result<PathBuf, Bui
 }
 
 fn write_flattened_elf(elf: &Path, output: &Path) -> Result<(), BuildError> {
-    let status = Command::new("rust-objcopy")
-        .arg(elf)
-        .args(["-O", "binary"])
-        .arg(output)
-        .status()?;
-    status.success().then_some(()).ok_or_else(|| {
-        BuildError(format!(
-            "rust-objcopy failed for {} with {status}",
-            elf.display()
-        ))
-    })
+    write_flattened_elf_with_tools(elf, output, &OBJCOPY_CANDIDATES.map(PathBuf::from))
+}
+
+fn write_flattened_elf_with_tools(
+    elf: &Path,
+    output: &Path,
+    objcopies: &[PathBuf],
+) -> Result<(), BuildError> {
+    let mut failures = Vec::new();
+    for objcopy in objcopies {
+        let result = Command::new(objcopy)
+            .arg(elf)
+            .args(["-O", "binary"])
+            .arg(output)
+            .output();
+        match result {
+            Ok(result) if result.status.success() => {
+                if !result.stderr.is_empty() {
+                    let _ = std::io::stderr().write_all(&result.stderr);
+                }
+                return Ok(());
+            }
+            Ok(result) => failures.push(format!(
+                "{} failed with {}: {}",
+                objcopy.display(),
+                result.status,
+                String::from_utf8_lossy(&result.stderr).trim()
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => failures.push(format!("{} failed to run: {error}", objcopy.display())),
+        }
+    }
+
+    if failures.is_empty() {
+        return Err(BuildError(missing_tool_message("objcopy")));
+    }
+    Err(BuildError(format!(
+        "failed to extract a flat binary from {}:\n{}",
+        elf.display(),
+        failures.join("\n")
+    )))
+}
+
+fn process_error(program: &std::ffi::OsStr, error: std::io::Error) -> BuildError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        let tool = program.to_string_lossy();
+        BuildError(missing_tool_message(&tool))
+    } else {
+        BuildError(error.to_string())
+    }
+}
+
+fn missing_tool_message(tool: &str) -> String {
+    match tool {
+        "arm-none-eabi-gcc" | "arm-none-eabi-objdump" => format!(
+            "{tool} is required to build and audit VESC packages; install the GNU Arm Embedded Toolchain or enable this repository's devenv with `direnv allow`"
+        ),
+        "rust-objcopy" | "arm-none-eabi-objcopy" | "objcopy" => {
+            "ELF extraction needs rust-objcopy or arm-none-eabi-objcopy; install cargo-binutils and `rustup component add llvm-tools-preview`, install GNU Arm binutils, or enable this repository's devenv with `direnv allow`".to_owned()
+        }
+        "cargo" | "rustc" => format!(
+            "{tool} is required; install the Rust toolchain or enable this repository's devenv with `direnv allow`"
+        ),
+        _ => format!("required tool `{tool}` was not found on PATH"),
+    }
 }
 
 pub(crate) fn validate_native_stack(elf: &Path) -> Result<(), BuildError> {

@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::package_format::PackageCompression;
 
+mod doctor;
 mod fob;
 mod init;
 mod packages;
@@ -29,6 +30,8 @@ struct Cli {
 
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum Command {
+    /// Check the local Rust and ARM tools needed to build VESC packages.
+    Doctor,
     /// Compile, audit, and pack a Rust crate for STM32.
     Build(BuildArgs),
     /// Create a standalone Rust VESC package in a new or empty directory.
@@ -441,6 +444,7 @@ where
     S: AsRef<str>,
 {
     match parse_args(args) {
+        Ok(Command::Doctor) => doctor::run(),
         Ok(Command::Build(args)) => packages::run_build(args),
         Ok(Command::Init(args)) => init::run_init(args),
         Ok(Command::ElfAudit(args)) => packages::run_elf_audit(&args),

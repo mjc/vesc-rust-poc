@@ -1,0 +1,25 @@
+# {{display_name}}
+
+Run the package on your computer.
+
+```sh
+cargo run -- ping
+cargo test
+```
+
+The first command prints `pong`. Edit `handle_message` in `src/app.rs`
+to change the reply and update the matching test. Run the commands again.
+The controller calls this same function for every app-data message.
+
+Return `Some(bytes)` to reply with up to 511 bytes, or `None` to send nothing.
+Try `cargo run -- hello` to see the starter echo a message.
+
+When you're ready, check the build tools and create the STM32 package.
+
+```sh
+cargo vescpkg doctor
+cargo vescpkg build
+```
+
+The build prints the path to the finished `.vescpkg`. It doesn't connect
+to a controller.

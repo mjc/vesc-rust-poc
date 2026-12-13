@@ -364,6 +364,40 @@ pub struct VescIfCapabilities {
     presence: VescIfPresence,
 }
 
+// A constant VescIfSlot contains a string pointer. Passing one by value
+// can generate a static with an absolute relocation even without a table.
+// Construct the diagnostic from scalar arguments on the error path.
+#[cold]
+#[inline(never)]
+fn missing_slot(
+    required: bool,
+    capability: &'static str,
+    name: &'static str,
+    offset: usize,
+    header_line: usize,
+) -> AbiError {
+    let slot = VescIfSlot::with_header_line(name, offset, header_line);
+    if required {
+        AbiError::MissingRequired { capability, slot }
+    } else {
+        AbiError::Unsupported { capability, slot }
+    }
+}
+
+macro_rules! probe_slots {
+    ($caps:ident, $subsystem:ident, $name:literal, $required:expr; $($slot:ident),+ $(,)?) => {{
+        $(
+            if !$caps.presence.contains_index(VescIfAbi::$slot.slot_index()) {
+                return Err(missing_slot(
+                    $required, $name, VescIfAbi::$slot.name(),
+                    VescIfAbi::$slot.vesc32_byte_offset(), VescIfAbi::$slot.header_line(),
+                ));
+            }
+        )+
+        Ok(VescIfCapability { subsystem: VescIfSubsystem::$subsystem })
+    }};
+}
+
 impl VescIfCapabilities {
     /// Construct named capabilities from one observed table snapshot.
     #[must_use]
@@ -389,53 +423,47 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::MissingRequired`] if any motor telemetry slot is absent.
     pub fn motor_telemetry(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::MC_GET_RPM,
-            VescIfAbi::MC_GET_SPEED,
-            VescIfAbi::MC_GET_TOT_CURRENT_FILTERED,
-            VescIfAbi::MC_GET_TOT_CURRENT,
-            VescIfAbi::MC_GET_TOT_CURRENT_DIRECTIONAL_FILTERED,
-            VescIfAbi::MC_GET_TOT_CURRENT_DIRECTIONAL,
-            VescIfAbi::GET_CFG_FLOAT,
-            VescIfAbi::GET_CFG_INT,
-            VescIfAbi::MC_GET_TOT_CURRENT_IN_FILTERED,
-            VescIfAbi::MC_GET_TOT_CURRENT_IN,
-            VescIfAbi::MC_STAT_POWER_AVG,
-            VescIfAbi::MC_STAT_POWER_MAX,
-            VescIfAbi::MC_STAT_SPEED_AVG,
-            VescIfAbi::MC_STAT_SPEED_MAX,
-            VescIfAbi::MC_STAT_CURRENT_AVG,
-            VescIfAbi::MC_STAT_CURRENT_MAX,
-            VescIfAbi::MC_STAT_TEMP_MOSFET_AVG,
-            VescIfAbi::MC_STAT_TEMP_MOSFET_MAX,
-            VescIfAbi::MC_STAT_TEMP_MOTOR_AVG,
-            VescIfAbi::MC_STAT_TEMP_MOTOR_MAX,
-            VescIfAbi::MC_STAT_COUNT_TIME,
-            VescIfAbi::MC_GET_DUTY_CYCLE_NOW,
-            VescIfAbi::MC_GET_PID_POS_SET,
-            VescIfAbi::MC_GET_PID_POS_NOW,
-            VescIfAbi::MC_TEMP_FET_FILTERED,
-            VescIfAbi::MC_TEMP_MOTOR_FILTERED,
-            VescIfAbi::MC_GET_ODOMETER,
-            VescIfAbi::MC_GET_AMP_HOURS,
-            VescIfAbi::MC_GET_AMP_HOURS_CHARGED,
-            VescIfAbi::MC_GET_WATT_HOURS,
-            VescIfAbi::MC_GET_WATT_HOURS_CHARGED,
-            VescIfAbi::MC_GET_BATTERY_LEVEL,
-            VescIfAbi::MC_GET_FAULT,
-            VescIfAbi::MC_FAULT_TO_STRING,
-            VescIfAbi::MC_GET_INPUT_VOLTAGE_FILTERED,
-            VescIfAbi::MC_GET_TACHOMETER_VALUE,
-            VescIfAbi::MC_GET_TACHOMETER_ABS_VALUE,
-            VescIfAbi::MC_GET_SAMPLING_FREQUENCY_NOW,
-            VescIfAbi::MC_GET_DISTANCE_ABS,
-            VescIfAbi::MC_GET_DISTANCE,
-        ];
-        self.probe_slots(
-            VescIfSubsystem::MotorTelemetry,
-            "motor telemetry",
-            &checks,
-            true,
+        probe_slots!(self, MotorTelemetry, "motor telemetry", true;
+            MC_GET_RPM,
+            MC_GET_SPEED,
+            MC_GET_TOT_CURRENT_FILTERED,
+            MC_GET_TOT_CURRENT,
+            MC_GET_TOT_CURRENT_DIRECTIONAL_FILTERED,
+            MC_GET_TOT_CURRENT_DIRECTIONAL,
+            GET_CFG_FLOAT,
+            GET_CFG_INT,
+            MC_GET_TOT_CURRENT_IN_FILTERED,
+            MC_GET_TOT_CURRENT_IN,
+            MC_STAT_POWER_AVG,
+            MC_STAT_POWER_MAX,
+            MC_STAT_SPEED_AVG,
+            MC_STAT_SPEED_MAX,
+            MC_STAT_CURRENT_AVG,
+            MC_STAT_CURRENT_MAX,
+            MC_STAT_TEMP_MOSFET_AVG,
+            MC_STAT_TEMP_MOSFET_MAX,
+            MC_STAT_TEMP_MOTOR_AVG,
+            MC_STAT_TEMP_MOTOR_MAX,
+            MC_STAT_COUNT_TIME,
+            MC_GET_DUTY_CYCLE_NOW,
+            MC_GET_PID_POS_SET,
+            MC_GET_PID_POS_NOW,
+            MC_TEMP_FET_FILTERED,
+            MC_TEMP_MOTOR_FILTERED,
+            MC_GET_ODOMETER,
+            MC_GET_AMP_HOURS,
+            MC_GET_AMP_HOURS_CHARGED,
+            MC_GET_WATT_HOURS,
+            MC_GET_WATT_HOURS_CHARGED,
+            MC_GET_BATTERY_LEVEL,
+            MC_GET_FAULT,
+            MC_FAULT_TO_STRING,
+            MC_GET_INPUT_VOLTAGE_FILTERED,
+            MC_GET_TACHOMETER_VALUE,
+            MC_GET_TACHOMETER_ABS_VALUE,
+            MC_GET_SAMPLING_FREQUENCY_NOW,
+            MC_GET_DISTANCE_ABS,
+            MC_GET_DISTANCE,
         )
     }
 
@@ -445,31 +473,30 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::MissingRequired`] if any motor command slot is absent.
     pub fn motor(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::MC_DCCAL_DONE,
-            VescIfAbi::MC_MOTOR_NOW,
-            VescIfAbi::MC_GET_MOTOR_THREAD,
-            VescIfAbi::MC_SELECT_MOTOR_THREAD,
-            VescIfAbi::TIMEOUT_RESET,
-            VescIfAbi::MC_SET_CURRENT_OFF_DELAY,
-            VescIfAbi::MC_SET_CURRENT,
-            VescIfAbi::MC_SET_CURRENT_REL,
-            VescIfAbi::MC_SET_BRAKE_CURRENT_REL,
-            VescIfAbi::MC_SET_PID_SPEED,
-            VescIfAbi::MC_SET_PID_POS,
-            VescIfAbi::MC_SET_DUTY,
-            VescIfAbi::MC_SET_DUTY_NORAMP,
-            VescIfAbi::MC_SET_BRAKE_CURRENT,
-            VescIfAbi::MC_SET_HANDBRAKE,
-            VescIfAbi::MC_SET_HANDBRAKE_REL,
-            VescIfAbi::MC_STAT_RESET,
-            VescIfAbi::MC_UPDATE_PID_POS_OFFSET,
-            VescIfAbi::MC_SET_ODOMETER,
-            VescIfAbi::MC_SET_TACHOMETER_VALUE,
-            VescIfAbi::MC_RELEASE_MOTOR,
-            VescIfAbi::MC_WAIT_FOR_MOTOR_RELEASE,
-        ];
-        self.probe_slots(VescIfSubsystem::Motor, "motor", &checks, true)
+        probe_slots!(self, Motor, "motor", true;
+            MC_DCCAL_DONE,
+            MC_MOTOR_NOW,
+            MC_GET_MOTOR_THREAD,
+            MC_SELECT_MOTOR_THREAD,
+            TIMEOUT_RESET,
+            MC_SET_CURRENT_OFF_DELAY,
+            MC_SET_CURRENT,
+            MC_SET_CURRENT_REL,
+            MC_SET_BRAKE_CURRENT_REL,
+            MC_SET_PID_SPEED,
+            MC_SET_PID_POS,
+            MC_SET_DUTY,
+            MC_SET_DUTY_NORAMP,
+            MC_SET_BRAKE_CURRENT,
+            MC_SET_HANDBRAKE,
+            MC_SET_HANDBRAKE_REL,
+            MC_STAT_RESET,
+            MC_UPDATE_PID_POS_OFFSET,
+            MC_SET_ODOMETER,
+            MC_SET_TACHOMETER_VALUE,
+            MC_RELEASE_MOTOR,
+            MC_WAIT_FOR_MOTOR_RELEASE,
+        )
     }
 
     /// Probe controller input support as an optional subsystem.
@@ -491,13 +518,12 @@ impl VescIfCapabilities {
     }
 
     fn inputs_slots(self, required: bool) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::GET_REMOTE_STATE,
-            VescIfAbi::TIMEOUT_RESET,
-            VescIfAbi::TIMEOUT_HAS_TIMEOUT,
-            VescIfAbi::TIMEOUT_SECS_SINCE_UPDATE,
-        ];
-        self.probe_slots(VescIfSubsystem::Inputs, "inputs", &checks, required)
+        probe_slots!(self, Inputs, "inputs", required;
+            GET_REMOTE_STATE,
+            TIMEOUT_RESET,
+            TIMEOUT_HAS_TIMEOUT,
+            TIMEOUT_SECS_SINCE_UPDATE,
+        )
     }
 
     /// Probe complete CAN support as an optional subsystem.
@@ -519,36 +545,35 @@ impl VescIfCapabilities {
     }
 
     fn can_slots(self, required: bool) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::CAN_TRANSMIT_SID,
-            VescIfAbi::CAN_TRANSMIT_EID,
-            VescIfAbi::CAN_SEND_BUFFER,
-            VescIfAbi::CAN_SET_SID_CB,
-            VescIfAbi::CAN_SET_EID_CB,
-            VescIfAbi::CAN_PING,
-            VescIfAbi::CAN_SET_DUTY,
-            VescIfAbi::CAN_SET_CURRENT,
-            VescIfAbi::CAN_SET_CURRENT_OFF_DELAY,
-            VescIfAbi::CAN_SET_CURRENT_BRAKE,
-            VescIfAbi::CAN_SET_RPM,
-            VescIfAbi::CAN_SET_POS,
-            VescIfAbi::CAN_SET_CURRENT_REL,
-            VescIfAbi::CAN_SET_CURRENT_REL_OFF_DELAY,
-            VescIfAbi::CAN_SET_CURRENT_BRAKE_REL,
-            VescIfAbi::CAN_GET_STATUS_MSG_INDEX,
-            VescIfAbi::CAN_GET_STATUS_MSG_ID,
-            VescIfAbi::CAN_GET_STATUS_MSG_2_INDEX,
-            VescIfAbi::CAN_GET_STATUS_MSG_2_ID,
-            VescIfAbi::CAN_GET_STATUS_MSG_3_INDEX,
-            VescIfAbi::CAN_GET_STATUS_MSG_3_ID,
-            VescIfAbi::CAN_GET_STATUS_MSG_4_INDEX,
-            VescIfAbi::CAN_GET_STATUS_MSG_4_ID,
-            VescIfAbi::CAN_GET_STATUS_MSG_5_INDEX,
-            VescIfAbi::CAN_GET_STATUS_MSG_5_ID,
-            VescIfAbi::CAN_GET_STATUS_MSG_6_INDEX,
-            VescIfAbi::CAN_GET_STATUS_MSG_6_ID,
-        ];
-        self.probe_slots(VescIfSubsystem::Can, "CAN", &checks, required)
+        probe_slots!(self, Can, "CAN", required;
+            CAN_TRANSMIT_SID,
+            CAN_TRANSMIT_EID,
+            CAN_SEND_BUFFER,
+            CAN_SET_SID_CB,
+            CAN_SET_EID_CB,
+            CAN_PING,
+            CAN_SET_DUTY,
+            CAN_SET_CURRENT,
+            CAN_SET_CURRENT_OFF_DELAY,
+            CAN_SET_CURRENT_BRAKE,
+            CAN_SET_RPM,
+            CAN_SET_POS,
+            CAN_SET_CURRENT_REL,
+            CAN_SET_CURRENT_REL_OFF_DELAY,
+            CAN_SET_CURRENT_BRAKE_REL,
+            CAN_GET_STATUS_MSG_INDEX,
+            CAN_GET_STATUS_MSG_ID,
+            CAN_GET_STATUS_MSG_2_INDEX,
+            CAN_GET_STATUS_MSG_2_ID,
+            CAN_GET_STATUS_MSG_3_INDEX,
+            CAN_GET_STATUS_MSG_3_ID,
+            CAN_GET_STATUS_MSG_4_INDEX,
+            CAN_GET_STATUS_MSG_4_ID,
+            CAN_GET_STATUS_MSG_5_INDEX,
+            CAN_GET_STATUS_MSG_5_ID,
+            CAN_GET_STATUS_MSG_6_INDEX,
+            CAN_GET_STATUS_MSG_6_ID,
+        )
     }
 
     /// Probe complete NVM support as an optional subsystem.
@@ -557,12 +582,11 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any NVM slot is absent.
     pub fn nvm(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::READ_NVM,
-            VescIfAbi::WRITE_NVM,
-            VescIfAbi::WIPE_NVM,
-        ];
-        self.probe_slots(VescIfSubsystem::Nvm, "NVM", &checks, false)
+        probe_slots!(self, Nvm, "NVM", false;
+            READ_NVM,
+            WRITE_NVM,
+            WIPE_NVM,
+        )
     }
 
     /// Probe complete FOC audio support as an optional subsystem.
@@ -571,15 +595,14 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any FOC audio slot is absent.
     pub fn audio(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::FOC_BEEP,
-            VescIfAbi::FOC_PLAY_TONE,
-            VescIfAbi::FOC_STOP_AUDIO,
-            VescIfAbi::FOC_SET_AUDIO_SAMPLE_TABLE,
-            VescIfAbi::FOC_GET_AUDIO_SAMPLE_TABLE,
-            VescIfAbi::FOC_PLAY_AUDIO_SAMPLES,
-        ];
-        self.probe_slots(VescIfSubsystem::Audio, "FOC audio", &checks, false)
+        probe_slots!(self, Audio, "FOC audio", false;
+            FOC_BEEP,
+            FOC_PLAY_TONE,
+            FOC_STOP_AUDIO,
+            FOC_SET_AUDIO_SAMPLE_TABLE,
+            FOC_GET_AUDIO_SAMPLE_TABLE,
+            FOC_PLAY_AUDIO_SAMPLES,
+        )
     }
 
     /// Probe complete UART support as an optional subsystem.
@@ -588,12 +611,11 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any UART slot is absent.
     pub fn uart(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::UART_START,
-            VescIfAbi::UART_WRITE,
-            VescIfAbi::UART_READ,
-        ];
-        self.probe_slots(VescIfSubsystem::Uart, "UART", &checks, false)
+        probe_slots!(self, Uart, "UART", false;
+            UART_START,
+            UART_WRITE,
+            UART_READ,
+        )
     }
 
     /// Require settings support for a constructor that needs configuration access.
@@ -620,24 +642,23 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any IMU slot is absent.
     pub fn imu(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::IMU_STARTUP_DONE,
-            VescIfAbi::IMU_GET_ROLL,
-            VescIfAbi::IMU_GET_PITCH,
-            VescIfAbi::IMU_GET_YAW,
-            VescIfAbi::IMU_GET_RPY,
-            VescIfAbi::IMU_GET_ACCEL,
-            VescIfAbi::IMU_GET_GYRO,
-            VescIfAbi::IMU_GET_MAG,
-            VescIfAbi::IMU_DEROTATE,
-            VescIfAbi::IMU_GET_ACCEL_DEROTATED,
-            VescIfAbi::IMU_GET_GYRO_DEROTATED,
-            VescIfAbi::IMU_GET_QUATERNIONS,
-            VescIfAbi::IMU_GET_CALIBRATION,
-            VescIfAbi::IMU_SET_YAW,
-            VescIfAbi::IMU_SET_READ_CALLBACK,
-        ];
-        self.probe_slots(VescIfSubsystem::Imu, "IMU", &checks, false)
+        probe_slots!(self, Imu, "IMU", false;
+            IMU_STARTUP_DONE,
+            IMU_GET_ROLL,
+            IMU_GET_PITCH,
+            IMU_GET_YAW,
+            IMU_GET_RPY,
+            IMU_GET_ACCEL,
+            IMU_GET_GYRO,
+            IMU_GET_MAG,
+            IMU_DEROTATE,
+            IMU_GET_ACCEL_DEROTATED,
+            IMU_GET_GYRO_DEROTATED,
+            IMU_GET_QUATERNIONS,
+            IMU_GET_CALIBRATION,
+            IMU_SET_YAW,
+            IMU_SET_READ_CALLBACK,
+        )
     }
 
     /// Probe the complete explicitly unsafe open-loop FOC surface.
@@ -646,43 +667,42 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any open-loop FOC slot is absent.
     pub fn advanced_foc(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::FOC_SET_OPENLOOP_CURRENT,
-            VescIfAbi::FOC_SET_OPENLOOP_PHASE,
-            VescIfAbi::FOC_SET_OPENLOOP_DUTY,
-            VescIfAbi::FOC_SET_OPENLOOP_DUTY_PHASE,
-        ];
-        self.probe_slots(VescIfSubsystem::AdvancedFoc, "advanced FOC", &checks, false)
+        probe_slots!(self, AdvancedFoc, "advanced FOC", false;
+            FOC_SET_OPENLOOP_CURRENT,
+            FOC_SET_OPENLOOP_PHASE,
+            FOC_SET_OPENLOOP_DUTY,
+            FOC_SET_OPENLOOP_DUTY_PHASE,
+        )
     }
 
     fn settings_slots(self, required: bool) -> Result<VescIfCapability, AbiError> {
-        let checks = [
-            VescIfAbi::GET_CFG_FLOAT,
-            VescIfAbi::GET_CFG_INT,
-            VescIfAbi::SET_CFG_FLOAT,
-            VescIfAbi::SET_CFG_INT,
-            VescIfAbi::STORE_CFG,
-        ];
-        self.probe_slots(VescIfSubsystem::Settings, "settings", &checks, required)
-    }
-
-    fn probe_slots(
-        self,
-        subsystem: VescIfSubsystem,
-        capability: &'static str,
-        checks: &[VescIfSlot],
-        required: bool,
-    ) -> Result<VescIfCapability, AbiError> {
-        for &slot in checks {
-            if required {
-                self.presence.require(capability, slot)?;
-            } else {
-                self.presence.optional(capability, slot)?;
-            }
-        }
-        Ok(VescIfCapability { subsystem })
+        probe_slots!(self, Settings, "settings", required;
+            GET_CFG_FLOAT,
+            GET_CFG_INT,
+            SET_CFG_FLOAT,
+            SET_CFG_INT,
+            STORE_CFG,
+        )
     }
 }
+
+impl core::fmt::Display for AbiError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let reason = match self {
+            Self::MissingRequired { .. } => "missing required firmware entry",
+            Self::Unsupported { .. } => "unsupported firmware entry",
+        };
+        write!(
+            f,
+            "{reason} {} for {} (slot {})",
+            self.slot().name(),
+            self.capability(),
+            self.slot().slot_index()
+        )
+    }
+}
+
+impl core::error::Error for AbiError {}
 
 impl AbiError {
     /// Return the human-readable capability name carried by this error.

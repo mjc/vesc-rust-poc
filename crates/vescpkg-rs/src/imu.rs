@@ -18,7 +18,7 @@ use core::sync::atomic::Ordering;
 use vescpkg_rs_sys::raw::AttitudeInfo;
 
 #[cfg(not(target_arch = "arm"))]
-static IMU_READ_CALLBACK_REGISTERED: AtomicBool = AtomicBool::new(false);
+pub(crate) static IMU_READ_CALLBACK_REGISTERED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_arch = "arm"))]
 static IMU_LEASE_CALLBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -561,6 +561,9 @@ pub struct ImuReadCallbackLease<T: ImuReadCallback + 'static> {
 }
 
 /// Register one typed callback against the retained firmware IMU read slot.
+///
+/// This shares ownership with [`crate::StatefulPackageStart::register_imu_read_callback`].
+/// A package can use one registration style at a time.
 ///
 /// # Safety
 ///

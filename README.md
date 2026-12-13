@@ -19,25 +19,38 @@ All commands below assume that environment is active.
 
 ## Create a package
 
-Install the Cargo subcommand from the repository root. Keep the development
-environment active when you build the new crate so Cargo can find the ARM tools.
+Install the Cargo command once from this checkout. Create a project and
+send it a message on your computer.
 
 ```console
 $ cargo install --locked --path crates/cargo-vescpkg
 $ cargo vescpkg init my-controller
 $ cd my-controller
+$ cargo run -- ping
+pong
 $ cargo test
+```
+
+Open `src/app.rs` and change the reply from `pong` to something else. Run
+`cargo run -- ping` again to see your change. The controller will call the
+same Rust function. You can develop and test it without a connected device
+or an ARM toolchain.
+
+When you're ready to build the firmware package, check the build tools and
+create the archive.
+
+```console
+$ cargo vescpkg doctor
 $ cargo vescpkg build
 ```
 
-`cargo test` runs on the host. `cargo vescpkg build` compiles the release
-binary for `thumbv7em-none-eabihf`, audits the ELF, and prints the path to
-the finished `.vescpkg` under Cargo's target directory.
+The build prints the path to the finished `.vescpkg`. It leaves the controller
+untouched. The generated project pins a Git revision of the SDK. To develop
+against this checkout, run `cargo vescpkg init my-controller --sdk-path .`
+from the repository root.
 
-The new crate uses a pinned Git revision of the SDK. To develop against
-this checkout, run `cargo vescpkg init my-controller --sdk-path .` from
-the repository root. See the [command reference](docs/cargo-vescpkg-command.md)
-for the generated files and build options.
+See the [package guide](docs/package-flow.md) for the message handler and
+[command reference](docs/cargo-vescpkg-command.md) for the build options.
 
 ## Build Float Out Boy
 

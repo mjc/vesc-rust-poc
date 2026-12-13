@@ -632,5 +632,17 @@ pub(super) unsafe fn update_firmware_callbacks(
     let _entry = header.lifecycle.enter()?;
     // SAFETY: `_entry` keeps the payload live for this call.
     let meta = unsafe { header.payload_meta() }?;
-    meta.update_callback(&header.lifecycle, slot, registered)
+    // Both the retained IMU lease and package-start registration install
+    // into the same firmware slot. A startup claim lasts for this header's
+    // entire generation. Dispatch stops before the payload is released.
+    let claim_imu = registered && matches!(slot, super::CallbackSlot::Imu);
+    let imu_owner = &header.callback_flags.imu_lease_registered;
+    if claim_imu && imu_owner.swap(true, Ordering::AcqRel) {
+        return Some(true);
+    }
+    let previous = meta.update_callback(&header.lifecycle, slot, registered);
+    if claim_imu && previous.is_none() {
+        imu_owner.store(false, Ordering::Release);
+    }
+    previous
 }

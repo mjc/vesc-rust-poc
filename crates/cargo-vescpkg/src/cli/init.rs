@@ -9,9 +9,19 @@ const SDK_REV: &str = "6a71918284f2c593c8948b340205f905559afb19";
 
 pub(super) fn run_init(args: InitArgs) -> ExitCode {
     match initialize(&args.path, args.name.as_deref(), args.sdk_path.as_deref()) {
-        Ok(()) => {
-            println!("Created VESC Rust package at {}", args.path.display());
-            println!("Run `cargo test` and `cargo vescpkg build` in that directory.");
+        Ok(path) => {
+            println!("Created VESC Rust package at {}", path.display());
+            println!("Try the package on your computer");
+            println!(
+                "  cd '{}'",
+                path.display().to_string().replace('\'', "'\\''")
+            );
+            println!("  cargo run -- ping");
+            println!("  cargo test");
+            println!("To change the reply, edit src/app.rs and run the tests again.");
+            println!("Build the STM32 package");
+            println!("  cargo vescpkg doctor");
+            println!("  cargo vescpkg build");
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -25,7 +35,7 @@ fn initialize(
     root: &Path,
     requested_name: Option<&str>,
     sdk_path: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let root = absolute_target(root)?;
     if root.exists() {
         if !root.is_dir() {
@@ -76,8 +86,6 @@ fn initialize(
         .replace("{{display_name}}", &display_name)
         .replace("{{sdk}}", &sdk)
         .replace("{{support}}", &support);
-    let readme = include_str!("../../templates/package/README.md")
-        .replace("{{display_name}}", &display_name);
     let files = [
         ("Cargo.toml", manifest),
         (".gitignore", "/target/\n".to_owned()),
@@ -94,13 +102,26 @@ fn initialize(
             include_str!("../../templates/src/main.rs").to_owned(),
         ),
         (
+            "src/firmware.rs",
+            if sdk_path.is_some() {
+                "vescpkg_rs::vesc_app!(Package, crate::app::handle_message, library);\n".to_owned()
+            } else {
+                // The published revision predates vesc_app!. Keep its adapter
+                // separate from the handler authors edit and run on the host.
+                include_str!("../../templates/src/firmware.rs").to_owned()
+            },
+        ),
+        (
+            "src/app.rs",
+            include_str!("../../templates/src/app.rs").to_owned(),
+        ),
+        (
+            "README.md",
+            include_str!("../../templates/README.md.in").replace("{{display_name}}", &display_name),
+        ),
+        (
             "package/code.lisp",
             include_str!("../../templates/package/code.lisp").to_owned(),
-        ),
-        ("package/README.md", readme),
-        (
-            "package/assets/README.txt",
-            include_str!("../../templates/package/assets/README.txt").to_owned(),
         ),
     ];
 
@@ -117,7 +138,8 @@ fn initialize(
         file.write_all(contents.as_bytes())
             .map_err(|error| format!("{}: {error}", destination.display()))?;
     }
-    Ok(())
+    root.canonicalize()
+        .map_err(|error| format!("{}: {error}", root.display()))
 }
 
 fn crate_name(name: &str) -> Result<String, String> {
@@ -176,7 +198,19 @@ mod tests {
         assert!(manifest.contains("rev = \"6a71918284f2c593c8948b340205f905559afb19\""));
         assert!(target.join("package/code.lisp").is_file());
         assert!(target.join(".cargo/config.toml").is_file());
-        assert!(target.join("package/assets/README.txt").is_file());
+        assert!(target.join("src/app.rs").is_file());
+    }
+
+    #[test]
+    fn initializes_a_host_first_application_and_readme_without_asset_placeholders() {
+        let temp = tempdir().expect("temp dir");
+        let target = temp.path().join("my-board");
+        initialize(&target, None, None).expect("initialize package");
+
+        assert!(target.join("README.md").is_file());
+        assert!(target.join("src/app.rs").is_file());
+        assert!(!target.join("package/README.md").exists());
+        assert!(!target.join("package/assets/README.txt").exists());
     }
 
     #[test]
