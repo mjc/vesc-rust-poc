@@ -1,4 +1,5 @@
 use super::*;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{sample_all_data_payloads, send_app_data_reply};
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use std::vec::Vec;
@@ -22,7 +23,7 @@ fn typed_dispatch_uses_the_decoded_command_without_rebuilding_its_wire_header() 
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut response = Vec::new();
 
-    assert!(state.handle_command_with_telemetry(
+    assert!(state.dispatch_app_data_command(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |bytes| {
@@ -52,7 +53,7 @@ fn selected_realtime_handler_rejects_truncated_required_payload() {
             FloatOutBoyAppDataCommand::RealtimeDataSelected.id(),
         ];
         packet.resize(2 + payload_len, 0);
-        assert!(!state.handle_packet_with_telemetry(
+        assert!(!state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(0),
             &mut |_| true,
@@ -68,7 +69,7 @@ fn selected_realtime_handler_treats_partial_mask2_as_zero() {
 
     for partial in [&[0xaa][..], &[0xaa, 0xbb][..], &[0xaa, 0xbb, 0xcc][..]] {
         let mut response = Vec::new();
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(7),
             &mut |bytes| {
@@ -87,7 +88,7 @@ fn selected_realtime_handler_refreshes_live_telemetry_before_encoding() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut response = Vec::new();
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(9),
         &mut |bytes| {
@@ -111,7 +112,7 @@ fn selected_realtime_handler_fails_closed_without_requested_gnss() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut replied = false;
 
-    assert!(!state.handle_packet_with_telemetry(
+    assert!(!state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| {
@@ -183,7 +184,7 @@ fn all_data_fault_response_preserves_pending_beep_reason_like_refloat() {
         0,
     ];
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &faulted.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -212,7 +213,7 @@ fn rejected_all_data_send_retains_last_beep_reason_like_upstream_fix() {
         0,
     ];
 
-    assert!(!state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| false,
@@ -234,7 +235,7 @@ fn malformed_all_data_request_preserves_pending_beep_reason_like_refloat() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
-    assert!(!state.handle_packet_with_telemetry(
+    assert!(!state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -376,7 +377,7 @@ fn alerts_control_clears_the_persistent_fatal_without_hiding_the_live_fault() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.refresh_runtime_state(&firmware.telemetry(), &firmware.imu(), now);
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || now,
         &mut |_| true,
@@ -459,7 +460,7 @@ fn alerts_list_command_encodes_imu_timeout_alert_without_fault_name() {
     );
     let mut packet = Vec::new();
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &FirmwareTest::new().telemetry(),
         &mut || TimestampTicks::from_ticks(75),
         &mut |bytes| {

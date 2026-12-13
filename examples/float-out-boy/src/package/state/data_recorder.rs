@@ -218,23 +218,6 @@ impl FloatOutBoyPackageState {
             }
         }
     }
-
-    #[cfg(test)]
-    pub(in crate::package) fn handle_data_recorder_packet(
-        &mut self,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        payload: &[u8],
-    ) -> bool {
-        let mut bytes = [0; DATA_RESPONSE_CAPACITY];
-        let data_buffer = bytes
-            .get_mut(DATA_RESPONSE_HEADER_LEN..)
-            .unwrap_or_default();
-        let snapshot = self.prepare_data_recorder_reply(payload, data_buffer);
-        if let Some(len) = snapshot.write_to(&mut bytes) {
-            let _ = reply(bytes.get(..len).unwrap_or_default());
-        }
-        true
-    }
 }
 
 const fn build_data_record_header() -> [u8; HEADER_RESPONSE_LEN] {

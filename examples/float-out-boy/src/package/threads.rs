@@ -43,27 +43,8 @@ fn float_out_boy_runtime_threads() -> impl vescpkg_rs::ThreadSpecGroup<FloatOutB
     )
 }
 
-/// Run Float Out Boy's source-backed main thread tick loop.
-///
-/// Upstream `float_out_boy_thd` calls `configure(d)` at
-/// `third_party/float-out-boy/src/main.c:770`, then loops until `should_terminate()` at
-/// `third_party/float-out-boy/src/main.c:772`. This narrow Rust tick ports the currently
-/// source-backed caller tick, then sleeps the configured `loop_time_us` like
-/// `third_party/float-out-boy/src/main.c:1080`.
-#[cfg(test)]
-pub(crate) fn run_float_out_boy_main_thread_with<F: FnMut() -> u32>(
-    threads: &impl FirmwareThreads,
-    mut tick: F,
-) {
-    while !threads.should_terminate() {
-        threads.sleep_for(Duration::from_micros(u64::from(tick())));
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FloatOutBoyMainThreadTick {
-    #[cfg(test)]
-    pub(crate) sleep_us: u32,
     pub(crate) beeper_pin_level: Option<vescpkg_rs::DigitalOutputLevel>,
 }
 
@@ -120,105 +101,7 @@ fn finish_float_out_boy_main_thread_tick(
         None
     };
 
-    FloatOutBoyMainThreadTick {
-        #[cfg(test)]
-        sleep_us: FloatOutBoyPackageState::configured_loop_time_us(),
-        beeper_pin_level,
-    }
-}
-
-#[cfg(test)]
-#[inline]
-pub(crate) fn tick_float_out_boy_main_thread_with(
-    state: &mut FloatOutBoyPackageState,
-    telemetry: &impl MotorTelemetry,
-    imu: &impl Imu,
-    motor: &impl MotorOutput,
-    footpad_adc1: AdcVoltage,
-    footpad_adc2: AdcVoltage,
-    system_time_ticks: TimestampTicks,
-) -> FloatOutBoyMainThreadTick {
-    let elapsed = VescSeconds::from_seconds(
-        f32::from(
-            u16::try_from(FloatOutBoyPackageState::configured_loop_time_us()).unwrap_or(u16::MAX),
-        ) / 1_000_000.0,
-    );
-    tick_float_out_boy_main_thread_with_elapsed(
-        state,
-        telemetry,
-        imu,
-        motor,
-        footpad_adc1,
-        footpad_adc2,
-        system_time_ticks,
-        elapsed,
-    )
-}
-
-#[cfg(test)]
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn tick_float_out_boy_main_thread_with_elapsed(
-    state: &mut FloatOutBoyPackageState,
-    telemetry: &impl MotorTelemetry,
-    imu: &impl Imu,
-    motor: &impl MotorOutput,
-    footpad_adc1: AdcVoltage,
-    footpad_adc2: AdcVoltage,
-    system_time_ticks: TimestampTicks,
-    elapsed: VescSeconds,
-) -> FloatOutBoyMainThreadTick {
-    if !state.motor_config_initialized_for_test() {
-        let settings = vescpkg_rs::test_support::with_firmware_effects(|effects| {
-            effects.firmware().settings()
-        });
-        state.refresh_motor_config_runtime_state(telemetry, settings);
-    }
-    let telemetry_snapshot = super::state::snapshot_motor_runtime(telemetry);
-    let prepared = prepare_float_out_boy_main_thread_tick(
-        state,
-        &telemetry_snapshot,
-        imu,
-        motor,
-        (footpad_adc1, footpad_adc2),
-        system_time_ticks,
-        elapsed,
-    );
-    if let Some(command) = prepared.foc_audio {
-        let audio =
-            vescpkg_rs::test_support::with_firmware_effects(|effects| effects.firmware().audio());
-        command.apply(audio);
-    }
-    if prepared.restore_flywheel_config {
-        let loaded =
-            vescpkg_rs::test_support::with_firmware_effects(super::state::load_persisted_config);
-        state.begin_restore_persisted_config(&loaded, system_time_ticks);
-        state.finish_config_eeprom_read();
-        let migration = vescpkg_rs::test_support::with_firmware_effects(
-            super::state::migrate_legacy_firmware_imu_settings,
-        );
-        state.finish_configure_active(migration);
-    }
-    finish_float_out_boy_main_thread_tick(state, prepared)
-}
-
-/// Run Float Out Boy's source-backed auxiliary thread scheduler shell.
-///
-/// Upstream `aux_thd` optionally lowers its current thread priority at
-/// `third_party/float-out-boy/src/main.c:1133-1135`, checks the non-running odometer backup
-/// threshold from `main.c:1142-1146`, loops until `should_terminate()` at `main.c:1139`,
-/// and sleeps at `1e6 / LEDS_REFRESH_RATE` at `main.c:1155`. The refresh rate is `30` in
-/// `third_party/float-out-boy/src/leds.h:26`.
-#[cfg(test)]
-pub(crate) fn run_float_out_boy_aux_thread_with(threads: &impl FirmwareThreads) {
-    if let Ok(priority) = ThreadPriority::try_new(-1) {
-        let _ = threads.set_priority(priority);
-    }
-    while !threads.should_terminate() {
-        threads.sleep_for(Duration::from_micros(u64::from(
-            FLOAT_OUT_BOY_AUX_LOOP_TIME_US,
-        )));
-    }
+    FloatOutBoyMainThreadTick { beeper_pin_level }
 }
 
 /// Refresh the source-backed auxiliary state and report whether a backup is due.

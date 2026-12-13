@@ -356,46 +356,6 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(super) fn handle_lcm_command(
-        &mut self,
-        telemetry: &impl MotorTelemetry,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        command: FloatOutBoyAppDataCommand,
-        payload: &[u8],
-    ) -> bool {
-        use FloatOutBoyAppDataCommand as Command;
-
-        match command {
-            Command::LcmPoll => {
-                let sampled_telemetry = LcmPollTelemetrySnapshot::sample(telemetry);
-                let snapshot = self.take_lcm_poll_snapshot(payload);
-                reply(snapshot.encode(sampled_telemetry).as_bytes())
-            }
-            Command::LcmLightInfo => reply(self.lcm_light_info_snapshot().encode().as_bytes()),
-            Command::LcmLightControl => {
-                self.apply_lcm_light_control(payload);
-                true
-            }
-            Command::LcmDeviceInfo => reply(self.lcm_device_info_snapshot().encode().as_bytes()),
-            Command::LcmGetBattery => reply(
-                encode_lcm_battery_response(
-                    self.lcm_enabled(),
-                    telemetry.battery_level().as_fraction(),
-                )
-                .as_bytes(),
-            ),
-            Command::LightsControl => {
-                let status = self.apply_lights_control_command(payload);
-                reply(&encode_lights_control_response(
-                    status.enabled,
-                    status.headlights_enabled,
-                ))
-            }
-            _ => false,
-        }
-    }
-
-    #[cfg(test)]
     pub(in crate::package) fn set_lcm_hardware_mode_for_test(&mut self, mode: FloatOutBoyLedMode) {
         self.lcm.set_hardware_mode(mode);
     }

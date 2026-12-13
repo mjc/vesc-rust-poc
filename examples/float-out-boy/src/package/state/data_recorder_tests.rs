@@ -1,4 +1,5 @@
 use super::FloatOutBoyPackageState;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::sample_all_data_payloads;
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use std::vec::Vec;
@@ -14,7 +15,7 @@ fn handle(state: &mut FloatOutBoyPackageState, request: &[u8]) -> (bool, Vec<Vec
         true
     };
     let handled =
-        state.handle_packet_with_telemetry(&firmware.telemetry(), &mut now, &mut reply, request);
+        state.dispatch_app_data_packet(&firmware.telemetry(), &mut now, &mut reply, request);
     (handled, replies)
 }
 
@@ -288,7 +289,7 @@ fn unavailable_recorder_fails_closed_across_commands_flags_and_capability() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
-    assert!(handled);
+    assert!(!handled);
     assert!(recorder_response.is_empty());
 
     let (_, realtime_response) = handle(
@@ -327,7 +328,7 @@ fn malformed_and_unknown_recorder_requests_are_recognized_noops() {
             &mut state,
             &request(FloatOutBoyAppDataCommand::DataRecordRequest, payload),
         );
-        assert!(handled, "payload {payload:?}");
+        assert!(!handled, "payload {payload:?}");
         assert!(sent.is_empty(), "payload {payload:?}");
     }
 

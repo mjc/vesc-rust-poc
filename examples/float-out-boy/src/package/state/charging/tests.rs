@@ -1,4 +1,5 @@
 use super::*;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{
     sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
 };
@@ -110,7 +111,7 @@ fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
     ];
     let mut now = || TimestampTicks::from_ticks(10_000);
     let mut discard = |_bytes: &[u8]| true;
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &telemetry.telemetry(),
         &mut now,
         &mut discard,

@@ -1,5 +1,6 @@
 use super::FloatOutBoyPackageState;
 use crate::beeper::FloatOutBoyBeeperLevel;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{
     FloatOutBoyConfigTestBytes, balance_filter_with_pitch, collect_beeper_ticks,
     default_float_out_boy_config_bytes, edit_config, editable_config_from_state,
@@ -527,7 +528,7 @@ fn foc_id_current_refreshes_like_float_out_boy_all_data() {
         packet.extend_from_slice(bytes);
         true
     };
-    assert!(state.handle_packet_with_runtime(
+    assert!(state.dispatch_app_data_packet_with_runtime(
         &telemetry.telemetry(),
         &imu,
         &mut now,

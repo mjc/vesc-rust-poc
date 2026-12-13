@@ -1,8 +1,4 @@
 use super::FloatOutBoyPackageState;
-#[cfg(test)]
-use crate::protocol::FloatOutBoyAppDataCommand as Command;
-#[cfg(test)]
-use crate::protocol::encode_float_out_boy_all_data_fault_response;
 use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyAllDataRequest, FloatOutBoyRealtimeDataHeader,
     FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeMotorTemperatures,
@@ -345,99 +341,6 @@ impl FloatOutBoyPackageState {
             all_data_payloads: self.all_data_payloads,
             header: self.realtime_header_snapshot(),
             live_values: self.realtime_live_values(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_metadata_command(
-        &self,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        command: Command,
-        payload: &[u8],
-    ) -> bool {
-        match command {
-            Command::Info => {
-                let gnss_capable = vescpkg_rs::test_support::with_firmware_effects(|effects| {
-                    effects
-                        .firmware()
-                        .gnss()
-                        .snapshot()
-                        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0)
-                });
-                reply_info_snapshot(self.info_snapshot(), gnss_capable, payload, reply)
-            }
-            Command::RealtimeDataIds => reply_realtime_data_ids(reply),
-            _ => false,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_legacy_realtime_data_command(
-        &self,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-    ) -> bool {
-        reply_legacy_realtime_data(self.legacy_realtime_snapshot(), reply)
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_realtime_data_command(
-        &self,
-        telemetry: &impl MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-    ) -> bool {
-        let sampled_telemetry = RealtimeTelemetrySnapshot::sample(telemetry);
-        let timestamp = now();
-        let snapshot = self.realtime_data_snapshot();
-        reply_realtime_data(snapshot, sampled_telemetry, timestamp, reply)
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_realtime_selected_command(
-        &self,
-        telemetry: &impl MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        payload: &[u8],
-    ) -> bool {
-        let Some(request) = FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
-            return false;
-        };
-        let gnss = if request.selects_gnss() {
-            let Ok(snapshot) = vescpkg_rs::test_support::with_firmware_effects(|effects| {
-                effects.firmware().gnss().snapshot()
-            }) else {
-                return false;
-            };
-            Some(snapshot)
-        } else {
-            None
-        };
-        let sampled_telemetry = RuntimeAllDataTelemetrySnapshot::sample(telemetry, true, true);
-        let timestamp = now();
-        let snapshot = self.realtime_selected_snapshot();
-        reply_realtime_selected(request, snapshot, sampled_telemetry, gnss, timestamp, reply)
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_to_all_data_command(
-        &self,
-        telemetry: &impl MotorTelemetry,
-        reply: &mut impl FnMut(&[u8]) -> bool,
-        payload: &[u8],
-    ) -> bool {
-        match prepare_all_data_query(telemetry, payload) {
-            AllDataQueryPlan::Invalid => false,
-            AllDataQueryPlan::Fault(fault) => {
-                reply(encode_float_out_boy_all_data_fault_response(fault).as_bytes())
-            }
-            AllDataQueryPlan::State(request, sampled_telemetry) => reply_all_data(
-                request,
-                self.all_data_payloads,
-                self.motor_duty_raw,
-                sampled_telemetry,
-                reply,
-            ),
         }
     }
 }

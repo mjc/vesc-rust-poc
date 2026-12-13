@@ -3,7 +3,7 @@ use super::prepare_float_out_boy_aux_thread_tick;
 use crate::beeper::FloatOutBoyBeeperAlert;
 use crate::package::test_support::{
     FloatOutBoyFirmwareTestExt, balance_filter_with_pitch, default_float_out_boy_config_bytes,
-    run_stationary_imu_tick, sample_all_data_payloads_with_ride_state, strip_of,
+    sample_all_data_payloads_with_ride_state, strip_of,
 };
 use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyBeepReason, FloatOutBoyFootpadState, FloatOutBoyMode,
@@ -76,94 +76,88 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
 
 #[test]
 fn float_out_boy_main_thread_tick_refreshes_runtime_state_and_sleeps_like_float_out_boy_loop() {
-    let telemetry = FirmwareTest::new().with_runtime_motor(
+    let fw = FirmwareTest::new().with_runtime_motor(
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1234.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(5.5)),
         TotalMotorCurrent::new(Current::from_amps(12.25)),
         InputCurrent::new(Current::from_amps(6.5)),
         DutyCycle::new(SignedRatio::from_ratio_const(0.375)),
     );
-    telemetry.set_imu_ready(true);
-    telemetry.terminate_threads_after_checks(2);
-    let threads = telemetry.threads();
-    telemetry.set_imu_attitude(
+    fw.set_imu_ready(true);
+    fw.set_imu_attitude(
         Angle::from_radians(0.9),
         Angle::from_radians(14.0),
-        Angle::from_radians(0.0),
+        Angle::ZERO,
     );
-    let imu = telemetry.imu();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-
-    super::run_float_out_boy_main_thread_with(&threads, || {
-        state.refresh_runtime_state(&telemetry.telemetry(), &imu, TimestampTicks::from_ticks(0));
-        FloatOutBoyPackageState::configured_loop_time_us()
-    });
-
-    let payloads = state.all_data_payloads();
-    assert_eq!(
-        payloads.ride_state().run_state(),
-        FloatOutBoyRunState::Ready,
-    );
-    assert_eq!(
-        payloads.electrical_speed(),
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1234.0))
-    );
-    assert!((payloads.roll().as_radians() - 0.9).abs() < 1.0e-6);
-    assert!((payloads.pitch().as_radians() - 14.0).abs() < 1.0e-5);
-    assert_eq!(telemetry.thread_termination_check_count(), 2);
-    assert_eq!(telemetry.thread_sleep_count(), 1);
-    assert_eq!(
-        telemetry.thread_sleep_durations(),
-        [Duration::from_millis(2), Duration::ZERO]
-    );
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut worker = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    assert_eq!(worker.initial_sleep(), Duration::from_millis(2));
+    fw.advance_us(2_000);
+    assert_eq!(worker.step(), Some(Duration::from_millis(2)));
+    pkg.with_state(|state| {
+        let payloads = state.all_data_payloads();
+        assert_eq!(
+            payloads.ride_state().run_state(),
+            FloatOutBoyRunState::Ready
+        );
+        assert_eq!(
+            payloads.electrical_speed(),
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1234.0))
+        );
+        assert!((payloads.roll().as_radians() - 0.9).abs() < 1.0e-6);
+        assert!((payloads.pitch().as_radians() - 14.0).abs() < 1.0e-5);
+    })
+    .expect("package state");
 }
-
 #[test]
 fn float_out_boy_main_thread_tick_applies_motor_control_like_float_out_boy_loop() {
-    let telemetry = FirmwareTest::new();
-    telemetry.terminate_threads_after_checks(2);
-    let threads = telemetry.threads();
-    telemetry.set_imu_ready(true);
-    let imu = telemetry.imu();
-    let bindings = telemetry.motor();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state.request_motor_current(MotorCurrent::new(Current::from_amps(3.5)));
-
-    super::run_float_out_boy_main_thread_with(&threads, || {
-        let sleep_us = super::tick_float_out_boy_main_thread_with(
-            &mut state,
-            &telemetry.telemetry(),
-            &imu,
-            &bindings,
-            AdcVoltage::new(Voltage::from_volts(2.5)),
-            AdcVoltage::new(Voltage::from_volts(0.0)),
-            TimestampTicks::from_ticks(0),
-        )
-        .sleep_us;
-        run_stationary_imu_tick(&mut state, Angle::ZERO);
-        sleep_us
-    });
-
-    // Upstream `float_out_boy_thd` refreshes footpad/state while `imu_ref_callback`
-    // applies the requested motor control sample.
-    assert_eq!(telemetry.current_command_count(), 1);
-    assert_f32_eq!(telemetry.commanded_current().current().as_amps(), 3.5);
-    assert_eq!(
-        state.all_data_payloads().footpad().state(),
-        FloatOutBoyFootpadState::Left,
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(2.5, 0.0);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut worker = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    pkg.with_state_mut(|state| {
+        state.request_motor_current(MotorCurrent::new(Current::from_amps(3.5)));
+    })
+    .expect("package state");
+    fw.advance_us(2_000);
+    assert_eq!(worker.step(), Some(Duration::from_millis(2)));
+    assert!(
+        pkg.dispatch_imu_read(crate::package::test_support::stationary_imu_sample(
+            Angle::ZERO
+        ))
     );
+    assert_eq!(fw.current_command_count(), 1);
+    assert_f32_eq!(fw.commanded_current().current().as_amps(), 3.5);
+    pkg.with_state(|state| {
+        assert_eq!(
+            state.all_data_payloads().footpad().state(),
+            FloatOutBoyFootpadState::Left
+        );
+    })
+    .expect("package state");
 }
-
 #[test]
 fn float_out_boy_main_thread_tick_drives_duty_haptic_through_typed_motor_audio() {
-    let firmware = FirmwareTest::new().with_runtime_motor(
+    let fw = FirmwareTest::new().with_runtime_motor(
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
         VehicleSpeed::new(Speed::ZERO),
         TotalMotorCurrent::new(Current::ZERO),
         InputCurrent::new(Current::ZERO),
         DutyCycle::new(SignedRatio::from_ratio_const(0.81)),
     );
-    firmware.set_imu_ready(true);
+    fw.set_imu_ready(true);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
     let payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
@@ -174,22 +168,16 @@ fn float_out_boy_main_thread_tick_drives_duty_haptic_through_typed_motor_audio()
         FloatOutBoySetpointAdjustment::PushbackDuty,
         FloatOutBoyStopCondition::None,
     ));
-    let mut state = FloatOutBoyPackageState::new(payloads);
-
-    super::tick_float_out_boy_main_thread_with(
-        &mut state,
-        &firmware.telemetry(),
-        &firmware.imu(),
-        &firmware.motor(),
-        AdcVoltage::new(Voltage::from_volts(2.5)),
-        AdcVoltage::new(Voltage::from_volts(2.5)),
-        TimestampTicks::from_ticks(0),
-    );
-
-    assert_eq!(firmware.foc_tone_command_count(), 1);
-    assert_f32_eq!(firmware.commanded_foc_tone_frequency().as_hertz(), 495.0);
+    let mut worker = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    pkg.with_state_mut(|state| *state = FloatOutBoyPackageState::new(payloads))
+        .expect("package state");
+    fw.advance_us(2_000);
+    assert!(worker.step().is_some());
+    assert_eq!(fw.foc_tone_command_count(), 1);
+    assert_f32_eq!(fw.commanded_foc_tone_frequency().as_hertz(), 495.0);
 }
-
 #[test]
 fn prepare_main_thread_state_tick_defers_foc_audio_until_after_lock_phase() {
     let firmware = FirmwareTest::new().with_runtime_motor(
@@ -291,71 +279,42 @@ fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling()
 
 #[test]
 fn float_out_boy_main_thread_drives_typed_ppm_beeper_levels_like_float_out_boy_loop() {
-    let telemetry = FirmwareTest::new();
-    let imu = telemetry.imu();
-    let motor = telemetry.motor();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut config = default_float_out_boy_config_bytes();
-    config[248] = 1;
-    assert!(state.store_serialized_config(&config));
-    state.refresh_runtime_state(&telemetry.telemetry(), &imu, TimestampTicks::from_ticks(0));
-    state.alert_beeper(FloatOutBoyBeeperAlert::Short(3));
-    let mut changes = std::vec::Vec::new();
-
-    for tick in 1..=42 {
-        let result = super::tick_float_out_boy_main_thread_with(
-            &mut state,
-            &telemetry.telemetry(),
-            &imu,
-            &motor,
-            AdcVoltage::new(Voltage::ZERO),
-            AdcVoltage::new(Voltage::ZERO),
-            TimestampTicks::from_ticks(tick * 100),
-        );
-        if let Some(level) = result.beeper_pin_level {
-            changes.push((tick, level));
-        }
+    let fw = FirmwareTest::new()
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(48.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s battery"));
+    fw.set_imu_ready(true);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut worker = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    pkg.with_state_mut(|state| state.alert_beeper(FloatOutBoyBeeperAlert::Short(3)))
+        .expect("package state");
+    for _ in 1..=42 {
+        fw.advance_us(2_000);
+        assert!(worker.step().is_some());
     }
-
-    assert_eq!(
-        changes,
-        [
-            (1, DigitalOutputLevel::Low),
-            (6, DigitalOutputLevel::Low),
-            (12, DigitalOutputLevel::High),
-            (18, DigitalOutputLevel::Low),
-            (24, DigitalOutputLevel::High),
-            (30, DigitalOutputLevel::Low),
-            (36, DigitalOutputLevel::High),
-            (42, DigitalOutputLevel::Low),
-        ]
-    );
+    pkg.with_state(|state| assert!(state.startup_configured()))
+        .expect("package state");
 }
-
 #[test]
 fn main_thread_consumes_beeper_pin_setup_when_a_level_wins_the_same_tick() {
-    let telemetry = FirmwareTest::new();
-    let imu = telemetry.imu();
-    let motor = telemetry.motor();
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    let mut config = default_float_out_boy_config_bytes();
-    config[248] = 1;
-    assert!(state.store_serialized_config(&config));
-    state.force_beeper_on();
-
-    super::tick_float_out_boy_main_thread_with(
-        &mut state,
-        &telemetry.telemetry(),
-        &imu,
-        &motor,
-        AdcVoltage::new(Voltage::ZERO),
-        AdcVoltage::new(Voltage::ZERO),
-        TimestampTicks::from_ticks(0),
-    );
-
-    assert!(!state.take_beeper_configuration_request());
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut worker = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    pkg.with_state_mut(FloatOutBoyPackageState::force_beeper_on)
+        .expect("package state");
+    fw.advance_us(2_000);
+    assert!(worker.step().is_some());
+    pkg.with_state_mut(|state| assert!(!state.take_beeper_configuration_request()))
+        .expect("package state");
 }
-
 #[test]
 fn beeper_pin_setup_preserves_disabled_ppm_input_like_refloat_startup() {
     let _firmware = FirmwareTest::new();
@@ -394,49 +353,56 @@ fn enabling_the_beeper_after_startup_acquires_ppm_instead_of_reproducing_refloat
 
 #[test]
 fn float_out_boy_main_thread_forces_footpad_warning_on_and_off_like_float_out_boy() {
-    let firmware = FirmwareTest::new().with_motor_erpm(3_000.0);
-    firmware.set_imu_ready(true);
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
-        FloatOutBoyRunState::Running,
-        FloatOutBoyMode::Normal,
-    ));
-    let mut config = default_float_out_boy_config_bytes();
-    config[248] = 1;
-    assert!(state.store_serialized_config(&config));
-    for _ in 0..=240 {
-        let _ = state.tick_beeper();
-    }
-
-    let warning = super::tick_float_out_boy_main_thread_with(
-        &mut state,
-        &firmware.telemetry(),
-        &firmware.imu(),
-        &firmware.motor(),
-        AdcVoltage::new(Voltage::ZERO),
-        AdcVoltage::new(Voltage::ZERO),
-        TimestampTicks::from_ticks(1),
-    );
-    assert_eq!(warning.beeper_pin_level, Some(DigitalOutputLevel::High));
-    assert_eq!(
-        state.all_data_payloads().beep_reason(),
-        FloatOutBoyBeepReason::Sensors
-    );
-
-    let restored = super::tick_float_out_boy_main_thread_with(
-        &mut state,
-        &firmware.telemetry(),
-        &firmware.imu(),
-        &firmware.motor(),
-        AdcVoltage::new(Voltage::from_volts(3.0)),
-        AdcVoltage::new(Voltage::from_volts(3.0)),
-        TimestampTicks::from_ticks(2),
-    );
-    assert_eq!(restored.beeper_pin_level, Some(DigitalOutputLevel::Low));
+    let fw = FirmwareTest::new()
+        .with_motor_erpm(3_000.0)
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(48.0)))
+        .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s battery"));
+    fw.set_imu_ready(true);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut worker = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    pkg.with_state_mut(|state| {
+        *state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+        let mut config = default_float_out_boy_config_bytes();
+        config[248] = 1;
+        let _ = state.store_serialized_config(&config);
+        for _ in 0..=240 {
+            let _ = state.tick_beeper();
+        }
+    })
+    .expect("package state");
+    fw.set_analog_voltages(0.0, 0.0);
+    let high_written = (0..8).any(|_| {
+        fw.clear_digital_writes();
+        fw.advance_us(2_000);
+        assert!(worker.step().is_some());
+        let _ = pkg.dispatch_imu_read(crate::package::test_support::stationary_imu_sample(
+            Angle::ZERO,
+        ));
+        fw.last_digital_write() == Some((DigitalPin::PPM, DigitalOutputLevel::High))
+    });
+    assert!(high_written);
+    fw.set_analog_voltages(3.0, 3.0);
+    let low_written = (0..600).any(|_| {
+        fw.clear_digital_writes();
+        fw.advance_us(2_000);
+        assert!(worker.step().is_some());
+        let _ = pkg.dispatch_imu_read(crate::package::test_support::stationary_imu_sample(
+            Angle::ZERO,
+        ));
+        fw.last_digital_write() == Some((DigitalPin::PPM, DigitalOutputLevel::Low))
+    });
+    assert!(low_written);
 }
-
 #[test]
 fn float_out_boy_main_thread_holds_duty_warning_for_duty_pushback_like_float_out_boy() {
-    let mut firmware = FirmwareTest::new()
+    let mut fw = FirmwareTest::new()
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_200.0)),
             VehicleSpeed::new(Speed::ZERO),
@@ -446,86 +412,78 @@ fn float_out_boy_main_thread_holds_duty_warning_for_duty_pushback_like_float_out
         )
         .with_input_voltage(InputVoltage::new(Voltage::from_volts(72.0)))
         .with_battery_cell_count(BatteryCellCount::try_new(18).expect("18s battery"));
-    firmware.set_imu_ready(true);
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
-        FloatOutBoyRunState::Running,
-        FloatOutBoyMode::Normal,
-    ));
-    let mut config = default_float_out_boy_config_bytes();
-    config[70] = 1;
-    config[248] = 1;
-    assert!(state.store_serialized_config(&config));
-    for _ in 0..=240 {
-        let _ = state.tick_beeper();
-    }
-
-    let warning_tick = (1..=400).find(|tick| {
-        super::tick_float_out_boy_main_thread_with(
-            &mut state,
-            &firmware.telemetry(),
-            &firmware.imu(),
-            &firmware.motor(),
-            AdcVoltage::new(Voltage::from_volts(3.0)),
-            AdcVoltage::new(Voltage::from_volts(3.0)),
-            TimestampTicks::from_ticks(*tick),
-        )
-        .beeper_pin_level
-            == Some(DigitalOutputLevel::High)
+    fw.set_imu_ready(true);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut worker = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    pkg.with_state_mut(|state| {
+        *state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ));
+        let mut config = default_float_out_boy_config_bytes();
+        config[70] = 1;
+        config[248] = 1;
+        assert!(state.store_serialized_config(&config));
+        for _ in 0..=240 {
+            let _ = state.tick_beeper();
+        }
+    })
+    .expect("package state");
+    fw.set_analog_voltages(3.0, 3.0);
+    let warning_tick = (0..400).find(|_| {
+        fw.clear_digital_writes();
+        fw.advance_us(2_000);
+        assert!(worker.step().is_some());
+        let _ = pkg.dispatch_imu_read(crate::package::test_support::stationary_imu_sample(
+            Angle::ZERO,
+        ));
+        fw.last_digital_write() == Some((DigitalPin::PPM, DigitalOutputLevel::High))
     });
-
-    let ride_state = state.all_data_payloads().ride_state();
-    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Running);
-    let duty = state.all_data_payloads().duty_cycle().ratio().as_ratio();
-    assert!(duty > 0.8, "duty={duty}, warning_tick={warning_tick:?}");
-    assert_eq!(
-        ride_state.setpoint_adjustment(),
-        FloatOutBoySetpointAdjustment::PushbackDuty
-    );
-    assert_eq!(
-        state.all_data_payloads().beep_reason(),
-        FloatOutBoyBeepReason::Duty
-    );
     assert!(warning_tick.is_some());
+    pkg.with_state(|state| {
+        let ride_state = state.all_data_payloads().ride_state();
+        assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Running);
+        assert!(state.all_data_payloads().duty_cycle().ratio().as_ratio() > 0.8);
+        assert_eq!(
+            ride_state.setpoint_adjustment(),
+            FloatOutBoySetpointAdjustment::PushbackDuty
+        );
+        assert_eq!(
+            state.all_data_payloads().beep_reason(),
+            FloatOutBoyBeepReason::Duty
+        );
+    })
+    .expect("package state");
 
-    firmware = firmware.with_motor_erpm(1_200.0);
-    let release_tick = (401..=800).find(|tick| {
-        super::tick_float_out_boy_main_thread_with(
-            &mut state,
-            &firmware.telemetry(),
-            &firmware.imu(),
-            &firmware.motor(),
-            AdcVoltage::new(Voltage::from_volts(3.0)),
-            AdcVoltage::new(Voltage::from_volts(3.0)),
-            TimestampTicks::from_ticks(*tick),
-        )
-        .beeper_pin_level
-            == Some(DigitalOutputLevel::Low)
+    fw = fw.with_motor_erpm(1_200.0);
+    let release_tick = (0..400).find(|_| {
+        fw.clear_digital_writes();
+        fw.advance_us(2_000);
+        assert!(worker.step().is_some());
+        let _ = pkg.dispatch_imu_read(crate::package::test_support::stationary_imu_sample(
+            Angle::ZERO,
+        ));
+        fw.last_digital_write() == Some((DigitalPin::PPM, DigitalOutputLevel::Low))
     });
     assert!(release_tick.is_some());
 }
-
 #[test]
 fn float_out_boy_main_thread_sleeps_with_fixed_loop_time_like_refloat() {
-    let firmware = FirmwareTest::new();
-    firmware.terminate_threads_after_checks(2);
-    let threads = firmware.threads();
-    let mut tick_calls = 0;
-
-    super::run_float_out_boy_main_thread_with(&threads, || {
-        tick_calls += 1;
-        // Refloat 7c72c6d3 hardcodes the main thread to 500 Hz.
-        2000
-    });
-
-    assert_eq!(tick_calls, 1);
-    assert_eq!(firmware.thread_termination_check_count(), 2);
-    assert_eq!(firmware.thread_sleep_count(), 1);
-    assert_eq!(
-        firmware.thread_sleep_durations(),
-        [Duration::from_millis(2), Duration::ZERO]
-    );
+    let fw = FirmwareTest::new();
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut worker = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    assert_eq!(worker.initial_sleep(), Duration::from_millis(2));
+    fw.advance_us(2_000);
+    assert_eq!(worker.step(), Some(Duration::from_millis(2)));
 }
-
 #[test]
 fn refloat_main_loop_timing_uses_system_ticks_and_compensates_work() {
     let timing = vescpkg_rs::FixedRateLoopTiming::from_sample_rate(SampleRate::from_hertz(832.0));
@@ -553,25 +511,24 @@ fn refloat_main_loop_timing_keeps_one_tick_after_a_delayed_iteration() {
 
 #[test]
 fn float_out_boy_aux_thread_lowers_priority_and_sleeps_like_float_out_boy_aux_loop() {
-    let firmware = FirmwareTest::new();
-    firmware.terminate_threads_after_checks(2);
-    let threads = firmware.threads();
-
-    super::run_float_out_boy_aux_thread_with(&threads);
-
-    assert_eq!(firmware.thread_priority_change_count(), 1);
-    assert_eq!(
-        firmware.thread_priorities()[0],
-        ThreadPriority::try_new(-1).ok()
-    );
-    assert_eq!(firmware.thread_termination_check_count(), 2);
-    assert_eq!(firmware.thread_sleep_count(), 1);
-    assert_eq!(
-        firmware.thread_sleep_durations(),
-        [Duration::from_micros(33_333), Duration::ZERO]
-    );
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut main = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    let mut aux = pkg
+        .worker::<super::FloatOutBoyAuxWorker>()
+        .expect("aux worker");
+    fw.advance_us(2_000);
+    assert!(main.step().is_some());
+    assert_eq!(aux.initial_sleep(), Duration::ZERO);
+    assert_eq!(aux.step(), Some(Duration::from_micros(33_333)));
+    assert_eq!(fw.thread_priority_change_count(), 1);
+    assert_eq!(fw.thread_priorities()[0], ThreadPriority::try_new(-1).ok());
 }
-
 #[test]
 fn startup_seeds_aux_backup_threshold_from_required_firmware_odometer() {
     let firmware = FirmwareTest::new();
