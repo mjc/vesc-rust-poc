@@ -100,7 +100,7 @@ impl Reading {
                 if ride { config.brake_a } else { HANDTEST_AMPS },
             ),
             min_v: if ride { config.min_v } else { 50. },
-            max_v: if ride { config.max_v } else { 62. },
+            max_v: if ride { config.max_v } else { 65. },
             max_motor_c: positive_cap(
                 motor
                     .motor_temperature_limit_start()

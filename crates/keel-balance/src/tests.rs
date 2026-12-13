@@ -189,8 +189,12 @@ struct Rig {
 }
 impl Default for Rig {
     fn default() -> Self {
+        let session = Session {
+            trace: super::trace::Trace::new().unwrap(),
+            ..Session::default()
+        };
         let mut rig = Self {
-            session: Session::new().unwrap(),
+            session,
             motor: Recorder::default(),
             worker: Worker::default(),
             input: Frame {
@@ -509,6 +513,7 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
         .with_directional_motor_current(DirectionalMotorCurrent::new(Current::ZERO));
     fw.set_imu_ready(true);
     let package = fw.start_package::<KeelBalance>().unwrap();
+    package.app_data::<Panel>(b"KEEL\x02\x03").unwrap();
     let mut worker = Worker::default();
     let mut ticks = 0;
     let mut simulate = |a, b, n| {
@@ -761,7 +766,8 @@ fn ride_stays_engaged_through_cruise_carving_and_slow_heel_lift() {
     rig.input.sample.speed = 0.1;
     rig.run(126, Pads::One);
     assert_eq!(rig.session.stage, 8);
-    assert!(!rig.session.armed && !rig.session.driving);
+    assert!(!rig.session.driving);
+    assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
     assert_eq!(rig.motor.releases.get(), 1);
 }
 
@@ -857,7 +863,8 @@ fn ride_fault_stops_release_the_motor() {
                 assert_eq!(rig.session.stage, 5);
             }
         }
-        assert!(!rig.session.armed && !rig.session.driving);
+        assert!(!rig.session.driving);
+        assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
         assert_eq!(rig.motor.releases.get(), 1);
     }
 }
@@ -1006,7 +1013,8 @@ fn ride_tolerates_brief_unloaded_and_stops_on_sustained_freefall() {
         ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
     }
     assert_eq!(rig.session.stage, 7);
-    assert!(!rig.session.armed && !rig.session.driving);
+    assert!(!rig.session.driving);
+    assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
     assert_eq!(rig.motor.releases.get(), 1);
 }
 
@@ -1027,7 +1035,8 @@ fn ride_treats_indeterminate_pads_as_absent_at_speed() {
         );
     }
     assert_eq!(rig.session.stage, 8);
-    assert!(!rig.session.armed && !rig.session.driving);
+    assert!(!rig.session.driving);
+    assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
     assert_eq!(rig.motor.releases.get(), 1);
 }
 
@@ -1079,11 +1088,12 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
             assert!(rig.session.armed);
             assert_eq!(rig.session.transient_timing_faults, 2);
         } else {
-            assert!(!rig.session.armed);
+            assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
         }
     }
     assert_eq!(rig.session.stage, 5);
-    assert!(!rig.session.armed && !rig.session.driving);
+    assert!(!rig.session.driving);
+    assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
     assert_eq!(rig.motor.releases.get(), 1);
     assert_eq!(rig.motor.calls.get(), calls);
 }
@@ -1168,7 +1178,7 @@ fn config_write_invalidates_challenge_and_reload_resets_defaults() {
     arm[6..10].copy_from_slice(&status[8..12]);
     assert_eq!(rig.session.packet(&arm, t, &rig.motor).unwrap()[5], 0);
     let reloaded = Session::new().unwrap();
-    assert!(!reloaded.armed);
+    assert!(reloaded.armed && reloaded.mode == ArmMode::Ride);
     assert_eq!(reloaded.config.board.radius_m, BoardParams::pint().radius_m);
     assert_eq!(
         reloaded.config.board.kt_nm_per_a,
@@ -1177,18 +1187,80 @@ fn config_write_invalidates_challenge_and_reload_resets_defaults() {
 }
 
 #[test]
-fn ride_pre_engagement_expires_after_30s_without_mounting() {
-    let mut rig = Rig::default();
-    rig.arm_ride();
-    rig.run(15_001, Pads::Released);
-    assert_eq!(rig.session.stage, 12);
-    assert!(!rig.session.armed);
-    let mut mounted = Rig::default();
-    mounted.arm_ride();
-    mounted.run(55, Pads::Released);
-    mounted.run(85, Pads::Both);
-    mounted.run(15_001, Pads::Both);
-    assert!(mounted.session.armed && mounted.session.driving);
+fn ride_boots_armed_never_auto_disarms_and_remounts_after_dismount() {
+    let mut rig = Rig {
+        session: Session::new().unwrap(),
+        ..Rig::default()
+    };
+    rig.worker = Worker::default();
+    rig.input.acquired_us = 30_000_001;
+    rig.input.protection = Protection::Available(Bounds::symmetric(55.));
+    assert!(rig.session.armed && rig.session.mode == ArmMode::Ride && !rig.session.driving);
+    rig.session.watchdog(30_000_001, &rig.motor);
+    assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
+    // A held pad at startup cannot satisfy the released then both-pad mount sequence.
+    rig.run(160, Pads::Both);
+    assert!(!rig.session.driving);
+    rig.run(55, Pads::Released);
+    rig.run(85, Pads::Both);
+    assert!(rig.session.driving);
+    rig.input.sample.speed = 0.1;
+    rig.run(126, Pads::One);
+    assert_eq!(rig.session.stage, 8);
+    assert!(!rig.session.driving);
+    assert_eq!(rig.motor.releases.get(), 1);
+    assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
+    assert!(rig.session.trace.frozen());
+    rig.run(55, Pads::Released);
+    rig.run(85, Pads::Both);
+    assert!(rig.session.driving);
+    assert!(rig.session.armed && rig.session.mode == ArmMode::Ride);
+}
+
+#[test]
+fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
+    let config = Config::default();
+    assert_eq!(config.max_v, 66.);
+    let limits = keel_core::lifecycle::Envelope {
+        drive_a: config.drive_a,
+        brake_a: config.brake_a,
+        min_v: config.min_v,
+        max_v: config.max_v,
+        max_motor_c: 85.,
+        max_fet_c: 75.,
+        max_abs_duty: 0.95,
+    };
+    let electrical = |volts| keel_core::lifecycle::Electrical {
+        volts,
+        motor_c: 25.,
+        fet_c: 25.,
+        duty: 0.,
+        traction: true,
+        firmware_fault: false,
+    };
+    let (protection, margin) = limits.rolling_with_params(
+        electrical(63.),
+        keel_core::lifecycle::Supply {
+            discharge_a: config.discharge_a,
+            charge_a: config.charge_a,
+            resistance_ohm: 0.05,
+        },
+        0.,
+        config.board,
+    );
+    assert!(matches!(protection, Protection::Available(_)));
+    assert!((margin - 1.).abs() < f32::EPSILON);
+    let (protection, _) = limits.rolling_with_params(
+        electrical(66.),
+        keel_core::lifecycle::Supply {
+            discharge_a: config.discharge_a,
+            charge_a: config.charge_a,
+            resistance_ohm: 0.05,
+        },
+        0.,
+        config.board,
+    );
+    assert!(matches!(protection, Protection::Blocked));
 }
 
 mod trace;

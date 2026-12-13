@@ -44,10 +44,17 @@ impl Session {
             [0] => {}
             [3] => self.stop(0, motor),
             [5] => return self.timing.encode(self.count, self.armed).ok(),
-            [6..=8, ..] if !self.armed => return self.trace.packet(action),
+            [6..=8, ..]
+                if !self.armed
+                    || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3) =>
+            {
+                return self.trace.packet(action);
+            }
             [10] => return Some(self.encode_config(10, true)),
             [11, eq, ..] => {
-                let accepted = !self.armed && self.decode_config(*eq, &action[2..]);
+                let accepted = (!self.armed
+                    || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3))
+                    && self.decode_config(*eq, &action[2..]);
                 return Some(self.encode_config(11, accepted));
             }
             [12] => return Some(self.encode_diagnostics(time)),

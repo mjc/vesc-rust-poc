@@ -85,7 +85,7 @@ impl Default for Config {
             discharge_a: 22.,
             charge_a: 6.,
             min_v: 45.,
-            max_v: 63.,
+            max_v: 66.,
         }
     }
 }
@@ -131,8 +131,39 @@ impl Session {
     fn new() -> Result<Self, PackageStartError> {
         Ok(Self {
             trace: trace::Trace::new()?,
+            armed: true,
+            mode: ArmMode::Ride,
+            stage: 1,
             ..Self::default()
         })
+    }
+
+    fn lifecycle_stop(&mut self, stage: u8, motor: &impl Output) {
+        if self.armed && self.mode == ArmMode::Ride {
+            self.disengage_ride(stage, motor);
+        } else {
+            self.stop(stage, motor);
+        }
+    }
+
+    fn disengage_ride(&mut self, stage: u8, motor: &impl Output) {
+        if self.driving {
+            motor.release();
+            self.trace.freeze(Some(stage));
+            self.generation = self.generation.wrapping_add(1);
+        }
+        self.driving = false;
+        self.issued = 0.;
+        self.stage = stage;
+        self.transient_timing_faults = 0;
+        self.late_timing_faults = 0;
+        self.diagnostics.equilibrium = 0.;
+        self.diagnostics.attitude = 0.;
+        self.diagnostics.pushback = 0.;
+        self.diagnostics.grade = 0.;
+        self.diagnostics.margin = 0.;
+        self.armed = true;
+        self.mode = ArmMode::Ride;
     }
 
     fn stop(&mut self, stage: u8, motor: &impl Output) {
@@ -169,16 +200,15 @@ impl Session {
         };
         if self
             .reading
-            .is_none_or(|r| time.wrapping_sub(r.frame.acquired_us) > acquisition_limit)
+            .is_some_and(|r| time.wrapping_sub(r.frame.acquired_us) > acquisition_limit)
+            || (self.reading.is_none() && self.mode != ArmMode::Ride)
         {
             self.timing.stop = timing::Cause::Acquisition;
-            self.stop(5, motor);
+            self.lifecycle_stop(5, motor);
         } else if self.driving && time.wrapping_sub(self.last_command) > acquisition_limit {
             self.timing.stop = timing::Cause::Command;
-            self.stop(5, motor);
-        } else if (self.mode == ArmMode::Handtest || (self.mode == ArmMode::Ride && !self.driving))
-            && time.wrapping_sub(self.selected) > 30_000_000
-        {
+            self.lifecycle_stop(5, motor);
+        } else if self.mode == ArmMode::Handtest && time.wrapping_sub(self.selected) > 30_000_000 {
             self.stop(12, motor);
         }
     }
@@ -200,7 +230,7 @@ impl Session {
         if self.armed
             && let Some(reason) = reading.reject(self.driving, self.mode == ArmMode::Ride)
         {
-            self.stop(reason, motor);
+            self.lifecycle_stop(reason, motor);
         }
         if recording {
             self.trace.record(reading, previous);
@@ -233,7 +263,7 @@ impl Session {
             return;
         }
         self.watchdog(time, motor);
-        if !self.armed {
+        if !self.armed || job.generation != self.generation {
             return;
         }
         if job.count != self.count || age > 1500 {
@@ -248,7 +278,7 @@ impl Session {
             } else {
                 timing::Cause::Superseded
             };
-            self.stop(5, motor);
+            self.lifecycle_stop(5, motor);
             return;
         }
         self.late_timing_faults = 0;
@@ -261,9 +291,12 @@ impl Session {
                 if reason == Stop::Timing {
                     self.timing.stop = timing::Cause::Lifecycle;
                 }
-                self.stop(stop_code(reason), motor);
+                self.lifecycle_stop(stop_code(reason), motor);
             }
             Decision::Request(amps) => {
+                if self.mode == ArmMode::Ride && !self.driving && self.trace.frozen() {
+                    self.trace.reset();
+                }
                 let allowed = match job.mode {
                     ArmMode::Handtest => {
                         job.frame.pads == Pads::Both
@@ -276,7 +309,7 @@ impl Session {
                     ArmMode::Disarmed => false,
                 };
                 if !allowed {
-                    self.stop(7, motor);
+                    self.lifecycle_stop(7, motor);
                     return;
                 }
                 if !motor.apply(amps) {
@@ -351,7 +384,7 @@ impl Worker {
             }
             if state.transient_timing_faults > 2 {
                 state.timing.stop = timing::Cause::Skipped;
-                state.stop(5, motor);
+                state.lifecycle_stop(5, motor);
             }
         }
         self.last = state.count;

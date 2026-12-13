@@ -169,6 +169,21 @@ TestCase {
         compare(panel.mode,previous)
     }
 
+    function test_connecting_to_ride_armed_at_boot() {
+        respond(2,1,321)
+        compare(panel.mode,2)
+        verify(panel.live)
+        var stop = findChild(panel,"stop")
+        waitForRendering(panel)
+        verify(stop.visible && stop.enabled)
+        rideDiagnostics()
+        waitForRendering(panel)
+        compare(findChild(panel,"rideDiagnostics").text,
+                "Equilibrium 1.3 A  ·  Pushback 3.3°  ·  Margin 42%")
+        wait(1250)
+        verify(VescIf.writes.some(function (write) { return write.length === 6 && write[5] === 12 }))
+    }
+
     function test_disconnect_and_timeout_inhibit_selection() {
         respond(0,0,700)
         tryVerify(function(){return !panel.live},2000)
