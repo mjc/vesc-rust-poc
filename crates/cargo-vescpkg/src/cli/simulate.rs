@@ -185,6 +185,18 @@ fn parse_snapshots(output: &[u8]) -> Result<Value, String> {
                 ));
             }
         }
+        if let Some(readings) = sample.get("readings") {
+            let Some(readings) = readings.as_object() else {
+                return Err("app simulator readings must be a JSON object".to_owned());
+            };
+            for (field, value) in readings {
+                if !valid_optional_number(value) {
+                    return Err(format!(
+                        "app simulator reading {field:?} must be finite numeric data or null"
+                    ));
+                }
+            }
+        }
         for field in ["events", "telemetry"] {
             let Some(records) = sample.get(field).and_then(Value::as_array) else {
                 return Err(format!("app simulator {field} must be an array"));
@@ -230,6 +242,7 @@ fn same_inputs(current: &Value, baseline: &Value) -> bool {
         && current.iter().zip(baseline).all(|(left, right)| {
             left.get("timestamp_ms") == right.get("timestamp_ms")
                 && left.get("inputs") == right.get("inputs")
+                && left.get("readings") == right.get("readings")
         })
 }
 
@@ -283,6 +296,33 @@ mod tests {
         let left = serde_json::json!([{"timestamp_ms": 0, "inputs": {"erpm": 1}}]);
         let right = serde_json::json!([{"timestamp_ms": 10, "inputs": {"erpm": 1}}]);
         assert!(!same_inputs(&left, &right));
+    }
+
+    #[test]
+    fn comparison_rejects_different_rich_readings() {
+        let left = serde_json::json!([{
+            "timestamp_ms": 0,
+            "inputs": {"erpm": 1},
+            "readings": {"mosfet_temp_c": 55.0}
+        }]);
+        let right = serde_json::json!([{
+            "timestamp_ms": 0,
+            "inputs": {"erpm": 1},
+            "readings": {"mosfet_temp_c": 75.0}
+        }]);
+        assert!(!same_inputs(&left, &right));
+    }
+
+    #[test]
+    fn parses_valid_rich_readings_and_rejects_malformed_values() {
+        let valid = br#"[{"timestamp_ms":0,"inputs":{"erpm":null,"input_voltage":null,"pitch_radians":null},"readings":{"mosfet_temp_c":55.0,"motor_current":null},"events":[],"telemetry":[]}]"#;
+        assert!(parse_snapshots(valid).is_ok());
+
+        let string_value = br#"[{"timestamp_ms":0,"inputs":{"erpm":null,"input_voltage":null,"pitch_radians":null},"readings":{"mosfet_temp_c":"hot"},"events":[],"telemetry":[]}]"#;
+        let error = parse_snapshots(string_value).unwrap_err();
+        assert!(error.contains("reading \"mosfet_temp_c\""));
+        assert!(parse_snapshots(br#"[{"timestamp_ms":0,"inputs":{"erpm":null,"input_voltage":null,"pitch_radians":null},"readings":[],"events":[],"telemetry":[]}]"#).is_err());
+        assert!(parse_snapshots(br#"[{"timestamp_ms":0,"inputs":{"erpm":null,"input_voltage":null,"pitch_radians":null},"readings":{"mosfet_temp_c":1e999},"events":[],"telemetry":[]}]"#).is_err());
     }
 
     #[test]

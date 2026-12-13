@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use super::{InitArgs, InitTemplate};
 
-pub(super) const SDK_REV: &str = "de397b14e245db55b90ddde69460a35d42f725e0";
+pub(super) const SDK_REV: &str = "db243c54f99b18dd45be689cbb65db73c7c9b567";
 
 pub(super) fn run_init(args: &InitArgs) -> ExitCode {
     if args.list_templates {
@@ -316,7 +316,7 @@ mod tests {
         let app = fs::read_to_string(target.join("src/app.rs")).expect("dashboard app");
         let main = fs::read_to_string(target.join("src/main.rs")).expect("dashboard main");
         assert!(manifest.contains("config-derive"));
-        assert!(app.contains("#[derive(vescpkg_rs::VescConfig)]"));
+        assert!(app.contains("vescpkg_rs::VescConfig"));
         assert!(app.contains("#[derive(Debug, PartialEq, VescMessage)]"));
         assert!(app.contains("publish_named"));
         assert!(main.contains("run_settings_preview_cli"));

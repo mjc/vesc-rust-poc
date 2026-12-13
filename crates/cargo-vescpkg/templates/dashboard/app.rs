@@ -1,8 +1,8 @@
 use core::time::Duration;
 
 use vescpkg_rs::{
-    AppContext, AppDataPacket, AppDataReply, AppInputs, HysteresisThreshold, LowPassFilter,
-    MessageRouter, VescApp, VescChoice, VescMessage,
+    AppContext, AppDataPacket, AppDataReply, AppInputs, LowPassFilter, MessageRouter, VescApp,
+    VescChoice, VescMessage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VescChoice)]
@@ -14,7 +14,7 @@ pub enum AlertMode {
     Enabled = 1,
 }
 
-#[derive(vescpkg_rs::VescConfig)]
+#[derive(Clone, vescpkg_rs::VescConfig)]
 #[vesc(preview = true, check = Self::check_thresholds)]
 pub struct Preferences {
     #[vesc(
@@ -91,10 +91,10 @@ pub struct SetAlertReply {
 
 pub struct Dashboard {
     pub(crate) settings: vescpkg_rs::Settings<Preferences>,
-    voltage: vescpkg_rs::Voltage,
-    erpm: vescpkg_rs::Rpm,
+    last_voltage: Option<vescpkg_rs::Voltage>,
+    last_erpm: Option<vescpkg_rs::Rpm>,
     voltage_filter: Option<LowPassFilter>,
-    low_battery: Option<HysteresisThreshold>,
+    low_battery_active: bool,
 }
 
 impl VescApp for Dashboard {
@@ -103,11 +103,10 @@ impl VescApp for Dashboard {
     fn start() -> Self {
         Self {
             settings: Default::default(),
-            voltage: vescpkg_rs::Voltage::from_volts(0.0),
-            erpm: vescpkg_rs::Rpm::from_revolutions_per_minute(0.0),
+            last_voltage: None,
+            last_erpm: None,
             voltage_filter: LowPassFilter::from_time_constant(Duration::from_millis(200)).ok(),
-            // The negative sample makes a low voltage an increasing threshold value.
-            low_battery: HysteresisThreshold::new(-44.0, -43.0).ok(),
+            low_battery_active: false,
         }
     }
 
@@ -116,7 +115,7 @@ impl VescApp for Dashboard {
     fn update_with_context(&mut self, context: &mut AppContext<'_>) {
         if let Some(speed) = context.motor().electrical_speed() {
             let erpm = speed.as_revolutions_per_minute();
-            self.erpm = vescpkg_rs::Rpm::from_revolutions_per_minute(erpm);
+            self.last_erpm = Some(vescpkg_rs::Rpm::from_revolutions_per_minute(erpm));
             context.outputs().publish_named(1, "motor.erpm", erpm);
             if self.settings.alert_mode == AlertMode::Enabled
                 && erpm.abs() > f32::from(self.settings.erpm_alert)
@@ -127,7 +126,7 @@ impl VescApp for Dashboard {
 
         if let Some(voltage) = context.battery().voltage() {
             let volts = voltage.as_volts();
-            self.voltage = vescpkg_rs::Voltage::from_volts(volts);
+            self.last_voltage = Some(vescpkg_rs::Voltage::from_volts(volts));
             context.outputs().publish_named(2, "battery.voltage", volts);
             if let Some(filter) = self.voltage_filter.as_mut()
                 && let Some(filtered) = filter.update(volts, context.clock().delta)
@@ -135,11 +134,12 @@ impl VescApp for Dashboard {
                 context
                     .outputs()
                     .publish_named(3, "battery.voltage_filtered", filtered);
-                if self
-                    .low_battery
-                    .as_mut()
-                    .is_some_and(|threshold| threshold.update(-filtered))
-                {
+                if filtered <= self.settings.low_battery_cutoff.as_volts() {
+                    self.low_battery_active = true;
+                } else if filtered >= self.settings.low_battery_warning.as_volts() {
+                    self.low_battery_active = false;
+                }
+                if self.low_battery_active {
                     context.outputs().notify_named(2, "battery.low", filtered);
                 }
             }
@@ -155,17 +155,20 @@ impl VescApp for Dashboard {
     }
 
     fn on_message(&mut self, message: &[u8], reply: &mut AppDataReply<'_>) {
-        let status = StatusReply {
-            voltage: self.voltage,
-            erpm: self.erpm,
-        };
         let _ = MessageRouter::new(AppDataPacket::from_bytes(message), reply)
-            .on::<GetStatus, StatusReply>(|_| Some(status))
+            .on::<GetStatus, StatusReply>(|_| {
+                self.last_voltage
+                    .zip(self.last_erpm)
+                    .map(|(voltage, erpm)| StatusReply { voltage, erpm })
+            })
             .on::<SetAlert, SetAlertReply>(|request| {
-                let mut config = Preferences::default();
-                config.alert_mode = request.mode;
-                config.erpm_alert = request.erpm;
-                let accepted = self.settings.replace(config).is_ok();
+                let accepted = self
+                    .settings
+                    .edit(|config| {
+                        config.alert_mode = request.mode;
+                        config.erpm_alert = request.erpm;
+                    })
+                    .is_ok();
                 Some(SetAlertReply { accepted })
             })
             .finish();
@@ -195,15 +198,15 @@ mod tests {
             25,
             AppReadings {
                 electrical_speed: Some(ElectricalSpeed::from_revolutions_per_minute(2500.0)),
-                battery_voltage: Some(InputVoltage::new(Voltage::from_volts(42.0))),
+                battery_voltage: Some(InputVoltage::new(Voltage::from_volts(39.5))),
                 mosfet_temperature: Some(MosfetTemperature::from_degrees_celsius(61.0)),
                 ..Default::default()
             },
         );
         let outputs = simulator.outputs();
         assert_eq!(outputs.find_telemetry(1), Some(2500.0));
-        assert_eq!(outputs.find_telemetry(2), Some(42.0));
-        assert_eq!(outputs.find_telemetry(3), Some(42.0));
+        assert_eq!(outputs.find_telemetry(2), Some(39.5));
+        assert_eq!(outputs.find_telemetry(3), Some(39.5));
         assert_eq!(outputs.find_telemetry(4), Some(61.0));
         assert_eq!(outputs.telemetry_name(0), Some("motor.erpm"));
         assert_eq!(outputs.telemetry_name(1), Some("battery.voltage"));
@@ -216,7 +219,7 @@ mod tests {
                 .send_message::<_, StatusReply>(&GetStatus {})
                 .unwrap(),
             Some(StatusReply {
-                voltage: Voltage::from_volts(42.0),
+                voltage: Voltage::from_volts(39.5),
                 erpm: vescpkg_rs::Rpm::from_revolutions_per_minute(2500.0),
             })
         );
@@ -236,6 +239,76 @@ mod tests {
         );
         assert_eq!(simulator.settings().erpm_alert, 3000);
         assert_eq!(simulator.settings().alert_mode, AlertMode::Enabled);
+    }
+
+    #[test]
+    fn get_status_is_silent_before_valid_samples() {
+        let mut simulator = AppSimulator::<Dashboard>::new();
+        assert_eq!(
+            simulator
+                .send_message::<_, StatusReply>(&GetStatus {})
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn set_alert_preserves_custom_battery_thresholds() {
+        let settings = Preferences {
+            low_battery_cutoff: Voltage::from_volts(38.0),
+            low_battery_warning: Voltage::from_volts(41.0),
+            ..Preferences::default()
+        };
+        let mut simulator = AppSimulator::<Dashboard>::with_settings(settings).unwrap();
+        assert_eq!(
+            simulator
+                .send_message::<_, SetAlertReply>(&SetAlert {
+                    mode: AlertMode::Enabled,
+                    erpm: 3000,
+                })
+                .unwrap(),
+            Some(SetAlertReply { accepted: true })
+        );
+        assert_eq!(
+            simulator.settings().low_battery_cutoff,
+            Voltage::from_volts(38.0)
+        );
+        assert_eq!(
+            simulator.settings().low_battery_warning,
+            Voltage::from_volts(41.0)
+        );
+    }
+
+    #[test]
+    fn low_battery_alarm_follows_configured_cutoff_and_warning() {
+        let settings = Preferences {
+            low_battery_cutoff: Voltage::from_volts(38.0),
+            low_battery_warning: Voltage::from_volts(41.0),
+            ..Preferences::default()
+        };
+        let mut simulator = AppSimulator::<Dashboard>::with_settings(settings).unwrap();
+        let sample = |volts| AppReadings {
+            battery_voltage: Some(InputVoltage::new(Voltage::from_volts(volts))),
+            ..Default::default()
+        };
+
+        // Initial value and the configured deadband must remain quiet.
+        simulator.step_readings(0, sample(39.0));
+        assert!(!simulator.outputs().has_event(2));
+        simulator.step_readings(500, sample(39.5));
+        assert!(!simulator.outputs().has_event(2));
+
+        // Crossing the configured cutoff activates the alarm.
+        simulator.step_readings(2500, sample(37.0));
+        assert!(simulator.outputs().has_event(2));
+
+        // Values in the deadband preserve the active state.
+        simulator.step_readings(2600, sample(39.5));
+        assert!(simulator.outputs().has_event(2));
+
+        // Crossing the configured warning clears it.
+        simulator.step_readings(6000, sample(42.5));
+        assert!(!simulator.outputs().has_event(2));
     }
 
     #[test]
