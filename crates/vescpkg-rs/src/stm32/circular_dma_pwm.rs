@@ -618,8 +618,10 @@ const DMA_STREAM_M1AR: usize = 0x10;
 const DMA_STREAM_FCR: usize = 0x14;
 #[cfg(target_arch = "arm")]
 const DMA_ENABLE: u32 = 1;
+// Check DMEIF (bit 2) and TEIF (bit 3) only; STM32F4 sets FEIF (bit 0)
+// spuriously when disabling a FIFO-enabled DMA stream during normal quiesce.
 #[cfg(target_arch = "arm")]
-const DMA_ERROR_FLAGS: u32 = 0x0d;
+const DMA_ERROR_FLAGS: u32 = 0x0c;
 #[cfg(target_arch = "arm")]
 const DMA_ALL_FLAGS: u32 = 0x3d;
 #[cfg(target_arch = "arm")]

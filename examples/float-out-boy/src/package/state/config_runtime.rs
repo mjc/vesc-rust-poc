@@ -40,9 +40,10 @@ pub(super) fn refresh_leds(state: &mut FloatOutBoyPackageState) {
     state.request_internal_led_refresh();
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub(super) fn refresh_led_effects(state: &mut FloatOutBoyPackageState) {
     if let Some((_, config)) = state.effective_led_config() {
         state.lcm.configure(&config);
-        state.update_internal_led_config(config);
+        state.update_internal_led_config(&config);
     }
 }

@@ -561,13 +561,24 @@ impl FloatOutBoyPackageState {
         self.beeper.take_level()
     }
 
+    pub(crate) fn beeper_pin_configured(&self) -> bool {
+        self.beeper_flags.pin_configured
+    }
+
     pub(crate) fn take_beeper_configuration_request(&mut self) -> bool {
         let uses_ppm_input = self.serialized_config.input_tilt_remote_type() == 2;
+        let uses_b6_leds = self
+            .serialized_config
+            .led_configs()
+            .is_some_and(|(hardware, _)| {
+                hardware.mode.uses_internal_leds()
+                    && hardware.pin == crate::leds::FloatOutBoyLedPin::B6
+            });
         // Refloat checks this only during startup, so enabling the beeper later
         // can write through a PPM pin that is still configured as an input.
         // Acquire it on the first configuration that actually needs the output.
         if self.beeper_flags.pin_configured
-            || (!self.serialized_config.beeper_enabled() && uses_ppm_input)
+            || (!self.serialized_config.beeper_enabled() && (uses_ppm_input || uses_b6_leds))
         {
             return false;
         }
@@ -745,6 +756,14 @@ impl FloatOutBoyPackageState {
                     .smooth_current(darkride.apply_sign(output.target_current), elapsed)
             };
             self.request_motor_current(requested_current);
+        } else if ride_state.run_state() == FloatOutBoyRunState::Ready
+            && let Some(current) = self.remote_control.request_ready_current(
+                self.all_data_payloads.vehicle_speed().speed(),
+                sample.period(),
+                self.motor_torque_constant(),
+            )
+        {
+            self.request_motor_current(current);
         }
 
         self.all_data_payloads.update_imu_fields(
@@ -777,7 +796,7 @@ impl FloatOutBoyPackageState {
         self.balance_filter_accel_smoothing = frequency_tracker::balance_filter_accel_smoothing(
             self.frequency_trackers.imu.filter_frequency(),
         );
-        self.configure_data_recorder_sample_rate(imu_frequency);
+        self.configure_data_recorder_sample_rate(self.frequency_trackers.imu.filter_frequency());
     }
 
     pub(crate) fn recalibrate_imu_frequency(
@@ -915,6 +934,7 @@ impl FloatOutBoyPackageState {
         self.disengage_ticks.expire_whole_seconds(now, 60);
         self.idle_ticks.restart(now);
         self.bms.initialize_start_epoch(now);
+        self.beeper.sync_clock(now);
     }
 
     pub(super) fn record_engage(&mut self, now: TimestampTicks) {
@@ -1101,18 +1121,31 @@ impl FloatOutBoyPackageState {
         (imu_restore || restore_flywheel_config, foc_audio)
     }
 
+    pub(in crate::package) const fn motor_duty_raw(&self) -> Ratio {
+        self.motor_duty_raw
+    }
+
     fn refresh_konami_runtime_state(
         &mut self,
         current_pitch: Angle,
         system_time_ticks: TimestampTicks,
     ) -> bool {
         let ride_state = self.all_data_payloads.ride_state();
+        if ride_state.run_state() != FloatOutBoyRunState::Ready {
+            return false;
+        }
         // C refreshes `d->imu.pitch` before entering the READY Konami branch at
         // `third_party/float-out-boy/src/main.c:775,947-953`.
         let footpad = self.all_data_payloads.footpad().state();
+        if ride_state.mode() == FloatOutBoyMode::Flywheel
+            && self
+                .flywheel
+                .should_stop(footpad != FloatOutBoyFootpadState::None)
+        {
+            return false;
+        }
 
-        let restore_flywheel_config = if ride_state.run_state() == FloatOutBoyRunState::Ready
-            && ride_state.mode() != FloatOutBoyMode::Flywheel
+        let restore_flywheel_config = if ride_state.mode() != FloatOutBoyMode::Flywheel
             && self
                 .konami
                 .flywheel
@@ -1153,21 +1186,27 @@ impl FloatOutBoyPackageState {
         )
     }
 
-    pub(super) fn current_saturations(&self) -> (Ratio, Ratio) {
+    pub(super) fn current_saturations(&self) -> (f32, f32) {
+        let unbounded_saturation = |current: Current, limit: Current| -> f32 {
+            let limit = limit.abs();
+            if limit.is_positive() {
+                (current.abs() / limit).max(0.0)
+            } else {
+                0.0
+            }
+        };
         let payloads = &self.all_data_payloads;
         let motor_config = &self.motor_config;
         let filtered_current = payloads.filtered_motor_current().current();
         let motor_limit = motor_config
             .motor_current_limits
             .for_current(payloads.motor_current().current());
-        let motor_saturation =
-            vescpkg_rs::current_limit_saturation(filtered_current, motor_limit.current());
+        let motor_saturation = unbounded_saturation(filtered_current, motor_limit.current());
         let battery_current = payloads.battery_current().current();
         let battery_limit = motor_config
             .battery_current_limits
             .for_current(battery_current);
-        let battery_saturation =
-            vescpkg_rs::current_limit_saturation(battery_current, battery_limit.current());
+        let battery_saturation = unbounded_saturation(battery_current, battery_limit.current());
         (motor_saturation, battery_saturation)
     }
 

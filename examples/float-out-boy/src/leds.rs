@@ -580,6 +580,9 @@ impl FloatOutBoyLedDynamics {
             }
         }
         self.run_state = run_state;
+        if run_state == crate::FloatOutBoyRunState::Disabled {
+            return true;
+        }
 
         let show_sensors = config.status.show_sensors_while_running || !running;
         let both = !running && footpad == crate::FloatOutBoyFootpadState::Both;
@@ -588,13 +591,42 @@ impl FloatOutBoyLedDynamics {
         self.left_sensor = self.left_sensor.slew_toward(left, SENSOR_FADE_STEP);
         self.right_sensor = self.right_sensor.slew_toward(right, SENSOR_FADE_STEP);
 
-        let headlights_should = run_state == crate::FloatOutBoyRunState::Running
-            && mode != crate::FloatOutBoyMode::Flywheel
-            && config.headlights_on;
+        self.update_headlights_and_direction(
+            config,
+            run_state,
+            mode,
+            travel_direction,
+            distance,
+            current_time,
+        );
+        true
+    }
+
+    fn update_headlights_and_direction(
+        &mut self,
+        config: &FloatOutBoyLedsConfig,
+        run_state: crate::FloatOutBoyRunState,
+        mode: crate::FloatOutBoyMode,
+        travel_direction: FloatOutBoyLedTravelDirection,
+        distance: f32,
+        current_time: f32,
+    ) {
+        let running = run_state == crate::FloatOutBoyRunState::Running;
+        let headlights_should =
+            running && mode != crate::FloatOutBoyMode::Flywheel && config.headlights_on;
         let headlights_on = self.headlights_state.is_on();
         let transitioning = self.headlights_state.is_transitioning();
         let was_headlights_transitioning = transitioning;
         if headlights_should != headlights_on && !transitioning {
+            if running && headlights_should {
+                if self.direction_split > 0.0 {
+                    self.direction_split = 1.0;
+                    self.direction_forward = true;
+                } else {
+                    self.direction_split = -1.0;
+                    self.direction_forward = false;
+                }
+            }
             self.headlights_split = -1.0;
             self.headlights_time = current_time;
             self.headlights_state = if headlights_should {
@@ -624,10 +656,7 @@ impl FloatOutBoyLedDynamics {
             }
         }
 
-        if run_state == crate::FloatOutBoyRunState::Running
-            && !was_headlights_transitioning
-            && !self.headlights_state.is_transitioning()
-        {
+        if running && !was_headlights_transitioning && !self.headlights_state.is_transitioning() {
             let distance_change = match travel_direction {
                 FloatOutBoyLedTravelDirection::Normal => distance - self.split_distance,
                 FloatOutBoyLedTravelDirection::Reversed => self.split_distance - distance,
@@ -640,7 +669,6 @@ impl FloatOutBoyLedDynamics {
                 self.direction_forward = false;
             }
         }
-        true
     }
 
     /// Return the global renderer fade for characterizations.
@@ -870,7 +898,6 @@ impl FloatOutBoyLedRenderer {
         current_time: f32,
     ) -> bool {
         let previous = self.dynamics;
-        let was_startup = matches!(previous.run_state, crate::FloatOutBoyRunState::Startup);
         let was_upright = previous.board_is_upright;
         if !self.dynamics.update_ref(config, input, current_time) {
             return false;
@@ -879,40 +906,8 @@ impl FloatOutBoyLedRenderer {
         let upright_changed = upright != was_upright;
 
         let fade = self.dynamics.on_off_fade;
-        if was_startup {
-            self.animation_start = current_time;
-            self.status_dynamics.idle_time = current_time;
-            self.status_on_front_idle_time = current_time;
-            if upright {
-                self.status_on_front_blend = Ratio::FULL;
-            }
-        }
-        if input.footpad.is_pressed() || (!was_upright && upright) {
-            self.status_on_front_idle_time = current_time;
-        }
-        let status_on_front = config.lifted.status_on_front
-            && input.run_state == crate::FloatOutBoyRunState::Ready
-            && upright;
-        let status_brightness = self.status_dynamics.update_brightness(config);
-        let front_target = if status_on_front {
-            status_brightness
-        } else if upright && config.lifted.lights_off {
-            Ratio::ZERO
-        } else {
-            self.front_bar.brightness
-        };
-        let rear_target = if upright && config.lifted.lights_off {
-            Ratio::ZERO
-        } else {
-            self.rear_bar.brightness
-        };
-        self.front_brightness = self
-            .front_brightness
-            .slew_toward(front_target, LED_FADE_STEP);
-        self.rear_brightness = self.rear_brightness.slew_toward(rear_target, LED_FADE_STEP);
-        self.status_on_front_blend = self
-            .status_on_front_blend
-            .slew_toward(status_on_front, LED_FADE_STEP);
+        let status_brightness =
+            self.update_brightness_and_epochs(config, input, &previous, current_time);
         if matches!(input.run_state, crate::FloatOutBoyRunState::Disabled) {
             self.status
                 .render_disabled(status_brightness * fade, current_time);
@@ -962,7 +957,7 @@ impl FloatOutBoyLedRenderer {
         self.rear.render_bar(rear_bar, fade, animation_time);
 
         let seed = crate::protocol::saturating_trunc_f32_to_u32(self.animation_start);
-        self.compose_transitions(config, input, &previous, current_time, seed, fade);
+        self.compose_transitions(config, &previous, current_time, seed, fade);
         let blend = self.status_on_front_blend;
         if config.lifted.status_on_front && !blend.is_zero() {
             status_layers.brightness = self.front_brightness;
@@ -975,10 +970,68 @@ impl FloatOutBoyLedRenderer {
         true
     }
 
-    fn compose_transitions(
+    fn update_brightness_and_epochs(
         &mut self,
         config: &FloatOutBoyLedsConfig,
         input: &FloatOutBoyLedUpdate,
+        previous: &FloatOutBoyLedDynamics,
+        current_time: f32,
+    ) -> Ratio {
+        let was_startup = matches!(previous.run_state, crate::FloatOutBoyRunState::Startup);
+        let was_upright = previous.board_is_upright;
+        let upright = self.dynamics.board_is_upright;
+        if config.on && previous.on_off_fade.is_zero() {
+            self.animation_start = current_time;
+            self.status_dynamics.idle_time = current_time;
+            self.status_on_front_idle_time = current_time;
+        }
+        if was_upright && !upright && config.lifted.lights_off {
+            self.animation_start = current_time;
+        }
+        if was_startup {
+            self.animation_start = current_time;
+            self.status_dynamics.idle_time = current_time;
+            self.status_on_front_idle_time = current_time;
+            if upright {
+                self.status_on_front_blend = Ratio::FULL;
+            }
+        } else if input.run_state == crate::FloatOutBoyRunState::Disabled
+            && previous.run_state != crate::FloatOutBoyRunState::Disabled
+        {
+            self.animation_start = current_time;
+        }
+        if input.footpad.is_pressed() || (!was_upright && upright) {
+            self.status_on_front_idle_time = current_time;
+        }
+        let status_on_front = config.lifted.status_on_front
+            && input.run_state == crate::FloatOutBoyRunState::Ready
+            && upright;
+        let status_brightness = self.status_dynamics.update_brightness(config);
+        let front_target = if status_on_front {
+            status_brightness
+        } else if upright && config.lifted.lights_off {
+            Ratio::ZERO
+        } else {
+            self.front_bar.brightness
+        };
+        let rear_target = if upright && config.lifted.lights_off {
+            Ratio::ZERO
+        } else {
+            self.rear_bar.brightness
+        };
+        self.front_brightness = self
+            .front_brightness
+            .slew_toward(front_target, LED_FADE_STEP);
+        self.rear_brightness = self.rear_brightness.slew_toward(rear_target, LED_FADE_STEP);
+        self.status_on_front_blend = self
+            .status_on_front_blend
+            .slew_toward(status_on_front, LED_FADE_STEP);
+        status_brightness
+    }
+
+    fn compose_transitions(
+        &mut self,
+        config: &FloatOutBoyLedsConfig,
         previous: &FloatOutBoyLedDynamics,
         current_time: f32,
         seed: u32,
@@ -991,10 +1044,11 @@ impl FloatOutBoyLedRenderer {
         let headlights_transitioning = headlights_state.is_transitioning();
         if headlights_transitioning || previous.headlights_state.is_transitioning() {
             let targets = if headlights_transitioning {
-                let should_be_on = input.run_state == crate::FloatOutBoyRunState::Running
-                    && input.mode != crate::FloatOutBoyMode::Flywheel
-                    && config.headlights_on;
-                select_front_rear_bars_ref(config, should_be_on, previous.direction_forward)
+                let target_on = matches!(
+                    headlights_state,
+                    FloatOutBoyHeadlightsState::TransitioningOn
+                );
+                select_front_rear_bars_ref(config, target_on, direction_forward)
             } else {
                 select_front_rear_bars_ref(config, headlights_state.is_on(), direction_forward)
             };
@@ -1007,12 +1061,15 @@ impl FloatOutBoyLedRenderer {
             );
             if !headlights_transitioning {
                 (self.front_bar, self.rear_bar) = targets;
+                self.front_brightness = self.front_bar.brightness;
+                self.rear_brightness = self.rear_bar.brightness;
                 self.animation_start = current_time;
             }
         }
         if headlights_state.is_on()
             && !headlights_transitioning
-            && direction_split.to_bits() != previous.direction_split.to_bits()
+            && (direction_split.abs() < 1.0
+                || direction_split.to_bits() != previous.direction_split.to_bits())
         {
             let targets = select_front_rear_bars_ref(config, true, !previous.direction_forward);
             let progress = if previous.direction_forward {
@@ -1021,8 +1078,11 @@ impl FloatOutBoyLedRenderer {
                 direction_split
             };
             self.render_pair_transition(config.direction_transition, progress, seed, fade, targets);
-            if direction_forward != previous.direction_forward {
-                (self.front_bar, self.rear_bar) = targets;
+            if direction_split.abs() >= 1.0 {
+                (self.front_bar, self.rear_bar) =
+                    select_front_rear_bars_ref(config, true, direction_forward);
+                self.front_brightness = self.front_bar.brightness;
+                self.rear_brightness = self.rear_bar.brightness;
                 self.animation_start = current_time;
             }
         }
@@ -1052,10 +1112,14 @@ impl FloatOutBoyLedRenderer {
         fade: Ratio,
         targets: (FloatOutBoyLedBarConfig, FloatOutBoyLedBarConfig),
     ) {
+        let mut front_from = self.front_bar;
+        front_from.brightness = self.front_brightness;
+        let mut rear_from = self.rear_bar;
+        rear_from.brightness = self.rear_brightness;
         self.front
-            .render_transition(mode, progress, seed, self.front_bar, targets.0, fade);
+            .render_transition(mode, progress, seed, front_from, targets.0, fade);
         self.rear
-            .render_transition(mode, progress, seed, self.rear_bar, targets.1, fade);
+            .render_transition(mode, progress, seed, rear_from, targets.1, fade);
     }
 }
 
@@ -1203,6 +1267,7 @@ impl FloatOutBoyLedStripFrame {
         if !idle_blend.is_full() && !utilization_blend.is_full() {
             self.render_battery_status(
                 battery,
+                red_percentage,
                 reverse,
                 current_time,
                 overlay(blend.min(idle_blend.complement())),
@@ -1238,7 +1303,13 @@ impl FloatOutBoyLedStripFrame {
         let len_float = f32::from(self.config.count);
         let progress = len_float * value;
         let offset = usize::from(crate::protocol::saturating_trunc_f32_to_u8(progress));
-        let remaining = (progress - vescpkg_rs::floor(progress)) * 0.7;
+        let floor_progress = vescpkg_rs::floor(progress);
+        let remaining = (progress - floor_progress) * 0.7;
+        let ceil_progress = if progress > floor_progress {
+            floor_progress + 1.0
+        } else {
+            floor_progress
+        };
         let red_count = usize::from(crate::protocol::saturating_trunc_f32_to_u8(
             vescpkg_rs::round(len_float * red_percentage.as_ratio()),
         ));
@@ -1251,9 +1322,13 @@ impl FloatOutBoyLedStripFrame {
             FloatOutBoyStatusProgress::BatteryCurrent => FloatOutBoyLedPixel::rgb(0, 0xff, 0x80),
         };
 
+        let low_battery_red = kind == FloatOutBoyStatusProgress::Battery
+            && usize::from(crate::protocol::saturating_trunc_f32_to_u8(ceil_progress)) <= red_count;
         for index in 0..len {
             let (target, dim) = if index <= offset {
-                let target = if kind != FloatOutBoyStatusProgress::Battery && index >= red_offset {
+                let target = if low_battery_red
+                    || (kind != FloatOutBoyStatusProgress::Battery && index >= red_offset)
+                {
                     red
                 } else {
                     base
@@ -1276,6 +1351,7 @@ impl FloatOutBoyLedStripFrame {
     fn render_battery_status(
         &mut self,
         value: f32,
+        red_percentage: Ratio,
         reverse: bool,
         current_time: f32,
         overlay: FloatOutBoyLedOverlay,
@@ -1284,7 +1360,7 @@ impl FloatOutBoyLedStripFrame {
         self.render_status_progress(
             battery,
             FloatOutBoyStatusProgress::Battery,
-            Ratio::from_ratio_const(0.0),
+            red_percentage,
             reverse,
             overlay,
         );
@@ -1606,7 +1682,7 @@ impl FloatOutBoyLedStripFrame {
                 let distance = direction * (position - index);
                 if (0.0..=tail).contains(&distance) {
                     (tail - distance) / tail
-                } else if distance > -1.0 {
+                } else if distance > -1.0 && distance < 0.0 {
                     distance + 1.0
                 } else {
                     backlight
@@ -1645,7 +1721,10 @@ impl FloatOutBoyLedStripFrame {
     fn render_rainbow(&mut self, bar: FloatOutBoyLedBarConfig, time: f32) {
         let target = match bar.animation_mode {
             FloatOutBoyLedAnimationMode::RainbowCycle => {
-                let step = crate::protocol::saturating_trunc_f32_to_u8(time * 10.0) % 10;
+                let step = crate::protocol::saturating_trunc_f32_to_u8(vescpkg_rs::fmod(
+                    time.max(0.0) * 10.0,
+                    10.0,
+                )) % 10;
                 let hue = crate::protocol::saturating_trunc_f32_to_u8(f32::from(step) * 25.5);
                 refloat_hue_to_pixel(hue)
             }
@@ -1663,9 +1742,11 @@ impl FloatOutBoyLedStripFrame {
                 let offset = vescpkg_rs::fmod(time, 1.0) * 255.0;
                 for (index, pixel) in self.pixels_mut().iter_mut().enumerate() {
                     let index = u8::try_from(index).unwrap_or_default();
-                    let hue = crate::protocol::saturating_trunc_f32_to_u8(
-                        255.0 / f32::from(count) * f32::from(index) + offset,
-                    );
+                    let raw_hue = 255.0 / f32::from(count) * f32::from(index) + offset;
+                    let hue = crate::protocol::saturating_trunc_f32_to_u8(vescpkg_rs::fmod(
+                        raw_hue.max(0.0),
+                        256.0,
+                    ));
                     *pixel = pixel.scaled_and_blended(
                         refloat_hue_to_pixel(hue),
                         bar.brightness,

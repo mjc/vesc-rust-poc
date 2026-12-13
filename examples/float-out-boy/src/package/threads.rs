@@ -111,9 +111,13 @@ fn finish_float_out_boy_main_thread_tick(
     let beeper_level = state.take_beeper_level().or(prepared.alert_level);
 
     let configure_beeper = state.take_beeper_configuration_request();
-    let beeper_pin_level = match beeper_level {
-        None if configure_beeper => Some(crate::beeper::FloatOutBoyBeeperLevel::Low),
-        level => level,
+    let beeper_pin_level = if state.beeper_pin_configured() {
+        match beeper_level {
+            None if configure_beeper => Some(crate::beeper::FloatOutBoyBeeperLevel::Low),
+            level => level,
+        }
+    } else {
+        None
     };
 
     FloatOutBoyMainThreadTick {
@@ -300,7 +304,7 @@ fn prepare_main_thread_state_tick(
     // the unlocked controller-input sample cannot appear to be in the future.
     let system_time_ticks = now();
     state.refresh_controller_input(inputs.input, system_time_ticks, input_elapsed());
-    let prepared = prepare_float_out_boy_main_thread_tick(
+    let mut prepared = prepare_float_out_boy_main_thread_tick(
         state,
         inputs.telemetry,
         inputs.imu,
@@ -309,6 +313,9 @@ fn prepare_main_thread_state_tick(
         system_time_ticks,
         inputs.elapsed,
     );
+    if prepared.restore_flywheel_config {
+        prepared.restore_flywheel_config = state.begin_config_eeprom_read();
+    }
     if !prepared.restore_flywheel_config
         && !state.deferred_config_persistence_ready(system_time_ticks)
     {

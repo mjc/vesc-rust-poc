@@ -301,6 +301,11 @@ impl FloatOutBoyAllDataPayloads {
         self.motor_battery_voltage = motor_battery_voltage;
     }
 
+    /// Update the duty cycle in place.
+    pub fn set_duty_cycle(&mut self, duty_cycle: DutyCycle) {
+        self.duty_cycle = duty_cycle;
+    }
+
     /// Update the motor temperatures in place.
     pub fn set_temperatures(&mut self, temperatures: FloatOutBoyRealtimeMotorTemperatures) {
         self.temperatures = temperatures;

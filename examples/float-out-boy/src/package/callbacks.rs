@@ -172,7 +172,9 @@ fn handle_lock_packet(
         let mut loaded = context.with_effects(super::state::load_persisted_config);
         let applied = context.with_state_mut(|state| {
             let applied = state.apply_lock_from_persisted(&mut loaded, *disabled != 0, now());
-            state.finish_config_eeprom_read();
+            if !applied {
+                state.finish_config_eeprom_read();
+            }
             applied
         });
         if applied {
@@ -182,6 +184,7 @@ fn handle_lock_packet(
             let migration =
                 context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
             context.with_state_mut(|state| {
+                state.finish_config_eeprom_read();
                 if stored {
                     state.acknowledge_command_config_write(now());
                 }
@@ -255,9 +258,14 @@ fn handle_phased_info_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
 ) -> bool {
+    let gnss_capable = context
+        .firmware()
+        .gnss()
+        .snapshot()
+        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0);
     let snapshot = context.with_state_mut(|state| state.info_snapshot());
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
-    super::state::reply_info_snapshot(snapshot, payload, &mut write_reply)
+    super::state::reply_info_snapshot(snapshot, gnss_capable, payload, &mut write_reply)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -331,8 +339,15 @@ fn handle_phased_all_data_packet(
             crate::protocol::encode_float_out_boy_all_data_fault_response(fault).as_bytes(),
         ),
         super::state::AllDataQueryPlan::State(request, sampled) => {
-            let payloads = context.with_state_mut(|state| state.all_data_payloads());
-            super::state::reply_all_data(request, payloads, sampled, &mut write_reply)
+            let (payloads, motor_duty_raw) =
+                context.with_state_mut(|state| (state.all_data_payloads(), state.motor_duty_raw()));
+            super::state::reply_all_data(
+                request,
+                payloads,
+                motor_duty_raw,
+                sampled,
+                &mut write_reply,
+            )
         }
     }
 }

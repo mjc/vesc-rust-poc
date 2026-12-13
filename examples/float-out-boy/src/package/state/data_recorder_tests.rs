@@ -539,3 +539,25 @@ fn refloat_recording_advertises_and_delivers_latency_at_every_page_offset() {
         }
     }
 }
+
+#[test]
+fn zero_imu_sample_rate_falls_back_to_refloat_620hz_for_data_recorder() {
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state
+        .initialize_frequency_tracking(SampleRate::from_hertz(0.0), TimestampTicks::from_ticks(10));
+    let (_, replies) = handle(
+        &mut state,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
+    );
+    assert_eq!(replies.len(), 1);
+    let mut expected = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    expected.initialize_frequency_tracking(
+        SampleRate::from_hertz(620.0),
+        TimestampTicks::from_ticks(10),
+    );
+    let (_, expected_replies) = handle(
+        &mut expected,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
+    );
+    assert_eq!(replies, expected_replies);
+}

@@ -5,7 +5,7 @@ use super::{
 
 #[test]
 fn info_v2_response_matches_float_out_boy_qml_metadata() {
-    let response = encode_float_out_boy_info_response(&[2, 0], 0, false, false);
+    let response = encode_float_out_boy_info_response(&[2, 0], 0, false, false, false);
     let bytes = response.as_bytes();
 
     // QML sends COMMAND_INFO version 2 at `ui.qml.in:693-697`; upstream
@@ -27,19 +27,19 @@ fn info_v2_response_matches_float_out_boy_qml_metadata() {
         0
     );
     assert_eq!(bytes[59], 0);
-    let external_response = encode_float_out_boy_info_response(&[2, 0], 2, false, false);
+    let external_response = encode_float_out_boy_info_response(&[2, 0], 2, false, false, false);
     let external = external_response.as_bytes();
     assert_eq!(
         u32::from_be_bytes([external[55], external[56], external[57], external[58]]),
         3
     );
-    let internal_response = encode_float_out_boy_info_response(&[2, 0], 1, false, false);
+    let internal_response = encode_float_out_boy_info_response(&[2, 0], 1, false, false, false);
     let internal = internal_response.as_bytes();
     assert_eq!(
         u32::from_be_bytes([internal[55], internal[56], internal[57], internal[58]]),
         0
     );
-    let operational_internal = encode_float_out_boy_info_response(&[2, 0], 1, true, false);
+    let operational_internal = encode_float_out_boy_info_response(&[2, 0], 1, true, false, false);
     assert_eq!(
         u32::from_be_bytes([
             operational_internal.as_bytes()[55],
@@ -50,7 +50,7 @@ fn info_v2_response_matches_float_out_boy_qml_metadata() {
         1
     );
     assert_eq!(
-        &encode_float_out_boy_info_response(&[2, 0xa5], 0, false, false).as_bytes()[..4],
+        &encode_float_out_boy_info_response(&[2, 0xa5], 0, false, false, false).as_bytes()[..4],
         &[101, 0, 2, 0xa5]
     );
 }
@@ -58,22 +58,22 @@ fn info_v2_response_matches_float_out_boy_qml_metadata() {
 #[test]
 fn info_v1_response_matches_float_out_boy_legacy_shape_and_led_mapping() {
     assert_eq!(
-        encode_float_out_boy_info_response(&[], 1, false, false).as_bytes(),
+        encode_float_out_boy_info_response(&[], 1, false, false, false).as_bytes(),
         &[101, 0, 1, 0, 1]
     );
     assert_eq!(
-        encode_float_out_boy_info_response(&[1], 2, false, false).as_bytes(),
+        encode_float_out_boy_info_response(&[1], 2, false, false, false).as_bytes(),
         &[101, 0, 1, 0, 3]
     );
     assert_eq!(
-        encode_float_out_boy_info_response(&[1], 3, false, false).as_bytes(),
+        encode_float_out_boy_info_response(&[1], 3, false, false, false).as_bytes(),
         &[101, 0, 1, 0, 3]
     );
 }
 
 #[test]
 fn unknown_info_version_uses_v2_without_echoing_flags() {
-    let response = encode_float_out_boy_info_response(&[99, 0xff], 0, false, false);
+    let response = encode_float_out_boy_info_response(&[99, 0xff], 0, false, false, false);
 
     assert_eq!(&response.as_bytes()[..4], &[101, 0, 2, 0]);
     assert_eq!(
@@ -84,12 +84,24 @@ fn unknown_info_version_uses_v2_without_echoing_flags() {
 
 #[test]
 fn info_v2_advertises_only_an_operational_recorder() {
-    let response = encode_float_out_boy_info_response(&[2, 0], 0, false, true);
+    let response = encode_float_out_boy_info_response(&[2, 0], 0, false, true, false);
     let bytes = response.as_bytes();
 
     assert_eq!(
         u32::from_be_bytes([bytes[55], bytes[56], bytes[57], bytes[58]]),
         1 << 31
+    );
+
+    let gnss_response = encode_float_out_boy_info_response(&[2, 0], 0, false, false, true);
+    let gnss_bytes = gnss_response.as_bytes();
+    assert_eq!(
+        u32::from_be_bytes([
+            gnss_bytes[55],
+            gnss_bytes[56],
+            gnss_bytes[57],
+            gnss_bytes[58],
+        ]),
+        1 << 2
     );
 }
 

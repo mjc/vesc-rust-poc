@@ -198,7 +198,7 @@ macro_rules! realtime_data_items {
 realtime_data_items! {
     project(payloads, live);
     always {
-        ControlDt => "control.dt" => live.control_period().as_seconds(),
+        ControlDt => "control.dt" => live.control_period().as_seconds() * 1000.0,
         ControlFrequency => "control.freq" => live.control_frequency().as_hertz(),
         ControlLatency => "control.latency" => live.control_latency().milliseconds(),
         MotorSpeed => "speed" => payloads.vehicle_speed().speed().as_kilometers_per_hour(),
@@ -306,7 +306,7 @@ vescpkg_rs::typed_field_groups! {
     /// fault code at `third_party/float-out-boy/src/main.c:1956-1958`.
     #[derive(Eq)]
     pub struct FloatOutBoyRealtimeTail {
-        firmware_fault_active: bool => firmware_fault_active,
+        active_alert_mask: u32 => active_alert_mask,
         firmware_fault_code: FirmwareFaultWireCode => firmware_fault_code,
     }
 }

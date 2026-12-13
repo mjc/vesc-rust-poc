@@ -477,3 +477,131 @@ fn alerts_list_command_encodes_imu_timeout_alert_without_fault_name() {
         [101, 35, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 75, 2, 1, 0]
     );
 }
+
+#[test]
+fn alerts_list_since_zero_returns_records_past_signed_32bit_tick_halfway() {
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let late_tick = 0x8000_0042_u32;
+    state.alert_tracker.record_alert(
+        crate::package::state::alerts::IMU_TIMEOUT_ALERT_ID,
+        true,
+        TimestampTicks::from_ticks(late_tick),
+    );
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
+        &FirmwareTest::new().telemetry(),
+        TimestampTicks::from_ticks(late_tick),
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::AlertsList.id(),
+            0,
+            0,
+            0,
+            0,
+        ],
+    );
+    assert!(handled);
+    assert_eq!(packet[11], 1);
+    assert_eq!(&packet[12..16], &late_tick.to_be_bytes());
+}
+
+#[test]
+fn realtime_data_internal_encodes_full_active_alert_mask_including_imu_timeout() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    state.alert_tracker.record_alert(
+        crate::package::state::alerts::IMU_TIMEOUT_ALERT_ID,
+        true,
+        TimestampTicks::from_ticks(10),
+    );
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
+        &firmware.telemetry(),
+        TimestampTicks::from_ticks(10),
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::RealtimeData.id(),
+        ],
+    );
+    assert!(handled);
+    let tail_start = packet.len() - 9;
+    let alert_mask = u32::from_be_bytes([
+        packet[tail_start],
+        packet[tail_start + 1],
+        packet[tail_start + 2],
+        packet[tail_start + 3],
+    ]);
+    assert_eq!(
+        alert_mask,
+        1 << (crate::package::state::alerts::IMU_TIMEOUT_ALERT_ID - 1)
+    );
+}
+
+#[test]
+fn all_data_encodes_unfiltered_motor_duty_raw() {
+    let firmware = FirmwareTest::new().with_runtime_motor(
+        vescpkg_rs::ElectricalSpeed::new(vescpkg_rs::Rpm::ZERO),
+        vescpkg_rs::VehicleSpeed::new(vescpkg_rs::Speed::from_meters_per_second(0.0)),
+        vescpkg_rs::TotalMotorCurrent::new(vescpkg_rs::Current::ZERO),
+        vescpkg_rs::InputCurrent::new(vescpkg_rs::Current::ZERO),
+        vescpkg_rs::DutyCycle::new(SignedRatio::from_ratio_const(-0.75)),
+    );
+    let imu = firmware.imu();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    state.refresh_runtime_state(&firmware.telemetry(), &imu, TimestampTicks::from_ticks(10));
+
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
+        &firmware.telemetry(),
+        TimestampTicks::from_ticks(10),
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::GetAllData.id(),
+            1,
+        ],
+    );
+    assert!(handled);
+    // Byte 32 is `d->motor.duty_raw * 100 + 128` = 75 + 128 = 203 (not EMA ~128).
+    assert_eq!(packet[32], 203);
+}
+
+#[test]
+fn info_v2_advertises_gnss_capability_when_gnss_has_updated() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let (handled, packet) = send_app_data_reply(
+        &mut state,
+        &firmware.telemetry(),
+        TimestampTicks::from_ticks(42),
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::Info.id(),
+            2,
+            0,
+        ],
+    );
+    assert!(handled);
+    let capabilities = u32::from_be_bytes([packet[55], packet[56], packet[57], packet[58]]);
+    assert_ne!(capabilities & (1 << 2), 0);
+
+    firmware.set_gnss_available(false);
+    let (handled_off, packet_off) = send_app_data_reply(
+        &mut state,
+        &firmware.telemetry(),
+        TimestampTicks::from_ticks(42),
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::Info.id(),
+            2,
+            0,
+        ],
+    );
+    assert!(handled_off);
+    let capabilities_off = u32::from_be_bytes([
+        packet_off[55],
+        packet_off[56],
+        packet_off[57],
+        packet_off[58],
+    ]);
+    assert_eq!(capabilities_off & (1 << 2), 0);
+}

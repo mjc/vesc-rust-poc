@@ -86,9 +86,10 @@ pub(crate) struct LoopState {
 }
 
 impl LoopState {
-    /// Reset transient PID state like upstream `pid_init`.
-    pub(crate) fn reset_pid(&mut self) {
-        self.pid = PidState::default();
+    /// Reset transient PID, booster, softstart, and filtered balance-current
+    /// state like upstream `reset_runtime_vars`.
+    pub(crate) fn reset_runtime(&mut self) {
+        *self = Self::default();
     }
 }
 

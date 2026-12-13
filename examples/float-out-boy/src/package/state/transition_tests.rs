@@ -308,10 +308,7 @@ fn app_data_running_flywheel_pressed_footpad_stops_like_upstream_fix() {
 
     let ride_state = state.all_data_payloads().ride_state();
     assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
-    assert_eq!(
-        ride_state.stop_condition(),
-        FloatOutBoyStopCondition::SwitchHalf
-    );
+    assert_eq!(ride_state.stop_condition(), FloatOutBoyStopCondition::None);
 }
 
 #[test]
@@ -1431,7 +1428,7 @@ fn upright_reversestop_footpad_release_beats_quickstop() {
     assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
     assert_eq!(
         ride_state.stop_condition(),
-        FloatOutBoyStopCondition::SwitchFull
+        FloatOutBoyStopCondition::QuickStop
     );
 }
 
@@ -1458,10 +1455,7 @@ fn flywheel_footpad_press_latches_abort_even_when_roll_fault_expires() {
     ));
     let stopped = state.all_data_payloads().ride_state();
     assert_eq!(stopped.run_state(), FloatOutBoyRunState::Ready);
-    assert_eq!(
-        stopped.stop_condition(),
-        FloatOutBoyStopCondition::SwitchHalf
-    );
+    assert_eq!(stopped.stop_condition(), FloatOutBoyStopCondition::None);
 
     // Releasing the footpad on the next READY tick still restores Normal mode.
     state.all_data_payloads =

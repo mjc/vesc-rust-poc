@@ -283,11 +283,12 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    pub(super) fn update_internal_led_config(&mut self, config: FloatOutBoyLedsConfig) {
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(super) fn update_internal_led_config(&mut self, config: &FloatOutBoyLedsConfig) {
         if let Some(runtime) = self.internal_leds_mut() {
-            runtime.config = config;
+            runtime.config = *config;
         } else if self.internal_led_tick.is_some() {
-            self.internal_led_config_pending = Some(config);
+            self.internal_led_config_pending = Some(*config);
         }
     }
 
@@ -351,8 +352,8 @@ pub(crate) struct FloatOutBoyInternalLedTick {
     footpad: crate::protocol::FloatOutBoyFootpadState,
     pitch: vescpkg_rs::prelude::Angle,
     duty_cycle: f32,
-    motor_saturation: vescpkg_rs::Ratio,
-    battery_saturation: vescpkg_rs::Ratio,
+    motor_saturation: f32,
+    battery_saturation: f32,
     retry_refresh: bool,
     #[cfg(test)]
     drop_probe: Option<std::rc::Rc<core::cell::Cell<bool>>>,
@@ -433,14 +434,14 @@ impl FloatOutBoyInternalLedTick {
                 distance: telemetry.signed_trip_distance().distance().as_meters(),
                 battery_level: telemetry.battery_level().as_fraction(),
                 duty_cycle: self.duty_cycle,
-                motor_current_saturation: self.motor_saturation.as_ratio(),
-                battery_current_saturation: self.battery_saturation.as_ratio(),
+                motor_current_saturation: self.motor_saturation,
+                battery_current_saturation: self.battery_saturation,
                 moving: telemetry
                     .electrical_speed()
                     .rpm()
                     .as_revolutions_per_minute()
                     .abs()
-                    > 100.0,
+                    > 10.0,
             };
             if runtime
                 .renderer

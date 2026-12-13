@@ -89,18 +89,15 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
         state.remote_move_target_for_test(),
         Some(Speed::from_kilometers_per_hour(5.0))
     );
-    assert!(tick_float_out_boy_state_and_handle_packet(
-        &mut state,
+    let imu_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    state.handle_imu_control_sample_with_inputs(
+        imu_sample,
+        Angle::ZERO,
+        Angle::ZERO,
+        &firmware.motor(),
         TimestampTicks::from_ticks(30_021),
-        &firmware.telemetry(),
-        &imu,
-        &[
-            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            FloatOutBoyAppDataCommand::RealtimeData.id(),
-        ],
-    ));
+    );
     let expected_current = 6.01 / state.motor_torque_constant().as_newton_meters_per_amp();
-    assert!(state.apply_requested_motor_current(&firmware.motor()));
 
     // Cutoff defaults a zero configured move limit to 5 km/h for command input.
     // At 2 ms, the PI requests 6.01 Nm, then the production path converts it
@@ -116,6 +113,57 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
             .speed()
             .as_kilometers_per_hour(),
     );
+}
+
+#[test]
+fn ready_remote_move_never_interleaves_braking_at_asymmetric_imu_and_main_rates() {
+    let firmware = FirmwareTest::new().with_zero_motor();
+    firmware.set_imu_ready(true);
+    let imu = firmware.imu();
+    let payloads = sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::Normal,
+    )
+    .with_footpad(FloatOutBoyFootpadSample::new(
+        Voltage::ZERO,
+        Voltage::ZERO,
+        FloatOutBoyFootpadState::None,
+    ));
+    let mut state = FloatOutBoyPackageState::new(payloads);
+    state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
+    state.initialize_time_epochs(TimestampTicks::from_ticks(1));
+
+    // Send a READY remote move command at 30_001 ticks (past 2 s disengage grace).
+    assert!(tick_float_out_boy_state_and_handle_packet(
+        &mut state,
+        TimestampTicks::from_ticks(30_001),
+        &firmware.telemetry(),
+        &imu,
+        &[
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::Remote.id(),
+            127,
+        ],
+    ));
+
+    // Simulate 10 IMU callbacks at ~833 Hz (1.2 ms = 12 ticks) without intervening
+    // 500 Hz main-thread ticks. Every single IMU callback must command positive
+    // drive current and never fall through to parking brake or brake current.
+    let imu_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
+    for step in 1_u32..=10 {
+        let now = TimestampTicks::from_ticks(30_001 + step * 12);
+        state.handle_imu_control_sample_with_inputs(
+            imu_sample,
+            Angle::ZERO,
+            Angle::ZERO,
+            &firmware.motor(),
+            now,
+        );
+        assert!(
+            firmware.commanded_current().current().as_amps() > 0.0,
+            "IMU step {step} dropped remote move current and fell into brake path"
+        );
+    }
 }
 
 #[test]

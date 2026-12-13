@@ -66,24 +66,25 @@ impl FloatOutBoyKonami {
         }
         if self.state > 0 && self.timer.older_than(now, SEQUENCE_TIMEOUT) {
             self.reset();
+            return false;
         }
 
-        if self.sequence.get(self.state).copied() == Some(footpad)
-            && self.timer.older_than(now, STEP_TIMEOUT)
-        {
-            self.state = self.state.saturating_add(1);
-            if self.state == self.sequence.len() {
-                self.reset();
-                return true;
+        if self.sequence.get(self.state).copied() == Some(footpad) {
+            if self.timer.older_than(now, STEP_TIMEOUT) {
+                self.state = self.state.saturating_add(1);
+                if self.state == self.sequence.len() {
+                    self.reset();
+                    return true;
+                }
+                self.timer.restart(now);
             }
-            self.timer.restart(now);
-        } else if self
-            .state
-            .checked_sub(1)
-            .and_then(|index| self.sequence.get(index))
-            .copied()
-            != Some(footpad)
-            && self.state > 0
+        } else if self.state > 0
+            && self
+                .state
+                .checked_sub(1)
+                .and_then(|index| self.sequence.get(index))
+                .copied()
+                != Some(footpad)
         {
             self.reset();
         }

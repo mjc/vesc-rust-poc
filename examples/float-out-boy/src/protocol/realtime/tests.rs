@@ -74,7 +74,7 @@ fn encode_float_out_boy_realtime_data_response(
             payloads.footpad().state(),
             payloads.beep_reason(),
         ),
-        FloatOutBoyRealtimeTail::new(false, FirmwareFaultWireCode::from_wire_code(0)),
+        FloatOutBoyRealtimeTail::new(0, FirmwareFaultWireCode::from_wire_code(0)),
         live_values(SignedRatio::from_ratio_const(0.0), 0.002, 500.0, 1.0),
     )
 }
@@ -204,7 +204,7 @@ fn app_data_processes_non_running_realtime_data_like_float_out_boy_qml() {
     assert_eq!(bytes[3], 0);
     assert_eq!(&bytes[4..8], &[0, 0, 0, 0]);
     assert_eq!(&bytes[8..12], &[1, 0, 0, 0]);
-    assert!((decode_normal_float16([bytes[12], bytes[13]]) - 0.002).abs() < 0.000_01);
+    assert!((decode_normal_float16([bytes[12], bytes[13]]) - 2.0).abs() < 0.01);
     assert!((decode_normal_float16([bytes[14], bytes[15]]) - 500.0).abs() < 0.1);
     assert_eq!(&bytes[16..18], &[0, 0]);
     assert!(bytes[18..50].iter().all(|byte| *byte == 0));
@@ -223,12 +223,12 @@ fn internal_realtime_encodes_typed_control_timing_and_atr_transition_boost() {
             payloads.footpad().state(),
             payloads.beep_reason(),
         ),
-        FloatOutBoyRealtimeTail::new(false, FirmwareFaultWireCode::from_wire_code(0)),
+        FloatOutBoyRealtimeTail::new(0, FirmwareFaultWireCode::from_wire_code(0)),
         live_values(SignedRatio::from_ratio_const(0.0), 0.004, 250.0, 1.75),
     );
     let bytes = response.as_bytes();
 
-    assert!((decode_normal_float16([bytes[12], bytes[13]]) - 0.004).abs() < 0.000_01);
+    assert!((decode_normal_float16([bytes[12], bytes[13]]) - 4.0).abs() < 0.01);
     assert!((decode_normal_float16([bytes[14], bytes[15]]) - 250.0).abs() < 0.1);
     assert!((decode_normal_float16([bytes[68], bytes[69]]) - 1.75).abs() < 0.001);
 }

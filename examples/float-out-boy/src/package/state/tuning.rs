@@ -866,7 +866,10 @@ fn edit_other_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -> 
     }
     if let Some(flags) = optional_input.get(2).copied() {
         apply_flag_rules(config, &[flags], &OTHER_OPTIONAL_FLAG_RULES);
-        let _ = config.set_raw_u8(M::PARKING_BRAKE_MODE_FIELD.raw_field(), (flags >> 2) & 0x03);
+        let pbmode = (flags >> 2) & 0x03;
+        if pbmode <= 2 {
+            let _ = config.set_raw_u8(M::PARKING_BRAKE_MODE_FIELD.raw_field(), pbmode);
+        }
     }
     true
 }
@@ -928,11 +931,17 @@ impl FloatOutBoyPackageState {
         if matches!(commit, PreparedTuneCommit::Runtime { brake_tune: true }) {
             self.alert_beeper(FloatOutBoyBeeperAlert::Long(1));
         }
-        self.reconfigure_active_config();
         match commit {
             PreparedTuneCommit::Defaults
             | PreparedTuneCommit::Runtime { .. }
-            | PreparedTuneCommit::Other => self.refresh_idle_epoch(now),
+            | PreparedTuneCommit::Other => {
+                // Refloat `reconfigure(d)` updates filters/LED parameters in place
+                // without tearing down LED hardware DMA.
+                self.reconfigure_tune_config();
+                self.refresh_idle_epoch(now);
+            }
+            // Refloat `cmd_runtime_tune_tilt` and `cmd_booster` update config fields
+            // directly without calling `reconfigure(d)`.
             PreparedTuneCommit::Tilt => self.alert_beeper(FloatOutBoyBeeperAlert::Short(3)),
             PreparedTuneCommit::Booster => self.alert_beeper(FloatOutBoyBeeperAlert::Short(1)),
         }

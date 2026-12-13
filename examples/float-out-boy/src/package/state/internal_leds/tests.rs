@@ -38,7 +38,7 @@ fn detached_led_tick_preserves_live_status_and_applies_concurrent_config_and_con
         state.prepare_internal_led_tick(TimestampTicks::from_ticks(3_000));
     assert!(state.internal_leds.is_none());
     assert!(state.internal_leds_operational());
-    state.update_internal_led_config(updated_config);
+    state.update_internal_led_config(&updated_config);
     state.start_internal_led_confirmation(TimestampTicks::from_ticks(3_000));
 
     tick.run(&firmware.telemetry(), 3.0, |_| {});

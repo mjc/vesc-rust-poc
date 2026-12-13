@@ -20,6 +20,7 @@ pub(crate) struct FloatOutBoyStateTransitionInput {
     pub(crate) previous: FloatOutBoyRideState,
     pub(crate) run_state: FloatOutBoyRunState,
     pub(crate) ready_flywheel_stop: bool,
+    pub(crate) flywheel_footpad_stop: bool,
     pub(crate) state_engage: bool,
     pub(crate) stop_condition: Option<FloatOutBoyStopCondition>,
 }
@@ -67,6 +68,11 @@ pub(crate) fn float_out_boy_state_transition(
         ride_state = ride_state
             .with_run_state(FloatOutBoyRunState::Ready)
             .with_stop_condition(condition)
+            .with_wheelslip(FloatOutBoyWheelSlipState::None);
+        FloatOutBoyStateTransitionEffect::Stopped
+    } else if input.flywheel_footpad_stop {
+        ride_state = ride_state
+            .with_run_state(FloatOutBoyRunState::Ready)
             .with_wheelslip(FloatOutBoyWheelSlipState::None);
         FloatOutBoyStateTransitionEffect::Stopped
     } else if input.state_engage {

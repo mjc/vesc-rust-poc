@@ -8,7 +8,7 @@ use super::{
     Angle, Current, FloatOutBoyBeeperAlert, FloatOutBoyChargingState, FloatOutBoyFootpadState,
     FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition,
-    FloatOutBoyWheelSlipState, Imu, MotorCurrent, RideModifierInput, Rpm, TimestampTicks,
+    FloatOutBoyWheelSlipState, Imu, RideModifierInput, Rpm, TimestampTicks,
     float_out_boy_state_transition,
 };
 use crate::protocol::saturating_trunc_f32_to_u8;
@@ -55,7 +55,7 @@ fn refresh_ready_alert(
             let battery_voltage = state.all_data_payloads.motor_battery_voltage();
             if battery_voltage > state.idle_voltage {
                 state.idle_voltage = battery_voltage;
-            } else {
+            } else if alert.is_none() {
                 alert = Some((FloatOutBoyBeepReason::Idle, FloatOutBoyBeeperAlert::Long(2)));
             }
         }
@@ -106,9 +106,8 @@ enum RunningFaultOutcome {
 impl RunningFaultOutcome {
     const fn stop_condition(self) -> Option<FloatOutBoyStopCondition> {
         match self {
-            Self::None => None,
+            Self::None | Self::FlywheelFootpad => None,
             Self::Stop(condition) => Some(condition),
-            Self::FlywheelFootpad => Some(FloatOutBoyStopCondition::SwitchHalf),
         }
     }
 
@@ -179,14 +178,6 @@ fn evaluate_upright_faults(
         state.faults.switch.restart(system_time_ticks);
     }
 
-    if input.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
-        && let Some(stop_condition) = state
-            .reverse_stop
-            .check_fault(footpad.is_pressed(), system_time_ticks)
-    {
-        return Some(RunningFaultOutcome::Stop(stop_condition));
-    }
-
     if switch_open
         && faults.quickstop_enabled()
         && input.motor_erpm.abs() < quick_stop::STOPPED_ERPM
@@ -197,6 +188,14 @@ fn evaluate_upright_faults(
         return Some(RunningFaultOutcome::Stop(
             FloatOutBoyStopCondition::QuickStop,
         ));
+    }
+
+    if input.ride_state.setpoint_adjustment() == FloatOutBoySetpointAdjustment::ReverseStop
+        && let Some(stop_condition) = state
+            .reverse_stop
+            .check_fault(footpad.is_pressed(), system_time_ticks)
+    {
+        return Some(RunningFaultOutcome::Stop(stop_condition));
     }
 
     if !faults.dual_switch() && !can_engage && input.motor_erpm.abs() < half_erpm {
@@ -317,12 +316,16 @@ fn evaluate_ready_engagement(
     input: &ReadyEngagementInputs,
     system_time_ticks: TimestampTicks,
 ) -> bool {
-    if run_state != FloatOutBoyRunState::Ready || state.config_persistence_blocks_engagement() {
+    if run_state != FloatOutBoyRunState::Ready
+        || input.ready_flywheel_stop
+        || state.config_persistence_blocks_engagement()
+    {
         return false;
     }
     let faults = state.serialized_config.faults();
     let startup = state.serialized_config.startup();
-    let dirty_landing_margin = startup.dirty_landings_enabled()
+    let dirty_landing_margin = input.ride_state.mode() != FloatOutBoyMode::Flywheel
+        && startup.dirty_landings_enabled()
         && state
             .faults
             .dirty_landing_window_open(system_time_ticks, input.ride_state.stop_condition());
@@ -519,7 +522,8 @@ fn evaluate_transition_phase(
     };
     let ready_flywheel_stop = run_state == FloatOutBoyRunState::Ready
         && ride_state.mode() == FloatOutBoyMode::Flywheel
-        && state.flywheel.should_stop(inputs.footpad_pressed);
+        && state.flywheel.should_stop(inputs.footpad_pressed)
+        && !state.config_eeprom_operation_in_progress();
     if ready_flywheel_stop {
         state.prepare_flywheel_restore();
         run_state = state.all_data_payloads.ride_state().run_state();
@@ -572,6 +576,7 @@ fn evaluate_transition_phase(
         previous: ride_state,
         run_state,
         ready_flywheel_stop,
+        flywheel_footpad_stop: fault_outcome.flywheel_footpad_pressed(),
         state_engage,
         stop_condition,
     });
@@ -1083,8 +1088,7 @@ pub(super) fn refresh(
     if reset_runtime {
         // Upstream `reset_runtime_vars` clears control-loop history and seeds only
         // the board setpoint from the current balance pitch.
-        state.balance_loop.reset_pid();
-        state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::ZERO);
+        state.balance_loop.reset_runtime();
         state.reverse_stop.reset(state.motor_distance);
         state.motor_kinematics.0.reset_acceleration();
         state.motor_current_filter.reset();
@@ -1104,23 +1108,16 @@ pub(super) fn refresh(
         && phase.transition_effect == FloatOutBoyStateTransitionEffect::Unchanged
     {
         advance_running_control(state, system_time_ticks, &mut phase, elapsed);
-    } else if phase.run_state == FloatOutBoyRunState::Ready
-        && phase.transition_effect != FloatOutBoyStateTransitionEffect::Stopped
-        && let Some(current) = state.remote_control.request_ready_current(
-            state.all_data_payloads.vehicle_speed().speed(),
-            elapsed,
-            state.motor_torque_constant(),
-        )
-    {
-        state.request_motor_current(current);
     }
 
-    if let Some((reason, alert)) = refresh_ready_alert(
-        state,
-        phase.run_state,
-        phase.ready_flywheel_stop,
-        system_time_ticks,
-    ) {
+    if !phase.startup_became_ready
+        && let Some((reason, alert)) = refresh_ready_alert(
+            state,
+            phase.run_state,
+            phase.ready_flywheel_stop,
+            system_time_ticks,
+        )
+    {
         phase.beep_reason = reason;
         phase.beeper_alert = Some(alert);
     }

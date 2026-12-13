@@ -181,7 +181,7 @@ impl FloatOutBoyConfigImage {
     fn has_valid_semantics(&self) -> bool {
         let balance = self.balance();
         let haptic = self.haptic();
-        (0.05..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
+        (0.01..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
             && Self::INPUT_TILT_DEADBAND_FIELD
                 .read(&self.0)
                 .is_some_and(|deadband| (0.0..1.0).contains(&deadband.as_ratio()))
@@ -224,6 +224,12 @@ impl FloatOutBoyConfigImage {
         &self,
     ) -> Option<(FloatOutBoyHardwareLedsConfig, FloatOutBoyLedsConfig)> {
         decode_led_config(self.as_bytes())
+    }
+
+    pub(crate) fn hardware_led_config_bytes(&self) -> &[u8] {
+        // C map: `FloatOutBoyHardwareLedsConfig` occupies the trailing 15 bytes
+        // (`mode`, `pin`, `pin_config`, and three 4-byte strips) of `bytes[180..247]`.
+        self.as_bytes().get(232..247).unwrap_or_default()
     }
 
     config_views! {

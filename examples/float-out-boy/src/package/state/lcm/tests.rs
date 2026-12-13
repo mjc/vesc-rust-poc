@@ -430,6 +430,37 @@ fn battery_response_uses_float32_auto_and_disabled_lcm_stays_minimal() {
     assert_eq!(dispatch(&mut state, &firmware, &[101, 29]).len(), 6);
 
     state.set_lcm_hardware_mode_for_test(FloatOutBoyLedMode::Off);
-    assert_eq!(dispatch(&mut state, &firmware, &[101, 25]), [101, 25]);
+    assert_eq!(dispatch(&mut state, &firmware, &[101, 25]), [101, 25, 0]);
     assert_eq!(dispatch(&mut state, &firmware, &[101, 24]), [101, 24]);
+}
+
+#[test]
+fn lcm_poll_uses_filtered_duty_and_unfiltered_battery_current_like_refloat() {
+    let firmware = FirmwareTest::new()
+        .with_runtime_motor(
+            vescpkg_rs::ElectricalSpeed::new(vescpkg_rs::Rpm::ZERO),
+            vescpkg_rs::VehicleSpeed::new(vescpkg_rs::Speed::from_meters_per_second(0.0)),
+            vescpkg_rs::TotalMotorCurrent::new(vescpkg_rs::Current::ZERO),
+            vescpkg_rs::InputCurrent::new(vescpkg_rs::Current::from_amps(5.0)),
+            vescpkg_rs::DutyCycle::new(vescpkg_rs::SignedRatio::from_ratio_const(0.88)),
+        )
+        .with_battery_current_unfiltered(vescpkg_rs::InputCurrent::new(
+            vescpkg_rs::Current::from_amps(19.0),
+        ));
+    let mut state = FloatOutBoyPackageState::new(
+        crate::package::test_support::sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        )
+        .with_duty_cycle(vescpkg_rs::DutyCycle::new(
+            vescpkg_rs::SignedRatio::from_ratio_const(0.31),
+        )),
+    );
+    state.set_lcm_hardware_mode_for_test(FloatOutBoyLedMode::External);
+
+    let poll = dispatch(&mut state, &firmware, &[101, 24]);
+    // Byte 4 is EMA-filtered duty (31%), not instantaneous telemetry duty (88%).
+    assert_eq!(poll[4], 31);
+    // Bytes 7..9 are unfiltered battery current (19 A), not filtered battery current (5 A).
+    assert_eq!(i16::from_be_bytes([poll[7], poll[8]]), 19);
 }

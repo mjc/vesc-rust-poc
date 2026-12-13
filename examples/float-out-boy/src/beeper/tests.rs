@@ -184,3 +184,11 @@ fn disabling_an_active_beeper_avoids_refloats_stuck_high_bug() {
 
     assert_eq!(beeper.take_level(), Some(FloatOutBoyBeeperLevel::Low));
 }
+
+#[test]
+fn disabled_beeper_ignores_non_forced_off_to_protect_shared_pb6_pin() {
+    let mut beeper = FloatOutBoyBeeper::new(false);
+
+    beeper.off(false);
+    assert_eq!(beeper.take_level(), None);
+}

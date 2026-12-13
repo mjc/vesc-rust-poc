@@ -85,7 +85,7 @@ pub(in crate::package) fn encode_alerts_list<const N: usize>(
     let count_index = response.len;
     response.push(0);
     let mut count = 0_u8;
-    history.for_each_record_since(since, |record| {
+    let mut append_record = |record: vescpkg_rs::FirmwareFaultRecord| {
         if response.remaining() < 58 {
             return false;
         }
@@ -96,7 +96,19 @@ pub(in crate::package) fn encode_alerts_list<const N: usize>(
         push_fault_name(&mut response, telemetry, record.code);
         count = count.saturating_add(1);
         true
-    });
+    };
+    if since == TimestampTicks::from_ticks(0) {
+        // Refloat treats `since == 0` as "all alerts" (`alert.time > 0`). Using
+        // `for_each_record` avoids signed wraparound hiding alerts after 2.485 days.
+        history.for_each_record(|record| {
+            if record.timestamp.as_ticks() == 0 {
+                return true;
+            }
+            append_record(record)
+        });
+    } else {
+        history.for_each_record_since(since, append_record);
+    }
     response.set(count_index, count);
     response.written_len()
 }

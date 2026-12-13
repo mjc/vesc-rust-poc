@@ -265,15 +265,31 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(super) fn replace_active_config(&mut self, config: &FloatOutBoyConfigImage) {
+        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
+            != config.hardware_led_config_bytes();
         self.serialized_config = *config;
-        self.reconfigure_active_config();
+        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn reconfigure_active_config(&mut self) {
+        self.reconfigure_active_config_with_led_hardware(false);
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(super) fn reconfigure_tune_config(&mut self) {
+        self.reconfigure_active_config_with_led_hardware(false);
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn reconfigure_active_config_with_led_hardware(&mut self, hardware_leds_changed: bool) {
         self.refresh_balance_filter_config();
         self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
-        self.refresh_led_config_runtime_state();
+        if hardware_leds_changed {
+            self.refresh_led_config_runtime_state();
+        } else {
+            super::config_runtime::refresh_led_effects(self);
+        }
         self.refresh_config_runtime_state();
     }
 
@@ -290,18 +306,16 @@ impl FloatOutBoyPackageState {
         self.deferred_config_persistence.supersede(config);
     }
 
-    pub(in crate::package) fn begin_configure_active(&mut self, now: TimestampTicks) {
-        self.reconfigure_active_config();
-        self.refresh_idle_epoch(now);
-    }
-
     pub(in crate::package) fn begin_restore_persisted_config(
         &mut self,
         loaded: &FloatOutBoyPersistedConfig,
         now: TimestampTicks,
     ) {
+        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
+            != loaded.value().hardware_led_config_bytes();
         self.apply_persisted_config(loaded);
-        self.begin_configure_active(now);
+        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.refresh_idle_epoch(now);
     }
 
     pub(in crate::package) fn finish_configure_active(&mut self, migration: FirmwareImuMigration) {
@@ -312,6 +326,7 @@ impl FloatOutBoyPackageState {
         self.alert_after_configure();
     }
 
+    #[cfg(test)]
     pub(in crate::package) fn prepare_serialized_config(
         &self,
         config: &[u8],
@@ -328,13 +343,52 @@ impl FloatOutBoyPackageState {
         Some(config)
     }
 
+    #[cfg(test)]
     pub(in crate::package) fn commit_custom_config(
         &mut self,
         config: &FloatOutBoyConfigImage,
         now: TimestampTicks,
     ) {
+        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
+            != config.hardware_led_config_bytes();
         self.serialized_config = *config;
-        self.begin_configure_active(now);
+        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.refresh_idle_epoch(now);
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn stage_custom_config_bytes(&mut self, bytes: &[u8]) -> Option<bool> {
+        let ride_state = self.all_data_payloads.ride_state();
+        if !matches!(ride_state.mode(), FloatOutBoyMode::Normal) {
+            return None;
+        }
+        let raw = <&[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN]>::try_from(bytes).ok()?;
+        let mut candidate = FloatOutBoyConfigImage::defaults();
+        candidate.copy_from_bytes(raw);
+        if !candidate.has_valid_startup_signature_and_semantics() {
+            return None;
+        }
+        if ride_state.run_state() == FloatOutBoyRunState::Running {
+            candidate.editor().keep_enabled_while_running();
+        }
+        candidate.editor().clear_meta_is_default();
+        let changed = self.serialized_config.hardware_led_config_bytes()
+            != candidate.hardware_led_config_bytes();
+        self.serialized_config = candidate;
+        Some(changed)
+    }
+
+    pub(in crate::package) fn apply_custom_config(
+        &mut self,
+        bytes: &[u8],
+        now: TimestampTicks,
+    ) -> bool {
+        let Some(hardware_leds_changed) = self.stage_custom_config_bytes(bytes) else {
+            return false;
+        };
+        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.refresh_idle_epoch(now);
+        true
     }
 
     pub(in crate::package) fn apply_lock_from_persisted(

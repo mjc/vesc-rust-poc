@@ -943,3 +943,40 @@ fn refloat_brake_scaling_starts_outside_the_deadband_on_the_current_sample() {
         }
     }
 }
+
+#[test]
+fn reset_runtime_zeroes_all_reengage_state_from_arbitrary_values() {
+    for amps in [-80.0_f32, -12.5, 0.0, 25.0, 90.0] {
+        for torque in [-40.0_f32, 0.0, 35.0] {
+            for softstart in [0.0_f32, 10.0, 120.0] {
+                let mut state = LoopState {
+                    balance_current: motor_current(Current::from_amps(amps)),
+                    booster_torque: MotorTorque::from_newton_meters(torque),
+                    softstart_pid_limit: motor_current(Current::from_amps(softstart)),
+                    ..base_state()
+                };
+                let _ = state.advance_balance_loop_elapsed(
+                    LoopConfig {
+                        kp: AngleCurrentGain::new(10.0),
+                        ki: IntegralCurrentGain::new(5.0),
+                        kp_brake: PidScale::new(1.5),
+                        ..base_config()
+                    },
+                    LoopInput {
+                        setpoint: Angle::from_degrees(8.0),
+                        motor_erpm: electrical_speed(Rpm::from_revolutions_per_minute(-1500.0)),
+                        ..base_input()
+                    },
+                    base_elapsed(),
+                );
+
+                state.reset_runtime();
+
+                assert!(state.balance_current.current().is_zero());
+                assert_f32_eq!(state.booster_torque.as_newton_meters(), 0.0);
+                assert!(state.softstart_pid_limit.current().is_zero());
+                assert_f32_eq!(state.pid.integral_torque.as_newton_meters(), 0.0);
+            }
+        }
+    }
+}

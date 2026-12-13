@@ -24,7 +24,7 @@ pub(super) struct HapticFeedbackInput {
     pub(super) duty_cycle: Ratio,
     pub(super) duty_solid_threshold: Ratio,
     pub(super) speed: Speed,
-    pub(super) current_saturation: Ratio,
+    pub(super) current_saturation: f32,
     pub(super) fatal_error: bool,
 }
 
@@ -157,7 +157,7 @@ fn feedback_type(
     };
     pushback.or_else(|| {
         let threshold = config.current_threshold();
-        (!threshold.is_zero() && input.current_saturation > threshold)
+        (!threshold.is_zero() && input.current_saturation > threshold.as_ratio())
             .then_some(HapticFeedbackType::DutyContinuous)
     })
 }

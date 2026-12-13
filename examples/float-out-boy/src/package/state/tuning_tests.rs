@@ -196,7 +196,7 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
         &packet,
     ));
     assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(42));
-    assert!(state.internal_led_refresh_pending);
+    assert!(!state.internal_led_refresh_pending);
     assert_ne!(
         state.serialized_config,
         crate::config::FloatOutBoyConfigImage::defaults()
@@ -911,7 +911,7 @@ fn tune_other_applies_cutoff_secondary_flags() {
         (0b0010, false, true, FloatOutBoyParkingBrakeMode::ALWAYS),
         (0b0100, false, false, FloatOutBoyParkingBrakeMode::IDLE),
         (0b1000, false, false, FloatOutBoyParkingBrakeMode::NEVER),
-        (0b1111, true, true, FloatOutBoyParkingBrakeMode::from(3)),
+        (0b1111, true, true, FloatOutBoyParkingBrakeMode::IDLE),
     ] {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         let mut packet = OTHER_TUNE_PACKET.to_vec();
@@ -923,6 +923,13 @@ fn tune_other_applies_cutoff_secondary_flags() {
             &mut |_| true,
             &packet,
         ));
+        assert!(
+            crate::config::FloatOutBoyConfigImage::from_serialized(
+                state.serialized_config.as_bytes()
+            )
+            .is_some(),
+            "flags {flags:#06b} must leave serialized config reloadable"
+        );
         assert_eq!(
             state.serialized_config.faults().moving_faults_disabled(),
             moving_faults_disabled,
@@ -1060,4 +1067,65 @@ fn tune_tilt_clamps_duty_pushback_threshold_above_one_hundred_percent() {
         state.serialized_config.duty_pushback_threshold(),
         Ratio::from_ratio_const(0.85)
     );
+}
+
+#[test]
+fn all_tune_commands_preserve_reloadable_config_and_avoid_led_hardware_teardown() {
+    let firmware = FirmwareTest::new();
+    let mut full_res_min_tc = vec![
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::RuntimeTune.id(),
+    ];
+    full_res_min_tc.extend_from_slice(&[0_u8; 94]);
+    // Set atr.filter.time_constant (field 19, bytes 40..42 of payload) to minimum 0.01 s (10 ms).
+    let tc_bytes = 10_i16.to_be_bytes();
+    full_res_min_tc[2 + 40] = tc_bytes[0];
+    full_res_min_tc[2 + 41] = tc_bytes[1];
+
+    let mut cases: Vec<Vec<u8>> = vec![
+        RUNTIME_TUNE_PACKET.to_vec(),
+        full_res_min_tc,
+        TILT_TUNE_PACKET.to_vec(),
+        vec![
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::Booster.id(),
+            0x23,
+            0x04,
+            0x23,
+            0x04,
+        ],
+        vec![
+            FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            FloatOutBoyAppDataCommand::TuneDefaults.id(),
+        ],
+    ];
+    for flags2 in 0_u8..16 {
+        let mut other = OTHER_TUNE_PACKET.to_vec();
+        other.push(flags2);
+        cases.push(other);
+    }
+
+    for packet in cases {
+        let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+        state.internal_led_refresh_pending = false;
+        assert!(state.handle_packet_with_telemetry(
+            &firmware.telemetry(),
+            &mut || TimestampTicks::from_ticks(42),
+            &mut |_| true,
+            &packet,
+        ));
+        assert!(
+            !state.internal_led_refresh_pending,
+            "tune packet cmd={} must not tear down LED hardware",
+            packet[1]
+        );
+        assert!(
+            crate::config::FloatOutBoyConfigImage::from_serialized(
+                state.serialized_config.as_bytes()
+            )
+            .is_some(),
+            "tune packet cmd={} must remain reloadable from EEPROM",
+            packet[1]
+        );
+    }
 }

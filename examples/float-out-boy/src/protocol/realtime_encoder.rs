@@ -120,7 +120,7 @@ pub fn encode_float_out_boy_realtime_data_response_with_runtime(
         packet.push_float16_auto(payloads.charging_voltage().voltage().as_volts());
     }
 
-    packet.push_u32(u32::from(tail.firmware_fault_active()));
+    packet.push_u32(tail.active_alert_mask());
     packet.push_u32(0);
     packet.push(tail.firmware_fault_code().wire_code());
 
