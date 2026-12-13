@@ -7,7 +7,24 @@ mod firmware;
 
 #[cfg(not(target_arch = "arm"))]
 fn main() {
-    use vescpkg_rs::{AppInputs, AppSimulator};
+    use vescpkg_rs::{AppInputs, AppSimulator, run_settings_preview_cli, run_simulation_cli};
+
+    match run_settings_preview_cli::<app::Preferences>() {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
+    match run_simulation_cli::<app::Monitor>() {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
 
     let mut arguments = std::env::args().skip(1);
     let mut preferences = app::Preferences::default();

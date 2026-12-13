@@ -46,7 +46,7 @@ pub(crate) const FLOAT_OUT_BOY_CONFIG_LEN: usize = 282;
 pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE: SampleRate = SampleRate::from_hertz(500.0);
 #[cfg(test)]
 pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_LOOP_TIME_US: u32 = 2_000;
-#[cfg(test)]
+#[cfg(any(test, not(target_arch = "arm")))]
 pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_PERIOD: VescSeconds =
     VescSeconds::from_seconds(1.0 / 500.0);
 

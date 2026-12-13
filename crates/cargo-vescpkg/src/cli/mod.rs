@@ -10,9 +10,11 @@ mod doctor;
 mod fob;
 mod init;
 mod packages;
+mod preview;
 mod probes;
 mod qml;
 mod setup;
+mod simulate;
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +23,7 @@ mod tests;
 #[command(
     name = "cargo-vescpkg",
     bin_name = "cargo vescpkg",
+    version = cli_version(),
     about = "Build, install, and probe Rust VESC packages",
     arg_required_else_help = true
 )]
@@ -39,6 +42,10 @@ enum Command {
     Build(BuildArgs),
     /// Create a standalone Rust VESC package in a new or empty directory.
     Init(InitArgs),
+    /// Run a deterministic host simulation of the current app.
+    Simulate(SimulateArgs),
+    /// Generate a settings UI and desktop HTML preview for an opted-in package.
+    Preview(PreviewArgs),
     /// Update generated Git SDK pins in the current Cargo manifest.
     Upgrade(UpgradeArgs),
     #[command(name = "elf-audit")]
@@ -77,6 +84,13 @@ enum Command {
     Deploy(DeployArgs),
 }
 
+fn cli_version() -> &'static str {
+    static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!("{} (SDK {})", env!("CARGO_PKG_VERSION"), init::SDK_REV)
+    });
+    VERSION.as_str()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[group(skip)]
 struct BuildArgs {
@@ -102,6 +116,8 @@ enum InitTemplate {
     Starter,
     /// Simulate a periodic motor speed monitor.
     Monitor,
+    /// Demonstrate typed readings, settings preview, outputs, and messages.
+    Dashboard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -128,6 +144,35 @@ struct SetupArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[group(skip)]
+struct SimulateArgs {
+    /// Cargo manifest for the app to run (defaults to ./Cargo.toml).
+    #[arg(long)]
+    manifest_path: Option<PathBuf>,
+    /// Select one package from a workspace.
+    #[arg(short = 'p', long)]
+    package: Option<String>,
+    /// Built-in ride scenario to simulate.
+    #[arg(long, conflicts_with = "replay")]
+    scenario: Option<String>,
+    /// CSV ride file with timestamp_ms,erpm,input_voltage,pitch_radians columns.
+    #[arg(long, value_name = "CSV", conflicts_with = "scenario")]
+    replay: Option<PathBuf>,
+    /// Run the same samples against another package's Cargo.toml.
+    #[arg(long, value_name = "CARGO_TOML")]
+    compare: Option<PathBuf>,
+    /// Write a standalone HTML report.
+    #[arg(long, value_name = "HTML")]
+    html: Option<PathBuf>,
+    /// Sample count for a generated scenario.
+    #[arg(long, default_value_t = 100, conflicts_with = "replay")]
+    samples: usize,
+    /// Sample spacing in milliseconds for a generated scenario.
+    #[arg(long, default_value_t = 100, conflicts_with = "replay")]
+    interval_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct UpgradeArgs {
     /// Explicitly select a 40-character SDK Git revision.
     #[arg(long)]
@@ -135,6 +180,22 @@ struct UpgradeArgs {
     /// Cargo manifest to update (defaults to ./Cargo.toml).
     #[arg(long)]
     manifest_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct PreviewArgs {
+    /// Cargo manifest for the opted-in package.
+    #[arg(long, default_value = "Cargo.toml")]
+    manifest_path: PathBuf,
+    /// Select a package from a workspace.
+    #[arg(short = 'p', long)]
+    package: Option<String>,
+    /// Write standalone QML; choose `package/ui.qml` to include it in the next build.
+    #[arg(long, default_value = "settings-preview.qml")]
+    qml_output: PathBuf,
+    /// Write an interactive desktop HTML preview.
+    #[arg(long, default_value = "settings-preview.html")]
+    html_output: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -481,6 +542,8 @@ where
         Ok(Command::Setup(args)) => setup::run(args),
         Ok(Command::Build(args)) => packages::run_build(args),
         Ok(Command::Init(args)) => init::run_init(args),
+        Ok(Command::Simulate(args)) => simulate::run(args),
+        Ok(Command::Preview(args)) => preview::run(args),
         Ok(Command::Upgrade(args)) => setup::run_upgrade(args),
         Ok(Command::ElfAudit(args)) => packages::run_elf_audit(&args),
         Ok(Command::SizeReport(args)) => packages::run_size_report(&args),

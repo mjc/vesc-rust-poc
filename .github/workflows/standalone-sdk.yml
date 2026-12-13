@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        template: [starter, monitor]
+        template: [starter, monitor, dashboard]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -27,10 +27,23 @@ jobs:
         run: |
           cargo generate-lockfile
           cargo test --locked
-      - name: Simulate against the pinned Git SDK
+      - name: Run starter message example
+        if: matrix.template == 'starter'
+        working-directory: ${{ runner.temp }}/sdk-${{ matrix.template }}
+        run: cargo run --locked -- ping
+      - name: Run monitor example and generate settings QML
         if: matrix.template == 'monitor'
         working-directory: ${{ runner.temp }}/sdk-${{ matrix.template }}
-        run: cargo run --locked -- 1200 0 900
+        run: |
+          cargo run --locked -- 1200 0 900
+          cargo run --manifest-path "$GITHUB_WORKSPACE/crates/cargo-vescpkg/Cargo.toml" -- vescpkg simulate --manifest-path Cargo.toml --scenario hill-climb --samples 20
+          cargo run --manifest-path "$GITHUB_WORKSPACE/crates/cargo-vescpkg/Cargo.toml" -- vescpkg preview --manifest-path Cargo.toml --qml-output package/ui.qml
+      - name: Simulate dashboard and generate settings QML
+        if: matrix.template == 'dashboard'
+        working-directory: ${{ runner.temp }}/sdk-${{ matrix.template }}
+        run: |
+          cargo run --manifest-path "$GITHUB_WORKSPACE/crates/cargo-vescpkg/Cargo.toml" -- vescpkg simulate --manifest-path Cargo.toml --scenario hill-climb --samples 20
+          cargo run --manifest-path "$GITHUB_WORKSPACE/crates/cargo-vescpkg/Cargo.toml" -- vescpkg preview --manifest-path Cargo.toml --qml-output package/ui.qml
       - name: Build the ARM package against the pinned Git SDK
         working-directory: ${{ runner.temp }}/sdk-${{ matrix.template }}
         run: cargo run --manifest-path "$GITHUB_WORKSPACE/crates/cargo-vescpkg/Cargo.toml" -- build --manifest-path Cargo.toml

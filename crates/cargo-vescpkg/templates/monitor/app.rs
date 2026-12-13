@@ -1,6 +1,7 @@
-use vescpkg_rs::{AppDataReply, AppInputs};
+use vescpkg_rs::{AppContext, AppDataReply, AppInputs, AppTelemetry};
 
 #[derive(vescpkg_rs::VescConfig)]
+#[vesc(preview = true)]
 pub struct Preferences {
     #[vesc(
         default = 1,
@@ -43,6 +44,17 @@ impl vescpkg_rs::VescApp for Monitor {
         };
     }
 
+    fn update_with_context(&mut self, context: &mut AppContext<'_>) {
+        let inputs = context.inputs();
+        self.update(inputs);
+        if let Some(erpm) = inputs.erpm {
+            context.outputs().record_telemetry(AppTelemetry {
+                key: 1,
+                value: erpm,
+            });
+        }
+    }
+
     fn on_message(&mut self, message: &[u8], reply: &mut AppDataReply<'_>) {
         if message == b"status" {
             let _ = match self.status {
@@ -78,5 +90,17 @@ mod tests {
             });
             assert_eq!(app.message(b"status"), Some(expected.as_bytes()));
         }
+    }
+
+    #[test]
+    fn serialized_settings_record_survives_an_app_restart() {
+        let mut simulator = AppSimulator::<Monitor>::new();
+        let mut preferences = Preferences::default();
+        preferences.threshold = 2500;
+        simulator.configure(preferences).unwrap();
+        let record = simulator.settings_record();
+        let restarted = AppSimulator::<Monitor>::with_settings_record(&record).unwrap();
+        assert_eq!(restarted.settings().threshold, 2500);
+        assert_eq!(restarted.settings().as_bytes(), record.as_bytes());
     }
 }

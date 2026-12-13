@@ -19,8 +19,15 @@ All commands below assume that environment is active.
 
 ## Create a package
 
-Install the Cargo command once from this checkout. Create a project and
-send it a message on your computer.
+`cargo-vescpkg` is a host-side Cargo command. Install it from Git without
+cloning the SDK checkout:
+
+```console
+$ cargo install --locked --git https://github.com/mjc/vesc-rust-poc.git cargo-vescpkg
+```
+
+If you already have this checkout, install the command from its local source
+instead. Create a project and send it a message on your computer.
 
 ```console
 $ cargo install --locked --path crates/cargo-vescpkg
@@ -68,8 +75,42 @@ $ cargo test
 $ cargo vescpkg build
 ```
 
-See the [package guide](docs/package-flow.md) for simulated inputs and the
-[command reference](docs/cargo-vescpkg-command.md) for the build options.
+Run the host preview with named scenarios or replay recorded samples. From the
+SDK checkout, select the generated package manifest explicitly:
+
+```console
+$ cargo vescpkg simulate --manifest-path my-monitor/Cargo.toml --scenario hill-climb --samples 120 --interval-ms 50 --html ride.html
+```
+
+Use `--replay samples.csv` instead of `--scenario` to replay a CSV with columns
+`timestamp_ms,erpm,input_voltage,pitch_radians`. `--compare other-package/Cargo.toml`
+runs a second package with the same inputs.
+
+For a settings type marked with `#[vesc(preview = true)]`, run
+`cargo vescpkg preview --manifest-path my-monitor/Cargo.toml` to generate a QML
+panel and an interactive HTML preview. This command runs the package's host
+executable. Pass `--qml-output my-monitor/package/ui.qml` to put the generated
+panel where the next package build will include it. Existing output files are
+left untouched; choose new paths to regenerate previews.
+
+The dashboard template combines typed readings, bounded telemetry and events,
+a typed app-data request/reply, settings preview metadata, and simulation:
+
+```console
+$ cargo vescpkg init my-dashboard --template dashboard
+$ cd my-dashboard
+$ cargo test
+$ cargo vescpkg preview --qml-output package/ui.qml
+$ cargo vescpkg simulate --scenario hill-climb --samples 40
+$ cargo vescpkg build
+```
+
+The generated QML panel is included in the package build. The template leaves
+settings changes in RAM and does not write NVM automatically.
+
+See the [package guide](docs/package-flow.md) for simulated inputs, the
+[SDK application guide](docs/sdk-application-guide.md) for typed app APIs, and
+[command reference](docs/cargo-vescpkg-command.md) for build options.
 
 ## Build Float Out Boy
 
@@ -121,6 +162,7 @@ $ cargo xtask check-full
 More detail is available in the documentation for the
 [workspace layout](docs/workspace-layout.md),
 [package build flow](docs/package-flow.md),
+[SDK application development](docs/sdk-application-guide.md),
 [package UI and assets](docs/package-ui.md),
 [`cargo vescpkg` command](docs/cargo-vescpkg-command.md), and
 [SDK capabilities](docs/sdk-compatibility.md).

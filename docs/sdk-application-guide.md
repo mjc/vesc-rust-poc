@@ -1,0 +1,241 @@
+# SDK application guide
+
+This guide covers the stateful `VescApp` interface, typed readings and outputs,
+host simulation, settings persistence, and fixed-layout typed messages. The
+examples use the SDK exports from `vescpkg_rs` and the `config-derive` feature
+used by the generated monitor package.
+
+## Read typed values and emit telemetry
+
+`AppInputs` remains the small compatibility view for electrical RPM, input
+voltage, and pitch. Set `USES_TYPED_CONTEXT` when an app needs richer sampled
+firmware data. `AppContext` supplies typed optional readings, configured
+controller values, elapsed time, and a bounded output sink. Missing or invalid
+samples are represented as `None`.
+
+```rust
+use vescpkg_rs::{
+    AppContext, AppEvent, AppInputs, AppTelemetry, VescApp,
+};
+
+struct SpeedMonitor;
+
+impl VescApp for SpeedMonitor {
+    const USES_TYPED_CONTEXT: bool = true;
+
+    fn start() -> Self { Self }
+
+    fn update_with_context(&mut self, ctx: &mut AppContext<'_>) {
+        if let Some(speed) = ctx.readings().electrical_speed {
+            let erpm = speed.as_revolutions_per_minute();
+            ctx.outputs().record_telemetry(AppTelemetry {
+                key: 1,
+                value: erpm,
+            });
+            if erpm.abs() > 10_000.0 {
+                ctx.outputs().emit_event(AppEvent { code: 1, value: erpm });
+            }
+        }
+    }
+
+    fn update(&mut self, _inputs: AppInputs) {}
+}
+```
+
+`AppOutputs` retains up to four events and four telemetry points for each
+callback. Non-finite values and records beyond capacity are counted in the
+corresponding dropped counter. The SDK calls `on_outputs` after an update only
+when at least one record was emitted. Keep this hook short; it shares exclusive
+access to the app state with updates and messages.
+
+`AppReadings::from_inputs(inputs, settings)` derives typed electrical speed and
+input voltage from finite legacy inputs. Mechanical speed is available when a
+pole count is supplied. Firmware also samples the optional telemetry getters
+that are present in the selected controller API. ADC and BMS values are only
+available when explicitly supplied by the application.
+
+## Run deterministic simulation and replay
+
+The simulator runs callbacks synchronously, without sleeping or requiring
+firmware. Use `advance_ms` to follow the app's `UPDATE_INTERVAL_MS` schedule;
+every completed interval runs one callback. Use `step_at` for sparse recorded
+data: each frame runs once at its recorded timestamp, regardless of the app's
+update interval.
+
+```rust
+use vescpkg_rs::{AppInputs, AppSimulator, VescApp};
+
+struct Counter(u32);
+impl VescApp for Counter {
+    fn start() -> Self { Self(0) }
+    fn update(&mut self, _inputs: AppInputs) { self.0 += 1; }
+}
+
+#[test]
+fn recorded_times_are_preserved() {
+    let mut sim = AppSimulator::<Counter>::new();
+    sim.step_at(25, AppInputs { erpm: Some(900.0), ..Default::default() });
+    sim.step_at(87, AppInputs { erpm: Some(1200.0), ..Default::default() });
+    assert_eq!(sim.snapshots().len(), 2);
+    assert_eq!(sim.snapshots()[1].clock.elapsed.as_millis(), 87);
+}
+```
+
+`snapshots()` records the inputs, derived and injected readings, clock, and
+outputs seen at each callback, up to `SIMULATOR_SNAPSHOT_CAPACITY`. Check
+`dropped_snapshots()` when running a schedule longer than that bound. The
+public `CsvRideReplay` parser accepts a header containing
+`timestamp_ms,erpm,input_voltage,pitch_radians`; optional input columns can be
+left blank. Timestamps must be increasing, values finite or empty, and sample
+gaps at most 60 seconds. The parser rejects malformed rows and more than
+100,000 samples instead of silently truncating a ride.
+
+Scenarios are built in with `SimulationScenario::hill_climb(300, 20)`,
+`SimulationScenario::low_battery(300, 20)`, and
+`SimulationScenario::missing_sensors(100, 20)`. The arguments are sample count
+and interval in milliseconds. `ScenarioBuilder` can define custom
+frames and simulated controller, sensor, or storage failures. Failures are
+available to app code through `AppContext::failure()` and are also retained in
+the simulator's failure records.
+
+The generated host binary and Cargo command use the same app runner:
+
+```console
+cargo vescpkg simulate -p float-out-boy --scenario hill-climb --samples 300 --interval-ms 20
+cargo vescpkg simulate -p float-out-boy --replay ride.csv --html ride-report.html
+```
+
+`--interval-ms` controls generated scenario spacing. A replay uses timestamps
+from the CSV. `--compare Cargo.toml` runs a second package with the same replay
+input and checks that input timestamps and values match before comparing
+emitted telemetry and events. `--html` writes a standalone report with charts
+and output differences; it does not start a server. Simulation evaluates the
+application code and supplied input data. It does not reproduce controller
+threads, motor physics, or electrical effects.
+
+## Persist settings and application data
+
+`Settings<C>` validates derived configuration and serializes it with the
+schema signature. For a simple app-owned record, a package can reserve a
+bounded `NvmRegion` and use `load_at`/`save_at` from its lifecycle hooks.
+Choose an address owned by the package, and call `save_at` only when a write
+is intentional and safe.
+
+For application data that needs versioned recovery, `ManagedStorage<MAX>` keeps
+a fixed-size pending record and stores it in two slots. Flushes invalidate the
+inactive slot, write the payload and header, then write a commit marker last.
+The previously committed slot remains available if the new write is
+interrupted. Writes require an explicit `FlushPermission`:
+
+```rust
+use vescpkg_rs::ManagedStorage;
+
+fn queue_data() -> Result<(), vescpkg_rs::ManagedStorageError> {
+    let mut data = ManagedStorage::<16>::new(1);
+    data.set(1, b"ride-count:42")?;
+    // Flush only from code that owns a correctly sized NvmRegion and is ready
+    // to make a persistent write:
+    // data.flush(region, FlushPermission::explicit())?;
+    let _write_is_pending = data.is_dirty();
+    Ok(())
+}
+```
+
+Use `ManagedStorage::<MAX>::STORAGE_LEN` to reserve enough space for both slots.
+`load_with_migration` receives the stored version and bytes, then writes a
+migrated payload into a fixed caller-provided buffer. Migration remains pending
+until the next explicit flush. `load_settings` applies the recovered payload
+through normal settings validation.
+
+For desktop tests, configurable apps can persist their active config without
+firmware NVM. A restart creates a fresh app and validates the serialized
+record. In the generated monitor package, put this test in `src/app.rs` where
+`Monitor` and `Preferences` are defined:
+
+```rust
+use vescpkg_rs::AppSimulator;
+
+#[test]
+fn settings_survive_simulator_restart() -> Result<(), vescpkg_rs::ConfigError> {
+    let mut before_restart = AppSimulator::<Monitor>::new();
+    let mut config = Preferences::default();
+    config.threshold = 900;
+    before_restart.configure(config)?;
+    let record = before_restart.settings_record();
+
+    let after_restart = AppSimulator::<Monitor>::with_settings_record(&record)?;
+    assert_eq!(after_restart.settings().threshold, 900);
+    Ok(())
+}
+```
+
+This only restores serialized settings. Runtime state is recreated by
+`VescApp::start` and is not included in the record.
+
+### Use a typed enum setting
+
+Derive `VescChoice` for a fieldless `repr(u8)` enum with explicit, contiguous
+values starting at zero. Mark exactly one variant as the default and label each
+variant. In the `VescConfig` field, `choice` stores that enum as one byte:
+
+```rust
+use vescpkg_rs::{VescChoice, VescConfig};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VescChoice)]
+#[repr(u8)]
+enum DriveMode {
+    #[vesc_choice(label = "Coast", default)]
+    Coast = 0,
+    #[vesc_choice(label = "Brake")]
+    Brake = 1,
+}
+
+#[derive(VescConfig)]
+struct Tuning {
+    #[vesc(default = 0, choices = "Coast:0,Brake:1", choice)]
+    mode: DriveMode,
+}
+```
+
+The labels and indexes appear in both the enum attributes and field mapping so
+generated VESC settings carry their display names. The derive checks these
+declarations at compile time for the same default, number of entries, order,
+values, and labels. As shown in
+[`derived_settings.rs`](../crates/vescpkg-rs/tests/derived_settings.rs), the
+generated field metadata is an enum and the wire image stores the selection in
+one byte. `DriveMode::from_u8(2)` returns `None`; decoding a settings image
+with that unknown value returns `ConfigError::InvalidValue("mode")` without
+applying it.
+
+## Define typed request and response messages
+
+`#[derive(VescMessage)]` generates fixed-length codecs, field metadata, JSON
+schema, and QML JavaScript helpers. Each type needs an ID. Primitive fields are
+encoded in network byte order; optional bounds validate unsigned and signed
+integer fields.
+
+```rust
+use vescpkg_rs::VescMessage;
+
+#[derive(VescMessage)]
+#[vesc_message(id = 0x1234)]
+struct SetLimit {
+    #[vesc_message(min = 0, max = 100)]
+    limit: u16,
+    enabled: bool,
+}
+
+fn roundtrip() -> Result<(), vescpkg_rs::MessageError> {
+    let request = SetLimit { limit: 42, enabled: true };
+    let mut wire = [0; SetLimit::LEN];
+    request.encode(&mut wire)?;
+    assert_eq!(SetLimit::decode(&wire)?.limit, 42);
+    Ok(())
+}
+```
+
+`dispatch_typed_message<Request, Response>` decodes a request, calls a handler,
+and stages a bounded app-data reply. On the host, `HostMessageClient::roundtrip`
+uses a transport closure so message handling can be exercised without a
+controller connection. Keep message handlers bounded and avoid I/O from app
+callbacks.

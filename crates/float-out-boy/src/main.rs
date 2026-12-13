@@ -92,6 +92,8 @@ pub mod package;
 pub mod protocol;
 #[cfg(test)]
 mod refloat;
+#[cfg(not(target_arch = "arm"))]
+pub mod simulation;
 
 /// VESC package entrypoint for Float Out Boy.
 pub struct FloatOutBoyPackage;
@@ -113,8 +115,17 @@ impl vescpkg_rs::VescPackage for FloatOutBoyPackage {
 
 vescpkg_rs::vesc_package!(
     FloatOutBoyPackage,
-    state = crate::package::FloatOutBoyPackageState
+    state = crate::package::FloatOutBoyPackageState,
+    library
 );
+
+#[cfg(not(target_arch = "arm"))]
+fn main() {
+    if let Err(error) = vescpkg_rs::run_simulation_cli::<simulation::FloatOutBoySimulatorApp>() {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
+}
 
 #[cfg(test)]
 mod tests;

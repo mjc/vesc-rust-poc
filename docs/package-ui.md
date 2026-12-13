@@ -80,6 +80,14 @@ already imported Lisp file.
 
 ## Adding a QML interface
 
+For schemas derived with `VescConfig`, add `#[vesc(preview = true)]` to opt in
+to `cargo vescpkg preview`. The command runs the package's host executable to
+read its generated settings metadata, then writes a QML panel and interactive
+HTML preview. Use `--qml-output package/ui.qml` to place the panel where the
+next build will package it. Output paths are created without replacing existing
+files. The generated panel reads and writes custom config index 0 through
+`ConfigParams`; review and customize the QML before shipping it.
+
 Create `package/ui.qml` with the imports and root item required by the intended
 host. A minimal source is:
 

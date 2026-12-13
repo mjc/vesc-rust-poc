@@ -1,0 +1,29 @@
+# {{display_name}}
+
+This dashboard example reads typed motor speed and battery voltage, records
+telemetry, and emits an event when ERPM crosses its configured threshold. It
+does not command the motor or write settings to NVM.
+
+```console
+cargo test
+cargo run -- --vescpkg-preview-metadata
+cargo vescpkg simulate --scenario hill-climb --samples 20 --interval-ms 100
+cargo vescpkg build
+```
+
+The preview command prints field metadata and the uncompressed configuration
+XML for a host dashboard or settings editor. The simulation command emits
+machine-readable snapshots, telemetry and events; `--replay ride.csv` accepts
+CSV with `timestamp_ms,erpm,input_voltage,pitch_radians`. Its timestamps are
+preserved for every update. The optional `--html report.html` writes an offline
+chart report.
+
+App messages use fixed-size wire structs declared with
+`#[derive(VescMessage)]`. The example accepts a `SetAlert` request and returns
+a `SetAlertReply`; generated codecs validate its identifier, length and
+threshold range. Tests run the same handlers on the host without a controller.
+
+The sample uses the VESC telemetry made available through the SDK and leaves
+unavailable readings empty. Its output sink retains four events and four
+telemetry points per update. Settings changes stay in RAM; hardware persistence
+requires an explicit settings storage design and a deliberate write.

@@ -79,6 +79,19 @@ fn parse_args_accepts_standalone_build_and_init_arguments() {
     assert_eq!(args.name.as_deref(), Some("Demo Package"));
     assert_eq!(args.sdk_path, Some(PathBuf::from("/repo")));
     assert_eq!(args.template, super::InitTemplate::Monitor);
+
+    let dashboard = parse_args([
+        "cargo-vescpkg",
+        "init",
+        "dashboard",
+        "--template",
+        "dashboard",
+    ])
+    .unwrap();
+    let Command::Init(args) = dashboard else {
+        panic!("expected init command");
+    };
+    assert_eq!(args.template, super::InitTemplate::Dashboard);
     assert!(parse_args(["cargo-vescpkg", "init", "--template", "other"]).is_err());
 }
 

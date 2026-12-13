@@ -200,6 +200,9 @@ agree.
 The [package UI and asset authoring reference](package-ui.md) documents the
 QML, LispBM, description, descriptor, and default-generation contracts.
 
+For application code, typed readings, message schemas, simulation, and managed
+storage, see the [SDK application guide](sdk-application-guide.md).
+
 ## Build pipeline
 
 ```console

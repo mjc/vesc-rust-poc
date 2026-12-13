@@ -9,6 +9,8 @@ cargo run -p cargo-vescpkg -- --help
 
 The command does not require or invoke VESC Tool. Device operations use the
 VESC BLE UART or USB serial transport directly.
+Run `cargo vescpkg --version` to see the CLI version and the SDK pin used by
+newly generated projects.
 
 ## Device selection
 
@@ -47,6 +49,8 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `setup` | host only | Check build tools and optionally install the Rust target with `--install-rust-target` |
 | `init` | host only | Create a standalone Rust package for STM32 in a new or empty directory |
 | `upgrade` | host only | Update the generated Git SDK pins in the current manifest, or use `--revision` to choose a pin explicitly |
+| `simulate` | host only | Run `--scenario hill-climb`, `low-battery`, or `missing-sensors`, or replay CSV (`timestamp_ms,erpm,input_voltage,pitch_radians`); `--samples`/`--interval-ms` set sample count and pace, `--compare` runs a second package, and `--html` saves a report |
+| `preview` | host only; runs package code | Run the opted-in package executable to generate a VESC QML settings panel and interactive HTML preview; `--qml-output package/ui.qml` writes the panel to the package asset path for the next build |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |

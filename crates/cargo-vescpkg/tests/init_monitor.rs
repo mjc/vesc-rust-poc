@@ -71,6 +71,39 @@ fn monitor_template_simulates_read_only_motor_samples() {
         "ERPM magnitude: at or below threshold\nERPM magnitude: at or below threshold\nERPM magnitude: above threshold\n"
     );
 
+    let report_path = temp.path().join("monitor-simulation.html");
+    let simulation = run(Command::new(cli)
+        .current_dir(&project)
+        .args([
+            "vescpkg",
+            "simulate",
+            "--manifest-path",
+            "Cargo.toml",
+            "--scenario",
+            "hill-climb",
+            "--samples",
+            "3",
+            "--interval-ms",
+            "17",
+            "--compare",
+            "Cargo.toml",
+            "--html",
+        ])
+        .arg(&report_path)
+        .env("CARGO_TARGET_DIR", &target));
+    let simulation: serde_json::Value =
+        serde_json::from_str(&simulation).expect("machine-readable simulation comparison");
+    assert_eq!(simulation["same"], true);
+    assert_eq!(simulation["current"][0]["timestamp_ms"], 0);
+    assert_eq!(simulation["current"][1]["timestamp_ms"], 17);
+    assert_eq!(simulation["current"][2]["timestamp_ms"], 34);
+    assert_eq!(simulation["current"][0]["telemetry"][0]["key"], 1);
+    assert!(
+        std::fs::read_to_string(report_path)
+            .unwrap()
+            .contains("<canvas")
+    );
+
     let rejected = Command::new(env!("CARGO"))
         .current_dir(&project)
         .args(["run", "--offline", "--quiet", "--", "--threshold", "60001"])

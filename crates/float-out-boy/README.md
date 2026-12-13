@@ -15,6 +15,39 @@ $ cargo run -p cargo-vescpkg -- build -p float-out-boy
 
 The finished artifact is written below `target/vescpkg/Float-Out-Boy-0.1.0/`.
 
+## Host balance-loop replay
+
+Run the package's balance loop against a built-in ride or a recorded CSV:
+
+```console
+$ cargo vescpkg simulate -p float-out-boy --scenario hill-climb --samples 500 --interval-ms 2 --html /tmp/float-out-boy.html
+$ cargo vescpkg simulate -p float-out-boy --replay ride.csv
+```
+
+CSV files use `timestamp_ms,erpm,input_voltage,pitch_radians`; a blank sensor
+cell means that sample is unavailable. `--interval-ms` sets the time between
+generated scenario samples. Replay callbacks run at the recorded timestamps,
+independent of Float Out Boy's firmware callback interval. The simulator advances
+the balance calculation in 2 ms steps between samples and holds the previous
+sample until the next timestamp.
+
+This balance path consumes ERPM and pitch from the replay. Voltage remains in
+the recorded inputs but does not change the balance-loop request.
+
+The JSON result records input values, events, and telemetry. Telemetry key 1 is
+the requested balance current in amps, key 2 is the filtered current in amps,
+and key 3 is the integral torque in newton-metres. Event code 1 reports missing
+pitch (`value: 0`) or ERPM (`value: 1`); code 2 reports an injected simulator
+failure. The optional HTML file is a standalone report with a telemetry chart.
+
+This host path calls the production `LoopState::advance_balance_loop_elapsed`
+using the checked-in default config, a zero setpoint, zero pitch rate, the
+Refloat-compatible torque constant, and a 40 A limit in both directions. It
+records requested values without a motor handle. It does not run the firmware
+IMU filter, engagement and fault transitions, setpoint modifiers, traction
+control, motor-output policy, or the rest of the controller. Use it to compare
+the balance loop under recorded inputs, not to validate controller operation.
+
 ## Protocol compatibility
 
 The legacy realtime and all-data commands remain implemented for existing clients. New integrations should use the mask-selected realtime command; the package AppUI uses the internal realtime path and recorder protocol from the pinned cutoff.

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use super::{InitArgs, InitTemplate};
 
-pub(super) const SDK_REV: &str = "f652b396d535fb6325464db6029d94bdfef1a304";
+pub(super) const SDK_REV: &str = "686626fdc271fa5ed7e02e255ca0f18e5b155e59";
 
 pub(super) fn run_init(args: InitArgs) -> ExitCode {
     match initialize(
@@ -24,6 +24,10 @@ pub(super) fn run_init(args: InitArgs) -> ExitCode {
             match args.template {
                 InitTemplate::Starter => println!("  cargo run -- ping"),
                 InitTemplate::Monitor => println!("  cargo run -- 1200 0 900"),
+                InitTemplate::Dashboard => {
+                    println!("  cargo run -- --vescpkg-preview-metadata");
+                    println!("  cargo vescpkg simulate --scenario hill-climb --samples 20");
+                }
             }
             println!("  cargo test");
             println!("To change the behavior, edit src/app.rs and run the tests again.");
@@ -66,6 +70,14 @@ impl InitTemplate {
                 app: include_str!("../../templates/monitor/app.rs"),
                 firmware: include_str!("../../templates/monitor/firmware.rs"),
                 readme: include_str!("../../templates/monitor/README.md.in"),
+            },
+            Self::Dashboard => ProjectSource {
+                dependencies: "dependencies",
+                sdk_features: ", features = [\"config-derive\"]",
+                main: include_str!("../../templates/dashboard/main.rs"),
+                app: include_str!("../../templates/dashboard/app.rs"),
+                firmware: include_str!("../../templates/dashboard/firmware.rs"),
+                readme: include_str!("../../templates/dashboard/README.md.in"),
             },
         }
     }
@@ -251,6 +263,23 @@ mod tests {
         assert!(manifest.contains(SDK_REV));
         assert!(!manifest.contains("path = "));
         assert!(target.join("src/firmware.rs").is_file());
+    }
+
+    #[test]
+    fn dashboard_template_contains_host_preview_simulation_and_typed_message_support() {
+        let temp = tempdir().expect("temp dir");
+        let target = temp.path().join("dashboard");
+        initialize(&target, None, None, InitTemplate::Dashboard).expect("initialize dashboard");
+
+        let manifest = fs::read_to_string(target.join("Cargo.toml")).expect("manifest");
+        let app = fs::read_to_string(target.join("src/app.rs")).expect("dashboard app");
+        let main = fs::read_to_string(target.join("src/main.rs")).expect("dashboard main");
+        assert!(manifest.contains("config-derive"));
+        assert!(app.contains("#[derive(vescpkg_rs::VescConfig)]"));
+        assert!(app.contains("#[derive(Debug, PartialEq, VescMessage)]"));
+        assert!(app.contains("record_telemetry"));
+        assert!(main.contains("run_settings_preview_cli"));
+        assert!(main.contains("run_simulation_cli"));
     }
 
     #[test]
