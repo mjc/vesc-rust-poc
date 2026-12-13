@@ -4,14 +4,50 @@ extern crate alloc;
 use self::alloc::vec::Vec;
 use super::{PackageStartError, Reading};
 use vesc_protocol::buffer::{LeWriter, saturating_trunc_f32_to_i16 as quantize};
-use vescpkg_rs::RingCursor;
+use vescpkg_rs::{FirmwareDataRecorderBuffer, RingCursor};
 
 const CAPACITY: usize = 448;
 type Row = [u8; 24];
 
+enum Storage {
+    Heap(Vec<Row>),
+    Recorder(FirmwareDataRecorderBuffer),
+}
+
+impl Storage {
+    fn capacity(&self) -> usize {
+        match self {
+            Self::Heap(rows) => rows.len(),
+            Self::Recorder(buffer) => (buffer.len() / ROW_BYTES).min(u16::MAX as usize),
+        }
+    }
+
+    fn write(&mut self, slot: usize, row: &Row) -> bool {
+        match self {
+            Self::Heap(rows) => rows.get_mut(slot).is_some_and(|target| {
+                *target = *row;
+                true
+            }),
+            Self::Recorder(buffer) => buffer.write(slot * ROW_BYTES, row),
+        }
+    }
+
+    fn read(&self, slot: usize, row: &mut Row) -> bool {
+        match self {
+            Self::Heap(rows) => rows.get(slot).is_some_and(|source| {
+                *row = *source;
+                true
+            }),
+            Self::Recorder(buffer) => buffer.read(slot * ROW_BYTES, row),
+        }
+    }
+}
+
+const ROW_BYTES: usize = 24;
+
 #[derive(Default)]
 pub(super) struct Trace {
-    rows: Vec<Row>,
+    storage: Option<Storage>,
     cursor: RingCursor,
     id: u32,
     frozen: bool,
@@ -19,15 +55,35 @@ pub(super) struct Trace {
 }
 
 impl Trace {
+    #[allow(dead_code)]
     pub fn new() -> Result<Self, PackageStartError> {
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(CAPACITY)
-            .map_err(|_| PackageStartError::AllocationFailed)?;
-        rows.resize(CAPACITY, [0; 24]);
-        Ok(Self {
-            rows,
-            ..Self::default()
-        })
+        Self::new_with_recorder(None)
+    }
+
+    pub(super) fn new_with_recorder(
+        recorder: Option<FirmwareDataRecorderBuffer>,
+    ) -> Result<Self, PackageStartError> {
+        let mut trace = Self::default();
+        trace.attach_recorder(recorder)?;
+        Ok(trace)
+    }
+
+    pub(super) fn attach_recorder(
+        &mut self,
+        recorder: Option<FirmwareDataRecorderBuffer>,
+    ) -> Result<(), PackageStartError> {
+        if recorder.as_ref().is_some_and(|buf| buf.len() >= ROW_BYTES) {
+            self.storage = recorder.map(Storage::Recorder);
+        } else {
+            drop(recorder);
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(CAPACITY)
+                .map_err(|_| PackageStartError::AllocationFailed)?;
+            rows.resize(CAPACITY, [0; ROW_BYTES]);
+            self.storage = Some(Storage::Heap(rows));
+        }
+        self.reset();
+        Ok(())
     }
 
     pub fn reset(&mut self) {
@@ -49,13 +105,14 @@ impl Trace {
     }
 
     pub fn record(&mut self, r: Reading, previous: Option<(u32, f32)>) {
-        let Some(row) = self
-            .cursor
-            .write_slot(CAPACITY)
-            .and_then(|slot| self.rows.get_mut(slot))
-        else {
+        let Some(storage) = self.storage.as_mut() else {
             return;
         };
+        let capacity = storage.capacity();
+        let Some(slot) = self.cursor.write_slot(capacity) else {
+            return;
+        };
+        let mut row = [0; ROW_BYTES];
         let s = r.frame.sample;
         let time = r.frame.acquired_us;
         let (age, amps) = previous.map_or((u16::MAX, 0.), |(issued, amps)| {
@@ -66,7 +123,7 @@ impl Trace {
                 amps,
             )
         });
-        let mut w = LeWriter::new(row);
+        let mut w = LeWriter::new(&mut row);
         if w.write_u32(time).is_err()
             || w.write_i16(quantize(s.dt * 1e6)).is_err()
             || w.write_u16(age).is_err()
@@ -87,7 +144,9 @@ impl Trace {
                 return;
             }
         }
-        self.cursor.commit_write(CAPACITY);
+        if storage.write(slot, &row) {
+            self.cursor.commit_write(capacity);
+        }
     }
 
     // 06 freezes a passive snapshot or returns the existing stop. 07 reads
@@ -102,7 +161,8 @@ impl Trace {
                 if self.frozen && u32::from_le_bytes([a, b, c, d]) == self.id =>
             {
                 let offset = u16::from_le_bytes([lo, hi]);
-                if usize::from(offset) >= self.cursor.len(CAPACITY) {
+                let capacity = self.storage.as_ref()?.capacity();
+                if usize::from(offset) >= self.cursor.len(capacity) {
                     return None;
                 }
                 offset
@@ -122,12 +182,18 @@ impl Trace {
         w.write_u8(u8::from(self.stop.is_some())).ok()?;
         w.write_u8(self.stop.unwrap_or(0)).ok()?;
         w.write_u32(self.id).ok()?;
-        w.write_u16(u16::try_from(self.cursor.len(CAPACITY)).ok()?)
+        let storage = self.storage.as_ref()?;
+        let capacity = storage.capacity();
+        w.write_u16(u16::try_from(self.cursor.len(capacity)).ok()?)
             .ok()?;
         w.write_u16(index).ok()?;
         for i in usize::from(index)..usize::from(index) + 2 {
-            if let Some(slot) = self.cursor.slot_at(i, CAPACITY) {
-                w.write_bytes(self.rows.get(slot)?).ok()?;
+            if let Some(slot) = self.cursor.slot_at(i, capacity) {
+                let mut row = [0; ROW_BYTES];
+                if !storage.read(slot, &mut row) {
+                    return None;
+                }
+                w.write_bytes(&row).ok()?;
             }
         }
         Some(out)

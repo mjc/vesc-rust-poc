@@ -164,6 +164,37 @@ fn handtest_requires_release_then_contact_and_cancels_on_loss() {
 use super::inputs::VescMath;
 use core::cell::Cell;
 use keel_core::balance::Bounds;
+extern crate alloc;
+
+#[test]
+fn boot_in_place_initializes_armed_ride_state() {
+    use alloc::boxed::Box;
+    use vescpkg_rs::pin_init::PtrPinWith;
+
+    let session = *core::pin::Pin::into_inner(
+        Box::pin_with(Session::boot_in_place()).expect("infallible initializer"),
+    );
+    assert!(session.armed);
+    assert_eq!(session.mode, ArmMode::Ride);
+    assert_eq!(session.stage, 1);
+    assert!(session.config == Config::default());
+    assert_eq!(session.resistance_ohm.to_bits(), 0.05_f32.to_bits());
+}
+
+#[test]
+fn deferred_eeprom_persist_waits_until_stationary_and_retries_failures() {
+    let mut pending = vescpkg_rs::DeferredPersistence::default();
+    assert_eq!(pending.request(42_u32, false), None);
+    assert_eq!(pending.begin_pending(false), None);
+    let value = pending.begin_pending(true).unwrap();
+    pending.finish(value, false);
+    assert_eq!(pending.begin_pending(true), None);
+    pending.retry_failed();
+    let value = pending.begin_pending(true).unwrap();
+    assert_eq!(value, 42);
+    pending.finish(42, true);
+    assert_eq!(pending.begin_pending(true), None);
+}
 
 #[test]
 fn ride_attitude_stays_level_through_a_banked_carve() {

@@ -220,7 +220,7 @@ Rectangle {
                 spacing: 12
                 Text {
                     Layout.fillWidth: true
-                    text: root.mode === 2 ? "Ride mode uses the rolling mount, carve and dismount lifecycle." : root.mode === 0 ? "Handtest (±7 A, 30 s, both pads) or Ride (rolling mount, carve, dismount)." : "Handtest uses ±7 A, low speed, both pads, for up to 30 seconds."
+                    text: root.mode === 2 ? "Ride mode: rolling mount, carve, dismount, pushback + haptic warnings." : root.mode === 0 ? "Handtest (±7 A, 30 s, both pads) or Ride (rolling mount, carve, dismount)." : "Handtest uses ±7 A, low speed, both pads, for up to 30 seconds."
                     color: root.amber; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Text {
@@ -247,8 +247,9 @@ Rectangle {
                     objectName: "rideDiagnostics"
                     Layout.fillWidth: true
                     visible: root.mode === 2 && root.rideValues.length === 9
-                    text: root.rideValues.length === 9 ? "Equilibrium " + root.rideValues[1].toFixed(1) + " A  ·  Pushback " + root.rideValues[3].toFixed(1) + "°  ·  Margin " + (root.rideValues[4]*100).toFixed(0) + "%" : ""
-                    color: root.ink; font.pixelSize: 15; wrapMode: Text.Wrap
+                    text: root.rideValues.length === 9 ? "Equilibrium " + root.rideValues[1].toFixed(1) + " A  ·  Pushback " + root.rideValues[3].toFixed(1) + "°  ·  Margin " + (root.rideValues[4]*100).toFixed(0) + "%" + (root.rideValues[4] <= 0.0 ? "  ·  WARNING" : "") : ""
+                    color: root.rideValues.length === 9 && (root.rideValues[4] <= 0.05 || Math.abs(root.rideValues[3]) >= 0.2) ? root.amber : root.ink
+                    font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Text {
                     Layout.fillWidth: true

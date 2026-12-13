@@ -180,6 +180,9 @@ impl Session {
                 min_v,
                 max_v,
             };
+            let _replaced = self
+                .eeprom_persist
+                .request((self.config, self.resistance_ohm), false);
             self.generation = self.generation.wrapping_add(1);
             self.challenge = None;
         }

@@ -56,6 +56,7 @@ impl Reading {
         fw: Firmware,
         imu: ImuReadSample,
         config: &super::Config,
+        resistance_ohm: f32,
         ride: bool,
         config_generation: u32,
         attitude_obs: &mut keel_core::attitude::Attitude,
@@ -63,6 +64,9 @@ impl Reading {
         let acquired_us = now(fw);
         let imu_state = fw.imu();
         let motor = fw.telemetry();
+        let firmware_fault = fw.telemetry().firmware_fault();
+        let fault_active = firmware_fault.active_and_wire_code().0;
+        let output_disabled = fw.inputs().output_disabled().unwrap_or(false);
         let gpio = fw.gpio();
         let adc = [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| {
             gpio.sample_analog(pin)
@@ -160,8 +164,7 @@ impl Reading {
             } else {
                 (0.7..=1.3).contains(&imu.acceleration().z().as_g())
             },
-            firmware_fault: !imu_state.is_ready()
-                || motor.firmware_fault().active_and_wire_code().0,
+            firmware_fault: !imu_state.is_ready() || fault_active || output_disabled,
         };
         let (protection, margin) = if ride {
             limits.rolling_with_params(
@@ -169,7 +172,7 @@ impl Reading {
                 Supply {
                     discharge_a: config.discharge_a,
                     charge_a: config.charge_a,
-                    resistance_ohm: 0.05,
+                    resistance_ohm,
                 },
                 sample.speed,
                 config.board,
@@ -247,11 +250,29 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let (ride, generation, mut attitude) =
-            ctx.with_state(|s| (s.mode == super::ArmMode::Ride, s.generation, s.attitude));
-        let reading = ctx
-            .with_state(|s| Reading::read(fw, sample, &s.config, ride, generation, &mut attitude));
+        let (ride, generation, resistance, mut attitude) = ctx.with_state(|s| {
+            (
+                s.mode == super::ArmMode::Ride,
+                s.generation,
+                s.resistance_ohm,
+                s.attitude,
+            )
+        });
+        let reading = ctx.with_state(|s| {
+            Reading::read(
+                fw,
+                sample,
+                &s.config,
+                resistance,
+                ride,
+                generation,
+                &mut attitude,
+            )
+        });
         ctx.with_state_mut(|s| {
+            let fault = fw.telemetry().firmware_fault();
+            s.firmware_fault = Some(fault);
+            s.firmware_fault_code = fault.active_and_wire_code().1.wire_code();
             s.attitude = attitude;
             s.publish(reading, now(fw), &fw.motor());
         });

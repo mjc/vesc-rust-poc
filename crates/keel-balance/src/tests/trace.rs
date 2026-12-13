@@ -143,3 +143,69 @@ fn trace_requires_matching_id_to_resume_and_keeps_the_arm_challenge() {
     assert!(request(&mut r, &resume).is_none());
     assert_eq!(r.motor.calls.get(), 0);
 }
+
+#[test]
+fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
+    use vescpkg_rs::FirmwareDataRecorderBuffer;
+
+    let capacity = 4096 / 24;
+    let mut trace = super::super::trace::Trace::new_with_recorder(Some(
+        FirmwareDataRecorderBuffer::for_test(4096),
+    ))
+    .unwrap();
+    let rig = Rig::default();
+    for index in 0..capacity + 3 {
+        let mut frame = rig.input;
+        frame.acquired_us = u32::try_from(index).unwrap();
+        trace.record(
+            Reading {
+                frame,
+                adc: [0.; 2],
+                erpm: 0.,
+                volts: 0.,
+                margin: 0.,
+                duty: 0.,
+                motor_c: 0.,
+                fet_c: 0.,
+                unloaded: false,
+                config_generation: 0,
+            },
+            None,
+        );
+    }
+    let header = trace.packet(b"\x06").unwrap();
+    assert_eq!(
+        u16::from_le_bytes([header[12], header[13]]) as usize,
+        capacity
+    );
+    let mut page = [0; 7];
+    page[0] = 7;
+    page[1..5].copy_from_slice(&header[8..12]);
+    let data = trace.packet(&page).unwrap();
+    assert_eq!(u32::from_le_bytes(data[16..20].try_into().unwrap()), 3);
+    assert!(trace.packet(b"\x08\0\0\0\0").is_none());
+    let mut resume = [8, 0, 0, 0, 0];
+    resume[1..].copy_from_slice(&header[8..12]);
+    assert!(trace.packet(&resume).is_some());
+
+    let mut fallback = super::super::trace::Trace::new_with_recorder(None).unwrap();
+    let mut frame = rig.input;
+    frame.acquired_us = 99;
+    fallback.record(
+        Reading {
+            frame,
+            adc: [0.; 2],
+            erpm: 0.,
+            volts: 0.,
+            margin: 0.,
+            duty: 0.,
+            motor_c: 0.,
+            fet_c: 0.,
+            unloaded: false,
+            config_generation: 0,
+        },
+        None,
+    );
+    let heap_header = fallback.packet(b"\x06").unwrap();
+    assert_eq!(u16::from_le_bytes([heap_header[12], heap_header[13]]), 1);
+}
