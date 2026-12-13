@@ -533,7 +533,7 @@ pub use vescpkg_rs_units::{
 };
 
 #[cfg(feature = "alloc")]
-pub use alloc::{FallibleBox, VescAllocator};
+pub use alloc::{FallibleArc, FallibleBox, VescAllocator};
 pub use can_bus::{
     CanBus, CanError, CanHardwareType, CanReceiverCallback, CanReceiverGuard, CanReceiverHandler,
     CanReceiverId, CanRemoteMotor, CanStatus, CanStatus2, CanStatus3, CanStatus4, CanStatus5,
@@ -688,7 +688,7 @@ pub mod prelude {
         TypedThreadSpec, VescPackage, Worker, WorkerThread,
     };
     #[cfg(feature = "alloc")]
-    pub use crate::{FallibleBox, VescAllocator};
+    pub use crate::{FallibleArc, FallibleBox, VescAllocator};
     #[cfg(feature = "macros")]
     pub use crate::{VescConfig, VescMessage};
 }

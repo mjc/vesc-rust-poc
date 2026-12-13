@@ -149,6 +149,40 @@ impl VescIfPresence {
         self.bits
     }
 
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "const loops over fixed ABI-sized arrays"
+    )]
+    const fn mask_from_slots(slots: &[VescIfSlot]) -> [u64; PRESENCE_WORD_COUNT] {
+        let mut mask = [0_u64; PRESENCE_WORD_COUNT];
+        let mut i = 0;
+        while i < slots.len() {
+            let idx = slots[i].slot_index();
+            if idx < VescIfAbi::FIELD_COUNT {
+                mask[idx / 64] |= 1_u64 << (idx % 64);
+            }
+            i += 1;
+        }
+        mask
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "const loops over fixed presence words"
+    )]
+    const fn contains_mask(self, mask: [u64; PRESENCE_WORD_COUNT]) -> bool {
+        let mut i = 0;
+        while i < PRESENCE_WORD_COUNT {
+            if (self.bits[i] & mask[i]) != mask[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
     /// Inspect 32-bit target table words, preserving holes and scalar entries.
     #[must_use]
     pub fn from_words(words: &[u32]) -> Self {
@@ -364,6 +398,27 @@ pub struct VescIfCapabilities {
     presence: VescIfPresence,
 }
 
+macro_rules! probe_slots {
+        ($self:expr, $subsystem:expr, $capability:expr, $required:expr; $($slot:expr),+ $(,)?) => {{
+            const MASK: [u64; PRESENCE_WORD_COUNT] =
+                VescIfPresence::mask_from_slots(&[$($slot),+]);
+            if $self.presence.contains_mask(MASK) {
+                Ok(VescIfCapability { subsystem: $subsystem })
+            } else {
+                $(
+                    if !$self.presence.contains_index($slot.slot_index()) {
+                        return Err(if $required {
+                            AbiError::MissingRequired { capability: $capability, slot: $slot }
+                        } else {
+                            AbiError::Unsupported { capability: $capability, slot: $slot }
+                        });
+                    }
+                )+
+                Ok(VescIfCapability { subsystem: $subsystem })
+            }
+        }};
+    }
+
 impl VescIfCapabilities {
     /// Construct named capabilities from one observed table snapshot.
     #[must_use]
@@ -389,7 +444,7 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::MissingRequired`] if any motor telemetry slot is absent.
     pub fn motor_telemetry(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::MotorTelemetry, "motor telemetry", true;
             VescIfAbi::MC_GET_RPM,
             VescIfAbi::MC_GET_SPEED,
             VescIfAbi::MC_GET_TOT_CURRENT_FILTERED,
@@ -429,13 +484,7 @@ impl VescIfCapabilities {
             VescIfAbi::MC_GET_TACHOMETER_ABS_VALUE,
             VescIfAbi::MC_GET_SAMPLING_FREQUENCY_NOW,
             VescIfAbi::MC_GET_DISTANCE_ABS,
-            VescIfAbi::MC_GET_DISTANCE,
-        ];
-        self.probe_slots(
-            VescIfSubsystem::MotorTelemetry,
-            "motor telemetry",
-            &checks,
-            true,
+            VescIfAbi::MC_GET_DISTANCE
         )
     }
 
@@ -445,7 +494,7 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::MissingRequired`] if any motor command slot is absent.
     pub fn motor(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::Motor, "motor", true;
             VescIfAbi::MC_DCCAL_DONE,
             VescIfAbi::MC_MOTOR_NOW,
             VescIfAbi::MC_GET_MOTOR_THREAD,
@@ -467,9 +516,8 @@ impl VescIfCapabilities {
             VescIfAbi::MC_SET_ODOMETER,
             VescIfAbi::MC_SET_TACHOMETER_VALUE,
             VescIfAbi::MC_RELEASE_MOTOR,
-            VescIfAbi::MC_WAIT_FOR_MOTOR_RELEASE,
-        ];
-        self.probe_slots(VescIfSubsystem::Motor, "motor", &checks, true)
+            VescIfAbi::MC_WAIT_FOR_MOTOR_RELEASE
+        )
     }
 
     /// Probe controller input support as an optional subsystem.
@@ -491,13 +539,12 @@ impl VescIfCapabilities {
     }
 
     fn inputs_slots(self, required: bool) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::Inputs, "inputs", required;
             VescIfAbi::GET_REMOTE_STATE,
             VescIfAbi::TIMEOUT_RESET,
             VescIfAbi::TIMEOUT_HAS_TIMEOUT,
-            VescIfAbi::TIMEOUT_SECS_SINCE_UPDATE,
-        ];
-        self.probe_slots(VescIfSubsystem::Inputs, "inputs", &checks, required)
+            VescIfAbi::TIMEOUT_SECS_SINCE_UPDATE
+        )
     }
 
     /// Probe complete CAN support as an optional subsystem.
@@ -519,7 +566,7 @@ impl VescIfCapabilities {
     }
 
     fn can_slots(self, required: bool) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::Can, "CAN", required;
             VescIfAbi::CAN_TRANSMIT_SID,
             VescIfAbi::CAN_TRANSMIT_EID,
             VescIfAbi::CAN_SEND_BUFFER,
@@ -546,9 +593,8 @@ impl VescIfCapabilities {
             VescIfAbi::CAN_GET_STATUS_MSG_5_INDEX,
             VescIfAbi::CAN_GET_STATUS_MSG_5_ID,
             VescIfAbi::CAN_GET_STATUS_MSG_6_INDEX,
-            VescIfAbi::CAN_GET_STATUS_MSG_6_ID,
-        ];
-        self.probe_slots(VescIfSubsystem::Can, "CAN", &checks, required)
+            VescIfAbi::CAN_GET_STATUS_MSG_6_ID
+        )
     }
 
     /// Probe complete NVM support as an optional subsystem.
@@ -557,12 +603,11 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any NVM slot is absent.
     pub fn nvm(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::Nvm, "NVM", false;
             VescIfAbi::READ_NVM,
             VescIfAbi::WRITE_NVM,
-            VescIfAbi::WIPE_NVM,
-        ];
-        self.probe_slots(VescIfSubsystem::Nvm, "NVM", &checks, false)
+            VescIfAbi::WIPE_NVM
+        )
     }
 
     /// Probe complete FOC audio support as an optional subsystem.
@@ -571,15 +616,14 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any FOC audio slot is absent.
     pub fn audio(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::Audio, "FOC audio", false;
             VescIfAbi::FOC_BEEP,
             VescIfAbi::FOC_PLAY_TONE,
             VescIfAbi::FOC_STOP_AUDIO,
             VescIfAbi::FOC_SET_AUDIO_SAMPLE_TABLE,
             VescIfAbi::FOC_GET_AUDIO_SAMPLE_TABLE,
-            VescIfAbi::FOC_PLAY_AUDIO_SAMPLES,
-        ];
-        self.probe_slots(VescIfSubsystem::Audio, "FOC audio", &checks, false)
+            VescIfAbi::FOC_PLAY_AUDIO_SAMPLES
+        )
     }
 
     /// Probe complete UART support as an optional subsystem.
@@ -588,12 +632,11 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any UART slot is absent.
     pub fn uart(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::Uart, "UART", false;
             VescIfAbi::UART_START,
             VescIfAbi::UART_WRITE,
-            VescIfAbi::UART_READ,
-        ];
-        self.probe_slots(VescIfSubsystem::Uart, "UART", &checks, false)
+            VescIfAbi::UART_READ
+        )
     }
 
     /// Require settings support for a constructor that needs configuration access.
@@ -620,7 +663,7 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any IMU slot is absent.
     pub fn imu(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::Imu, "IMU", false;
             VescIfAbi::IMU_STARTUP_DONE,
             VescIfAbi::IMU_GET_ROLL,
             VescIfAbi::IMU_GET_PITCH,
@@ -635,9 +678,8 @@ impl VescIfCapabilities {
             VescIfAbi::IMU_GET_QUATERNIONS,
             VescIfAbi::IMU_GET_CALIBRATION,
             VescIfAbi::IMU_SET_YAW,
-            VescIfAbi::IMU_SET_READ_CALLBACK,
-        ];
-        self.probe_slots(VescIfSubsystem::Imu, "IMU", &checks, false)
+            VescIfAbi::IMU_SET_READ_CALLBACK
+        )
     }
 
     /// Probe the complete explicitly unsafe open-loop FOC surface.
@@ -646,41 +688,22 @@ impl VescIfCapabilities {
     ///
     /// Returns [`AbiError::Unsupported`] if any open-loop FOC slot is absent.
     pub fn advanced_foc(self) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::AdvancedFoc, "advanced FOC", false;
             VescIfAbi::FOC_SET_OPENLOOP_CURRENT,
             VescIfAbi::FOC_SET_OPENLOOP_PHASE,
             VescIfAbi::FOC_SET_OPENLOOP_DUTY,
-            VescIfAbi::FOC_SET_OPENLOOP_DUTY_PHASE,
-        ];
-        self.probe_slots(VescIfSubsystem::AdvancedFoc, "advanced FOC", &checks, false)
+            VescIfAbi::FOC_SET_OPENLOOP_DUTY_PHASE
+        )
     }
 
     fn settings_slots(self, required: bool) -> Result<VescIfCapability, AbiError> {
-        let checks = [
+        probe_slots!(self, VescIfSubsystem::Settings, "settings", required;
             VescIfAbi::GET_CFG_FLOAT,
             VescIfAbi::GET_CFG_INT,
             VescIfAbi::SET_CFG_FLOAT,
             VescIfAbi::SET_CFG_INT,
-            VescIfAbi::STORE_CFG,
-        ];
-        self.probe_slots(VescIfSubsystem::Settings, "settings", &checks, required)
-    }
-
-    fn probe_slots(
-        self,
-        subsystem: VescIfSubsystem,
-        capability: &'static str,
-        checks: &[VescIfSlot],
-        required: bool,
-    ) -> Result<VescIfCapability, AbiError> {
-        for &slot in checks {
-            if required {
-                self.presence.require(capability, slot)?;
-            } else {
-                self.presence.optional(capability, slot)?;
-            }
-        }
-        Ok(VescIfCapability { subsystem })
+            VescIfAbi::STORE_CFG
+        )
     }
 }
 
