@@ -21,9 +21,6 @@ pub use self::custom_config::FloatOutBoyCustomConfig;
 pub use self::state::FloatOutBoyPackageState;
 #[cfg(test)]
 pub(crate) use self::state::bms_runtime::REFLOAT_BMS_POLICY;
-#[cfg(test)]
-pub(crate) use self::test_support::set_float_out_boy_custom_config_for_test;
-
 pub(crate) fn stop(state: &mut FloatOutBoyPackageState) -> vescpkg_rs::PackageStopDisposition {
     stop_with(state, FloatOutBoyPackageState::destroy_internal_leds)
 }

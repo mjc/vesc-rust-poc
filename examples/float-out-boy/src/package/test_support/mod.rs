@@ -181,7 +181,8 @@ pub(super) fn stationary_imu_sample(pitch: Angle) -> vescpkg_rs::ImuReadSample {
 }
 
 pub(super) fn run_stationary_imu_tick(state: &mut FloatOutBoyPackageState, pitch: Angle) {
-    super::imu_callback::float_out_boy_imu_callback_with_state(state, stationary_imu_sample(pitch));
+    TestCallbackContext::new(state)
+        .imu_read::<super::imu_callback::FloatOutBoyImuRead>(stationary_imu_sample(pitch));
 }
 
 pub(super) fn output_alpha() -> f32 {
@@ -302,18 +303,6 @@ impl FloatOutBoyAppDataTestExt for FloatOutBoyPackageState {
     ) -> bool {
         dispatch_app_data_with_telemetry(self, telemetry, now, reply, bytes)
     }
-}
-
-pub(crate) fn set_float_out_boy_custom_config_for_test(
-    state: &mut FloatOutBoyPackageState,
-    config: &[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN],
-) -> bool {
-    TestCallbackContext::new(state)
-        .set_custom_config::<
-            super::FloatOutBoyCustomConfig,
-            { crate::config::FLOAT_OUT_BOY_CONFIG_LEN },
-        >(config)
-        .is_ok()
 }
 
 pub(crate) trait FloatOutBoyFirmwareTestExt {

@@ -2,7 +2,8 @@ use super::ExtBms;
 use crate::config::{FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigImage};
 use crate::package::REFLOAT_BMS_POLICY;
 use crate::package::test_support::sample_all_data_payloads;
-use crate::package::{FloatOutBoyPackageState, set_float_out_boy_custom_config_for_test};
+use crate::package::{FloatOutBoyCustomConfig, FloatOutBoyPackageState};
+use vescpkg_rs::test_support::{FirmwareTest, TestCallbackContext};
 use vescpkg_rs::{BmsFaults, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds};
 use vescpkg_rs::{LispArgs, LispValue, StatefulLbmExtension, TimestampTicks, VescSeconds, Voltage};
 
@@ -34,9 +35,11 @@ fn enabled_state() -> FloatOutBoyPackageState {
     // The pinned cutoff order places `bms.enabled` after the final haptic
     // field and before the BMS thresholds.
     config[271] = 1;
-    assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
-    ));
+    assert!(TestCallbackContext::new(&mut state)
+        .set_custom_config::<FloatOutBoyCustomConfig, { crate::config::FLOAT_OUT_BOY_CONFIG_LEN }>(
+            &config
+        )
+        .is_ok());
     state
 }
 
@@ -396,6 +399,40 @@ fn ext_bms_disabled_complete_call_does_not_replace_the_sample() {
 }
 
 #[test]
+fn registered_ext_bms_dispatches_through_float_out_boy_package() {
+    let firmware = FirmwareTest::new();
+    let package = firmware
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("Float Out Boy package must start in host tests");
+    assert_eq!(firmware.registered_extension_count(), 2);
+
+    let before = package
+        .with_state(FloatOutBoyPackageState::bms_sample_for_test)
+        .expect("package state must be installed");
+    assert_eq!(
+        package.dispatch_extension("ext-bms", &encoded_sample()),
+        Some(LispValue::boolean(false))
+    );
+    assert_eq!(
+        package.with_state(FloatOutBoyPackageState::bms_sample_for_test),
+        Some(before)
+    );
+
+    let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
+    config[271] = 1;
+    assert_eq!(package.dispatch_custom_config_set(&config), Some(true));
+    assert_eq!(
+        package.dispatch_extension("ext-bms", &encoded_sample()),
+        Some(LispValue::true_value())
+    );
+    assert_eq!(
+        package.with_state(FloatOutBoyPackageState::bms_sample_for_test),
+        Some(decoded_integer_sample())
+    );
+    assert!(package.stop());
+}
+
+#[test]
 fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
     let mut state = enabled_state();
     let values = encoded_sample();
@@ -406,9 +443,11 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
     let recorded = state.bms_sample_for_test();
 
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
-    assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
-    ));
+    assert!(TestCallbackContext::new(&mut state)
+        .set_custom_config::<FloatOutBoyCustomConfig, { crate::config::FLOAT_OUT_BOY_CONFIG_LEN }>(
+            &config
+        )
+        .is_ok());
     assert_eq!(
         ExtBms::call(&mut state, LispArgs::empty()),
         LispValue::nil()
@@ -416,9 +455,11 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
     assert_eq!(state.bms_sample_for_test(), recorded);
 
     config[271] = 1;
-    assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
-    ));
+    assert!(TestCallbackContext::new(&mut state)
+        .set_custom_config::<FloatOutBoyCustomConfig, { crate::config::FLOAT_OUT_BOY_CONFIG_LEN }>(
+            &config
+        )
+        .is_ok());
     assert_eq!(
         ExtBms::call(&mut state, LispArgs::empty()),
         LispValue::true_value()
@@ -431,9 +472,11 @@ fn runtime_bms_connection_fault_uses_float_out_boy_startup_timer_boundary() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
     config[271] = 1;
-    assert!(set_float_out_boy_custom_config_for_test(
-        &mut state, &config
-    ));
+    assert!(TestCallbackContext::new(&mut state)
+        .set_custom_config::<FloatOutBoyCustomConfig, { crate::config::FLOAT_OUT_BOY_CONFIG_LEN }>(
+            &config
+        )
+        .is_ok());
 
     state.refresh_bms_runtime_state(TimestampTicks::from_ticks(10_000));
     assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());

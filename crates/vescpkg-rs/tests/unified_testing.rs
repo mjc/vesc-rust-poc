@@ -6,11 +6,12 @@ use core::time::Duration;
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
     AppDataHandler, AppDataPacket, AppDataReply, ConfigBytes, ConfigXml, DigitalOutputLevel,
-    DigitalPin, ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ,
-    ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuMagneticField,
-    ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadHandler, ImuReadSample,
-    PackageStart, PackageStartError, StatefulCallbackContext, StatefulCustomConfigCallback,
-    StatefulPackageStart, ThreadContext, VescPackage, VescSeconds, Worker,
+    DigitalPin, ExtensionDescriptor, ImuAcceleration, ImuAccelerationX, ImuAccelerationY,
+    ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
+    ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadHandler,
+    ImuReadSample, LispArgs, LispValue, PackageStart, PackageStartError, StatefulCallbackContext,
+    StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart, ThreadContext,
+    VescPackage, VescSeconds, Worker,
 };
 
 #[test]
@@ -198,6 +199,71 @@ fn registered_callbacks_run_through_c_abi_and_stop_clears_registration() {
             .is_none()
     );
     assert!(quiet.dispatch_custom_config_set(&[1, 2]).is_none());
+    assert!(quiet.stop());
+}
+
+#[derive(Default)]
+struct ExtensionState {
+    total: i32,
+}
+struct AddExtension;
+impl StatefulLbmExtension for AddExtension {
+    type State = ExtensionState;
+
+    fn call(state: &mut Self::State, args: LispArgs<'_>) -> LispValue {
+        let Some((left, right)) = args.extract::<(i32, i32)>() else {
+            return LispValue::nil();
+        };
+        state.total = left + right;
+        LispValue::from_i32(state.total)
+    }
+}
+
+struct ExtensionPackage;
+impl VescPackage for ExtensionPackage {
+    type State = ExtensionState;
+
+    fn start(
+        start: PackageStart<'_>,
+    ) -> Result<StatefulPackageStart<'_, Self::State>, PackageStartError> {
+        let mut started = start.install_runtime_state(ExtensionState::default())?;
+        started.register_extensions([ExtensionDescriptor::stateful::<AddExtension>(
+            vescpkg_rs::extension_name!("ext-test-add"),
+        )])?;
+        Ok(started)
+    }
+}
+vescpkg_rs::vesc_package!(ExtensionPackage, state = ExtensionState, library);
+
+#[test]
+fn registered_stateful_extension_dispatches_through_test_package() {
+    let fw = FirmwareTest::new();
+    let pkg = fw
+        .start_package::<ExtensionPackage>()
+        .expect("package start");
+    assert_eq!(fw.registered_extension_count(), 1);
+
+    let result = pkg
+        .dispatch_extension(
+            "ext-test-add",
+            &[LispValue::from_i32(2), LispValue::from_i32(3)],
+        )
+        .expect("registered extension");
+    assert_eq!(result.decode_i32_exact(), Some(5));
+    assert_eq!(pkg.with_state(|state| state.total), Some(5));
+    assert_eq!(pkg.dispatch_extension("ext-missing", &[]), None);
+    assert!(pkg.stop());
+
+    let quiet = fw
+        .start_package::<QuietPackage>()
+        .expect("quiet package start");
+    let after_stop = quiet
+        .dispatch_extension(
+            "ext-test-add",
+            &[LispValue::from_i32(8), LispValue::from_i32(9)],
+        )
+        .expect("firmware keeps the handler until Lisp restart");
+    assert_eq!(after_stop.decode_i32_exact(), None);
     assert!(quiet.stop());
 }
 

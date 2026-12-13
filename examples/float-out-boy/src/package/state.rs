@@ -69,7 +69,7 @@ mod tuning;
 mod tuning_tests;
 
 pub(in crate::package) use alerts::{ALERTS_RESPONSE_CAPACITY, encode_alerts_list};
-use config_storage::{ConfigEepromReadState, DeferredConfigPersistence};
+use config_storage::DeferredConfigPersistence;
 #[cfg(test)]
 pub(in crate::package) use config_storage::{FirmwareImuMigration, FloatOutBoyConfigLoadOutcome};
 pub(in crate::package) use config_storage::{
@@ -259,7 +259,6 @@ pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
     deferred_config_persistence: DeferredConfigPersistence,
-    config_eeprom_read_state: ConfigEepromReadState,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
     alert_tracker: vescpkg_rs::FirmwareFaultHistory<20>,
@@ -339,7 +338,6 @@ impl FloatOutBoyPackageState {
             all_data_payloads: FloatOutBoyAllDataPayloads::default(),
             serialized_config: FloatOutBoyConfigImage::default(),
             deferred_config_persistence: DeferredConfigPersistence::default(),
-            config_eeprom_read_state: ConfigEepromReadState::default(),
             startup_configured: false,
             data_recorder: data_recorder::default_data_recorder(),
             alert_tracker: vescpkg_rs::FirmwareFaultHistory::default(),

@@ -2,7 +2,7 @@ use super::FloatOutBoyPackageState;
 use vescpkg_rs::prelude::{Angle, TimestampTicks, VescSeconds};
 use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, TimerInstant};
 
-struct FloatOutBoyImuRead;
+pub(super) struct FloatOutBoyImuRead;
 
 struct ImuCallbackInputs {
     sampled_at: TimerInstant,
@@ -59,15 +59,6 @@ impl vescpkg_rs::ImuReadHandler for FloatOutBoyImuRead {
 }
 
 vescpkg_rs::firmware_imu_read_callback!(FloatOutBoyImuRead);
-
-#[cfg(test)]
-pub(super) fn float_out_boy_imu_callback_with_state(
-    state: &mut FloatOutBoyPackageState,
-    sample: ImuReadSample,
-) {
-    let mut ctx = vescpkg_rs::test_support::TestCallbackContext::new(state);
-    let _ = ctx.imu_read::<FloatOutBoyImuRead>(sample);
-}
 
 /// Register Float Out Boy's concrete IMU read handler.
 ///

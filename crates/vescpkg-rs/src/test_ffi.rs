@@ -30,8 +30,84 @@ const LBM_VALUE_TAG_MASK: u32 = (1 << LBM_VALUE_SHIFT) - 1;
 const LBM_INT_TAG: u32 = 0x08;
 const LBM_FLOAT_VALUE: u32 = 0x10;
 const LOG_CAPACITY: usize = 128;
+const REGISTERED_EXTENSION_CAPACITY: usize = 16;
+const REGISTERED_EXTENSION_NAME_CAPACITY: usize = 48;
 static LOG_BYTES: [AtomicU8; LOG_CAPACITY] = [const { AtomicU8::new(0) }; LOG_CAPACITY];
 static LOG_LEN: AtomicUsize = AtomicUsize::new(0);
+static EXTENSION_REGISTRY_LOCK: AtomicBool = AtomicBool::new(false);
+
+struct RegisteredExtension {
+    name: [AtomicU8; REGISTERED_EXTENSION_NAME_CAPACITY],
+    len: AtomicUsize,
+    handler: AtomicUsize,
+}
+
+static REGISTERED_EXTENSIONS: [RegisteredExtension; REGISTERED_EXTENSION_CAPACITY] = [const {
+    RegisteredExtension {
+        name: [const { AtomicU8::new(0) }; REGISTERED_EXTENSION_NAME_CAPACITY],
+        len: AtomicUsize::new(0),
+        handler: AtomicUsize::new(0),
+    }
+};
+    REGISTERED_EXTENSION_CAPACITY];
+
+struct ExtensionRegistryGuard;
+
+impl ExtensionRegistryGuard {
+    fn acquire() -> Self {
+        while EXTENSION_REGISTRY_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for ExtensionRegistryGuard {
+    fn drop(&mut self) {
+        EXTENSION_REGISTRY_LOCK.store(false, Ordering::Release);
+    }
+}
+
+pub fn registered_extension_count() -> usize {
+    let _guard = ExtensionRegistryGuard::acquire();
+    REGISTERED_EXTENSIONS
+        .iter()
+        .filter(|entry| entry.len.load(Ordering::Relaxed) != 0)
+        .count()
+}
+
+pub fn registered_extension(name: &str) -> Option<vescpkg_rs_sys::ExtensionHandler> {
+    let _guard = ExtensionRegistryGuard::acquire();
+    let entry = REGISTERED_EXTENSIONS.iter().find(|entry| {
+        let len = entry.len.load(Ordering::Relaxed);
+        len == name.len()
+            && entry
+                .name
+                .iter()
+                .zip(name.as_bytes())
+                .take(len)
+                .all(|(byte, expected)| byte.load(Ordering::Relaxed) == *expected)
+    })?;
+    let address = entry.handler.load(Ordering::Relaxed);
+    (address != 0).then(|| {
+        // SAFETY: addresses are written only from `ExtensionHandler` values.
+        unsafe { core::mem::transmute::<usize, vescpkg_rs_sys::ExtensionHandler>(address) }
+    })
+}
+
+pub fn clear_registered_extensions() {
+    let _guard = ExtensionRegistryGuard::acquire();
+    for entry in &REGISTERED_EXTENSIONS {
+        entry.len.store(0, Ordering::Relaxed);
+        entry.handler.store(0, Ordering::Relaxed);
+        for byte in &entry.name {
+            byte.store(0, Ordering::Relaxed);
+        }
+    }
+}
 static ADC1_VOLTAGE: AtomicU32 = AtomicU32::new(1.2_f32.to_bits());
 static ADC2_VOLTAGE: AtomicU32 = AtomicU32::new(3.4_f32.to_bits());
 
@@ -1109,6 +1185,7 @@ fn reset_registrations() {
         entry.store(0, Ordering::Relaxed);
     }
     clear_captured_app_data_reply();
+    clear_registered_extensions();
 }
 
 pub(crate) fn was_thread_entry_spawned(entry: usize) -> bool {
@@ -2891,9 +2968,44 @@ pub unsafe fn thread_set_priority(priority: i32) -> Option<()> {
 }
 
 pub unsafe fn lbm_add_extension(
-    _name: *const c_char,
-    _handler: vescpkg_rs_sys::ExtensionHandler,
+    name: *const c_char,
+    handler: vescpkg_rs_sys::ExtensionHandler,
 ) -> bool {
+    if name.is_null() {
+        return true;
+    }
+    // SAFETY: the registration API receives a NUL-terminated static extension name.
+    let Ok(name) = (unsafe { CStr::from_ptr(name) }).to_str() else {
+        return true;
+    };
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > REGISTERED_EXTENSION_NAME_CAPACITY {
+        return true;
+    }
+
+    let _guard = ExtensionRegistryGuard::acquire();
+    let existing = REGISTERED_EXTENSIONS.iter().position(|entry| {
+        let len = entry.len.load(Ordering::Relaxed);
+        len == bytes.len()
+            && entry
+                .name
+                .iter()
+                .zip(bytes)
+                .take(len)
+                .all(|(byte, expected)| byte.load(Ordering::Relaxed) == *expected)
+    });
+    let slot = existing.or_else(|| {
+        REGISTERED_EXTENSIONS
+            .iter()
+            .position(|entry| entry.len.load(Ordering::Relaxed) == 0)
+    });
+    if let Some(entry) = slot.and_then(|index| REGISTERED_EXTENSIONS.get(index)) {
+        for (slot, byte) in entry.name.iter().zip(bytes) {
+            slot.store(*byte, Ordering::Relaxed);
+        }
+        entry.handler.store(handler as usize, Ordering::Relaxed);
+        entry.len.store(bytes.len(), Ordering::Relaxed);
+    }
     true
 }
 

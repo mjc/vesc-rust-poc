@@ -396,6 +396,31 @@ impl<P: crate::VescPackage> TestPackage<P> {
         crate::test_ffi::invoke_registered_custom_config_set(copy.as_mut_ptr())
     }
 
+    /// Dispatch through the registered `LispBM` extension handler with raw arguments.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_extension(
+        &self,
+        name: &str,
+        args: &[crate::LispValue],
+    ) -> Option<crate::LispValue> {
+        const MAX_ARGUMENTS: usize = 16;
+
+        let handler = crate::test_ffi::registered_extension(name)?;
+        if args.len() > MAX_ARGUMENTS {
+            return None;
+        }
+        let mut raw_args = [vescpkg_rs_sys::LbmValue(0); MAX_ARGUMENTS];
+        for (raw, value) in raw_args.iter_mut().zip(args) {
+            *raw = value.raw();
+        }
+        let arg_count = u32::try_from(args.len()).ok()?;
+        // SAFETY: the fixed stack buffer contains `arg_count` valid LispBM values,
+        // and the registered function pointer has the firmware extension ABI.
+        let result = unsafe { handler(raw_args.as_mut_ptr().cast(), arg_count) };
+        Some(crate::LispValue::from_raw(vescpkg_rs_sys::LbmValue(result)))
+    }
+
     /// Construct a typed host worker only when this package spawned its adapter.
     #[cfg(all(feature = "test-support", not(test)))]
     #[must_use]
@@ -576,6 +601,12 @@ impl FirmwareTest {
             effects: crate::FirmwareEffects::new(),
             _lock: lock,
         }
+    }
+
+    /// Return how many distinct `LispBM` extension names firmware accepted.
+    #[must_use]
+    pub fn registered_extension_count(&self) -> usize {
+        crate::test_ffi::registered_extension_count()
     }
 
     /// Start a [`crate::VescPackage`] under this host firmware fixture.

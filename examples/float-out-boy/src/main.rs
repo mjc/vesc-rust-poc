@@ -74,13 +74,6 @@ macro_rules! assert_f32_ne {
     }};
 }
 
-#[cfg(all(not(test), not(target_arch = "arm")))]
-#[global_allocator]
-static HOST_ALLOCATOR: std::alloc::System = std::alloc::System;
-#[cfg(all(not(test), target_arch = "arm"))]
-#[global_allocator]
-static FIRMWARE_ALLOCATOR: vescpkg_rs::VescAllocator = vescpkg_rs::VescAllocator;
-
 mod balance;
 mod beeper;
 mod config;

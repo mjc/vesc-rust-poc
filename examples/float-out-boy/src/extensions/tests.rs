@@ -3,7 +3,8 @@ use super::{
 };
 use crate::package::FloatOutBoyPackageState;
 use crate::package::test_support::sample_all_data_payloads;
-use vescpkg_rs::test_support::{TestExtensionRegistry, TestPackage};
+use vescpkg_rs::LispValue;
+use vescpkg_rs::test_support::{FirmwareTest, TestExtensionRegistry, TestPackage};
 
 #[test]
 fn extension_table_lists_official_float_out_boy_loader_extensions() {
@@ -70,4 +71,31 @@ fn ext_set_fw_version_records_three_decoded_components() {
         state.recorded_firmware_version(),
         Some(FirmwareVersion::new(6, 2, 0))
     );
+}
+
+#[test]
+fn registered_loader_extensions_dispatch_through_float_out_boy_package() {
+    let firmware = FirmwareTest::new();
+    let package = firmware
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("Float Out Boy package must start in host tests");
+
+    assert_eq!(firmware.registered_extension_count(), 2);
+    assert_eq!(
+        package.dispatch_extension(
+            "ext-set-fw-version",
+            &[
+                LispValue::from_i32(6),
+                LispValue::from_i32(6),
+                LispValue::from_i32(0),
+            ],
+        ),
+        Some(LispValue::true_value())
+    );
+    assert_eq!(
+        package.with_state(FloatOutBoyPackageState::recorded_firmware_version),
+        Some(Some(FirmwareVersion::new(6, 6, 0)))
+    );
+    assert_eq!(package.dispatch_extension("ext-unknown", &[]), None);
+    assert!(package.stop());
 }

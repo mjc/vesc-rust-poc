@@ -1,6 +1,6 @@
 use super::*;
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
-use crate::package::imu_callback::float_out_boy_imu_callback_with_state;
+use crate::package::imu_callback::FloatOutBoyImuRead;
 use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{
     collect_beeper_ticks, output_alpha, run_stationary_imu_tick,
@@ -482,7 +482,8 @@ fn flywheel_pitch_rate_projection_uses_raw_roll_before_calibration_offset() {
             template.magnetic_field(),
             template.period(),
         );
-        float_out_boy_imu_callback_with_state(&mut state, sample);
+        vescpkg_rs::test_support::TestCallbackContext::new(&mut state)
+            .imu_read::<FloatOutBoyImuRead>(sample);
         assert!(!refresh_imu_and_finish_flywheel_restore(
             &mut state,
             &firmware,

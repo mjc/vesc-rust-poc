@@ -40,6 +40,49 @@ fn deferred_persistence_keeps_newer_pending_value_when_write_fails() {
 }
 
 #[test]
+fn deferred_persistence_reads_exclude_writes_and_preserve_queued_values() {
+    let mut state = DeferredPersistence::default();
+
+    assert!(state.begin_read());
+    assert!(!state.begin_read());
+    assert_eq!(state.request(1, true), None);
+    assert_eq!(state.begin_pending(true), None);
+    assert!(state.has_pending());
+    state.finish_read();
+    assert_eq!(state.begin_pending(true), Some(1));
+    assert!(state.is_writing());
+    assert!(!state.begin_read());
+    state.finish(1, true);
+
+    assert_eq!(state.request(2, false), None);
+    state.retry_failed();
+    assert!(state.begin_read());
+    assert!(state.has_pending());
+    state.finish_read();
+    assert_eq!(state.begin_pending(true), Some(2));
+    state.finish(2, false);
+    assert!(state.begin_read());
+    assert_eq!(state.begin_pending(true), None);
+    state.finish_read();
+    state.retry_failed();
+    assert_eq!(state.begin_pending(true), Some(2));
+}
+
+#[test]
+fn deferred_persistence_read_lock_does_not_clear_failed_or_pending_values() {
+    let mut state = DeferredPersistence::default();
+    assert_eq!(state.request(7, false), None);
+    assert!(state.begin_read());
+    state.finish_read();
+    assert_eq!(state.begin_pending(true), Some(7));
+    state.finish(7, false);
+    assert!(state.begin_read());
+    state.finish_read();
+    state.retry_failed();
+    assert_eq!(state.begin_pending(true), Some(7));
+}
+
+#[test]
 fn drop_pending_clears_queued_follow_up_without_clearing_active_write() {
     let mut state = DeferredPersistence::default();
 
