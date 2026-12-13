@@ -134,15 +134,22 @@ impl<A: VescApp + PackageRuntimeState> FirmwareThread for Worker<A> {
         // The firmware table is fixed for the lifetime of this worker.
         let presence = firmware.capabilities().presence();
         let mut tick = 0_u64;
+        let mut fallback_secs = 0_u64;
+        let mut fallback_subsec_ms = 0_u32;
         let mut previous_elapsed: Option<Duration> = None;
         let mut outputs = AppOutputs::new();
         while wait_for_update(&threads, interval_ms::<A>()) {
             let inputs = AppInputs::sample(firmware, presence);
             tick = tick.saturating_add(1);
-            let fallback =
-                Duration::from_millis(tick.saturating_mul(u64::from(interval_ms::<A>())));
+            fallback_subsec_ms += u32::from(interval_ms::<A>());
+            if fallback_subsec_ms >= 1_000 {
+                fallback_secs = fallback_secs.saturating_add(1);
+                fallback_subsec_ms -= 1_000;
+            }
+            let fallback = Duration::new(fallback_secs, fallback_subsec_ms * 1_000_000);
             let elapsed = if presence.contains(vescpkg_rs_sys::VescIfAbi::SYSTEM_TIME_TICKS) {
-                Duration::from_millis(u64::from(firmware.clock().now().as_ticks()))
+                let ticks = firmware.clock().now().as_ticks();
+                Duration::new(u64::from(ticks / 1_000), (ticks % 1_000) * 1_000_000)
             } else {
                 fallback
             };

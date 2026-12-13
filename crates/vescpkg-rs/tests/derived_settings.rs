@@ -2,7 +2,10 @@
 #![cfg(feature = "config-derive")]
 #![forbid(unsafe_code)]
 
-use vescpkg_rs::{ConfigError, ConfigKind, Settings, VescChoice, VescConfig, VescMessage};
+use vescpkg_rs::{
+    ConfigError, ConfigKind, Current, Settings, Speed, Temperature, VescChoice, VescConfig,
+    VescMessage, Voltage,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VescChoice)]
 #[repr(u8)]
@@ -82,6 +85,45 @@ struct SteppedSettings {
     count: u8,
     #[vesc(default = 1.5, min = 0.0, max = 10.0, step = 0.25, decimals = 2)]
     gain: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, VescConfig)]
+struct PhysicalSettings {
+    #[vesc(default = 48.0, min = 30.0, max = 60.0)]
+    voltage: Voltage,
+    #[vesc(default = 20.0, min = 0.0, max = 80.0)]
+    current: vescpkg_rs_units::Current,
+    #[vesc(default = 25.0, min = -20.0, max = 100.0)]
+    temperature: Temperature,
+    #[vesc(default = 8.0, min = 0.0, max = 30.0)]
+    speed: Speed,
+    #[vesc(
+        default = 48.0,
+        min = 30.0,
+        max = 60.0,
+        scale = "100",
+        unit = "volts custom"
+    )]
+    scaled_voltage: Voltage,
+}
+
+#[derive(Debug, PartialEq, VescConfig)]
+#[vesc(check = Self::check_invariants)]
+struct CheckedSettings {
+    #[vesc(default = 50.0, min = 0.0, max = 100.0)]
+    cutoff_voltage: f32,
+    #[vesc(default = 60.0, min = 0.0, max = 100.0)]
+    warn_voltage: f32,
+}
+
+impl CheckedSettings {
+    fn check_invariants(&self) -> Result<(), ConfigError> {
+        if self.cutoff_voltage < self.warn_voltage {
+            Ok(())
+        } else {
+            Err(ConfigError::InvalidValue("cutoff_voltage"))
+        }
+    }
 }
 
 impl SteppedSettings {
@@ -227,6 +269,84 @@ fn config_step_decimals_and_struct_validator_are_emitted() {
         .validate(),
         Err(ConfigError::InvalidValue("SteppedSettings"))
     );
+    assert_eq!(SteppedSettings::FIELDS[0].step, Some(2.0));
+    assert_eq!(SteppedSettings::FIELDS[0].decimals, None);
+    assert_eq!(SteppedSettings::FIELDS[1].step, Some(0.25));
+    assert_eq!(SteppedSettings::FIELDS[1].decimals, Some(2));
+}
+
+#[test]
+fn physical_unit_config_fields_use_float_wire_values_and_inferred_units() {
+    let default = PhysicalSettings::default();
+    assert_eq!(default.voltage, Voltage::from_volts(48.0));
+    let encoded = default.encode().unwrap();
+    assert_eq!(PhysicalSettings::decode(&encoded).unwrap(), default);
+    assert_eq!(PhysicalSettings::LEN, 22);
+    let mut settings = Settings::<PhysicalSettings>::default();
+    settings.replace(default).unwrap();
+    assert_eq!(*settings, default);
+    assert_eq!(settings.as_bytes(), encoded);
+    let expected = ["V", "A", "C", "m/s", "volts custom"];
+    assert_eq!(
+        PhysicalSettings::FIELDS
+            .iter()
+            .map(|field| field.unit)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let xml = std::str::from_utf8(PhysicalSettings::XML_UNCOMPRESSED).unwrap();
+    for unit in ["V", "A", "C", "m/s", "volts custom"] {
+        assert!(xml.contains(&format!("<suffix>{unit}</suffix>")));
+    }
+
+    let invalid = PhysicalSettings {
+        voltage: Voltage::from_volts(f32::NAN),
+        ..default
+    };
+    assert_eq!(
+        invalid.validate(),
+        Err(ConfigError::InvalidValue("voltage"))
+    );
+    let invalid = PhysicalSettings {
+        current: Current::from_amps(81.0),
+        ..default
+    };
+    assert_eq!(invalid.encode(), Err(ConfigError::InvalidValue("current")));
+}
+
+#[test]
+fn field_check_rejects_cross_field_failure_at_all_settings_boundaries() {
+    let invalid = CheckedSettings {
+        cutoff_voltage: 65.0,
+        warn_voltage: 60.0,
+    };
+    assert_eq!(
+        invalid.validate(),
+        Err(ConfigError::InvalidValue("cutoff_voltage"))
+    );
+    assert_eq!(
+        invalid.encode(),
+        Err(ConfigError::InvalidValue("cutoff_voltage"))
+    );
+    let mut bytes = CheckedSettings::DEFAULT_BYTES;
+    bytes[4..8].copy_from_slice(&65.0_f32.to_be_bytes());
+    bytes[8..12].copy_from_slice(&60.0_f32.to_be_bytes());
+    assert_eq!(
+        CheckedSettings::decode(&bytes),
+        Err(ConfigError::InvalidValue("cutoff_voltage"))
+    );
+    let mut settings = Settings::<CheckedSettings>::default();
+    assert_eq!(
+        settings.replace(invalid),
+        Err(ConfigError::InvalidValue("cutoff_voltage"))
+    );
+    assert_eq!(
+        settings.apply_bytes(&bytes),
+        Err(ConfigError::InvalidValue("cutoff_voltage"))
+    );
+    bytes[4..8].copy_from_slice(&50.0_f32.to_be_bytes());
+    bytes[8..12].copy_from_slice(&60.0_f32.to_be_bytes());
+    assert_eq!(settings.apply_bytes(&bytes), Ok(()));
 }
 
 #[test]

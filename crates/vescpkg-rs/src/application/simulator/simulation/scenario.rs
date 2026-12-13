@@ -1,4 +1,4 @@
-use super::super::AppInputs;
+use super::super::{AppInputs, AppReadings};
 use std::{string::String, vec::Vec};
 
 /// A deliberate failure injected at a scenario timestamp.
@@ -28,6 +28,7 @@ pub struct ScenarioFrame {
 pub struct SimulationScenario {
     name: String,
     frames: Vec<ScenarioFrame>,
+    readings: Vec<Option<AppReadings>>,
 }
 
 impl SimulationScenario {
@@ -93,6 +94,106 @@ impl SimulationScenario {
         builder.build()
     }
 
+    /// Sustained climb with rising motor load and temperatures.
+    ///
+    /// # Errors
+    /// Returns an error when the interval is invalid or the frame bound exceeds
+    /// 100,000 samples.
+    pub fn thermal_throttle(sample_count: usize, interval_ms: u64) -> Result<Self, ScenarioError> {
+        let scenario = Self::generated(
+            "thermal-throttle",
+            sample_count,
+            interval_ms,
+            |p| AppInputs {
+                erpm: Some(3200.0),
+                input_voltage: Some(49.5 - 2.5 * p),
+                pitch_radians: Some(0.12),
+            },
+            |p| AppReadings {
+                motor_current: Some(crate::TotalMotorCurrent::from_amps(45.0 + 30.0 * p)),
+                battery_current: Some(crate::InputCurrent::from_amps(28.0 + 14.0 * p)),
+                duty_cycle: Some(crate::DutyCycle::from_ratio_const(0.65 + 0.23 * p)),
+                mosfet_temperature: Some(crate::MosfetTemperature::from_degrees_celsius(
+                    45.0 + 43.0 * p,
+                )),
+                motor_temperature: Some(crate::MotorTemperature::from_degrees_celsius(
+                    50.0 + 48.0 * p,
+                )),
+                ..AppReadings::default()
+            },
+        )?;
+        Ok(scenario)
+    }
+
+    /// Downhill regenerative braking with negative current and falling speed.
+    ///
+    /// # Errors
+    /// Returns an error when the interval is invalid or the frame bound exceeds
+    /// 100,000 samples.
+    pub fn regen_braking(sample_count: usize, interval_ms: u64) -> Result<Self, ScenarioError> {
+        Self::generated(
+            "regen-braking",
+            sample_count,
+            interval_ms,
+            |p| AppInputs {
+                erpm: Some(3500.0 - 2900.0 * p),
+                input_voltage: Some(48.0 + 2.8 * p),
+                pitch_radians: Some(-0.18),
+            },
+            |p| AppReadings {
+                motor_current: Some(crate::TotalMotorCurrent::from_amps(-10.0 - 35.0 * p)),
+                battery_current: Some(crate::InputCurrent::from_amps(-4.0 - 18.0 * p)),
+                duty_cycle: Some(crate::DutyCycle::from_ratio_const(0.65 - 0.53 * p)),
+                mosfet_temperature: Some(crate::MosfetTemperature::from_degrees_celsius(42.0)),
+                motor_temperature: Some(crate::MotorTemperature::from_degrees_celsius(48.0)),
+                ..AppReadings::default()
+            },
+        )
+    }
+
+    fn generated(
+        name: &str,
+        count: usize,
+        interval: u64,
+        inputs: impl Fn(f32) -> AppInputs,
+        rich: impl Fn(f32) -> AppReadings,
+    ) -> Result<Self, ScenarioError> {
+        let mut builder = ScenarioBuilder::new(name, count, interval)?;
+        for i in 0..count {
+            let p = if count <= 1 {
+                0.0
+            } else {
+                index_as_f32(i) / index_as_f32(count - 1)
+            };
+            builder.push(inputs(p), None)?;
+            if let Some(slot) = builder.readings.last_mut() {
+                *slot = Some(rich(p));
+            }
+        }
+        builder.build()
+    }
+
+    /// Names and descriptions of the built-in deterministic scenarios.
+    #[must_use]
+    pub const fn builtin_descriptions() -> &'static [(&'static str, &'static str)] {
+        &[
+            ("hill-climb", "Uphill load with falling speed and voltage"),
+            ("low-battery", "Steadily falling battery voltage"),
+            ("missing-sensors", "Unavailable sensor readings"),
+            (
+                "thermal-throttle",
+                "Sustained climb with rising motor temperatures",
+            ),
+            ("regen-braking", "Downhill regenerative braking"),
+        ]
+    }
+
+    /// Rich typed readings associated with a frame.
+    #[must_use]
+    pub fn frame_readings(&self, index: usize) -> Option<AppReadings> {
+        self.readings.get(index).copied().flatten()
+    }
+
     /// Scenario name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -112,6 +213,7 @@ pub struct ScenarioBuilder {
     interval_ms: u64,
     max_frames: usize,
     frames: Vec<ScenarioFrame>,
+    readings: Vec<Option<AppReadings>>,
 }
 
 /// Invalid scenario construction parameters.
@@ -151,6 +253,7 @@ impl ScenarioBuilder {
             interval_ms,
             max_frames,
             frames: Vec::with_capacity(max_frames),
+            readings: Vec::with_capacity(max_frames),
         })
     }
 
@@ -178,6 +281,7 @@ impl ScenarioBuilder {
             inputs: inputs.finite(),
             failure,
         });
+        self.readings.push(None);
         Ok(())
     }
 
@@ -190,6 +294,7 @@ impl ScenarioBuilder {
         Ok(SimulationScenario {
             name: self.name,
             frames: self.frames,
+            readings: self.readings,
         })
     }
 }

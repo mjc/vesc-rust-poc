@@ -7,7 +7,9 @@ use super::{ConfigChoice, ConfigField, ConfigKind, ConfigValue, VescConfig};
 ///
 /// Returns `Ok(false)` unless the first argument is `--vescpkg-preview-metadata`.
 /// Metadata uses tab-separated rows; backslash, tab, carriage return, and
-/// newline characters are escaped as `\\`, `\t`, `\r`, and `\n`.
+/// newline characters are escaped as `\\`, `\t`, `\r`, and `\n`. Field rows
+/// end with the optional editor step and decimal places, as empty columns when
+/// those values are not configured.
 ///
 /// # Errors
 /// Returns an I/O error if output cannot be written or preview was not enabled
@@ -44,7 +46,7 @@ fn write_field(output: &mut impl Write, field: &ConfigField) -> io::Result<()> {
     };
     writeln!(
         output,
-        "field\t{}\t{}\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "field\t{}\t{}\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         escape_tsv(field.name),
         escape_tsv(field.label),
         escape_tsv(field.group),
@@ -57,6 +59,10 @@ fn write_field(output: &mut impl Write, field: &ConfigField) -> io::Result<()> {
         escape_tsv(field.unit),
         field.scale,
         field.visible_if.map_or_else(String::new, escape_tsv),
+        field.step.map_or_else(String::new, |step| step.to_string()),
+        field
+            .decimals
+            .map_or_else(String::new, |decimals| decimals.to_string()),
     )?;
     for choice in field.choices {
         write_choice(output, field.name, choice)?;

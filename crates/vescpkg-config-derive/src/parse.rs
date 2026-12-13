@@ -65,6 +65,7 @@ impl Field {
             ));
         }
         let attrs = parse_attributes(field)?;
+        let unit_type = unit_mapping(&field.ty);
         let kind = if attrs.typed_choice {
             if attrs.choices.is_none() {
                 return Err(Error::new(
@@ -86,6 +87,8 @@ impl Field {
                 ));
             }
             Kind::U8
+        } else if unit_type.is_some() {
+            Kind::F32
         } else {
             parse_kind(&field.ty)?
         };
@@ -93,7 +96,7 @@ impl Field {
             return Err(Error::new(ident.span(), "step requires a numeric field"));
         }
         if attrs.decimals.is_some() && kind != Kind::F32 {
-            return Err(Error::new(ident.span(), "decimals requires an f32 field"));
+            return Err(Error::new(ident.span(), "decimals requires a float field"));
         }
         let default_expr = attrs
             .default
@@ -154,7 +157,11 @@ impl Field {
             default,
             min,
             max,
-            unit: attrs.unit.unwrap_or_default(),
+            unit: attrs.unit.unwrap_or_else(|| {
+                unit_type
+                    .as_ref()
+                    .map_or_else(String::new, |unit| unit.2.clone())
+            }),
             group: attrs.group.unwrap_or_else(|| "General".to_owned()),
             subgroup: attrs.subgroup.unwrap_or_else(|| "Settings".to_owned()),
             description: attrs.description.unwrap_or_default(),
@@ -168,6 +175,31 @@ impl Field {
             typed_choice: attrs.typed_choice,
         })
     }
+}
+
+pub(super) fn unit_mapping(ty: &Type) -> Option<(String, String, String)> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let name = path.path.segments.last()?.ident.to_string();
+    let (getter, constructor, suffix) = match name.as_str() {
+        "Voltage" => ("as_volts", "from_volts", "V"),
+        "Current" => ("as_amps", "from_amps", "A"),
+        "Speed" => ("as_meters_per_second", "from_meters_per_second", "m/s"),
+        "Temperature" => ("as_degrees_celsius", "from_degrees_celsius", "C"),
+        "Angle" => ("as_radians", "from_radians", "rad"),
+        "Distance" => ("as_meters", "from_meters", "m"),
+        "Power" => ("as_watts", "from_watts", "W"),
+        "Energy" => ("as_watt_hours", "from_watt_hours", "Wh"),
+        "Charge" => ("as_amp_hours", "from_amp_hours", "Ah"),
+        "Rpm" => (
+            "as_revolutions_per_minute",
+            "from_revolutions_per_minute",
+            "RPM",
+        ),
+        _ => return None,
+    };
+    Some((getter.to_owned(), constructor.to_owned(), suffix.to_owned()))
 }
 
 #[derive(Default)]

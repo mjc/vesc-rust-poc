@@ -175,6 +175,7 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
 #[derive(Default)]
 struct Hooks {
     validate: Option<Path>,
+    check: Option<Path>,
     migrate: Option<Path>,
     preview: bool,
 }
@@ -204,10 +205,12 @@ fn parse_hooks(attrs: &[&Attribute]) -> Result<Hooks> {
             }
             let slot = if meta.path.is_ident("validate") {
                 &mut hooks.validate
+            } else if meta.path.is_ident("check") {
+                &mut hooks.check
             } else if meta.path.is_ident("migrate") {
                 &mut hooks.migrate
             } else {
-                return Err(meta.error("expected validate or migrate"));
+                return Err(meta.error("expected validate, check or migrate"));
             };
             if slot.replace(meta.value()?.parse::<Path>()?).is_some() {
                 return Err(meta.error("duplicate config hook"));
@@ -251,6 +254,9 @@ fn expand_fields(input: &DeriveInput, hooks: Hooks) -> Result<TokenStream> {
             }
         },
     );
+    let check = hooks
+        .check
+        .map_or_else(|| quote!(), |check| quote!(#check(self)?;));
     let migration = hooks.migrate.map_or_else(
         || quote!(),
         |migrate| {
@@ -279,6 +285,7 @@ fn expand_fields(input: &DeriveInput, hooks: Hooks) -> Result<TokenStream> {
             fn validate(&self) -> ::core::result::Result<(), ::vescpkg_rs::ConfigError> {
                 #checks
                 #validation
+                #check
                 Ok(())
             }
 
@@ -331,6 +338,10 @@ fn codec_tokens(fields: &syn::FieldsNamed, schema: &[Field]) -> Result<CodecToke
         }
         let value = if meta.typed_choice {
             quote!(<#ty as ::vescpkg_rs::VescChoice>::DEFAULT)
+        } else if let Some((_, constructor, _)) = parse::unit_mapping(ty) {
+            let value = meta.default.parse::<f32>().unwrap();
+            let constructor = syn::Ident::new(&constructor, ident.span());
+            quote!(<#ty>::#constructor(#value))
         } else {
             meta.literal(&meta.default)
         };
@@ -360,62 +371,100 @@ impl CodecBodies {
         let label = &field.name;
         let invalid = quote!(::vescpkg_rs::ConfigError::InvalidValue(#label));
         if field.kind == Kind::Bool {
-            self.encode
-                .extend(quote!(bytes[#offset] = u8::from(self.#ident);));
-            self.decode.extend(quote!(#ident: match bytes[#offset] {
-                0 => false, 1 => true, _ => return Err(#invalid),
-            },));
+            self.emit_bool(ident, offset, &invalid);
             return;
         }
         if field.typed_choice {
-            let enum_type = ty;
-            let choice_count = field.choices.len();
-            let default = field.default.parse::<u8>().unwrap();
-            let choice_assertions = field.choices.iter().enumerate().map(|(index, (value, label))| {
+            self.emit_typed_choice(field, ident, ty, offset, &invalid);
+            return;
+        }
+        self.emit_numeric(field, ident, ty, offset, end, &invalid);
+    }
+
+    fn emit_bool(&mut self, ident: &syn::Ident, offset: usize, invalid: &TokenStream) {
+        self.encode
+            .extend(quote!(bytes[#offset] = u8::from(self.#ident);));
+        self.decode.extend(quote!(#ident: match bytes[#offset] {
+            0 => false, 1 => true, _ => return Err(#invalid),
+        },));
+    }
+
+    fn emit_typed_choice(
+        &mut self,
+        field: &Field,
+        ident: &syn::Ident,
+        ty: &syn::Type,
+        offset: usize,
+        invalid: &TokenStream,
+    ) {
+        let choice_count = field.choices.len();
+        let default = field.default.parse::<u8>().unwrap();
+        let choice_assertions = field
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(index, (value, label))| {
                 quote! {
-                    assert!(<#enum_type as ::vescpkg_rs::VescChoice>::CHOICES[#index].value == #value);
+                    assert!(<#ty as ::vescpkg_rs::VescChoice>::CHOICES[#index].value == #value);
                     assert!(_vesc_choice_str_eq(
-                        <#enum_type as ::vescpkg_rs::VescChoice>::CHOICES[#index].label,
+                        <#ty as ::vescpkg_rs::VescChoice>::CHOICES[#index].label,
                         #label,
                     ));
                 }
             });
-            self.checks.extend(quote! {
-                const _: () = {
-                    const fn _vesc_choice_str_eq(left: &str, right: &str) -> bool {
-                        let left = left.as_bytes();
-                        let right = right.as_bytes();
-                        if left.len() != right.len() { return false; }
-                        let mut index = 0;
-                        while index < left.len() {
-                            if left[index] != right[index] { return false; }
-                            index += 1;
-                        }
-                        true
+        self.checks.extend(quote! {
+            const _: () = {
+                const fn _vesc_choice_str_eq(left: &str, right: &str) -> bool {
+                    let left = left.as_bytes();
+                    let right = right.as_bytes();
+                    if left.len() != right.len() { return false; }
+                    let mut index = 0;
+                    while index < left.len() {
+                        if left[index] != right[index] { return false; }
+                        index += 1;
                     }
-                    assert!(<#enum_type as ::vescpkg_rs::VescChoice>::CHOICES.len() == #choice_count);
-                    assert!(<#enum_type as ::vescpkg_rs::VescChoice>::DEFAULT as u8 == #default);
-                    #(#choice_assertions)*
-                };
-            });
-            self.encode.extend(quote! {
-                bytes[#offset] = <#enum_type as ::vescpkg_rs::VescChoice>::to_u8(self.#ident);
-            });
-            self.decode.extend(quote! {
-                #ident: <#enum_type as ::vescpkg_rs::VescChoice>::from_u8(bytes[#offset]).ok_or(#invalid)?,
-            });
-            return;
-        }
+                    true
+                }
+                assert!(<#ty as ::vescpkg_rs::VescChoice>::CHOICES.len() == #choice_count);
+                assert!(<#ty as ::vescpkg_rs::VescChoice>::DEFAULT as u8 == #default);
+                #(#choice_assertions)*
+            };
+        });
+        self.encode.extend(quote! {
+            bytes[#offset] = <#ty as ::vescpkg_rs::VescChoice>::to_u8(self.#ident);
+        });
+        self.decode.extend(quote! {
+            #ident: <#ty as ::vescpkg_rs::VescChoice>::from_u8(bytes[#offset]).ok_or(#invalid)?,
+        });
+    }
+
+    fn emit_numeric(
+        &mut self,
+        field: &Field,
+        ident: &syn::Ident,
+        ty: &syn::Type,
+        offset: usize,
+        end: usize,
+        invalid: &TokenStream,
+    ) {
+        let (numeric_value, construct) = parse::unit_mapping(ty).map_or_else(
+            || (quote!(self.#ident), None),
+            |(getter, constructor, _)| {
+                let getter = syn::Ident::new(&getter, ident.span());
+                let constructor = syn::Ident::new(&constructor, ident.span());
+                (quote!(self.#ident.#getter()), Some(constructor))
+            },
+        );
         let min = field.literal(&field.min);
         let max = field.literal(&field.max);
         self.checks.extend(quote! {
-            if !(#min..=#max).contains(&self.#ident) {
+            if !(#min..=#max).contains(&#numeric_value) {
                 return Err(#invalid);
             }
         });
         if field.kind == Kind::F32 && !field.scaled_f32 {
             self.checks.extend(quote! {
-                if ::vescpkg_rs::protocol_buffer::float32_auto_bits(self.#ident) != self.#ident.to_bits() {
+                if ::vescpkg_rs::protocol_buffer::float32_auto_bits(#numeric_value) != #numeric_value.to_bits() {
                     return Err(#invalid);
                 }
             });
@@ -423,20 +472,12 @@ impl CodecBodies {
         if field.scaled_f32 {
             let scale = field.scale.parse::<f32>().unwrap();
             self.checks.extend(quote! {
-                let scaled = (self.#ident * #scale).round();
+                let scaled = (#numeric_value * #scale).round();
                 if !scaled.is_finite() || !(-32768.0..=32767.0).contains(&scaled) {
                     return Err(#invalid);
                 }
             });
-            self.encode.extend(quote! {
-                let scaled = (self.#ident * #scale).round();
-                #[allow(clippy::cast_possible_truncation)]
-                let value = scaled as i16;
-                bytes[#offset..#end].copy_from_slice(&value.to_be_bytes());
-            });
-            self.decode.extend(quote! {
-                #ident: f32::from(i16::from_be_bytes([bytes[#offset], bytes[#offset + 1]])) / #scale,
-            });
+            self.emit_scaled_f32(ident, ty, offset..end, &numeric_value, construct, scale);
             return;
         }
         if !field.choices.is_empty() {
@@ -451,10 +492,44 @@ impl CodecBodies {
             });
         }
         self.encode
-            .extend(quote!(bytes[#offset..#end].copy_from_slice(&self.#ident.to_be_bytes());));
+            .extend(quote!(bytes[#offset..#end].copy_from_slice(&#numeric_value.to_be_bytes());));
         let indexes = offset..end;
-        self.decode
-            .extend(quote!(#ident: <#ty>::from_be_bytes([#(bytes[#indexes]),*]),));
+        if let Some(constructor) = construct {
+            self.decode.extend(
+                quote!(#ident: <#ty>::#constructor(f32::from_be_bytes([#(bytes[#indexes]),*])),),
+            );
+        } else {
+            self.decode
+                .extend(quote!(#ident: <#ty>::from_be_bytes([#(bytes[#indexes]),*]),));
+        }
+    }
+
+    fn emit_scaled_f32(
+        &mut self,
+        ident: &syn::Ident,
+        ty: &syn::Type,
+        range: std::ops::Range<usize>,
+        numeric_value: &TokenStream,
+        construct: Option<syn::Ident>,
+        scale: f32,
+    ) {
+        let start = range.start;
+        let end = range.end;
+        self.encode.extend(quote! {
+            let scaled = (#numeric_value * #scale).round();
+            #[allow(clippy::cast_possible_truncation)]
+            let value = scaled as i16;
+            bytes[#start..#end].copy_from_slice(&value.to_be_bytes());
+        });
+        if let Some(constructor) = construct {
+            self.decode.extend(quote! {
+                #ident: <#ty>::#constructor(f32::from(i16::from_be_bytes([bytes[#start], bytes[#start + 1]])) / #scale),
+            });
+        } else {
+            self.decode.extend(quote! {
+                #ident: f32::from(i16::from_be_bytes([bytes[#start], bytes[#start + 1]])) / #scale,
+            });
+        }
     }
 }
 
@@ -490,6 +565,16 @@ fn metadata_tokens(schema: &[Field]) -> Vec<TokenStream> {
                 (quote!(Some(#min)), quote!(Some(#max)))
             };
             let unit = &field.unit;
+            let step = field.step.as_ref().map_or_else(
+                || quote!(None),
+                |step| {
+                    let step = step.parse::<f32>().unwrap();
+                    quote!(Some(#step))
+                },
+            );
+            let decimals = field
+                .decimals
+                .map_or_else(|| quote!(None), |decimals| quote!(Some(#decimals)));
             let choices = field.choices.iter().map(
             |(value, label)| quote!(::vescpkg_rs::ConfigChoice { value: #value, label: #label }),
         );
@@ -507,6 +592,8 @@ fn metadata_tokens(schema: &[Field]) -> Vec<TokenStream> {
                     max: #max,
                     unit: #unit,
                     scale: #scale,
+                    step: #step,
+                    decimals: #decimals,
                     visible_if: #visible_if,
                     choices: &[#(#choices),*],
                 }

@@ -101,6 +101,10 @@ pub struct ConfigField {
     pub max: Option<ConfigValue>,
     /// Display unit suffix.
     pub unit: &'static str,
+    /// Editor step increment, when explicitly configured.
+    pub step: Option<f32>,
+    /// Editor display decimal places for float fields, when explicitly configured.
+    pub decimals: Option<u8>,
     /// Scale applied to the stored numeric value for display.
     pub scale: f32,
     /// Optional visibility expression for host settings editors.

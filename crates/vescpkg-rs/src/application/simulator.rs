@@ -276,8 +276,12 @@ impl<A: VescApp> AppSimulator<A> {
     pub fn run_replay(&mut self, replay: &CsvRideReplay) {
         self.reset_capture();
         self.failures.clear();
-        for frame in replay.frames() {
-            self.step_at(frame.timestamp_ms, frame.inputs);
+        for (index, frame) in replay.frames().iter().enumerate() {
+            if let Some(readings) = replay.frame_readings(index) {
+                self.step_at_rich(frame.timestamp_ms, frame.inputs, &readings, None);
+            } else {
+                self.step_at(frame.timestamp_ms, frame.inputs);
+            }
         }
     }
 
@@ -285,7 +289,7 @@ impl<A: VescApp> AppSimulator<A> {
     pub fn run_scenario(&mut self, scenario: &SimulationScenario) {
         self.reset_capture();
         self.failures.clear();
-        for frame in scenario.frames() {
+        for (index, frame) in scenario.frames().iter().enumerate() {
             if let Some(failure) = frame.failure
                 && self.failures.len() < SIMULATOR_SNAPSHOT_CAPACITY
             {
@@ -294,8 +298,45 @@ impl<A: VescApp> AppSimulator<A> {
                     failure,
                 });
             }
-            self.step_at_with_failure(frame.timestamp_ms, frame.inputs, frame.failure);
+            if let Some(readings) = scenario.frame_readings(index) {
+                self.step_at_rich(frame.timestamp_ms, frame.inputs, &readings, frame.failure);
+            } else {
+                self.step_at_with_failure(frame.timestamp_ms, frame.inputs, frame.failure);
+            }
         }
+    }
+
+    fn step_at_rich(
+        &mut self,
+        timestamp_ms: u64,
+        inputs: AppInputs,
+        rich: &AppReadings,
+        failure: Option<SimulatedFailure>,
+    ) {
+        self.set_inputs(inputs);
+        let mut merged = self.readings;
+        merged.motor_current = rich.motor_current;
+        merged.battery_current = rich.battery_current;
+        merged.battery_power = battery_power(merged.battery_current, merged.battery_voltage);
+        merged.duty_cycle = rich.duty_cycle;
+        merged.mosfet_temperature = rich.mosfet_temperature;
+        merged.motor_temperature = rich.motor_temperature;
+        merged.battery_level = rich.battery_level;
+        merged.imu_orientation = rich.imu_orientation;
+        merged.imu_gyro = rich.imu_gyro;
+        self.set_readings(merged);
+        self.clock_elapsed_ms = timestamp_ms;
+        let delta = self
+            .previous_callback_ms
+            .map_or(0, |previous| timestamp_ms.saturating_sub(previous));
+        self.invoke_update(
+            AppClock::with_delta(
+                Duration::from_millis(timestamp_ms),
+                Duration::from_millis(delta),
+                self.tick,
+            ),
+            failure.map(app_failure),
+        );
     }
 
     fn reset_capture(&mut self) {

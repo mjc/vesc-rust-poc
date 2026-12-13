@@ -188,6 +188,7 @@ mod bindings;
 mod bms;
 mod capabilities;
 mod clock;
+pub mod control;
 mod data_recorder;
 mod declaration_macros;
 mod eeprom;
@@ -223,6 +224,10 @@ mod test_ffi;
 mod timer;
 mod uart;
 
+pub use control::{
+    ControlConfigError, DebounceTimer, HysteresisThreshold, LowPassFilter, PidConfig,
+    PidController, SlewRateLimiter,
+};
 pub use firmware_str::FirmwareStr;
 pub use uart::UartDuplexMode;
 
@@ -541,9 +546,10 @@ pub mod prelude {
         dispatch_typed_message, vesc_app, vesc_package,
     };
     pub use crate::{
-        ConfigChoice, ConfigError, ConfigField, ConfigKind, ConfigValue, FlushPermission,
-        ManagedStorage, ManagedStorageError, Settings, SettingsStorageError, VescChoice,
-        VescConfig,
+        ConfigChoice, ConfigError, ConfigField, ConfigKind, ConfigValue, ControlConfigError,
+        DebounceTimer, FlushPermission, HysteresisThreshold, LowPassFilter, ManagedStorage,
+        ManagedStorageError, PidConfig, PidController, Settings, SettingsStorageError,
+        SlewRateLimiter, VescChoice, VescConfig,
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};

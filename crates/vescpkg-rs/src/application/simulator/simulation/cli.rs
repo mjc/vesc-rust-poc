@@ -49,6 +49,12 @@ pub fn run_simulation_cli<A: VescApp>() -> Result<bool, SimulationCliError> {
         return Ok(false);
     }
     args.remove(0);
+    if args.len() == 1 && args.first().is_some_and(|arg| arg == "--list-scenarios") {
+        for (name, description) in SimulationScenario::builtin_descriptions() {
+            println!("{name}\t{description}");
+        }
+        return Ok(true);
+    }
     let request = Request::parse(&args)?;
     let mut simulator = AppSimulator::<A>::new();
     if let Some(path) = request.replay {
@@ -64,9 +70,11 @@ pub fn run_simulation_cli<A: VescApp>() -> Result<bool, SimulationCliError> {
             "missing-sensors" => {
                 SimulationScenario::missing_sensors(request.samples, request.interval_ms)
             }
+            "thermal-throttle" => SimulationScenario::thermal_throttle(request.samples, request.interval_ms),
+            "regen-braking" => SimulationScenario::regen_braking(request.samples, request.interval_ms),
             name => {
                 return Err(SimulationCliError::Arguments(format!(
-                    "unknown scenario {name:?}; use hill-climb, low-battery, or missing-sensors"
+                    "unknown scenario {name:?}; use hill-climb, low-battery, missing-sensors, thermal-throttle, or regen-braking"
                 )));
             }
         }
@@ -166,8 +174,9 @@ fn snapshots_json(snapshots: &[SimulationSnapshot]) -> String {
         let _ = fmt::Write::write_fmt(
             &mut out,
             format_args!(
-                "{{\"timestamp_ms\":{},\"tick\":{},\"inputs\":{{\"erpm\":{},\"input_voltage\":{},\"pitch_radians\":{}}},\"events\":[",
+                "{{\"timestamp_ms\":{},\"delta_ms\":{},\"tick\":{},\"inputs\":{{\"erpm\":{},\"input_voltage\":{},\"pitch_radians\":{}}},\"events\":[",
                 snapshot.clock.elapsed.as_millis(),
+                snapshot.clock.delta.as_millis(),
                 snapshot.clock.tick,
                 optional(snapshot.inputs.erpm),
                 optional(snapshot.inputs.input_voltage),
@@ -178,10 +187,19 @@ fn snapshots_json(snapshots: &[SimulationSnapshot]) -> String {
             if event_index != 0 {
                 out.push(',');
             }
-            let _ = fmt::Write::write_fmt(
-                &mut out,
-                format_args!("{{\"code\":{},\"value\":{}}}", event.code, event.value),
-            );
+            let _ =
+                fmt::Write::write_fmt(
+                    &mut out,
+                    format_args!(
+                        "{{\"code\":{},{}\"value\":{}}}",
+                        event.code,
+                        snapshot.outputs.event_name(event_index).map_or(
+                            String::new(),
+                            |name| format!("\"name\":{},", json_string(name))
+                        ),
+                        event.value
+                    ),
+                );
         }
         out.push_str("],\"telemetry\":[");
         for (point_index, point) in snapshot.outputs.telemetry().iter().enumerate() {
@@ -190,12 +208,39 @@ fn snapshots_json(snapshots: &[SimulationSnapshot]) -> String {
             }
             let _ = fmt::Write::write_fmt(
                 &mut out,
-                format_args!("{{\"key\":{},\"value\":{}}}", point.key, point.value),
+                format_args!(
+                    "{{\"key\":{},{}\"value\":{}}}",
+                    point.key,
+                    snapshot.outputs.telemetry_name(point_index).map_or(
+                        String::new(),
+                        |name| format!("\"name\":{},", json_string(name))
+                    ),
+                    point.value
+                ),
             );
         }
         out.push_str("]}");
     }
     out.push(']');
+    out
+}
+
+fn json_string(value: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = fmt::Write::write_fmt(&mut out, format_args!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
     out
 }
 
@@ -206,6 +251,27 @@ fn optional(value: Option<f32>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_json_contains_delta_and_named_outputs_with_escaping() {
+        let mut outputs = crate::AppOutputs::new();
+        outputs.publish_named(1, "metric\\\"name", 2.0);
+        outputs.notify_named(2, "event\\\\name", 3.0);
+        let snapshots = [SimulationSnapshot {
+            clock: crate::AppClock::with_delta(
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(10),
+                1,
+            ),
+            inputs: crate::AppInputs::default(),
+            readings: crate::AppReadings::default(),
+            outputs,
+        }];
+        let json = snapshots_json(&snapshots);
+        assert!(json.contains("\"delta_ms\":10"));
+        assert!(json.contains("metric\\\\\\\"name"));
+        assert!(json.contains("event\\\\\\\\name"));
+    }
 
     #[test]
     fn cli_parser_rejects_mixed_replay_and_scenario_inputs() {
