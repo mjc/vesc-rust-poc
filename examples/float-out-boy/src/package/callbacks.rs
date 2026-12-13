@@ -22,16 +22,43 @@ pub(crate) fn handle_float_out_boy_app_data_packet(
 
 pub(crate) struct FloatOutBoyAppData;
 
-fn float_out_boy_command(bytes: &[u8]) -> Option<(FloatOutBoyAppDataCommand, &[u8])> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FloatOutBoyCommandHeaderError {
+    Truncated(usize),
+    InvalidPackageId(u8),
+}
+
+fn float_out_boy_command(
+    bytes: &[u8],
+) -> Result<Option<(FloatOutBoyAppDataCommand, &[u8])>, FloatOutBoyCommandHeaderError> {
     let [package_id, command, payload @ ..] = bytes else {
-        return None;
+        return Err(FloatOutBoyCommandHeaderError::Truncated(bytes.len()));
     };
     if *package_id != FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID {
-        return None;
+        return Err(FloatOutBoyCommandHeaderError::InvalidPackageId(*package_id));
     }
-    FloatOutBoyAppDataCommand::try_from(*command)
+    Ok(FloatOutBoyAppDataCommand::try_from(*command)
         .ok()
-        .map(|command| (command, payload))
+        .map(|command| (command, payload)))
+}
+
+#[inline(never)]
+fn log_float_out_boy_command_header_error(
+    effects: &vescpkg_rs::FirmwareEffects,
+    error: FloatOutBoyCommandHeaderError,
+) {
+    let mut log = vescpkg_rs::FirmwareLog::<64>::new();
+    match error {
+        FloatOutBoyCommandHeaderError::Truncated(len) => {
+            log.write_bytes(b"Received command data too short: ");
+            log.write_bytes(if len == 0 { b"0 bytes." } else { b"1 byte." });
+        }
+        FloatOutBoyCommandHeaderError::InvalidPackageId(package_id) => {
+            log.write_bytes(b"Invalid Package ID: ");
+            log.write_u8_decimal(package_id);
+        }
+    }
+    let _ = log.flush(effects);
 }
 
 fn finish_restored_config(
@@ -42,6 +69,43 @@ fn finish_restored_config(
         let migration = context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
         context.with_state_mut(|state| state.finish_configure_active(migration));
     }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_phased_tune_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    command: FloatOutBoyAppDataCommand,
+    payload: &[u8],
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) -> Option<bool> {
+    if !matches!(
+        command,
+        FloatOutBoyAppDataCommand::TuneDefaults
+            | FloatOutBoyAppDataCommand::RuntimeTune
+            | FloatOutBoyAppDataCommand::TuneTilt
+            | FloatOutBoyAppDataCommand::TuneOther
+            | FloatOutBoyAppDataCommand::Booster
+    ) {
+        return None;
+    }
+
+    Some(
+        reply
+            .with_scratch::<{ crate::config::FLOAT_OUT_BOY_CONFIG_LEN }, _>(|config| {
+                context.with_state_mut(|state| {
+                    config.copy_from_slice(state.serialized_config());
+                    let Some(commit) =
+                        FloatOutBoyPackageState::prepare_tune_config(config, command, payload)
+                    else {
+                        return false;
+                    };
+                    state.commit_prepared_tune(config, commit, now());
+                    true
+                })
+            })
+            .unwrap_or(false),
+    )
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -63,13 +127,12 @@ fn handle_config_save_packet(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn restore_persisted_config_in_context(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    restored_at: Option<vescpkg_rs::TimestampTicks>,
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
     handtest_only: bool,
 ) {
     let loaded = context.with_effects(super::state::load_persisted_config);
-    let firmware = context.firmware();
     let committed = context.with_state_mut(|state| {
-        let restored_at = restored_at.unwrap_or_else(|| firmware.clock().now());
+        let restored_at = now();
         let committed = if handtest_only {
             state.commit_handtest_restore(&loaded, restored_at)
         } else {
@@ -90,7 +153,7 @@ fn handle_config_restore_packet(
     if !context.with_state_mut(super::state::FloatOutBoyPackageState::begin_config_eeprom_read) {
         return true;
     }
-    restore_persisted_config_in_context(context, Some(now()), false);
+    restore_persisted_config_in_context(context, now, false);
     true
 }
 
@@ -109,7 +172,9 @@ fn handle_lock_packet(
         let mut loaded = context.with_effects(super::state::load_persisted_config);
         let applied = context.with_state_mut(|state| {
             let applied = state.apply_lock_from_persisted(&mut loaded, *disabled != 0, now());
-            state.finish_config_eeprom_read();
+            if !applied {
+                state.finish_config_eeprom_read();
+            }
             applied
         });
         if applied {
@@ -119,6 +184,7 @@ fn handle_lock_packet(
             let migration =
                 context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
             context.with_state_mut(|state| {
+                state.finish_config_eeprom_read();
                 if stored {
                     state.acknowledge_command_config_write(now());
                 }
@@ -133,13 +199,14 @@ fn handle_lock_packet(
 fn handle_handtest_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     payload: &[u8],
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
     let Some(restore) = context.with_state_mut(|state| state.prepare_handtest_command(payload))
     else {
         return false;
     };
     if restore {
-        restore_persisted_config_in_context(context, None, true);
+        restore_persisted_config_in_context(context, now, true);
     }
     true
 }
@@ -148,116 +215,21 @@ fn handle_handtest_packet(
 fn handle_flywheel_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     payload: &[u8],
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
     let Some(restore) = context.with_state_mut(|state| state.prepare_flywheel_command(payload))
     else {
         return false;
     };
     if restore {
-        restore_persisted_config_in_context(context, None, false);
+        restore_persisted_config_in_context(context, now, false);
     }
     true
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn handle_set_trail_config_packet(
+fn handle_effectful_float_out_boy_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    reply: &mut vescpkg_rs::AppDataReply<'_>,
-    payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
-) -> bool {
-    use super::state::TrailConfigUpdateDisposition;
-
-    let prepared =
-        context.with_state_mut(|state| state.prepare_trail_config_update(payload, now()));
-    let status = match prepared.disposition {
-        TrailConfigUpdateDisposition::RejectedInvalidPayload => {
-            crate::trail::TrailConfigAckStatus::RejectedInvalidPayload
-        }
-        TrailConfigUpdateDisposition::AppliedInMemoryOnly => {
-            crate::trail::TrailConfigAckStatus::AppliedInMemoryOnly
-        }
-        TrailConfigUpdateDisposition::PersistNow => {
-            let stored = context.with_effects(|effects| {
-                super::state::store_companion_trail_config(effects, &prepared.config)
-            });
-            let finished_at = now();
-            context.with_state_mut(|state| {
-                state.finish_trail_config_persistence(&prepared.config, stored, finished_at);
-            });
-            if stored {
-                crate::trail::TrailConfigAckStatus::AppliedAndPersisted
-            } else {
-                crate::trail::TrailConfigAckStatus::AppliedPersistenceFailed
-            }
-        }
-    };
-    reply
-        .write_with_scratch::<{ crate::trail::TrailConfigV1::SET_RESPONSE_BYTES }>(|scratch| {
-            crate::trail::encode_set_trail_config_response_into(status, &prepared.config, scratch)
-        })
-        .is_ok()
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-fn handle_phased_get_trail_config_packet(
-    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    reply: &mut vescpkg_rs::AppDataReply<'_>,
-) -> bool {
-    let config = context.with_state(FloatOutBoyPackageState::trail_config);
-    reply
-        .write_with_scratch::<{ crate::trail::TrailConfigV1::GET_RESPONSE_BYTES }>(|scratch| {
-            crate::trail::encode_get_trail_config_response_into(&config, scratch)
-        })
-        .is_ok()
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-fn handle_phased_trail_session_info_packet(
-    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    reply: &mut vescpkg_rs::AppDataReply<'_>,
-) -> bool {
-    let info = context.with_state(FloatOutBoyPackageState::trail_session_info);
-    reply
-        .write_with_scratch::<{ crate::trail::TrailSessionInfoV1::RESPONSE_BYTES }>(|scratch| {
-            info.encode_response_into(scratch)
-        })
-        .is_ok()
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-fn handle_phased_trail_telemetry_packet(
-    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    reply: &mut vescpkg_rs::AppDataReply<'_>,
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
-) -> bool {
-    let telemetry = context.with_state_mut(|state| state.take_trail_telemetry_snapshot(now()));
-    reply
-        .write_with_scratch::<{ crate::trail::TrailTelemetryV1::RESPONSE_BYTES }>(|scratch| {
-            telemetry.encode_response_into(scratch)
-        })
-        .is_ok()
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-fn handle_phased_trail_contact_telemetry_packet(
-    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    reply: &mut vescpkg_rs::AppDataReply<'_>,
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
-) -> bool {
-    let telemetry =
-        context.with_state_mut(|state| state.take_trail_contact_telemetry_snapshot(now()));
-    reply
-        .write_with_scratch::<{ float_out_boy_protocol::trail_contact::TRAIL_CONTACT_TELEMETRY_BYTES }>(|scratch| {
-            telemetry.encode_response_into(scratch)
-        })
-        .is_ok()
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-pub(super) fn handle_effectful_float_out_boy_packet(
-    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    reply: &mut vescpkg_rs::AppDataReply<'_>,
     command: FloatOutBoyAppDataCommand,
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
@@ -268,11 +240,8 @@ pub(super) fn handle_effectful_float_out_boy_packet(
             Some(handle_config_restore_packet(context, now))
         }
         FloatOutBoyAppDataCommand::Lock => Some(handle_lock_packet(context, payload, now)),
-        FloatOutBoyAppDataCommand::HandTest => Some(handle_handtest_packet(context, payload)),
-        FloatOutBoyAppDataCommand::Flywheel => Some(handle_flywheel_packet(context, payload)),
-        FloatOutBoyAppDataCommand::SetTrailConfig => {
-            Some(handle_set_trail_config_packet(context, reply, payload, now))
-        }
+        FloatOutBoyAppDataCommand::HandTest => Some(handle_handtest_packet(context, payload, now)),
+        FloatOutBoyAppDataCommand::Flywheel => Some(handle_flywheel_packet(context, payload, now)),
         _ => None,
     }
 }
@@ -289,9 +258,14 @@ fn handle_phased_info_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
 ) -> bool {
-    let snapshot = context.with_state(FloatOutBoyPackageState::info_snapshot);
+    let gnss_capable = context
+        .firmware()
+        .gnss()
+        .snapshot()
+        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0);
+    let snapshot = context.with_state_mut(|state| state.info_snapshot());
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
-    super::state::reply_info_snapshot(snapshot, false, payload, &mut write_reply)
+    super::state::reply_info_snapshot(snapshot, gnss_capable, payload, &mut write_reply)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -299,7 +273,7 @@ fn handle_phased_legacy_realtime_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
 ) -> bool {
-    let snapshot = context.with_state(FloatOutBoyPackageState::legacy_realtime_snapshot);
+    let snapshot = context.with_state_mut(|state| state.legacy_realtime_snapshot());
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
     super::state::reply_legacy_realtime_data(snapshot, &mut write_reply)
 }
@@ -313,7 +287,7 @@ fn handle_phased_realtime_data_packet(
 ) -> bool {
     let sampled = super::state::RealtimeTelemetrySnapshot::sample(telemetry);
     let timestamp = now();
-    let snapshot = context.with_state(FloatOutBoyPackageState::realtime_data_snapshot);
+    let snapshot = context.with_state_mut(|state| state.realtime_data_snapshot());
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
     super::state::reply_realtime_data(snapshot, sampled, timestamp, &mut write_reply)
 }
@@ -329,11 +303,26 @@ fn handle_phased_realtime_selected_packet(
     let Some(request) = crate::protocol::FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
         return false;
     };
+    let gnss = if request.selects_gnss() {
+        let Ok(snapshot) = context.firmware().gnss().snapshot() else {
+            return false;
+        };
+        Some(snapshot)
+    } else {
+        None
+    };
     let sampled = super::state::RuntimeAllDataTelemetrySnapshot::sample(telemetry, true, true);
     let timestamp = now();
-    let snapshot = context.with_state(FloatOutBoyPackageState::realtime_selected_snapshot);
+    let snapshot = context.with_state_mut(|state| state.realtime_selected_snapshot());
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
-    super::state::reply_realtime_selected(request, snapshot, sampled, timestamp, &mut write_reply)
+    super::state::reply_realtime_selected(
+        request,
+        snapshot,
+        sampled,
+        gnss,
+        timestamp,
+        &mut write_reply,
+    )
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -350,9 +339,15 @@ fn handle_phased_all_data_packet(
             crate::protocol::encode_float_out_boy_all_data_fault_response(fault).as_bytes(),
         ),
         super::state::AllDataQueryPlan::State(request, sampled) => {
-            let (payloads, duty_raw) = context
-                .with_state(|state| (state.all_data_payloads(), state.motor_duty_raw_signed()));
-            super::state::reply_all_data(request, payloads, duty_raw, sampled, &mut write_reply)
+            let (payloads, motor_duty_raw) =
+                context.with_state_mut(|state| (state.all_data_payloads(), state.motor_duty_raw()));
+            super::state::reply_all_data(
+                request,
+                payloads,
+                motor_duty_raw,
+                sampled,
+                &mut write_reply,
+            )
         }
     }
 }
@@ -364,10 +359,12 @@ fn handle_phased_alerts_list_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
 ) -> bool {
-    let history = context.with_state(FloatOutBoyPackageState::alert_tracker_snapshot);
+    let history = context.with_state_mut(|state| state.alert_tracker_snapshot());
     reply
-        .write_with(|writer| {
-            super::state::encode_alerts_list(&history, telemetry, payload, writer);
+        .write_with_scratch::<{ super::state::ALERTS_RESPONSE_CAPACITY }>(|scratch| {
+            Some(super::state::encode_alerts_list(
+                &history, telemetry, payload, scratch,
+            ))
         })
         .is_ok()
 }
@@ -381,6 +378,7 @@ fn handle_phased_query_packet(
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> Option<bool> {
     match command {
+        FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => Some(true),
         FloatOutBoyAppDataCommand::RealtimeDataIds => {
             Some(handle_phased_realtime_ids_packet(reply))
         }
@@ -400,18 +398,6 @@ fn handle_phased_query_packet(
         FloatOutBoyAppDataCommand::AlertsList => Some(handle_phased_alerts_list_packet(
             context, telemetry, reply, payload,
         )),
-        FloatOutBoyAppDataCommand::GetTrailConfig => {
-            Some(handle_phased_get_trail_config_packet(context, reply))
-        }
-        FloatOutBoyAppDataCommand::TrailSessionInfo => {
-            Some(handle_phased_trail_session_info_packet(context, reply))
-        }
-        FloatOutBoyAppDataCommand::TrailTelemetry => {
-            Some(handle_phased_trail_telemetry_packet(context, reply, now))
-        }
-        FloatOutBoyAppDataCommand::TrailContactTelemetry => Some(
-            handle_phased_trail_contact_telemetry_packet(context, reply, now),
-        ),
         _ => None,
     }
 }
@@ -441,7 +427,7 @@ fn handle_phased_lcm_packet(
             context, telemetry, reply, payload,
         )),
         FloatOutBoyAppDataCommand::LcmLightInfo => {
-            let snapshot = context.with_state(FloatOutBoyPackageState::lcm_light_info_snapshot);
+            let snapshot = context.with_state_mut(|state| state.lcm_light_info_snapshot());
             Some(reply.write(snapshot.encode().as_bytes()).is_ok())
         }
         FloatOutBoyAppDataCommand::LcmLightControl => {
@@ -449,12 +435,12 @@ fn handle_phased_lcm_packet(
             Some(true)
         }
         FloatOutBoyAppDataCommand::LcmDeviceInfo => {
-            let snapshot = context.with_state(FloatOutBoyPackageState::lcm_device_info_snapshot);
+            let snapshot = context.with_state_mut(|state| state.lcm_device_info_snapshot());
             Some(reply.write(snapshot.encode().as_bytes()).is_ok())
         }
         FloatOutBoyAppDataCommand::LcmGetBattery => {
             let battery_level = telemetry.battery_level().as_fraction();
-            let enabled = context.with_state(FloatOutBoyPackageState::lcm_enabled);
+            let enabled = context.with_state_mut(|state| state.lcm_enabled());
             Some(
                 reply
                     .write(
@@ -529,12 +515,21 @@ impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
         // `third_party/float-out-boy/src/main.c:2143-2225`.
         let firmware = context.firmware();
         let mut now = || firmware.clock().now();
-        let Some((command, payload)) = float_out_boy_command(packet.as_bytes()) else {
-            return;
+        let bytes = packet.as_bytes();
+        let (command, payload) = match float_out_boy_command(bytes) {
+            Ok(Some(command)) => command,
+            Ok(None) => return,
+            Err(error) => {
+                context.with_effects(|effects| {
+                    log_float_out_boy_command_header_error(effects, error);
+                });
+                return;
+            }
         };
-        if handle_effectful_float_out_boy_packet(context, reply, command, payload, &mut now)
-            .is_some()
-        {
+        if handle_effectful_float_out_boy_packet(context, command, payload, &mut now).is_some() {
+            return;
+        }
+        if handle_phased_tune_packet(context, reply, command, payload, &mut now).is_some() {
             return;
         }
         let telemetry = firmware.telemetry();

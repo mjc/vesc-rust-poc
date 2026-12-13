@@ -15,6 +15,7 @@ fn transition_input(previous: FloatOutBoyRideState) -> FloatOutBoyStateTransitio
         previous,
         run_state: previous.run_state(),
         ready_flywheel_stop: false,
+        flywheel_footpad_stop: false,
         state_engage: false,
         stop_condition: None,
     }

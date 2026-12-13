@@ -41,13 +41,15 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
         FloatOutBoyMode::Normal,
     );
     let setpoint = Angle::from_degrees(0.0);
-    let setpoints =
-        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
+    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
+    );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
-            .with_setpoints(setpoints),
+            .with_setpoints(setpoints)
+            .with_booster_torque(MotorTorque::ZERO),
     );
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -61,6 +63,18 @@ fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
         assert!(config.set(
             crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
             vescpkg_rs::IntegralCurrentGain::new(0.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::KP_BRAKE_FIELD,
+            vescpkg_rs::PidScale::new(1.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_ANGLE_FIELD,
+            Angle::from_degrees(100.0)
+        ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
+            MotorCurrent::new(Current::ZERO)
         ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
@@ -104,13 +118,15 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
         FloatOutBoyMode::Normal,
     );
     let setpoint = Angle::from_degrees(1.0);
-    let setpoints =
-        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
+    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
+    );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
-            .with_setpoints(setpoints),
+            .with_setpoints(setpoints)
+            .with_booster_torque(MotorTorque::ZERO),
     );
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -180,13 +196,15 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
         FloatOutBoyMode::Normal,
     );
     let setpoint = Angle::from_degrees(10_000.0);
-    let setpoints =
-        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
+    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
+    );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
-            .with_setpoints(setpoints),
+            .with_setpoints(setpoints)
+            .with_booster_torque(MotorTorque::ZERO),
     );
     edit_config(&mut state, |config| {
         assert!(config.set(
@@ -239,12 +257,14 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
     ] {
         let payloads = sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Running, mode);
         let setpoint = Angle::from_degrees(10.0);
-        let setpoints =
-            FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
+        let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+            setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
+        );
         let payloads = payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
             .with_balance_pitch(Angle::from_radians(0.0))
-            .with_setpoints(setpoints);
+            .with_setpoints(setpoints)
+            .with_booster_torque(MotorTorque::ZERO);
         let payloads = if matches!(mode, FloatOutBoyMode::Flywheel) {
             payloads.with_footpad(FloatOutBoyFootpadSample::new(
                 Voltage::from_volts(0.0),
@@ -299,8 +319,9 @@ fn app_data_running_wheelslip_without_traction_control_smooths_current_like_floa
         .ride_state()
         .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
     let setpoint = Angle::from_degrees(1.0);
-    let setpoints =
-        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
+    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
+    );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(10.0)))
@@ -356,6 +377,7 @@ fn normal_algorithm_trace_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(0.0)))
+            .with_booster_torque(MotorTorque::ZERO)
             .with_motor_battery_voltage(BatteryVoltage::new(Voltage::from_volts(72.0)))
             .with_electrical_speed(ElectricalSpeed::new(Rpm::from_revolutions_per_minute(0.0)))
             .with_vehicle_speed(VehicleSpeed::new(Speed::from_meters_per_second(0.0)))
@@ -450,11 +472,13 @@ fn app_data_normal_algorithm_trace_matches_float_out_boy_loop_order() {
     // `third_party/float-out-boy/src/main.c:869-875`;
     // then NORMAL PID and the regular motor-current limit run at
     // `third_party/float-out-boy/src/main.c:918-956` before requesting motor
-    // current.
+    // current. Raw pitch equals the centered board setpoint here, so the
+    // booster proportional is zero by `third_party/float-out-boy/src/main.c:921-922`.
     assert!(
         (running_payloads.setpoints().board().as_degrees() - expected_board_setpoint).abs()
             < 0.0001
     );
+    assert_f32_eq!(running_payloads.booster_torque().as_newton_meters(), 0.0);
     assert!(
         (running_payloads.balance_current().current().as_amps() - expected_smoothed_current).abs()
             < 0.0001
@@ -548,6 +572,8 @@ fn darkride_balance_fixture(
         Angle::ZERO,
         Angle::ZERO,
         Angle::ZERO,
+        Angle::ZERO,
+        Angle::ZERO,
     );
     let mut state = FloatOutBoyPackageState::new(payloads.with_setpoints(setpoints));
     edit_config(&mut state, |config| {
@@ -563,42 +589,25 @@ fn darkride_balance_fixture(
             crate::config::FloatOutBoyBalanceConfig::KI_FIELD,
             IntegralCurrentGain::new(0.0)
         ));
+        assert!(config.set(
+            crate::config::FloatOutBoyBalanceConfig::BOOSTER_CURRENT_FIELD,
+            MotorCurrent::new(Current::ZERO)
+        ));
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::ZERO));
     state.motor_config.motor_current_limits = vescpkg_rs::DirectionalCurrentLimits::new(
         MotorCurrentLimit::new(Current::from_amps(limits.0)),
         MotorCurrentLimit::new(Current::from_amps(limits.1)),
     );
-    state.motor_config.battery_current_limits = vescpkg_rs::DirectionalCurrentLimits::new(
-        InputCurrent::from_amps(100.0),
-        InputCurrent::from_amps(-100.0),
-    );
-    state.motor_config.mosfet_temperature_limit_start =
-        TemperatureLimitStart::new(Temperature::from_degrees_celsius(80.0));
-    state.motor_config.mosfet_temperature_limit_end =
-        TemperatureLimitEnd::new(Temperature::from_degrees_celsius(100.0));
-    state.motor_config.motor_temperature_limit_start =
-        TemperatureLimitStart::new(Temperature::from_degrees_celsius(100.0));
-    state.motor_config.motor_temperature_limit_end =
-        TemperatureLimitEnd::new(Temperature::from_degrees_celsius(120.0));
     state.balance_loop.balance_current = MotorCurrent::new(Current::from_amps(seeded_balance_amps));
     state.balance_loop.softstart_pid_limit = MotorCurrent::new(Current::from_amps(100.0));
-    state
-        .trail_allocator
-        .seed_fb_ema_for_test(seeded_balance_amps);
-    state.trail_bounds = crate::trail::precompute_motor_bounds(
-        &state.trail_config,
-        &state.trail_hardware_headroom_input(),
-        crate::trail::BoardSpeed::ZERO,
-        state.all_data_payloads.ride_state().mode(),
-    );
     state
 }
 
 #[test]
 fn imu_control_sample_darkride_ema_and_traction_control_match_motor_boundary() {
     let elapsed = VescSeconds::from_seconds(0.01);
-    let alpha_25hz = 1.0 - (-elapsed.as_seconds() * core::f32::consts::TAU * 25.0).exp();
+    let alpha_25hz = vescpkg_rs::ema_alpha_elapsed(Frequency::from_hertz(25.0), elapsed);
     let sample = imu_sample_with_rates(AngularVelocity::ZERO, AngularVelocity::ZERO, elapsed);
     let make_state = |traction_control| {
         let mut state = darkride_balance_fixture(10.0, 1.0, 0.0, (100.0, 100.0), 10.0);
@@ -651,7 +660,7 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
     use FloatOutBoyDarkRideState::{Active, Upright};
 
     let elapsed = VescSeconds::from_seconds(0.01);
-    let alpha_25hz = 1.0 - (-elapsed.as_seconds() * core::f32::consts::TAU * 25.0).exp();
+    let alpha_25hz = vescpkg_rs::ema_alpha_elapsed(Frequency::from_hertz(25.0), elapsed);
     let telemetry = FirmwareTest::new().with_zero_motor();
     telemetry.set_imu_ready(true);
     let mut state = darkride_balance_fixture(6.0, 4.0, 0.5, (15.0, 8.0), 5.0);
@@ -664,10 +673,10 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
     let steps = [
         (Upright, 30.0_f32, 6.0_f32, 2.0_f32, 15.0_f32, true),
         (Active, 150.0_f32, 6.0_f32, -2.0_f32, 8.0_f32, true),
-        (Active, 150.0_f32, 6.0_f32, 2.0_f32, 8.0_f32, true),
-        (Upright, 30.0_f32, 6.0_f32, -2.0_f32, 15.0_f32, true),
-        (Upright, 30.0_f32, 1.0_f32, -2.0_f32, 15.0_f32, false),
-        (Active, 150.0_f32, 1.0_f32, 2.0_f32, 8.0_f32, false),
+        (Active, 150.0_f32, 6.0_f32, 2.0_f32, 15.0_f32, true),
+        (Upright, 30.0_f32, 6.0_f32, -2.0_f32, 8.0_f32, true),
+        (Upright, 30.0_f32, 1.0_f32, -2.0_f32, 8.0_f32, false),
+        (Active, 150.0_f32, 1.0_f32, 2.0_f32, 15.0_f32, false),
     ];
 
     for (tick, (darkride, roll_deg, setpoint_deg, measured_amps, expected_limit, expect_clamped)) in
@@ -686,6 +695,8 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
             )
             .with_setpoints(FloatOutBoyRealtimeRuntimeSetpoints::new(
                 Angle::from_degrees(setpoint_deg),
+                Angle::ZERO,
+                Angle::ZERO,
                 Angle::ZERO,
                 Angle::ZERO,
                 Angle::ZERO,

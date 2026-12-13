@@ -75,33 +75,6 @@ fn input_tilt_uses_serialized_filter_time_constant() {
 }
 
 #[test]
-fn input_tilt_limits_both_directions_and_reversals_to_100_degrees_per_second() {
-    let mut remote = RemoteControlState::default();
-    remote.configure_input_tilt(
-        VescSeconds::from_seconds(0.001),
-        SampleRate::from_hertz(500.0),
-    );
-    let limit = Angle::from_degrees(10.0);
-    let elapsed = VescSeconds::from_seconds(0.002);
-
-    // Each saturated 2 ms step is 0.2 degrees. Mirror the same input history
-    // so each reversal starts with equal and opposite filter motion.
-    for sign in [1.0, -1.0] {
-        remote.reset_runtime_vars();
-        for (input, expected) in [(sign, 0.2 * sign), (-sign, 0.0), (-sign, -0.2 * sign)] {
-            remote.set_input(SignedRatio::from_ratio_const(input));
-            let degrees = remote
-                .update_input_tilt_elapsed(limit, elapsed)
-                .as_degrees();
-            assert!(
-                (degrees - expected).abs() < 0.000_001,
-                "input {input}, expected {expected}, got {degrees}"
-            );
-        }
-    }
-}
-
-#[test]
 fn input_tilt_reversal_eventually_crosses_zero() {
     let mut remote_control = RemoteControlState::default();
     remote_control.set_input(SignedRatio::from_ratio_const(1.0));
@@ -615,4 +588,33 @@ fn remote_command_preceding_disengage_epoch_keeps_move_grace_across_rollover() {
         post_rollover.move_target,
         Some(Speed::from_kilometers_per_hour(5.0))
     );
+}
+
+#[test]
+fn refloat_command_range_respects_grace_and_speed_limit_across_tick_wrap() {
+    for epoch in [0_u32, u32::MAX - 10_000] {
+        for value in -127_i8..=127 {
+            for limit in [0.0_f32, 3.0, 12.0] {
+                let mut remote = RemoteControlState::default();
+                for elapsed in [19_999, 20_000, 20_001] {
+                    assert!(handle_packet(
+                        &mut remote,
+                        TimestampTicks::from_ticks(epoch.wrapping_add(elapsed)),
+                        TimestampTicks::from_ticks(epoch),
+                        Speed::from_kilometers_per_hour(limit),
+                        &remote_packet(value),
+                    ));
+                    let ratio = f32::from(value) / 127.0;
+                    assert!((remote.input().as_ratio() - ratio).abs() < 1e-6);
+                    if elapsed <= 20_000 {
+                        assert_eq!(remote.move_target, None);
+                    } else {
+                        let expected = ratio * if limit == 0.0 { 5.0 } else { limit };
+                        let actual = remote.move_target.unwrap().as_kilometers_per_hour();
+                        assert!((actual - expected).abs() < 2e-6);
+                    }
+                }
+            }
+        }
+    }
 }

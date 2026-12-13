@@ -143,12 +143,8 @@ impl<const N: usize> FirmwareFaultHistory<N> {
         self.fatal
     }
 
-    /// Visit retained records newer than `since`, oldest first.
-    pub fn for_each_record_since(
-        &self,
-        since: TimestampTicks,
-        mut visit: impl FnMut(FirmwareFaultRecord) -> bool,
-    ) {
+    /// Visit all retained records, oldest first.
+    pub fn for_each_record(&self, mut visit: impl FnMut(FirmwareFaultRecord) -> bool) {
         for logical_index in 0..self.ring.len(N) {
             let Some(record) = self
                 .ring
@@ -159,10 +155,19 @@ impl<const N: usize> FirmwareFaultHistory<N> {
             else {
                 continue;
             };
-            if record.timestamp.is_after(since) && !visit(record) {
+            if !visit(record) {
                 break;
             }
         }
+    }
+
+    /// Visit retained records newer than `since`, oldest first.
+    pub fn for_each_record_since(
+        &self,
+        since: TimestampTicks,
+        mut visit: impl FnMut(FirmwareFaultRecord) -> bool,
+    ) {
+        self.for_each_record(|record| !record.timestamp.is_after(since) || visit(record));
     }
 
     fn push(&mut self, record: FirmwareFaultRecord) {
@@ -330,5 +335,20 @@ mod tests {
             true
         });
         assert_eq!(after_zero, [TimestampTicks::from_ticks(5)]);
+
+        let mut all_records = Vec::new();
+        history.for_each_record(|record| {
+            all_records.push(record.timestamp);
+            true
+        });
+        assert_eq!(
+            all_records,
+            [
+                TimestampTicks::from_ticks(u32::MAX - 5),
+                TimestampTicks::from_ticks(u32::MAX),
+                TimestampTicks::from_ticks(0),
+                TimestampTicks::from_ticks(5),
+            ]
+        );
     }
 }

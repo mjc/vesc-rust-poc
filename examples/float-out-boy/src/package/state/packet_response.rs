@@ -12,16 +12,17 @@ use crate::protocol::{
     encode_float_out_boy_realtime_data_response_with_runtime,
     encode_float_out_boy_realtime_selected_response,
 };
-use vescpkg_rs::prelude::{SignedRatio, TimestampTicks};
-use vescpkg_rs::{
-    AmpHoursCharged, AmpHoursDischarged, BatteryLevel, BatteryVoltage, DataRecorderFlags,
-    FirmwareFault, FirmwareFaultWireCode, MotorTelemetry, OdometerMeters, TripDistance,
+use vescpkg_rs::prelude::{
+    AmpHoursCharged, AmpHoursDischarged, BatteryLevel, BatteryVoltage, FirmwareFault,
+    FirmwareFaultWireCode, OdometerMeters, SignedRatio, TimestampTicks, TripDistance,
     WattHoursCharged, WattHoursDischarged,
 };
+use vescpkg_rs::{DataRecorderFlags, MotorTelemetry};
 
 #[derive(Clone, Copy)]
 pub(in crate::package) struct InfoSnapshot {
     hardware_led_mode_id: u8,
+    internal_leds_operational: bool,
     data_recorder_capable: bool,
 }
 
@@ -29,6 +30,7 @@ pub(in crate::package) struct InfoSnapshot {
 pub(in crate::package) struct LegacyRealtimeSnapshot {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     remote_input: SignedRatio,
+    atr_accel_diff: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -172,11 +174,11 @@ pub(in crate::package) fn prepare_all_data_query(
     // three-byte COMMAND_GET_ALLDATA packets at `third_party/float-out-boy/src/main.c:2212-2218`.
     let request = FloatOutBoyAllDataRequest::parse_payload(payload);
     match (request, telemetry.firmware_fault()) {
-        // Preserve the fail-closed behavior for an ABI value this SDK
-        // cannot safely represent in Float Out Boy's wire format.
         (None, _) | (Some(_), FirmwareFault::Unknown) => AllDataQueryPlan::Invalid,
         (Some(_), FirmwareFault::Active(fault)) => AllDataQueryPlan::Fault(fault.wire_code()),
-        (Some(request), FirmwareFault::None) => {
+        // Preserve the fail-closed behavior for an ABI value this SDK
+        // cannot safely represent in Float Out Boy's wire format.
+        (Some(request), _) => {
             let mode = request.mode();
             AllDataQueryPlan::State(
                 request,
@@ -192,7 +194,7 @@ pub(in crate::package) fn prepare_all_data_query(
 
 pub(in crate::package) fn reply_info_snapshot(
     snapshot: InfoSnapshot,
-    gnss_active: bool,
+    gnss_capable: bool,
     payload: &[u8],
     reply: &mut impl FnMut(&[u8]) -> bool,
 ) -> bool {
@@ -203,8 +205,9 @@ pub(in crate::package) fn reply_info_snapshot(
     let response = encode_float_out_boy_info_response(
         payload,
         snapshot.hardware_led_mode_id,
-        gnss_active,
+        snapshot.internal_leds_operational,
         snapshot.data_recorder_capable,
+        gnss_capable,
     );
     reply(response.as_bytes())
 }
@@ -227,6 +230,7 @@ pub(in crate::package) fn reply_legacy_realtime_data(
         &encode_float_out_boy_get_realtime_data_response_with_remote(
             &snapshot.all_data_payloads,
             snapshot.remote_input,
+            snapshot.atr_accel_diff,
         ),
     )
 }
@@ -263,6 +267,7 @@ pub(in crate::package) fn reply_realtime_selected(
     request: FloatOutBoyRealtimeSelectedRequest,
     mut snapshot: RealtimeSelectedSnapshot,
     telemetry: RuntimeAllDataTelemetrySnapshot,
+    gnss: Option<vescpkg_rs::GnssSnapshot>,
     timestamp: TimestampTicks,
     reply: &mut impl FnMut(&[u8]) -> bool,
 ) -> bool {
@@ -276,6 +281,7 @@ pub(in crate::package) fn reply_realtime_selected(
             &snapshot.all_data_payloads,
             header,
             snapshot.live_values,
+            gnss,
         )
         .as_bytes(),
     )
@@ -284,43 +290,41 @@ pub(in crate::package) fn reply_realtime_selected(
 pub(in crate::package) fn reply_all_data(
     request: FloatOutBoyAllDataRequest,
     mut all_data_payloads: FloatOutBoyAllDataPayloads,
-    duty_raw: SignedRatio,
+    motor_duty_raw: vescpkg_rs::prelude::Ratio,
     telemetry: RuntimeAllDataTelemetrySnapshot,
     reply: &mut impl FnMut(&[u8]) -> bool,
 ) -> bool {
     telemetry.apply_in_place(&mut all_data_payloads);
+    // Refloat `cmd_send_all_data` encodes unfiltered `d->motor.duty_raw * 100 + 128`.
+    all_data_payloads.set_duty_cycle(vescpkg_rs::prelude::DutyCycle::new(SignedRatio::clamped(
+        motor_duty_raw.as_ratio(),
+    )));
     // Refloat commit 98bfe765 keeps the last reason available to
     // later command-7 readers after its active condition ends.
-    reply(
-        all_data_payloads
-            .encode_response_with_duty_raw(request, duty_raw)
-            .as_bytes(),
-    )
+    reply(all_data_payloads.encode_response(request).as_bytes())
 }
 
 impl FloatOutBoyPackageState {
     fn realtime_header_snapshot(&self) -> RealtimeHeaderSnapshot {
         RealtimeHeaderSnapshot {
             fatal_error: self.alert_tracker.fatal_error(),
-            data_recorder: self.data_recorder_available_flags(),
+            data_recorder: self.data_recorder.available_flags(),
         }
     }
 
     pub(in crate::package) fn info_snapshot(&self) -> InfoSnapshot {
         InfoSnapshot {
             hardware_led_mode_id: self.serialized_config.hardware_led_mode().id(),
-            data_recorder_capable: self.data_recorder_has_capability(),
+            internal_leds_operational: self.internal_leds_operational(),
+            data_recorder_capable: self.data_recorder.has_capability(),
         }
-    }
-
-    pub(in crate::package) const fn motor_duty_raw_signed(&self) -> SignedRatio {
-        SignedRatio::clamped(self.motor_duty_raw.as_ratio())
     }
 
     pub(in crate::package) fn legacy_realtime_snapshot(&self) -> LegacyRealtimeSnapshot {
         LegacyRealtimeSnapshot {
             all_data_payloads: self.all_data_payloads,
             remote_input: self.remote_control.input(),
+            atr_accel_diff: self.ride_modifiers.atr_accel_diff(),
         }
     }
 
@@ -352,7 +356,16 @@ impl FloatOutBoyPackageState {
         payload: &[u8],
     ) -> bool {
         match command {
-            Command::Info => reply_info_snapshot(self.info_snapshot(), false, payload, reply),
+            Command::Info => {
+                let gnss_capable = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                    effects
+                        .firmware()
+                        .gnss()
+                        .snapshot()
+                        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0)
+                });
+                reply_info_snapshot(self.info_snapshot(), gnss_capable, payload, reply)
+            }
             Command::RealtimeDataIds => reply_realtime_data_ids(reply),
             _ => false,
         }
@@ -390,10 +403,20 @@ impl FloatOutBoyPackageState {
         let Some(request) = FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
             return false;
         };
+        let gnss = if request.selects_gnss() {
+            let Ok(snapshot) = vescpkg_rs::test_support::with_firmware_effects(|effects| {
+                effects.firmware().gnss().snapshot()
+            }) else {
+                return false;
+            };
+            Some(snapshot)
+        } else {
+            None
+        };
         let sampled_telemetry = RuntimeAllDataTelemetrySnapshot::sample(telemetry, true, true);
         let timestamp = now();
         let snapshot = self.realtime_selected_snapshot();
-        reply_realtime_selected(request, snapshot, sampled_telemetry, timestamp, reply)
+        reply_realtime_selected(request, snapshot, sampled_telemetry, gnss, timestamp, reply)
     }
 
     #[cfg(test)]
@@ -411,7 +434,7 @@ impl FloatOutBoyPackageState {
             AllDataQueryPlan::State(request, sampled_telemetry) => reply_all_data(
                 request,
                 self.all_data_payloads,
-                self.motor_duty_raw_signed(),
+                self.motor_duty_raw,
                 sampled_telemetry,
                 reply,
             ),

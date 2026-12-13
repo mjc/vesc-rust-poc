@@ -70,39 +70,18 @@ fn package_stop_clears_live_recorder_activity() {
 
 #[test]
 fn recorder_samples_and_streams_source_wire_packets() {
-    use core::num::NonZeroU8;
-    use float_out_boy_protocol::trail_telemetry::{TrailTuningHeaderV1, TrailTuningSampleV1};
-
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
-    );
     let _ = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     state.sample_data_recorder(TimestampTicks::from_ticks(0x0102_0304));
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
-    );
 
     let (_, header) = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
     );
-    assert_eq!(
-        TrailTuningHeaderV1::decode_response(&header[0]),
-        Ok(TrailTuningHeaderV1 {
-            sample_count: 1,
-            schema_version: 1,
-            sample_size: 31,
-            sample_rate_hz: 620,
-            decimation: NonZeroU8::MIN,
-        })
-    );
+    assert_eq!(&header[0][..7], &[101, 42, 0, 0, 0, 1, 14]);
 
     let (_, data) = handle(
         &mut state,
@@ -111,10 +90,11 @@ fn recorder_samples_and_streams_source_wire_packets() {
             &[2, 2, 0, 0, 0, 0],
         ),
     );
-    assert_eq!(&data[0][..10], &[101, 43, 0, 0, 0, 0, 1, 2, 3, 4]);
-    assert_eq!(data[0].len(), 37);
-    let sample = TrailTuningSampleV1::decode(&data[0][6..37]).expect("valid sample");
-    assert_eq!(sample.timestamp_ticks, 0x0102_0304);
+    assert_eq!(
+        &data[0][..11],
+        &[101, 43, 0, 0, 0, 0, 1, 2, 3, 4, 0b0000_1101]
+    );
+    assert_eq!(data[0].len(), 39);
 }
 
 #[test]
@@ -230,10 +210,6 @@ fn recorder_makes_duplicate_and_regressing_timestamps_strictly_increasing() {
     for timestamp in [0, 0, 1, 1] {
         state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
     }
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
-    );
 
     let (_, data) = handle(
         &mut state,
@@ -242,7 +218,7 @@ fn recorder_makes_duplicate_and_regressing_timestamps_strictly_increasing() {
             &[2, 2, 0, 0, 0, 0],
         ),
     );
-    for (offset, expected) in [(6, 1), (37, 2), (68, 3), (99, 4)] {
+    for (offset, expected) in [(6, 1), (39, 2), (72, 3), (105, 4)] {
         assert_eq!(&data[0][offset..offset + 4], &u32::to_be_bytes(expected));
     }
 }
@@ -412,10 +388,6 @@ fn empty_and_out_of_range_data_requests_match_refloat_response_policy() {
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     state.sample_data_recorder(TimestampTicks::from_ticks(1));
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
-    );
     let (_, out_of_range) = handle(
         &mut state,
         &request(
@@ -471,10 +443,6 @@ fn data_response_paginates_at_the_refloat_send_buffer_boundary() {
     for timestamp in 1..=24 {
         state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
     }
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
-    );
 
     let (_, first_page) = handle(
         &mut state,
@@ -483,22 +451,22 @@ fn data_response_paginates_at_the_refloat_send_buffer_boundary() {
             &[2, 2, 0, 0, 0, 0],
         ),
     );
-    assert_eq!(first_page[0].len(), 502);
+    assert_eq!(first_page[0].len(), 501);
     assert_eq!(&first_page[0][2..6], &[0, 0, 0, 0]);
     assert_eq!(&first_page[0][6..10], &[0, 0, 0, 1]);
-    assert_eq!(&first_page[0][471..475], &[0, 0, 0, 16]);
+    assert_eq!(&first_page[0][468..472], &[0, 0, 0, 15]);
 
     let (_, second_page) = handle(
         &mut state,
         &request(
             FloatOutBoyAppDataCommand::DataRecordRequest,
-            &[2, 2, 0, 0, 0, 16],
+            &[2, 2, 0, 0, 0, 15],
         ),
     );
-    assert_eq!(second_page[0].len(), 254);
-    assert_eq!(&second_page[0][2..6], &[0, 0, 0, 16]);
-    assert_eq!(&second_page[0][6..10], &[0, 0, 0, 17]);
-    assert_eq!(&second_page[0][223..227], &[0, 0, 0, 24]);
+    assert_eq!(second_page[0].len(), 303);
+    assert_eq!(&second_page[0][2..6], &[0, 0, 0, 15]);
+    assert_eq!(&second_page[0][6..10], &[0, 0, 0, 16]);
+    assert_eq!(&second_page[0][270..274], &[0, 0, 0, 24]);
 }
 
 #[test]
@@ -513,727 +481,83 @@ fn data_reply_snapshot_rejects_a_sample_length_larger_than_the_wire_buffer() {
 }
 
 #[test]
-fn trail_tuning_profile_is_default_and_rejects_legacy_compact_selection() {
-    use core::num::NonZeroU8;
-    use float_out_boy_protocol::trail_contact::TrailContactHeaderV1;
-    use float_out_boy_protocol::trail_telemetry::{
-        DataRecorderProfile, TrailTuningHeaderV1, decode_data_recorder_profile_ack,
-    };
-
+fn refloat_recording_advertises_and_delivers_latency_at_every_page_offset() {
+    // RT_DATA_ALL_ITEMS in e96ddab, restricted to R entries by VISIT_REC.
+    let ids = [
+        "control.dt",
+        "control.freq",
+        "control.latency",
+        "erpm",
+        "dir_current",
+        "duty_cycle",
+        "batt_voltage",
+        "pitch",
+        "balance_pitch",
+        "setpoint",
+        "atr.setpoint",
+        "torque_tilt.setpoint",
+        "balance_current",
+        "atr.transition_boost",
+    ];
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
-
-    let (_, query_default) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5]),
-    );
-    assert_eq!(query_default, [vec![101, 41, 1, 5, 1]]);
-    assert_eq!(
-        decode_data_recorder_profile_ack(&query_default[0]),
-        Ok(DataRecorderProfile::TrailTuning)
-    );
-
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-    state.sample_data_recorder(TimestampTicks::from_ticks(11));
-    let (_, pre_switch_hdr) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    assert_eq!(
-        TrailTuningHeaderV1::decode_response(&pre_switch_hdr[0]).map(|h| h.sample_count),
-        Ok(1)
-    );
-
-    // Selecting legacy Compact (0) is ignored and preserves the active capture.
-    let (_, reject_compact) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 0]),
-    );
-    assert_eq!(reject_compact, [vec![101, 41, 1, 5, 1]]);
-    let (_, preserved_hdr) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    assert_eq!(
-        TrailTuningHeaderV1::decode_response(&preserved_hdr[0]).map(|h| h.sample_count),
-        Ok(1)
-    );
-
-    let (_, switch_contact) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
-    );
-    assert_eq!(switch_contact, [vec![101, 41, 1, 5, 2]]);
-    let (_, contact_hdr) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    assert_eq!(
-        TrailContactHeaderV1::decode_response(&contact_hdr[0]).map(|h| h.sample_count),
-        Ok(0)
-    );
-
-    let (_, switch_trail) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
-    );
-    assert_eq!(switch_trail, [vec![101, 41, 1, 5, 1]]);
-
-    let (_, unknown_profile) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 99]),
-    );
-    assert_eq!(unknown_profile, [vec![101, 41, 1, 5, 1]]);
-
-    let (_, cleared_hdr) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    assert_eq!(
-        TrailTuningHeaderV1::decode_response(&cleared_hdr[0]),
-        Ok(TrailTuningHeaderV1 {
-            sample_count: 0,
-            schema_version: 1,
-            sample_size: 31,
-            sample_rate_hz: 620,
-            decimation: NonZeroU8::MIN,
-        })
-    );
-}
-
-#[test]
-fn trail_tuning_profile_records_bit31_masks_and_wraps() {
-    use float_out_boy_protocol::trail_telemetry::{
-        TRAIL_LIMIT_HIGH_BIT_DIAG, TRAIL_TUNING_SAMPLE_BYTES, TrailTuningHeaderV1,
-        TrailTuningSampleV1,
-    };
-
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
-    );
-
-    state.all_data_payloads.set_ride_state(
-        state
-            .all_data_payloads
-            .ride_state()
-            .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::Detected),
-    );
-    let cfg = crate::trail::TrailConfigV1::DEFAULT;
-    state.seed_trail_config(cfg);
-    state.trail_observer_output = crate::trail::ObserverOutput {
-        prime_state: crate::trail::ObserverPrimeState::Primed,
-        v_board: crate::trail::BoardSpeed::from_meters_per_second(5.5),
-        a_load: crate::trail::Acceleration::from_meters_per_second_squared(1.75),
-        s_v: 0.96,
-        ..crate::trail::ObserverOutput::default()
-    };
-    state.balance_loop.balance_current =
-        vescpkg_rs::MotorCurrent::new(vescpkg_rs::prelude::Current::from_amps(24.5));
-    state.all_data_payloads.set_setpoints(
-        crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
-            vescpkg_rs::Angle::from_degrees(-1.5),
-            vescpkg_rs::Angle::ZERO,
-            vescpkg_rs::Angle::ZERO,
-            vescpkg_rs::Angle::ZERO,
-        ),
-    );
-    state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
-        theta_load_active: vescpkg_rs::Angle::from_degrees(-1.8),
-        setpoint_active: vescpkg_rs::Angle::from_degrees(-1.5),
-        i_cmd_active: vescpkg_rs::MotorCurrent::from_amps(24.5),
-        limit_flags: TRAIL_LIMIT_HIGH_BIT_DIAG,
-        ..crate::trail::TrailControlCompensationSnapshot::default()
-    });
-
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-    for tick in 100..128_u32 {
+    state.trigger_data_recorder(true);
+    let dt = vescpkg_rs::VescSeconds::from_seconds(0.001);
+    let mut stamp = 14_000;
+    for initial in [0, stamp] {
+        state.update_imu_latency(true, vescpkg_rs::TimerInstant::from_raw(initial), dt);
+    }
+    for tick in 1..=24 {
+        stamp += 28_000;
+        state.update_imu_latency(true, vescpkg_rs::TimerInstant::from_raw(stamp), dt);
         state.sample_data_recorder(TimestampTicks::from_ticks(tick));
     }
-
-    let (_, hdr) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    let decoded_hdr =
-        TrailTuningHeaderV1::decode_response(&hdr[0]).expect("TrailTuning header decodes");
-    assert_eq!(decoded_hdr.sample_count, 24);
-    assert_eq!(decoded_hdr.sample_size, 31);
-    assert_eq!(decoded_hdr.sample_rate_hz, 620);
-
-    let (_, page0) = handle(
-        &mut state,
-        &request(
-            FloatOutBoyAppDataCommand::DataRecordRequest,
-            &[2, 2, 0, 0, 0, 0],
-        ),
-    );
-    assert_eq!(page0[0].len(), 6 + 16 * TRAIL_TUNING_SAMPLE_BYTES);
-    let first = TrailTuningSampleV1::decode(&page0[0][6..6 + TRAIL_TUNING_SAMPLE_BYTES])
-        .expect("sample 0 decodes");
-    assert_eq!(first.timestamp_ticks, 104);
-    assert_eq!(first.mode, crate::trail::TrailMode::TrailFeel);
-    assert!(first.observer_valid);
-    assert!(
-        first.gate_mask.contains(
-            float_out_boy_protocol::trail_telemetry::TRAIL_GATE_PROTECTION_OR_FAULT_PRESENT
-        )
-    );
-    assert!(first.limit_mask.contains(TRAIL_LIMIT_HIGH_BIT_DIAG));
-    assert!((first.v_board_m_s - 5.5).abs() <= 0.01);
-    assert!((first.a_load_m_s2 - 1.75).abs() <= 0.002);
-    assert!((first.setpoint_active_deg - (-1.5)).abs() <= 0.01);
-    assert!((first.i_cmd_active_a - 24.5).abs() <= 0.02);
-}
-
-#[test]
-fn data_recorder_falls_back_to_620hz_when_imu_filter_frequency_is_zero() {
-    use float_out_boy_protocol::trail_telemetry::TrailTuningHeaderV1;
-
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::ZERO);
-    assert_eq!(state.data_recorder_sample_rate_hz, 620);
-
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-    for tick in 100..128_u32 {
-        state.sample_data_recorder(TimestampTicks::from_ticks(tick));
+    let command = FloatOutBoyAppDataCommand::DataRecordRequest;
+    let (_, header) = handle(&mut state, &request(command, &[2, 1]));
+    let mut cursor = &header[0][7..];
+    assert_eq!(usize::from(header[0][6]), ids.len());
+    for id in ids {
+        let (len, rest) = cursor.split_first().unwrap();
+        let (name, rest) = rest.split_at(usize::from(*len));
+        assert_eq!(name, id.as_bytes());
+        cursor = rest;
     }
-    let (_, hdr) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    let decoded_hdr =
-        TrailTuningHeaderV1::decode_response(&hdr[0]).expect("TrailTuning header decodes");
-    assert_eq!(decoded_hdr.sample_rate_hz, 620);
-
-    state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::from_hertz(832.0));
-    assert_eq!(state.data_recorder_sample_rate_hz, 832);
-    let (_, rate_832_status) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
-    );
-    // 24 slots @ 832 Hz -> duration = floor(24 * 100 / 832) = 2 cs.
-    assert_eq!(rate_832_status, [vec![101, 41, 1, 0b110, 255, 0, 2]]);
-
-    // Returning to ZERO after 832 Hz falls both header and ring rate back to 620 Hz.
-    state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::ZERO);
-    assert_eq!(state.data_recorder_sample_rate_hz, 620);
-    let (_, fallback_status) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
-    );
-    assert_eq!(fallback_status, [vec![101, 41, 1, 0b110, 255, 0, 3]]);
-
-    // Fractional rate rounds identically for header and ring (619.6 -> 620).
-    state.configure_data_recorder_sample_rate(vescpkg_rs::SampleRate::from_hertz(619.6));
-    assert_eq!(state.data_recorder_sample_rate_hz, 620);
-    let (_, fractional_status) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
-    );
-    assert_eq!(fractional_status, [vec![101, 41, 1, 0b110, 255, 0, 3]]);
-}
-
-#[test]
-fn trail_tuning_recorder_uses_current_imu_tick_fast_fields_and_retains_capture_decimation() {
-    use float_out_boy_protocol::trail_telemetry::{TrailTuningHeaderV1, TrailTuningSampleV1};
-
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state.configure_data_recorder_sample_rate(SampleRate::from_hertz(620.0));
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
-    );
-    let cfg = crate::trail::TrailConfigV1::DEFAULT;
-    state.seed_trail_config(cfg);
-    state.record_trail_tick_telemetry(&crate::trail::TrailControlCompensationSnapshot {
-        i_cmd_active: vescpkg_rs::MotorCurrent::from_amps(5.0),
-        setpoint_active: vescpkg_rs::Angle::from_degrees(0.25),
-        ..crate::trail::TrailControlCompensationSnapshot::default()
-    });
-
-    // Advance fast-loop state on the IMU tick without refreshing `record_trail_tick_telemetry`.
-    state.balance_loop.balance_current =
-        vescpkg_rs::MotorCurrent::new(vescpkg_rs::prelude::Current::from_amps(31.5));
-    state.all_data_payloads.set_setpoints(
-        crate::protocol::FloatOutBoyRealtimeRuntimeSetpoints::new(
-            vescpkg_rs::Angle::from_degrees(-1.75),
-            vescpkg_rs::Angle::ZERO,
-            vescpkg_rs::Angle::ZERO,
-            vescpkg_rs::Angle::ZERO,
-        ),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-    state.sample_data_recorder(TimestampTicks::from_ticks(42));
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
-    );
-
-    // Changing decimation after stopping must not relabel the retained capture's header.
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 4]),
-    );
-    let (_, hdr) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    let decoded_hdr =
-        TrailTuningHeaderV1::decode_response(&hdr[0]).expect("TrailTuning header decodes");
-    assert_eq!(decoded_hdr.sample_count, 1);
-    assert_eq!(decoded_hdr.decimation.get(), 1);
-
-    let (_, page) = handle(
-        &mut state,
-        &request(
-            FloatOutBoyAppDataCommand::DataRecordRequest,
-            &[2, 2, 0, 0, 0, 0],
-        ),
-    );
-    let sample = TrailTuningSampleV1::decode(&page[0][6..]).expect("sample decodes");
-    assert!((sample.i_cmd_active_a - 31.5).abs() <= 0.02);
-    assert!((sample.setpoint_active_deg - (-1.75)).abs() <= 0.01);
-}
-
-#[test]
-fn trail_tuning_recorder_rejects_data_page_while_recording_is_active() {
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 1]),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-    state.sample_data_recorder(TimestampTicks::from_ticks(10));
-
-    let (_, while_recording) = handle(
-        &mut state,
-        &request(
-            FloatOutBoyAppDataCommand::DataRecordRequest,
-            &[2, 2, 0, 0, 0, 0],
-        ),
-    );
-    assert!(while_recording.is_empty());
-
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    let (_, after_header) = handle(
-        &mut state,
-        &request(
-            FloatOutBoyAppDataCommand::DataRecordRequest,
-            &[2, 2, 0, 0, 0, 0],
-        ),
-    );
-    assert_eq!(after_header.len(), 1);
-}
-
-#[cfg(test)]
-fn make_contact_recorder_test_state(capacity_samples: usize) -> FloatOutBoyPackageState {
-    use crate::package::test_support::sample_all_data_payloads_with_ride_state;
-    use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
-    use float_out_boy_protocol::trail_contact::TRAIL_CONTACT_SAMPLE_BYTES;
-
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
-        FloatOutBoyRunState::Running,
-        FloatOutBoyMode::Normal,
-    ));
-    state.initialize_data_recorder(Some(vescpkg_rs::FirmwareDataRecorderBuffer::for_test(
-        capacity_samples * TRAIL_CONTACT_SAMPLE_BYTES,
-    )));
-    state.seed_trail_config(crate::trail::TrailConfigV1 {
-        wheel_radius_m: 0.133,
-        ..crate::trail::TrailConfigV1::DEFAULT
-    });
-    state
-}
-
-#[test]
-fn profile2_storage_swap_500hz_only_wrapping_and_page_packing() {
-    use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
-    use float_out_boy_protocol::trail_contact::{
-        TRAIL_CONTACT_HEADER_PROFILE_TAG, TRAIL_CONTACT_SAMPLE_BYTES, TrailContactHeaderV1,
-        TrailContactSampleV1,
-    };
-    use float_out_boy_protocol::trail_telemetry::{
-        DataRecorderProfile, decode_data_recorder_profile_ack,
-    };
-    use vescpkg_rs::*;
-
-    let mut state = make_contact_recorder_test_state(10);
-    let (_, ack2) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
-    );
-    assert_eq!(
-        decode_data_recorder_profile_ack(&ack2[0]),
-        Ok(DataRecorderProfile::TrailContactInput)
-    );
-    assert!(state.data_recorder_has_capability());
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 0]),
-    );
-    assert!(state.data_recorder_has_capability());
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-
-    for tick in 0_u32..10 {
-        state.sample_data_recorder(TimestampTicks::from_ticks(tick));
-    }
-    assert_eq!(state.trail_contact_recorder_len(), 0);
-
-    let (first, last) = {
-        let fw = FirmwareTest::new();
-        fw.set_imu_ready(true);
-        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-        let elapsed = VescSeconds::from_seconds(0.002);
-        for step in 0_u32..14 {
-            let _ = tick_float_out_boy_main_thread_with_elapsed(
-                &mut state,
-                &fw.telemetry(),
-                &fw.imu(),
-                &fw.motor(),
-                adc,
-                adc,
-                TimestampTicks::from_ticks((step + 1) * 20 + u32::from(step == 13) * 3),
-                elapsed,
+    assert!(cursor.is_empty());
+    for offset in 0_u8..24 {
+        let (_, reply) = handle(&mut state, &request(command, &[2, 2, 0, 0, 0, offset]));
+        let records = &reply[0][6..];
+        let size = 5 + 2 * ids.len();
+        assert_eq!(
+            records.len(),
+            (24 - usize::from(offset)).min(505 / size) * size
+        );
+        for (record, tick) in records.chunks_exact(size).zip(offset + 1..) {
+            assert_eq!(record[..4], u32::from(tick).to_be_bytes());
+            assert_eq!(
+                record[9..11],
+                vescpkg_rs::protocol_buffer::float16_auto_bits(f32::from(tick)).to_be_bytes()
             );
         }
-        drop(fw);
-
-        let (_, blocked) = handle(
-            &mut state,
-            &request(
-                FloatOutBoyAppDataCommand::DataRecordRequest,
-                &[2, 2, 0, 0, 0, 0],
-            ),
-        );
-        assert!(blocked.is_empty());
-
-        let (_, hdr_pkt) = handle(
-            &mut state,
-            &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-        );
-        assert_eq!(hdr_pkt[0][6], TRAIL_CONTACT_HEADER_PROFILE_TAG);
-        let hdr = TrailContactHeaderV1::decode_response(&hdr_pkt[0]).expect("header decodes");
-        assert_eq!(
-            (hdr.sample_count, hdr.sample_rate_hz, hdr.decimation),
-            (10, 500, 1)
-        );
-
-        let (_, page0) = handle(
-            &mut state,
-            &request(
-                FloatOutBoyAppDataCommand::DataRecordRequest,
-                &[2, 2, 0, 0, 0, 0],
-            ),
-        );
-        assert_eq!(page0[0].len(), 6 + 9 * TRAIL_CONTACT_SAMPLE_BYTES);
-        let first = TrailContactSampleV1::decode(&page0[0][6..6 + TRAIL_CONTACT_SAMPLE_BYTES])
-            .expect("first sample decodes");
-        let (_, page1) = handle(
-            &mut state,
-            &request(
-                FloatOutBoyAppDataCommand::DataRecordRequest,
-                &[2, 2, 0, 0, 0, 9],
-            ),
-        );
-        assert_eq!(page1[0].len(), 6 + TRAIL_CONTACT_SAMPLE_BYTES);
-        let last = TrailContactSampleV1::decode(&page1[0][6..6 + TRAIL_CONTACT_SAMPLE_BYTES])
-            .expect("last sample decodes");
-        (first, last)
-    };
-    assert_eq!(last.seq, first.seq.wrapping_add(9));
-    assert_eq!(first.dt_us, 2_000);
-    assert_eq!(last.dt_us, 2_300);
-}
-
-#[cfg(test)]
-fn step_profile2_freefall_ticks(state: &mut FloatOutBoyPackageState, tick: &mut u32, count: u16) {
-    use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
-    use vescpkg_rs::*;
-    let elapsed = VescSeconds::from_seconds(0.002);
-    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-    let freefall = vescpkg_rs::ImuReadSample::from_parts(
-        ImuAcceleration::from_axes(
-            ImuAccelerationX::new(AccelerationG::ZERO),
-            ImuAccelerationY::new(AccelerationG::ZERO),
-            ImuAccelerationZ::new(AccelerationG::from_g(0.15)),
-        ),
-        ImuAngularRate::from_axes(
-            ImuAngularRateRoll::new(AngularVelocity::ZERO),
-            ImuAngularRatePitch::new(AngularVelocity::ZERO),
-            ImuAngularRateYaw::new(AngularVelocity::ZERO),
-        ),
-        ImuMagneticField::from_axes(
-            ImuMagneticFieldX::new(MagneticFluxDensity::ZERO),
-            ImuMagneticFieldY::new(MagneticFluxDensity::ZERO),
-            ImuMagneticFieldZ::new(MagneticFluxDensity::ZERO),
-        ),
-        elapsed,
-    );
-    let fw = FirmwareTest::new();
-    fw.set_imu_ready(true);
-    for _ in 0..count {
-        *tick += 20;
-        state.handle_imu_control_sample_with_inputs(
-            freefall,
-            Angle::ZERO,
-            Angle::ZERO,
-            &fw.motor(),
-            TimestampTicks::from_ticks(*tick),
-        );
-        let _ = tick_float_out_boy_main_thread_with_elapsed(
-            state,
-            &fw.telemetry(),
-            &fw.imu(),
-            &fw.motor(),
-            adc,
-            adc,
-            TimestampTicks::from_ticks(*tick),
-            elapsed,
-        );
     }
 }
 
 #[test]
-fn profile2_stop_triggers_manual_holdoff_and_config_change_without_observer_reset() {
-    use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
-    use float_out_boy_protocol::trail_contact::{
-        ContactFlags, encode_trail_contact_trigger_payload,
-    };
-    use vescpkg_rs::*;
-
-    let mut state = make_contact_recorder_test_state(64);
-    let _ = handle(
+fn zero_imu_sample_rate_falls_back_to_refloat_620hz_for_data_recorder() {
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    state
+        .initialize_frequency_tracking(SampleRate::from_hertz(0.0), TimestampTicks::from_ticks(10));
+    let (_, replies) = handle(
         &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
     );
-    let trigger_payload =
-        encode_trail_contact_trigger_payload(ContactFlags::AIRBORNE_CONFIRMED, 20);
-    let _ = handle(
-        &mut state,
-        &request(
-            FloatOutBoyAppDataCommand::DataRecordRequest,
-            &trigger_payload,
-        ),
+    assert_eq!(replies.len(), 1);
+    let mut expected = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    expected.initialize_frequency_tracking(
+        SampleRate::from_hertz(620.0),
+        TimestampTicks::from_ticks(10),
     );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
+    let (_, expected_replies) = handle(
+        &mut expected,
+        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
     );
-
-    let mut tick = 0_u32;
-    step_profile2_freefall_ticks(&mut state, &mut tick, 45);
-    assert!(
-        !state
-            .data_recorder_available_flags()
-            .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
-    );
-    assert!(state.trail_contact_recorder_len() > 25);
-
-    let gen_before = state.trail_contact_telemetry.reset_generation();
-    let no_trig = encode_trail_contact_trigger_payload(ContactFlags::EMPTY, 0);
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &no_trig),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-    let elapsed = VescSeconds::from_seconds(0.002);
-    let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-    {
-        let fw = FirmwareTest::new();
-        fw.set_imu_ready(true);
-        tick += 20;
-        let _ = tick_float_out_boy_main_thread_with_elapsed(
-            &mut state,
-            &fw.telemetry(),
-            &fw.imu(),
-            &fw.motor(),
-            adc,
-            adc,
-            TimestampTicks::from_ticks(tick),
-            elapsed,
-        );
-        assert!(
-            state
-                .data_recorder_available_flags()
-                .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
-        );
-        let next_config = crate::trail::TrailConfigV1 {
-            wheel_radius_m: 0.145,
-            ..state.trail_config
-        };
-        let _ = state
-            .prepare_trail_config_update(&next_config.encode(), TimestampTicks::from_ticks(tick));
-        tick += 20;
-        let _ = tick_float_out_boy_main_thread_with_elapsed(
-            &mut state,
-            &fw.telemetry(),
-            &fw.imu(),
-            &fw.motor(),
-            adc,
-            adc,
-            TimestampTicks::from_ticks(tick),
-            elapsed,
-        );
-    }
-    assert!(
-        !state
-            .data_recorder_available_flags()
-            .contains(vescpkg_rs::DataRecorderFlags::RECORDING)
-    );
-    assert_eq!(state.trail_contact_telemetry.reset_generation(), gen_before);
-    let (_, frozen_hdr_pkt) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    let frozen_hdr = float_out_boy_protocol::trail_contact::TrailContactHeaderV1::decode_response(
-        &frozen_hdr_pkt[0],
-    )
-    .expect("frozen header decodes after config-change stop");
-    assert!((frozen_hdr.wheel_radius_m - 0.133).abs() < 1.0e-6);
-}
-
-#[test]
-fn review_r2_guards_signed_zero_crc_zero_sample_meta_and_rejected_switch() {
-    use crate::package::threads::tick_float_out_boy_main_thread_with_elapsed;
-    use float_out_boy_protocol::trail_contact::{ContactFlags, TrailContactHeaderV1};
-    use float_out_boy_protocol::trail_telemetry::{
-        DataRecorderProfile, decode_data_recorder_profile_ack, encode_trail_contact_trigger_payload,
-    };
-    use vescpkg_rs::FirmwareDataRecorderBuffer;
-    use vescpkg_rs::*;
-
-    let mut state = make_contact_recorder_test_state(8);
-    let cfg_pos = crate::trail::TrailConfigV1 {
-        rolling_resistance_accel_m_s2: 0.0,
-        ..crate::trail::TrailConfigV1::DEFAULT
-    };
-    let mut cfg_neg = cfg_pos;
-    cfg_neg.rolling_resistance_accel_m_s2 = -0.0;
-    state.set_trail_active_config(cfg_pos);
-    let crc_pos = state.cached_trail_active_config_crc32();
-    state.set_trail_active_config(cfg_neg);
-    let crc_neg = state.cached_trail_active_config_crc32();
-    assert_ne!(crc_pos, crc_neg);
-
-    let no_trig = encode_trail_contact_trigger_payload(ContactFlags::EMPTY, 0);
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &no_trig),
-    );
-    let _ = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-    let next_config = crate::trail::TrailConfigV1 {
-        wheel_radius_m: 0.15,
-        ..state.trail_config
-    };
-    let _ =
-        state.prepare_trail_config_update(&next_config.encode(), TimestampTicks::from_ticks(19));
-    {
-        let fw = FirmwareTest::new();
-        fw.set_imu_ready(true);
-        let adc = AdcVoltage::new(Voltage::from_volts(3.0));
-        let _ = tick_float_out_boy_main_thread_with_elapsed(
-            &mut state,
-            &fw.telemetry(),
-            &fw.imu(),
-            &fw.motor(),
-            adc,
-            adc,
-            TimestampTicks::from_ticks(20),
-            VescSeconds::from_seconds(0.002),
-        );
-    }
-    assert!(
-        !state
-            .data_recorder_available_flags()
-            .contains(DataRecorderFlags::RECORDING)
-    );
-    assert_eq!(state.trail_contact_recorder_len(), 0);
-    let (_, zero_hdr_pkt) = handle(
-        &mut state,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
-    );
-    let zero_hdr =
-        TrailContactHeaderV1::decode_response(&zero_hdr_pkt[0]).expect("zero-sample frozen header");
-    assert!((zero_hdr.wheel_radius_m - 0.133).abs() < 1.0e-6);
-
-    let mut small = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    small.initialize_data_recorder(Some(FirmwareDataRecorderBuffer::for_test(32)));
-    let _ = handle(
-        &mut small,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 4, 1]),
-    );
-    let _ = handle(
-        &mut small,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
-    );
-    small.sample_data_recorder(TimestampTicks::from_ticks(10));
-    assert_eq!(small.data_recorder.records().len(), 1);
-    let (_, ack) = handle(
-        &mut small,
-        &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 5, 2]),
-    );
-    assert_eq!(
-        decode_data_recorder_profile_ack(&ack[0]),
-        Ok(DataRecorderProfile::TrailTuning)
-    );
-    assert!(
-        small
-            .data_recorder_available_flags()
-            .contains(DataRecorderFlags::RECORDING)
-    );
-    assert_eq!(small.data_recorder.records().len(), 1);
+    assert_eq!(replies, expected_replies);
 }

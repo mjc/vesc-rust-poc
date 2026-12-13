@@ -11,7 +11,7 @@ fn duty_input() -> HapticFeedbackInput {
         duty_cycle: Ratio::from_ratio_const(0.81),
         duty_solid_threshold: Ratio::from_ratio_const(0.85),
         speed: Speed::ZERO,
-        current_saturation: Ratio::from_ratio_const(0.0),
+        current_saturation: 0.0,
         fatal_error: false,
     }
 }
@@ -185,7 +185,7 @@ fn configured_current_saturation_starts_the_continuous_warning() {
     let mut motor_control = crate::package::motor_control::MotorControl::new();
     let mut input = duty_input();
     input.setpoint_adjustment = FloatOutBoySetpointAdjustment::None;
-    input.current_saturation = Ratio::from_ratio_const(0.81);
+    input.current_saturation = 0.81;
 
     if let Some(command) = update_haptic_feedback(
         &mut haptic,
@@ -209,4 +209,32 @@ fn negative_regen_limit_produces_refloat_battery_saturation() {
     );
 
     assert_eq!(saturation, Ratio::from_ratio_const(0.5));
+}
+
+#[test]
+fn full_current_threshold_triggers_when_filtered_current_exceeds_limit() {
+    let firmware = FirmwareTest::new();
+    let mut config = FloatOutBoyConfigImage::defaults();
+    assert!(config.editor().set(
+        crate::config::FloatOutBoyHapticConfig::CURRENT_THRESHOLD_FIELD,
+        Ratio::from_ratio_const(1.0),
+    ));
+    let mut haptic = HapticFeedbackState::new();
+    let mut motor_control = crate::package::motor_control::MotorControl::new();
+    let mut input = duty_input();
+    input.setpoint_adjustment = FloatOutBoySetpointAdjustment::None;
+    input.current_saturation = 1.1;
+
+    if let Some(command) = update_haptic_feedback(
+        &mut haptic,
+        config.haptic(),
+        input,
+        &mut motor_control,
+        TimestampTicks::from_ticks(0),
+        SampleRate::from_hertz(832.0),
+    ) {
+        command.apply(firmware.audio());
+    }
+
+    assert_eq!(firmware.foc_tone_command_count(), 1);
 }

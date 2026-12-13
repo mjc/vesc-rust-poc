@@ -10,8 +10,8 @@ use crate::protocol::{
     FloatOutBoyRunState, FloatOutBoyWheelSlipState,
 };
 use std::vec::Vec;
+use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::*;
 
 #[test]
 fn zero_current_filter_frequency_uses_refloat_twenty_hertz_fallback() {
@@ -112,10 +112,10 @@ fn mode3_ride_totals_refresh_from_motor_telemetry() {
 
     let bindings = FirmwareTest::new().with_ride_totals(
         OdometerMeters::from_meters(123_456),
-        AmpHoursDischarged::new(Charge::from_amp_hours(3.2)),
-        AmpHoursCharged::new(Charge::from_amp_hours(0.8)),
-        WattHoursDischarged::new(Energy::from_watt_hours(170.0)),
-        WattHoursCharged::new(Energy::from_watt_hours(18.5)),
+        AmpHoursDischarged::new(vescpkg_rs::Charge::from_amp_hours(3.2)),
+        AmpHoursCharged::new(vescpkg_rs::Charge::from_amp_hours(0.8)),
+        WattHoursDischarged::new(vescpkg_rs::Energy::from_watt_hours(170.0)),
+        WattHoursCharged::new(vescpkg_rs::Energy::from_watt_hours(18.5)),
         BatteryLevel::from_fraction(1.10),
     );
     let telemetry = bindings.telemetry();
@@ -337,67 +337,6 @@ fn old_firmware_flux_uses_refloat_compatibility_torque_after_config_refresh() {
 }
 
 #[test]
-fn snapshot_motor_config_captures_valid_firmware_wheel_radius_and_rejects_out_of_range() {
-    let firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    assert_eq!(state.motor_config.wheel_radius, None);
-    assert_f32_eq!(
-        state
-            .effective_wheel_radius(&crate::trail::TrailConfigV1::DEFAULT)
-            .as_meters(),
-        0.133
-    );
-
-    firmware.with_effects(|effects| {
-        effects
-            .settings()
-            .set_wheel_diameter(Distance::from_meters(0.2921))
-            .unwrap();
-    });
-    state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    assert_f32_eq!(
-        state.motor_config.wheel_radius.unwrap().as_meters(),
-        0.14605
-    );
-    assert_f32_eq!(
-        state
-            .effective_wheel_radius(&crate::trail::TrailConfigV1::DEFAULT)
-            .as_meters(),
-        0.14605
-    );
-
-    for out_of_range_diameter_m in [0.08_f32, 1.2] {
-        firmware.with_effects(|effects| {
-            effects
-                .settings()
-                .set_wheel_diameter(Distance::from_meters(out_of_range_diameter_m))
-                .unwrap();
-        });
-        state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-        assert_eq!(
-            state.motor_config.wheel_radius, None,
-            "expected None for firmware wheel diameter {out_of_range_diameter_m}"
-        );
-        assert_f32_eq!(
-            state
-                .effective_wheel_radius(&crate::trail::TrailConfigV1::DEFAULT)
-                .as_meters(),
-            0.133
-        );
-    }
-
-    for invalid_diameter_m in [0.0_f32, -0.25, 0.08, 1.2, f32::NAN, f32::INFINITY] {
-        assert_eq!(
-            super::motor_runtime::wheel_radius_from_firmware_diameter(Distance::from_meters(
-                invalid_diameter_m
-            )),
-            None,
-            "expected None for wheel diameter {invalid_diameter_m}"
-        );
-    }
-}
-
-#[test]
 fn realtime_voltage_and_temperatures_refresh_from_motor_telemetry() {
     let now = TimestampTicks::from_ticks(0);
     let bindings = FirmwareTest::new().with_input_voltage_and_temperatures(
@@ -462,8 +401,9 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
         FloatOutBoyFootpadState::None,
     );
     let setpoint = Angle::from_degrees(1.0);
-    let setpoints =
-        FloatOutBoyRealtimeRuntimeSetpoints::new(setpoint, setpoint, setpoint, setpoint);
+    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+        setpoint, setpoint, setpoint, setpoint, setpoint, setpoint,
+    );
     let mut state = FloatOutBoyPackageState::new(
         payloads
             .with_balance_current(MotorCurrent::new(Current::from_amps(10.0)))
@@ -471,6 +411,7 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
             .with_ride_state(ride_state)
             .with_footpad(no_footpads)
             .with_setpoints(setpoints)
+            .with_booster_torque(crate::motor_torque::MotorTorque::from_newton_meters(0.0))
             .with_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(0.5))),
     );
 
@@ -537,42 +478,4 @@ fn main_frequency_drift_reconfigures_filters_through_frequency_tracking() {
                 .current()
                 .as_amps()
     );
-}
-
-#[test]
-fn trail_plant_params_and_session_info_agree_on_out_of_band_firmware_torque_constant() {
-    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state.trail_active_config = crate::trail::TrailConfigV1 {
-        torque_constant_nm_per_a: 0.0,
-        ..crate::trail::TrailConfigV1::DEFAULT
-    };
-
-    // Out-of-band firmware K_t (< 0.05 N*m/A) falls back to TorqueConstant::DEFAULT in both
-    // Trail runtime physics and reported session metadata.
-    state.motor_config.motor_torque_constant = Some(
-        crate::motor_torque::MotorTorqueConstant::try_from_newton_meters_per_amp(0.042).unwrap(),
-    );
-    let plant = state.trail_plant_params(&state.trail_active_config);
-    let info = state.trail_session_info();
-    assert_eq!(plant.torque_constant, crate::trail::TorqueConstant::DEFAULT);
-    assert_f32_eq!(
-        info.torque_constant_nm_per_a,
-        plant.torque_constant.as_nm_per_a()
-    );
-
-    // Valid firmware K_t propagates identically to both runtime plant params and session info.
-    state.motor_config.motor_torque_constant = Some(
-        crate::motor_torque::MotorTorqueConstant::try_from_newton_meters_per_amp(0.62775).unwrap(),
-    );
-    let plant_fw = state.trail_plant_params(&state.trail_active_config);
-    let info_fw = state.trail_session_info();
-    assert_f32_eq!(plant_fw.torque_constant.as_nm_per_a(), 0.62775);
-    assert_f32_eq!(info_fw.torque_constant_nm_per_a, 0.62775);
-
-    // Explicit config override takes precedence over firmware K_t.
-    state.trail_active_config.torque_constant_nm_per_a = 0.45;
-    let plant_override = state.trail_plant_params(&state.trail_active_config);
-    let info_override = state.trail_session_info();
-    assert_f32_eq!(plant_override.torque_constant.as_nm_per_a(), 0.45);
-    assert_f32_eq!(info_override.torque_constant_nm_per_a, 0.45);
 }

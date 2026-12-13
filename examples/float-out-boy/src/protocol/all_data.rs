@@ -13,11 +13,11 @@ use super::{
     FloatOutBoyRideState, degrees, saturating_trunc_f32_to_i16, saturating_trunc_f32_to_u8,
     truncating_u64_to_u32,
 };
-use vescpkg_rs::prelude::Angle;
-use vescpkg_rs::{
-    AmpHoursCharged, AmpHoursDischarged, BatteryCurrent, BatteryLevel, BatteryVoltage,
+use vescpkg_rs::prelude::{
+    AmpHoursCharged, AmpHoursDischarged, Angle, BatteryCurrent, BatteryLevel, BatteryVoltage,
     DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFaultWireCode, MotorCurrent,
-    OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged, WattHoursDischarged,
+    MotorTorque, OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged,
+    WattHoursDischarged,
 };
 
 /// Maximum-capacity Float Out Boy all-data response bytes.
@@ -50,6 +50,7 @@ vescpkg_rs::typed_field_groups! {
         beep_reason: FloatOutBoyBeepReason => beep_reason => with_beep_reason,
         footpad: FloatOutBoyFootpadSample => footpad => with_footpad,
         setpoints: FloatOutBoyRealtimeRuntimeSetpoints => setpoints => with_setpoints,
+        booster_torque: MotorTorque => booster_torque => with_booster_torque,
         motor_battery_voltage: BatteryVoltage => motor_battery_voltage => with_motor_battery_voltage,
         electrical_speed: ElectricalSpeed => electrical_speed => with_electrical_speed,
         vehicle_speed: VehicleSpeed => vehicle_speed => with_vehicle_speed,
@@ -107,16 +108,11 @@ impl FloatOutBoyAllDataPayloads {
     #[must_use]
     pub fn encode_base_response(&self, mode: u8) -> [u8; 34] {
         let mut packet = FloatOutBoyPacket::new();
-        self.append_base_response(&mut packet, mode, self.duty_cycle().ratio().as_ratio());
+        self.append_base_response(&mut packet, mode);
         packet.into_bytes()
     }
 
-    fn append_base_response<const N: usize>(
-        &self,
-        packet: &mut FloatOutBoyPacket<N>,
-        mode: u8,
-        duty_raw: f32,
-    ) {
+    fn append_base_response<const N: usize>(&self, packet: &mut FloatOutBoyPacket<N>, mode: u8) {
         packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
         packet.push(FloatOutBoyAppDataCommand::GetAllData.id());
         packet.push(mode);
@@ -130,9 +126,9 @@ impl FloatOutBoyAllDataPayloads {
 
         for setpoint in [
             self.setpoints().board(),
-            Angle::ZERO, // retired ATR
+            self.setpoints().atr(),
             self.setpoints().brake_tilt(),
-            Angle::ZERO, // retired torque tilt
+            self.setpoints().torque_tilt(),
             self.setpoints().turn_tilt(),
             self.setpoints().remote(),
         ] {
@@ -140,15 +136,15 @@ impl FloatOutBoyAllDataPayloads {
         }
 
         packet.push_scaled_i16(degrees(self.pitch()), 10.0);
-        packet.push(128); // retired Booster torque, offset binary zero
-        self.append_motor_response(packet, duty_raw);
+        packet.push(offset_scaled_u8(
+            self.booster_torque().as_newton_meters(),
+            1.0,
+            128.0,
+        ));
+        self.append_motor_response(packet);
     }
 
-    fn append_motor_response<const N: usize>(
-        &self,
-        packet: &mut FloatOutBoyPacket<N>,
-        duty_raw: f32,
-    ) {
+    fn append_motor_response<const N: usize>(&self, packet: &mut FloatOutBoyPacket<N>) {
         packet.push_scaled_i16(self.motor_battery_voltage().voltage().as_volts(), 10.0);
         packet.push_i16(saturating_trunc_f32_to_i16(
             self.electrical_speed().rpm().as_revolutions_per_minute(),
@@ -156,7 +152,11 @@ impl FloatOutBoyAllDataPayloads {
         packet.push_scaled_i16(self.vehicle_speed().speed().as_meters_per_second(), 10.0);
         packet.push_scaled_i16(self.motor_current().current().as_amps(), 10.0);
         packet.push_scaled_i16(self.battery_current().current().as_amps(), 10.0);
-        packet.push(offset_scaled_u8(duty_raw, 100.0, 128.0));
+        packet.push(offset_scaled_u8(
+            self.duty_cycle().ratio().as_ratio(),
+            100.0,
+            128.0,
+        ));
         packet.push(self.foc_id_current().map_or(222, |current| {
             scaled_u8(current.current().as_amps().abs(), 3.0)
         }));
@@ -213,11 +213,13 @@ impl FloatOutBoyAllDataPayloads {
         balance_pitch: Angle,
         roll: Angle,
         pitch: Angle,
+        booster_torque: MotorTorque,
     ) {
         self.balance_current = balance_current;
         self.balance_pitch = balance_pitch;
         self.roll = roll;
         self.pitch = pitch;
+        self.booster_torque = booster_torque;
     }
 
     /// Update the ride state in place.
@@ -244,6 +246,7 @@ impl FloatOutBoyAllDataPayloads {
     pub fn reset_runtime_outputs(&mut self, board_setpoint: vescpkg_rs::prelude::Angle) {
         self.balance_current = MotorCurrent::default();
         self.setpoints = FloatOutBoyRealtimeRuntimeSetpoints::default().with_board(board_setpoint);
+        self.booster_torque = MotorTorque::default();
         self.duty_cycle = DutyCycle::new(vescpkg_rs::prelude::SignedRatio::from_ratio_const(0.0));
     }
 
@@ -298,6 +301,11 @@ impl FloatOutBoyAllDataPayloads {
         self.motor_battery_voltage = motor_battery_voltage;
     }
 
+    /// Update the duty cycle in place.
+    pub fn set_duty_cycle(&mut self, duty_cycle: DutyCycle) {
+        self.duty_cycle = duty_cycle;
+    }
+
     /// Update the motor temperatures in place.
     pub fn set_temperatures(&mut self, temperatures: FloatOutBoyRealtimeMotorTemperatures) {
         self.temperatures = temperatures;
@@ -341,21 +349,9 @@ impl FloatOutBoyAllDataPayloads {
         &self,
         request: FloatOutBoyAllDataRequest,
     ) -> FloatOutBoyAllDataResponse {
-        self.encode_response_with_duty_raw(request, self.duty_cycle().ratio())
-    }
-
-    /// Encode the source-compatible response using live raw duty (`motor.duty_raw`)
-    /// like upstream `cmd_send_all_data` at `src/main.c:1417`.
-    #[inline(never)]
-    #[must_use]
-    pub fn encode_response_with_duty_raw(
-        &self,
-        request: FloatOutBoyAllDataRequest,
-        duty_raw: vescpkg_rs::prelude::SignedRatio,
-    ) -> FloatOutBoyAllDataResponse {
         let mode = request.mode();
         let mut response = FloatOutBoyAllDataResponse::new();
-        self.append_base_response(&mut response, mode.source_id(), duty_raw.as_ratio());
+        self.append_base_response(&mut response, mode.source_id());
         if mode.includes_mode2() {
             self.append_mode2(&mut response);
         }

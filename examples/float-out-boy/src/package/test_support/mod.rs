@@ -2,7 +2,7 @@ use super::state::FloatOutBoyPackageState;
 use crate::balance::BalanceFilter;
 use crate::config::{FloatOutBoyConfigEditor, FloatOutBoyConfigImage};
 use crate::protocol::*;
-use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::test_support::{FirmwareTest, TestCallbackContext};
 use vescpkg_rs::*;
 
 pub(crate) fn sample_all_data_payloads() -> FloatOutBoyAllDataPayloads {
@@ -26,7 +26,9 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
     );
     let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
         Angle::from_degrees(1.0),
+        Angle::from_degrees(0.0),
         Angle::from_degrees(-1.0),
+        Angle::from_degrees(2.0),
         Angle::from_degrees(-2.0),
         Angle::from_degrees(3.0),
     );
@@ -40,6 +42,7 @@ pub(super) fn sample_all_data_payloads_with_ride_state(
         FloatOutBoyBeepReason::LowVoltage,
         footpad,
         setpoints,
+        crate::motor_torque::MotorTorque::from_newton_meters(4.0),
         BatteryVoltage::new(Voltage::from_volts(72.0)),
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1200.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(3.0)),
@@ -182,9 +185,9 @@ pub(super) fn run_stationary_imu_tick(state: &mut FloatOutBoyPackageState, pitch
 }
 
 pub(super) fn output_alpha() -> f32 {
-    1.0 - vescpkg_rs::exp(
-        -core::f32::consts::TAU * 25.0
-            / crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE.as_hertz(),
+    vescpkg_rs::ema_alpha(
+        vescpkg_rs::Frequency::from_hertz(25.0),
+        crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
     )
 }
 
@@ -217,14 +220,11 @@ pub(super) fn send_app_data_reply(
     (handled, reply)
 }
 
-// The real callback can persist to the process-wide EEPROM. Require
-// the caller to hold the firmware lock for the duration of the write.
 pub(crate) fn set_float_out_boy_custom_config_for_test(
-    _firmware: &FirmwareTest,
     state: &mut FloatOutBoyPackageState,
     config: &[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN],
 ) -> bool {
-    vescpkg_rs::test_support::TestCallbackContext::new(state)
+    TestCallbackContext::new(state)
         .set_custom_config::<
             super::FloatOutBoyCustomConfig,
             { crate::config::FLOAT_OUT_BOY_CONFIG_LEN },

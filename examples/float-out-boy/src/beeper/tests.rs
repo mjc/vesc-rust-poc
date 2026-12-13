@@ -51,7 +51,7 @@ fn beeper_enable_decodes_exact_float_out_boy_generated_offset() {
     ));
 
     assert!(config.beeper_enabled());
-    assert_eq!(config.as_bytes()[167], 1);
+    assert_eq!(config.as_bytes()[248], 1);
 }
 
 #[test]
@@ -60,8 +60,8 @@ fn continuous_warning_flags_decode_exact_float_out_boy_generated_offsets() {
 
     assert!(config.foot_beep_enabled());
     assert!(!config.duty_beep_enabled());
-    assert_eq!(config.as_bytes()[22], 1);
-    assert_eq!(config.as_bytes()[44], 0);
+    assert_eq!(config.as_bytes()[48], 1);
+    assert_eq!(config.as_bytes()[70], 0);
 }
 
 #[test]
@@ -165,13 +165,13 @@ fn continuous_beeper_respects_alert_guard_and_force_like_float_out_boy() {
 }
 
 #[test]
-fn disabled_beeper_ignores_on_and_off_so_shared_ppm_pin_stays_untouched() {
+fn disabled_beeper_rejects_on_but_still_allows_forced_off_like_float_out_boy() {
     let mut beeper = FloatOutBoyBeeper::new(false);
 
     beeper.on(true);
     assert_eq!(beeper.take_level(), None);
     beeper.off(true);
-    assert_eq!(beeper.take_level(), None);
+    assert_eq!(beeper.take_level(), Some(FloatOutBoyBeeperLevel::Low));
 }
 
 #[test]
@@ -183,4 +183,12 @@ fn disabling_an_active_beeper_avoids_refloats_stuck_high_bug() {
     beeper.set_enabled(false);
 
     assert_eq!(beeper.take_level(), Some(FloatOutBoyBeeperLevel::Low));
+}
+
+#[test]
+fn disabled_beeper_ignores_non_forced_off_to_protect_shared_pb6_pin() {
+    let mut beeper = FloatOutBoyBeeper::new(false);
+
+    beeper.off(false);
+    assert_eq!(beeper.take_level(), None);
 }

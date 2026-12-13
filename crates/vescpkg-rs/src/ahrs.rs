@@ -143,6 +143,10 @@ impl AxisMahony {
         acceleration_smoothing: Ratio,
         confidence_falloff: f32,
     ) {
+        let dt = sample.period().as_seconds();
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
         let gyro = self.gyro_with_accel_correction(
             sample.angular_rate(),
             sample.acceleration(),

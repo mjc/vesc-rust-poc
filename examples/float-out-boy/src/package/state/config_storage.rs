@@ -6,7 +6,6 @@ use vescpkg_rs::{FirmwareEffects, TimestampTicks};
 
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
-const PARKED_MAX_SPEED: vescpkg_rs::Speed = vescpkg_rs::Speed::from_meters_per_second(0.25);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ConfigEepromReadState {
@@ -17,20 +16,37 @@ pub(super) enum ConfigEepromReadState {
 pub(super) type DeferredConfigPersistence = vescpkg_rs::DeferredPersistence<FloatOutBoyConfigImage>;
 pub(in crate::package) use vescpkg_rs::PersistedLoadOutcome as FloatOutBoyConfigLoadOutcome;
 
+// Startup fallback logging is reachable from `package_lib_init`; an extra call
+// frame would exceed the firmware's 2 KiB Lisp evaluator stack.
+#[expect(
+    clippy::inline_always,
+    reason = "the package builder directly proves this firmware stack constraint"
+)]
+#[inline(always)]
+fn log_config_message(effects: &FirmwareEffects, message: &[u8]) {
+    let mut log = vescpkg_rs::FirmwareLog::<16>::new();
+    log.write_bytes(message);
+    let _ = log.flush(effects);
+}
+
 fn log_config_load_fallback(effects: &FirmwareEffects, outcome: FloatOutBoyConfigLoadOutcome) {
     let message = match outcome {
-        FloatOutBoyConfigLoadOutcome::DefaultAfterReadFailure => c"read fail",
-        FloatOutBoyConfigLoadOutcome::DefaultAfterInvalidImage => c"invalid",
+        FloatOutBoyConfigLoadOutcome::DefaultAfterReadFailure => b"read fail".as_slice(),
+        FloatOutBoyConfigLoadOutcome::DefaultAfterInvalidImage => b"invalid".as_slice(),
         FloatOutBoyConfigLoadOutcome::NotAttempted | FloatOutBoyConfigLoadOutcome::Persisted => {
             return;
         }
     };
-    let _ = effects.log_cstr(message);
+    log_config_message(effects, message);
 }
 
 fn log_config_store_result(effects: &FirmwareEffects, stored: bool) {
-    let message = if stored { c"saved" } else { c"save fail" };
-    let _ = effects.log_cstr(message);
+    let message = if stored {
+        b"saved".as_slice()
+    } else {
+        b"save fail".as_slice()
+    };
+    log_config_message(effects, message);
 }
 
 #[cfg(test)]
@@ -57,11 +73,6 @@ pub(in crate::package) struct FirmwareImuMigration;
 pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
     effects: &FirmwareEffects,
 ) -> FirmwareImuMigration {
-    const TARGET_PROPORTIONAL_GAIN: Option<vescpkg_rs::ImuMahonyProportionalGain> =
-        vescpkg_rs::ImuMahonyProportionalGain::try_new(0.2);
-    const TARGET_INTEGRAL_GAIN: Option<vescpkg_rs::ImuMahonyIntegralGain> =
-        vescpkg_rs::ImuMahonyIntegralGain::try_new(0.0);
-
     let settings = effects.settings();
     let Ok(gain) = settings.imu_mahony_proportional_gain() else {
         #[cfg(test)]
@@ -69,19 +80,21 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
         #[cfg(not(test))]
         return FirmwareImuMigration;
     };
-    if vescpkg_rs::ImuMahonyProportionalGain::try_new(1.0)
-        .is_some_and(|threshold| gain <= threshold)
-    {
+    if gain.value() <= 1.0 {
         #[cfg(test)]
         return FirmwareImuMigration::NotRequired;
         #[cfg(not(test))]
         return FirmwareImuMigration;
     }
-    let (Some(proportional_gain), Some(integral_gain)) =
-        (TARGET_PROPORTIONAL_GAIN, TARGET_INTEGRAL_GAIN)
-    else {
+    let Some(proportional_gain) = vescpkg_rs::ImuMahonyProportionalGain::try_new(0.2) else {
         #[cfg(test)]
-        return FirmwareImuMigration::InvalidRead;
+        return FirmwareImuMigration::Pending;
+        #[cfg(not(test))]
+        return FirmwareImuMigration;
+    };
+    let Some(integral_gain) = vescpkg_rs::ImuMahonyIntegralGain::try_new(0.0) else {
+        #[cfg(test)]
+        return FirmwareImuMigration::Pending;
         #[cfg(not(test))]
         return FirmwareImuMigration;
     };
@@ -112,38 +125,19 @@ pub(in crate::package) fn migrate_legacy_firmware_imu_settings(
     }
 }
 
-/// Trailing ownership tag stamped into words 79 (`[316..320]`) of Float Out Boy's
-/// 320-byte EEPROM block so a Refloat image (which shares the wire config signature
-/// but leaves `[282..320]` zeroed) resets to Float Out Boy defaults instead of
-/// inheriting Refloat's stored configuration.
-pub(in crate::package) const FLOAT_OUT_BOY_EEPROM_TAG: [u8; 4] = *b"FOB1";
-pub(in crate::package) const FLOAT_OUT_BOY_EEPROM_TAG_OFFSET: usize =
-    FLOAT_OUT_BOY_EEPROM_LEN - FLOAT_OUT_BOY_EEPROM_TAG.len();
-
-fn write_float_out_boy_eeprom_image(
-    bytes: &mut [u8; FLOAT_OUT_BOY_EEPROM_LEN],
-    config: &FloatOutBoyConfigImage,
-) {
-    bytes.fill(0);
-    bytes[..FLOAT_OUT_BOY_CONFIG_LEN].copy_from_slice(config.as_bytes());
-    bytes[FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..].copy_from_slice(&FLOAT_OUT_BOY_EEPROM_TAG);
-}
-
 #[cfg(test)]
-pub(in crate::package) fn float_out_boy_eeprom_image(
+pub(super) fn float_out_boy_eeprom_image(
     config: &FloatOutBoyConfigImage,
 ) -> [u8; FLOAT_OUT_BOY_EEPROM_LEN] {
     let mut bytes = [0; FLOAT_OUT_BOY_EEPROM_LEN];
-    write_float_out_boy_eeprom_image(&mut bytes, config);
+    bytes[..FLOAT_OUT_BOY_CONFIG_LEN].copy_from_slice(config.as_bytes());
     bytes
 }
 
-pub(in crate::package) fn float_out_boy_config_from_eeprom(
+#[cfg(test)]
+pub(super) fn float_out_boy_config_from_eeprom(
     image: &[u8; FLOAT_OUT_BOY_EEPROM_LEN],
 ) -> Option<FloatOutBoyConfigImage> {
-    if image[FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..] != FLOAT_OUT_BOY_EEPROM_TAG {
-        return None;
-    }
     FloatOutBoyConfigImage::from_serialized(&image[..FLOAT_OUT_BOY_CONFIG_LEN])
 }
 
@@ -155,9 +149,9 @@ pub(in crate::package) fn load_persisted_config(
 ) -> FloatOutBoyPersistedConfig {
     let loaded = effects
         .eeprom()
-        .read_validated_or_default::<FloatOutBoyConfigImage, FLOAT_OUT_BOY_EEPROM_LEN>(
-            float_out_boy_config_from_eeprom,
-        );
+        .read_validated_or_default::<FloatOutBoyConfigImage, FLOAT_OUT_BOY_EEPROM_LEN>(|image| {
+            FloatOutBoyConfigImage::from_serialized(&image[..FLOAT_OUT_BOY_CONFIG_LEN])
+        });
     log_config_load_fallback(effects, loaded.outcome());
     loaded
 }
@@ -166,11 +160,9 @@ pub(in crate::package) fn store_persisted_config(
     effects: &FirmwareEffects,
     config: &FloatOutBoyConfigImage,
 ) -> bool {
-    let mut image = [0; FLOAT_OUT_BOY_EEPROM_LEN];
-    write_float_out_boy_eeprom_image(&mut image, config);
     let stored = effects
         .eeprom()
-        .write_signature_committed_image::<FLOAT_OUT_BOY_EEPROM_LEN>(&image)
+        .write_signature_committed_prefix::<FLOAT_OUT_BOY_EEPROM_LEN>(config.as_bytes())
         .is_ok();
     log_config_store_result(effects, stored);
     stored
@@ -198,20 +190,6 @@ impl FloatOutBoyPackageState {
                 .older_than_secs(now, DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS),
             FloatOutBoyRunState::Disabled | FloatOutBoyRunState::Startup => true,
         }
-    }
-
-    pub(super) fn is_wheel_stationary(&self) -> bool {
-        self.all_data_payloads.electrical_speed().rpm().abs()
-            < super::limits::quick_stop::STOPPED_ERPM
-            && self.all_data_payloads.vehicle_speed().speed().abs() <= PARKED_MAX_SPEED
-    }
-
-    pub(super) fn can_persist_config_immediately(&self, now: TimestampTicks) -> bool {
-        let read_idle = match self.config_eeprom_read_state {
-            ConfigEepromReadState::Idle => true,
-            ConfigEepromReadState::Reading => false,
-        };
-        self.config_can_persist_now(now) && read_idle
     }
 
     pub(in crate::package) fn begin_active_config_persistence(
@@ -257,7 +235,7 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) const fn config_persistence_blocks_engagement(&self) -> bool {
-        self.deferred_config_persistence.is_writing() || self.trail_config_persistence.is_writing()
+        self.deferred_config_persistence.is_writing()
     }
 
     pub(super) const fn config_eeprom_operation_in_progress(&self) -> bool {
@@ -287,15 +265,31 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(super) fn replace_active_config(&mut self, config: &FloatOutBoyConfigImage) {
+        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
+            != config.hardware_led_config_bytes();
         self.serialized_config = *config;
-        self.reconfigure_active_config();
+        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn reconfigure_active_config(&mut self) {
+        self.reconfigure_active_config_with_led_hardware(false);
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(super) fn reconfigure_tune_config(&mut self) {
+        self.reconfigure_active_config_with_led_hardware(false);
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn reconfigure_active_config_with_led_hardware(&mut self, hardware_leds_changed: bool) {
         self.refresh_balance_filter_config();
         self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
-        self.refresh_led_config_runtime_state();
+        if hardware_leds_changed {
+            self.refresh_led_config_runtime_state();
+        } else {
+            super::config_runtime::refresh_led_effects(self);
+        }
         self.refresh_config_runtime_state();
     }
 
@@ -312,18 +306,16 @@ impl FloatOutBoyPackageState {
         self.deferred_config_persistence.supersede(config);
     }
 
-    pub(in crate::package) fn begin_configure_active(&mut self, now: TimestampTicks) {
-        self.reconfigure_active_config();
-        self.refresh_idle_epoch(now);
-    }
-
     pub(in crate::package) fn begin_restore_persisted_config(
         &mut self,
         loaded: &FloatOutBoyPersistedConfig,
         now: TimestampTicks,
     ) {
+        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
+            != loaded.value().hardware_led_config_bytes();
         self.apply_persisted_config(loaded);
-        self.begin_configure_active(now);
+        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.refresh_idle_epoch(now);
     }
 
     pub(in crate::package) fn finish_configure_active(&mut self, migration: FirmwareImuMigration) {
@@ -334,6 +326,7 @@ impl FloatOutBoyPackageState {
         self.alert_after_configure();
     }
 
+    #[cfg(test)]
     pub(in crate::package) fn prepare_serialized_config(
         &self,
         config: &[u8],
@@ -350,13 +343,52 @@ impl FloatOutBoyPackageState {
         Some(config)
     }
 
+    #[cfg(test)]
     pub(in crate::package) fn commit_custom_config(
         &mut self,
         config: &FloatOutBoyConfigImage,
         now: TimestampTicks,
     ) {
+        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
+            != config.hardware_led_config_bytes();
         self.serialized_config = *config;
-        self.begin_configure_active(now);
+        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.refresh_idle_epoch(now);
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn stage_custom_config_bytes(&mut self, bytes: &[u8]) -> Option<bool> {
+        let ride_state = self.all_data_payloads.ride_state();
+        if !matches!(ride_state.mode(), FloatOutBoyMode::Normal) {
+            return None;
+        }
+        let raw = <&[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN]>::try_from(bytes).ok()?;
+        let mut candidate = FloatOutBoyConfigImage::defaults();
+        candidate.copy_from_bytes(raw);
+        if !candidate.has_valid_startup_signature_and_semantics() {
+            return None;
+        }
+        if ride_state.run_state() == FloatOutBoyRunState::Running {
+            candidate.editor().keep_enabled_while_running();
+        }
+        candidate.editor().clear_meta_is_default();
+        let changed = self.serialized_config.hardware_led_config_bytes()
+            != candidate.hardware_led_config_bytes();
+        self.serialized_config = candidate;
+        Some(changed)
+    }
+
+    pub(in crate::package) fn apply_custom_config(
+        &mut self,
+        bytes: &[u8],
+        now: TimestampTicks,
+    ) -> bool {
+        let Some(hardware_leds_changed) = self.stage_custom_config_bytes(bytes) else {
+            return false;
+        };
+        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.refresh_idle_epoch(now);
+        true
     }
 
     pub(in crate::package) fn apply_lock_from_persisted(
@@ -402,10 +434,6 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn load_persisted_config_on_main_thread(&mut self, now: TimestampTicks) {
         let loaded = vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
         self.apply_persisted_config(&loaded);
-        let trail_loaded =
-            vescpkg_rs::test_support::with_firmware_effects(super::load_companion_trail_config);
-        let expected_rev = self.trail_config_revision();
-        let _ = self.apply_persisted_trail_config_if_current(&trail_loaded, expected_rev);
         self.initialize_time_epochs(now);
     }
 

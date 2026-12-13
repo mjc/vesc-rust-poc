@@ -1,6 +1,7 @@
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyChargingState};
-use vescpkg_rs::prelude::{Current, TimestampTicks, Voltage};
-use vescpkg_rs::{BatteryCurrent, BatteryVoltage, WrappingTimer};
+use vescpkg_rs::WrappingTimer;
+use vescpkg_rs::prelude::TimestampTicks;
+use vescpkg_rs::prelude::{BatteryCurrent, BatteryVoltage, Current, Voltage};
 
 const CHARGING_WIRE_SCALE: f32 = 10.0;
 

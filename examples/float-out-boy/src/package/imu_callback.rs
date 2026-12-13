@@ -5,7 +5,6 @@ use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, TimerInstant};
 struct FloatOutBoyImuRead;
 
 struct ImuCallbackInputs {
-    acquired: TimestampTicks,
     sampled_at: TimerInstant,
     imu_ready: bool,
     pitch: Angle,
@@ -15,7 +14,6 @@ struct ImuCallbackInputs {
 impl ImuCallbackInputs {
     fn sample(imu: &impl Imu, clock: vescpkg_rs::FirmwareClock) -> Self {
         Self {
-            acquired: clock.now(),
             sampled_at: clock.timer_now(),
             imu_ready: imu.is_ready(),
             pitch: imu.pitch(),
@@ -34,18 +32,8 @@ fn commit_imu_callback_sample(
     motor: &impl MotorOutput,
 ) {
     state.update_imu_latency(inputs.imu_ready, entered_at, sample.period());
-    if !inputs.imu_ready || !(0.0..=0.015).contains(&sample_age.as_seconds()) {
-        state.reject_stale_trail_imu();
-    }
     if FloatOutBoyPackageState::accept_imu_callback_sample(sample_age) {
-        state.handle_timed_imu_control_sample(
-            sample,
-            inputs.pitch,
-            inputs.roll,
-            motor,
-            now,
-            inputs.acquired,
-        );
+        state.handle_imu_control_sample_with_inputs(sample, inputs.pitch, inputs.roll, motor, now);
     }
 }
 
@@ -85,7 +73,6 @@ pub(super) fn float_out_boy_imu_callback_with_state(
 ///
 /// Upstream registers `imu_ref_callback` at `third_party/float-out-boy/src/main.c:2454`; that callback
 /// maintains the balance filter used by `imu_update` at `third_party/float-out-boy/src/imu.c:35-41`.
-#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn register_float_out_boy_imu_callback(
     start: &mut vescpkg_rs::StatefulPackageStart<'_, FloatOutBoyPackageState>,
 ) -> Result<(), vescpkg_rs::PackageStartError> {

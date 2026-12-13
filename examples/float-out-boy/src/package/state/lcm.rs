@@ -10,8 +10,8 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyFootpadState,
     FloatOutBoyMode, FloatOutBoyPacket, FloatOutBoyRideState, FloatOutBoyRunState, degrees,
 };
-use vescpkg_rs::prelude::Angle;
-use vescpkg_rs::{FirmwareFaultWireCode, MotorTelemetry};
+use vescpkg_rs::MotorTelemetry;
+use vescpkg_rs::prelude::{Angle, FirmwareFaultWireCode};
 
 const MAX_LCM_NAME_LENGTH: usize = 20;
 const MAX_LCM_PAYLOAD_LENGTH: usize = 64;
@@ -183,7 +183,7 @@ pub(in crate::package) struct LcmPollSnapshot {
     payload_size: usize,
     ride_state: FloatOutBoyRideState,
     footpad_state: FloatOutBoyFootpadState,
-    filtered_duty_percent: u8,
+    duty_cycle_abs_percent: u8,
     pitch: Angle,
 }
 
@@ -220,7 +220,7 @@ impl LcmPollSnapshot {
         packet.push(telemetry.firmware_fault.wire_code());
 
         let duty_or_pitch = if ride_state.run_state() == FloatOutBoyRunState::Running {
-            self.filtered_duty_percent
+            self.duty_cycle_abs_percent
         } else if self.lights_off_when_lifted {
             crate::protocol::saturating_trunc_f32_to_u8(degrees(self.pitch).abs())
         } else {
@@ -243,8 +243,9 @@ impl LcmPollSnapshot {
 impl LcmLightInfoSnapshot {
     pub(in crate::package) fn encode(self) -> FloatOutBoyPacket<12> {
         let mut packet = lcm_packet(FloatOutBoyAppDataCommand::LcmLightInfo);
+        // Refloat `lcm_light_info_response` always appends 3 when enabled or 0 when disabled.
+        packet.push(if self.enabled { 3 } else { 0 });
         if self.enabled {
-            packet.push(3);
             packet.extend(&self.brightness);
             // Refloat's Float-specific LED fields are intentionally not sent
             // through this LCM interface.
@@ -305,7 +306,7 @@ impl FloatOutBoyPackageState {
             payload_size: self.lcm.payload_size,
             ride_state: self.all_data_payloads.ride_state(),
             footpad_state: self.all_data_payloads.footpad().state(),
-            filtered_duty_percent: crate::protocol::saturating_trunc_f32_to_u8(
+            duty_cycle_abs_percent: crate::protocol::saturating_trunc_f32_to_u8(
                 (self.all_data_payloads.duty_cycle().ratio().as_ratio().abs() * 100.0)
                     .clamp(0.0, 100.0),
             ),

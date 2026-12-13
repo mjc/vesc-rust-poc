@@ -1,4 +1,4 @@
-use super::{FloatOutBoyPackageState, start, stop};
+use super::{FloatOutBoyPackageState, start, stop, stop_with};
 use crate::{
     package::test_support::default_float_out_boy_config_bytes, protocol::FloatOutBoyAllDataPayloads,
 };
@@ -64,7 +64,7 @@ fn stop_tears_down_internal_led_runtime() {
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
-    config[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&config));
     state.apply_pending_internal_led_refresh();
     assert!(state.internal_leds_operational());
@@ -76,17 +76,17 @@ fn stop_tears_down_internal_led_runtime() {
 
 #[test]
 fn stop_retains_state_when_internal_led_dma_cannot_quiesce() {
-    let firmware = FirmwareTest::new();
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
-    config[151] = crate::leds::FloatOutBoyLedMode::Internal.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&config));
     state.apply_pending_internal_led_refresh();
 
-    firmware.set_ws2812_fail_teardown(true);
-    let disposition = stop(&mut state);
+    let disposition = stop_with(&mut state, |state| {
+        state.destroy_internal_leds_with(|_| false)
+    });
 
-    assert_eq!(disposition, vescpkg_rs::PackageStopDisposition::Retain);
+    assert_eq!(disposition, vescpkg_rs::PackageStopDisposition::Retain,);
     assert!(!state.internal_leds_operational());
-    firmware.set_ws2812_fail_teardown(false);
 }

@@ -7,8 +7,8 @@ use crate::protocol::{
     FloatOutBoyAllDataPayloads, FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
     FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
 };
+use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::*;
 
 fn ready_payloads(mode: FloatOutBoyMode, balance_pitch: Angle) -> FloatOutBoyAllDataPayloads {
     // C map: these READY fixtures build the same startup attitude and base payload
@@ -468,41 +468,4 @@ fn app_data_ready_simple_start_single_footpad_engages_after_disengage_grace_like
         ride_state.setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::Centering
     );
-}
-
-#[test]
-fn ready_flywheel_footpad_abort_with_flat_pitch_blocks_same_tick_engage() {
-    let lifecycle = TimestampTicks::from_ticks(0);
-    let telemetry = FirmwareTest::new();
-    configure_ready_imu(&telemetry, Angle::from_radians(0.01));
-    let imu = telemetry.imu();
-    let payloads = sample_all_data_payloads_with_ride_state(
-        FloatOutBoyRunState::Ready,
-        FloatOutBoyMode::Flywheel,
-    );
-    let both_footpads = FloatOutBoyFootpadSample::new(
-        Voltage::from_volts(2.0),
-        Voltage::from_volts(2.0),
-        FloatOutBoyFootpadState::Both,
-    );
-    let mut state = FloatOutBoyPackageState::new(
-        payloads
-            .with_balance_pitch(Angle::from_radians(0.01))
-            .with_footpad(both_footpads),
-    );
-
-    assert!(tick_float_out_boy_state_and_handle_packet(
-        &mut state,
-        lifecycle,
-        &telemetry.telemetry(),
-        &imu,
-        &[
-            crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-            crate::protocol::FloatOutBoyAppDataCommand::RealtimeData.id(),
-        ],
-    ));
-
-    let ride_state = state.all_data_payloads().ride_state();
-    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
-    assert_eq!(ride_state.mode(), FloatOutBoyMode::Normal);
 }

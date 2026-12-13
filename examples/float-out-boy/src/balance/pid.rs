@@ -1,19 +1,11 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
-use crate::trail::{GainScheduleOutput, RideCurrent};
-use vescpkg_rs::prelude::{Angle, AngularVelocity, SampleRate, VescSeconds};
-use vescpkg_rs::{MotorCurrentLimit, PidScale};
-
-const COMPAT_INTEGRAL_RATE: SampleRate = SampleRate::from_hertz(720.0);
-
-#[inline]
-fn compat_integral_tick_scale(elapsed: VescSeconds) -> PidScale {
-    PidScale::new(COMPAT_INTEGRAL_RATE * elapsed)
-}
+use vescpkg_rs::Rpm;
+use vescpkg_rs::prelude::{Angle, AngularVelocity, ElectricalSpeed, PidScale};
 
 /// Evaluate `(sin(angle), cos(angle))` in pure `f32` without `libm::rem_pio2f`'s
 /// stack-heavy Payne-Hanek tables so the IMU callback stays inside its 640 B budget.
-pub(crate) fn bounded_sin_cos(angle: f32) -> (f32, f32) {
+fn bounded_sin_cos(angle: f32) -> (f32, f32) {
     if !angle.is_finite() {
         return (f32::NAN, f32::NAN);
     }
@@ -71,116 +63,91 @@ pub(super) struct Torques {
     pub(super) integral: MotorTorque,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct TrailPidEval {
-    pub(super) torques: Torques,
-    pub(super) raw_increment: MotorTorque,
-    pub(super) prev_integral: MotorTorque,
-    pub(super) next_state: LoopState,
-}
-
 #[inline]
-fn clamp_ki_torque(torque: MotorTorque, ki_limit: MotorCurrentLimit) -> MotorTorque {
-    if ki_limit.current().is_positive() {
-        torque.clamped_to(REFLOAT_COMPAT_TORQUE_CONSTANT.torque_limit_from_current_limit(ki_limit))
-    } else {
-        torque
-    }
+const fn selected_scale(positive: bool, accel: PidScale, brake: PidScale) -> PidScale {
+    if positive { accel } else { brake }
 }
 
 impl LoopState {
-    // Keep PID temporaries in registers on the fixed-stack IMU callback.
-    #[cfg_attr(
-        target_arch = "arm",
-        expect(
-            clippy::inline_always,
-            reason = "Avoid spilling PID temporaries on the 640-byte IMU callback stack"
-        )
-    )]
-    #[cfg_attr(target_arch = "arm", inline(always))]
-    pub(super) fn evaluate_pid_trail(
+    /// Update Float Out Boy's P/I/rate-P currents and scale state for one tick.
+    #[inline]
+    pub(super) fn update_pid(
         self,
         config: &LoopConfig,
         input: &LoopInput,
-        elapsed: VescSeconds,
-        gains: GainScheduleOutput,
-    ) -> TrailPidEval {
+        elapsed: vescpkg_rs::prelude::VescSeconds,
+        alpha_1hz: f32,
+    ) -> (Torques, Self) {
         let error = input.setpoint - input.balance_pitch;
-        let (prev_integral, raw_increment, integral) = if config.ki.is_positive() {
-            let inc_curr = (error * config.ki).scaled_by(compat_integral_tick_scale(elapsed));
-            let raw_inc = REFLOAT_COMPAT_TORQUE_CONSTANT.torque_from_motor_current(inc_curr);
-            let tentative =
-                clamp_ki_torque(self.pid.integral_torque.plus(raw_inc), config.ki_limit);
-            (self.pid.integral_torque, raw_inc, tentative)
+        let increment = (error * config.ki).scaled_by(PidScale::new(720.0 * elapsed.as_seconds()));
+        let integral = self
+            .pid
+            .integral_torque
+            .plus(REFLOAT_COMPAT_TORQUE_CONSTANT.torque_from_motor_current(increment));
+        let integral = if config.ki_limit.current().is_positive() {
+            integral.clamped_to(
+                REFLOAT_COMPAT_TORQUE_CONSTANT.torque_limit_from_current_limit(config.ki_limit),
+            )
         } else {
-            (MotorTorque::ZERO, MotorTorque::ZERO, MotorTorque::ZERO)
+            integral
         };
-
-        let next_state = Self {
-            pid: PidState {
-                integral_torque: integral,
-            },
-            ..self
-        };
-
+        // pid.c applies this sample's smoothed scales to this sample's torque.
+        let updated = self.with_updated_pid_state(config, input.motor_erpm, integral, alpha_1hz);
+        let angle_scale = selected_scale(
+            error.is_positive(),
+            updated.pid.kp_accel_scale,
+            updated.pid.kp_brake_scale,
+        );
         let angle_proportional = REFLOAT_COMPAT_TORQUE_CONSTANT
-            .torque_from_motor_current(error * config.kp)
-            .scaled_by(gains.m_p);
+            .torque_from_motor_current(error * config.kp.scaled_by(angle_scale));
 
         let rate_damping = REFLOAT_COMPAT_TORQUE_CONSTANT
-            .torque_from_motor_current(input.pitch_rate * -config.kp2)
-            .scaled_by(gains.m_r);
+            .torque_from_motor_current(input.pitch_rate * -config.kp2);
+        let rate_scale = selected_scale(
+            rate_damping.is_positive(),
+            updated.pid.kp2_accel_scale,
+            updated.pid.kp2_brake_scale,
+        );
+        let rate_damping = rate_damping.scaled_by(rate_scale.value());
 
-        TrailPidEval {
-            torques: Torques {
-                angle_proportional,
-                rate_damping,
-                integral,
-            },
-            raw_increment,
-            prev_integral,
-            next_state,
-        }
+        let torques = Torques {
+            angle_proportional,
+            rate_damping,
+            integral,
+        };
+
+        (torques, updated)
     }
 
-    pub(super) fn commit_trail_anti_windup(
-        mut self,
+    /// Store integral current and smooth PID scales like upstream `pid_update`.
+    #[inline]
+    pub(super) fn with_updated_pid_state(
+        self,
         config: &LoopConfig,
-        motor_torque_constant: vescpkg_rs::MotorTorqueConstant,
-        eval: TrailPidEval,
-        i_fb_clip_pid: RideCurrent,
-        (anti_windup_gain, traction_control): (f32, bool),
-        elapsed: VescSeconds,
+        motor_erpm: ElectricalSpeed,
+        integral: MotorTorque,
+        alpha: f32,
     ) -> Self {
-        if !config.ki.is_positive() {
-            self.pid.integral_torque = MotorTorque::ZERO;
-            return self;
+        let unity = PidScale::new(1.0);
+        let erpm = motor_erpm.rpm();
+        let ((brake_angle_target, brake_rate_target), (accel_angle_target, accel_rate_target)) =
+            if erpm.abs() <= Rpm::from_revolutions_per_minute(500.0) {
+                ((unity, unity), (unity, unity))
+            } else if erpm.is_positive() {
+                ((config.kp_brake, config.kp2_brake), (unity, unity))
+            } else {
+                ((unity, unity), (config.kp_brake, config.kp2_brake))
+            };
+        Self {
+            pid: PidState {
+                integral_torque: integral,
+                kp_brake_scale: self.pid.kp_brake_scale.lerp(brake_angle_target, alpha),
+                kp2_brake_scale: self.pid.kp2_brake_scale.lerp(brake_rate_target, alpha),
+                kp_accel_scale: self.pid.kp_accel_scale.lerp(accel_angle_target, alpha),
+                kp2_accel_scale: self.pid.kp2_accel_scale.lerp(accel_rate_target, alpha),
+            },
+            ..self
         }
-        let inc_nm = eval.raw_increment.as_newton_meters();
-        let prev_nm = eval.prev_integral.as_newton_meters();
-        let clip_a = i_fb_clip_pid.as_amps();
-        let freeze_inc = traction_control || (clip_a * inc_nm < 0.0);
-        let eff_inc_nm = if freeze_inc { 0.0 } else { inc_nm };
-
-        let clip_torque_nm = motor_torque_constant
-            .torque_from_current(i_fb_clip_pid.current())
-            .as_newton_meters();
-        let aw_delta_nm = clip_torque_nm * anti_windup_gain.max(0.0) * elapsed.as_seconds();
-        let aw_nm = if aw_delta_nm * prev_nm < 0.0 {
-            aw_delta_nm
-        } else {
-            0.0
-        };
-        // Stop only the back-calculation term at zero so an admitted increment can reverse sign.
-        let aw_limited_nm = if (prev_nm + aw_nm) * prev_nm < 0.0 {
-            -prev_nm
-        } else {
-            aw_nm
-        };
-        let next_nm = prev_nm + eff_inc_nm + aw_limited_nm;
-        self.pid.integral_torque =
-            clamp_ki_torque(MotorTorque::from_newton_meters(next_nm), config.ki_limit);
-        self
     }
 }
 

@@ -1,4 +1,3 @@
-use vescpkg_rs::RpmPerSecond;
 use vescpkg_rs::prelude::{Angle, Rpm, SignedRatio, VescSeconds};
 
 // These are named modules rather than one-instance structs: each value remains
@@ -27,7 +26,8 @@ pub(super) mod push_start {
 }
 
 pub(super) mod traction_loss {
-    use super::{Rpm, RpmPerSecond, SignedRatio, VescSeconds};
+    use super::{Rpm, SignedRatio, VescSeconds};
+    use vescpkg_rs::RpmPerSecond;
     use vescpkg_rs::prelude::Ratio;
 
     // C map: wheelslip detection and traction-control clear thresholds at

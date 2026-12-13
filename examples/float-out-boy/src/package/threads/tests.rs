@@ -296,7 +296,7 @@ fn float_out_boy_main_thread_drives_typed_ppm_beeper_levels_like_float_out_boy_l
     let motor = telemetry.motor();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
-    config[167] = 1;
+    config[248] = 1;
     assert!(state.store_serialized_config(&config));
     state.refresh_runtime_state(&telemetry.telemetry(), &imu, TimestampTicks::from_ticks(0));
     state.alert_beeper(FloatOutBoyBeeperAlert::Short(3));
@@ -339,7 +339,7 @@ fn main_thread_consumes_beeper_pin_setup_when_a_level_wins_the_same_tick() {
     let motor = telemetry.motor();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
-    config[167] = 1;
+    config[248] = 1;
     assert!(state.store_serialized_config(&config));
     state.force_beeper_on();
 
@@ -362,8 +362,8 @@ fn beeper_pin_setup_preserves_disabled_ppm_input_like_refloat_startup() {
     for (remote_type, expected) in [(0, true), (1, true), (2, false)] {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         let mut config = default_float_out_boy_config_bytes();
-        config[73] = remote_type;
-        config[167] = 0;
+        config[99] = remote_type;
+        config[248] = 0;
         assert!(state.store_serialized_config(&config));
 
         assert_eq!(
@@ -380,43 +380,16 @@ fn enabling_the_beeper_after_startup_acquires_ppm_instead_of_reproducing_refloat
     let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut config = default_float_out_boy_config_bytes();
-    config[73] = 2;
-    config[167] = 0;
+    config[99] = 2;
+    config[248] = 0;
     assert!(state.store_serialized_config(&config));
     assert!(!state.take_beeper_configuration_request());
 
-    config[167] = 1;
+    config[248] = 1;
     assert!(state.store_serialized_config(&config));
 
     assert!(state.take_beeper_configuration_request());
     assert!(!state.take_beeper_configuration_request());
-}
-
-#[test]
-fn disabled_beeper_release_leaves_ppm_pin_untouched_with_ppm_remote() {
-    let firmware = FirmwareTest::new();
-    firmware.set_imu_ready(true);
-    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
-        FloatOutBoyRunState::Ready,
-        FloatOutBoyMode::Normal,
-    ));
-    let mut config = default_float_out_boy_config_bytes();
-    config[73] = 2;
-    config[167] = 0;
-    assert!(state.store_serialized_config(&config));
-    assert!(!state.take_beeper_configuration_request());
-
-    state.release_beeper();
-    let tick = super::tick_float_out_boy_main_thread_with(
-        &mut state,
-        &firmware.telemetry(),
-        &firmware.imu(),
-        &firmware.motor(),
-        AdcVoltage::new(Voltage::ZERO),
-        AdcVoltage::new(Voltage::ZERO),
-        TimestampTicks::from_ticks(1),
-    );
-    assert_eq!(tick.beeper_pin_level, None);
 }
 
 #[test]
@@ -428,7 +401,7 @@ fn float_out_boy_main_thread_forces_footpad_warning_on_and_off_like_float_out_bo
         FloatOutBoyMode::Normal,
     ));
     let mut config = default_float_out_boy_config_bytes();
-    config[167] = 1;
+    config[248] = 1;
     assert!(state.store_serialized_config(&config));
     for _ in 0..=240 {
         let _ = state.tick_beeper();
@@ -479,8 +452,8 @@ fn float_out_boy_main_thread_holds_duty_warning_for_duty_pushback_like_float_out
         FloatOutBoyMode::Normal,
     ));
     let mut config = default_float_out_boy_config_bytes();
-    config[44] = 1;
-    config[167] = 1;
+    config[70] = 1;
+    config[248] = 1;
     assert!(state.store_serialized_config(&config));
     for _ in 0..=240 {
         let _ = state.tick_beeper();

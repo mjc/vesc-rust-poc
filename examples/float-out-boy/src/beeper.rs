@@ -52,6 +52,10 @@ impl FloatOutBoyBeeper {
         }
     }
 
+    pub(crate) fn sync_clock(&mut self, now: TimestampTicks) {
+        self.now = now;
+    }
+
     pub(crate) fn alert(&mut self, alert: FloatOutBoyBeeperAlert) {
         if !self.enabled || self.transitions != 0 {
             return;
@@ -78,7 +82,7 @@ impl FloatOutBoyBeeper {
     }
 
     pub(crate) fn off(&mut self, force: bool) {
-        if self.enabled && (force || self.transitions == 0) {
+        if force || (self.enabled && self.transitions == 0) {
             self.pending_level = Some(FloatOutBoyBeeperLevel::Low);
         }
     }

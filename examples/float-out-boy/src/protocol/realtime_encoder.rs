@@ -21,11 +21,12 @@ pub type FloatOutBoyRealtimeDataResponse =
     FloatOutBoyPacket<FLOAT_OUT_BOY_REALTIME_DATA_RESPONSE_CAPACITY>;
 
 #[inline(never)]
-/// Encode FOB's legacy realtime response with live remote input.
+/// Encode FOB's legacy realtime response with live remote and ATR input.
 #[must_use]
 pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
     payloads: &FloatOutBoyAllDataPayloads,
     remote_input: SignedRatio,
+    atr_accel_diff: f32,
 ) -> [u8; FLOAT_OUT_BOY_GET_REALTIME_DATA_RESPONSE_LEN] {
     let mut packet = FloatOutBoyPacket::new();
     let ride_state = payloads.ride_state();
@@ -55,7 +56,7 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
         )
     } else {
         (
-            0.0, // retired Booster torque
+            payloads.booster_torque().as_newton_meters(),
             payloads.directional_motor_current().current().as_amps(),
         )
     };
@@ -63,14 +64,14 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
         footpad.left_voltage().as_volts(),
         footpad.right_voltage().as_volts(),
         setpoints.board().as_degrees(),
-        0.0, // retired ATR
+        setpoints.atr().as_degrees(),
         setpoints.brake_tilt().as_degrees(),
-        0.0, // retired torque tilt
+        setpoints.torque_tilt().as_degrees(),
         setpoints.turn_tilt().as_degrees(),
         setpoints.remote().as_degrees(),
         float_out_boy_degrees(payloads.pitch()),
         payloads.filtered_motor_current().current().as_amps(),
-        0.0, // retired ATR acceleration difference
+        atr_accel_diff,
         slot1,
         slot2,
         remote_input.as_ratio(),

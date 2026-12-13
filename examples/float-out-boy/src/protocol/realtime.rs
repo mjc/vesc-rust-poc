@@ -9,12 +9,11 @@ use super::{
     FloatOutBoyPacket, FloatOutBoyRideState, FloatOutBoyRunState as RunState,
     FloatOutBoyWheelSlipState,
 };
-use vescpkg_rs::prelude::{Angle, SampleRate, SignedRatio, TimestampTicks, VescSeconds};
-use vescpkg_rs::protocol_buffer::flag_if;
-use vescpkg_rs::{
-    BatteryCurrent, DirectionalMotorCurrent, FirmwareFaultWireCode, MosfetTemperature,
-    MotorCurrent, MotorTemperature,
+use vescpkg_rs::prelude::{
+    Angle, BatteryCurrent, DirectionalMotorCurrent, FirmwareFaultWireCode, MosfetTemperature,
+    MotorCurrent, MotorTemperature, SampleRate, SignedRatio, TimestampTicks, VescSeconds,
 };
+use vescpkg_rs::protocol_buffer::flag_if;
 
 /// Numeric width selected by command 33 control bit zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +94,7 @@ macro_rules! realtime_data_items {
         project($payloads:ident, $live:ident);
         always { $( $always:ident => $always_id:literal => $always_value:expr, )+ }
         runtime { $( $runtime:ident => $runtime_id:literal => $runtime_value:expr, )+ }
+        recorded { $( $recorded:ident, )+ }
     ) => {
         /// Float Out Boy realtime-data item ID.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -110,6 +110,10 @@ macro_rules! realtime_data_items {
         /// Realtime-data items appended while running, in source order.
         pub const FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS: [FloatOutBoyRealtimeDataItem; 11] =
             [$(FloatOutBoyRealtimeDataItem::$runtime,)+];
+
+        /// Realtime-data items captured by the data recorder, in source order.
+        pub const FLOAT_OUT_BOY_REALTIME_RECORDED_ITEMS: [FloatOutBoyRealtimeDataItem; 14] =
+            [$(FloatOutBoyRealtimeDataItem::$recorded,)+];
 
         impl FloatOutBoyRealtimeDataItem {
             /// Return the pinned cutoff realtime-data string ID.
@@ -188,15 +192,13 @@ macro_rules! realtime_data_items {
 }
 
 // C map: order, grouping, and IDs mirror `RT_DATA_ITEMS` / `RT_DATA_RUNTIME_ITEMS` in
-// `third_party/float-out-boy/src/rt_data.h:38-66`. The recorded subset follows the port's
-// current data-recorder model and remains intentionally separate from the upstream lists.
+// Refloat e96ddab src/rt_data.h. The recorder includes each R entry in declaration order.
 // Projections mirror `cmd_realtime_data` at `third_party/float-out-boy/src/main.c:1943-1948`;
-// motor speed stays in km/h. Retired Refloat fields keep their IDs and neutral
-// wire values for clients that select fields by index.
+// motor speed stays in the km/h expected by the VESC Tool consumer.
 realtime_data_items! {
     project(payloads, live);
     always {
-        ControlDt => "control.dt" => live.control_period().as_seconds(),
+        ControlDt => "control.dt" => live.control_period().as_seconds() * 1000.0,
         ControlFrequency => "control.freq" => live.control_frequency().as_hertz(),
         ControlLatency => "control.latency" => live.control_latency().milliseconds(),
         MotorSpeed => "speed" => payloads.vehicle_speed().speed().as_kilometers_per_hour(),
@@ -218,16 +220,32 @@ realtime_data_items! {
     }
     runtime {
         Setpoint => "setpoint" => payloads.setpoints().board().as_degrees(),
-        AtrSetpoint => "atr.setpoint" => 0.0,
+        AtrSetpoint => "atr.setpoint" => payloads.setpoints().atr().as_degrees(),
         BrakeTiltSetpoint => "brake_tilt.setpoint" => payloads.setpoints().brake_tilt().as_degrees(),
-        TorqueTiltSetpoint => "torque_tilt.setpoint" => 0.0,
+        TorqueTiltSetpoint => "torque_tilt.setpoint" => payloads.setpoints().torque_tilt().as_degrees(),
         TurnTiltSetpoint => "turn_tilt.setpoint" => payloads.setpoints().turn_tilt().as_degrees(),
         RemoteSetpoint => "remote.setpoint" => payloads.setpoints().remote().as_degrees(),
         BalanceCurrent => "balance_current" => payloads.balance_current().current().as_amps(),
-        AtrAccelDiff => "atr.accel_diff" => 0.0,
-        AtrSpeedBoost => "atr.speed_boost" => 0.0,
-        AtrTransitionBoost => "atr.transition_boost" => 1.0,
-        BoosterTorque => "booster.torque" => 0.0,
+        AtrAccelDiff => "atr.accel_diff" => live.atr_accel_diff().as_erpm_delta(),
+        AtrSpeedBoost => "atr.speed_boost" => live.atr_speed_boost().as_units(),
+        AtrTransitionBoost => "atr.transition_boost" => live.atr_transition_boost().factor(),
+        BoosterTorque => "booster.torque" => payloads.booster_torque().as_newton_meters(),
+    }
+    recorded {
+        ControlDt,
+        ControlFrequency,
+        ControlLatency,
+        MotorErpm,
+        MotorDirectionalCurrent,
+        MotorDutyCycle,
+        MotorBatteryVoltage,
+        ImuPitch,
+        ImuBalancePitch,
+        Setpoint,
+        AtrSetpoint,
+        TorqueTiltSetpoint,
+        BalanceCurrent,
+        AtrTransitionBoost,
     }
 }
 
@@ -236,8 +254,14 @@ vescpkg_rs::typed_newtypes! {
         #[derive(Debug, Default, Clone, Copy, PartialEq)]
         #[repr(transparent)]
     }
+    /// Live cutoff ATR acceleration-difference value in ERPM delta units.
+    pub struct FloatOutBoyRealtimeAtrAccelerationDiff(f32) => from_erpm_delta(value), as_erpm_delta;
+    /// Live cutoff ATR speed-boost value.
+    pub struct FloatOutBoyRealtimeAtrSpeedBoost(f32) => from_units(value), as_units;
     /// Measured control-loop delivery latency in milliseconds.
     pub struct FloatOutBoyRealtimeControlLatency(f32) => from_milliseconds(milliseconds), milliseconds;
+    /// Live cutoff ATR transition multiplier.
+    pub struct FloatOutBoyRealtimeAtrTransitionBoost(f32) => from_factor(factor), factor;
 }
 
 vescpkg_rs::typed_field_groups! {
@@ -260,7 +284,9 @@ vescpkg_rs::typed_field_groups! {
     #[derive(Default)]
     pub struct FloatOutBoyRealtimeRuntimeSetpoints {
         board: Angle => board => with_board,
+        atr: Angle => atr,
         brake_tilt: Angle => brake_tilt,
+        torque_tilt: Angle => torque_tilt,
         turn_tilt: Angle => turn_tilt,
         remote: Angle => remote,
     }
@@ -270,6 +296,9 @@ vescpkg_rs::typed_field_groups! {
         control_frequency: SampleRate => control_frequency,
         control_latency: FloatOutBoyRealtimeControlLatency => control_latency,
         remote_input: SignedRatio => remote_input,
+        atr_accel_diff: FloatOutBoyRealtimeAtrAccelerationDiff => atr_accel_diff,
+        atr_speed_boost: FloatOutBoyRealtimeAtrSpeedBoost => atr_speed_boost,
+        atr_transition_boost: FloatOutBoyRealtimeAtrTransitionBoost => atr_transition_boost,
     }
     /// Float Out Boy realtime tail fields appended after conditional payload values.
     ///

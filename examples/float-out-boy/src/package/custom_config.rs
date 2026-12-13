@@ -40,8 +40,9 @@ impl vescpkg_rs::StatefulCustomConfigCallback<FLOAT_OUT_BOY_CONFIG_LEN>
         let firmware = context.firmware();
         let Some(config) = context.with_state_mut(|state| {
             let now = firmware.clock().now();
-            let config = state.prepare_serialized_config(config.as_bytes())?;
-            state.commit_custom_config(&config, now);
+            if !state.apply_custom_config(config.as_bytes(), now) {
+                return None;
+            }
             let config = state.begin_active_config_persistence(now);
             if config.is_none() {
                 state.alert_after_configure();

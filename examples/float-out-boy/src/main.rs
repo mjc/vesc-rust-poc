@@ -12,7 +12,7 @@
 #![cfg_attr(target_arch = "arm", no_std)]
 #![cfg_attr(target_arch = "arm", no_main)]
 #![deny(warnings, clippy::pedantic)]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![forbid(unused_extern_crates)]
 // An embedded package cannot unwind or print a useful panic report. Keep
 // explicit crash shortcuts out of the production entrypoint and its modules.
@@ -36,6 +36,9 @@
         clippy::unwrap_used
     )
 )]
+
+#[cfg(any(test, not(target_arch = "arm")))]
+extern crate std;
 
 #[cfg(test)]
 macro_rules! assert_f32_eq {
@@ -71,6 +74,13 @@ macro_rules! assert_f32_ne {
     }};
 }
 
+#[cfg(all(not(test), not(target_arch = "arm")))]
+#[global_allocator]
+static HOST_ALLOCATOR: std::alloc::System = std::alloc::System;
+#[cfg(all(not(test), target_arch = "arm"))]
+#[global_allocator]
+static FIRMWARE_ALLOCATOR: vescpkg_rs::VescAllocator = vescpkg_rs::VescAllocator;
+
 mod balance;
 mod beeper;
 mod config;
@@ -80,7 +90,8 @@ pub mod leds;
 mod motor_torque;
 pub mod package;
 pub mod protocol;
-pub mod trail;
+#[cfg(test)]
+mod refloat;
 
 /// VESC package entrypoint for Float Out Boy.
 pub struct FloatOutBoyPackage;

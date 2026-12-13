@@ -111,9 +111,13 @@ fn finish_float_out_boy_main_thread_tick(
     let beeper_level = state.take_beeper_level().or(prepared.alert_level);
 
     let configure_beeper = state.take_beeper_configuration_request();
-    let beeper_pin_level = match beeper_level {
-        None if configure_beeper => Some(crate::beeper::FloatOutBoyBeeperLevel::Low),
-        level => level,
+    let beeper_pin_level = if state.beeper_pin_configured() {
+        match beeper_level {
+            None if configure_beeper => Some(crate::beeper::FloatOutBoyBeeperLevel::Low),
+            level => level,
+        }
+    } else {
+        None
     };
 
     FloatOutBoyMainThreadTick {
@@ -300,7 +304,7 @@ fn prepare_main_thread_state_tick(
     // the unlocked controller-input sample cannot appear to be in the future.
     let system_time_ticks = now();
     state.refresh_controller_input(inputs.input, system_time_ticks, input_elapsed());
-    let prepared = prepare_float_out_boy_main_thread_tick(
+    let mut prepared = prepare_float_out_boy_main_thread_tick(
         state,
         inputs.telemetry,
         inputs.imu,
@@ -309,9 +313,11 @@ fn prepare_main_thread_state_tick(
         system_time_ticks,
         inputs.elapsed,
     );
+    if prepared.restore_flywheel_config {
+        prepared.restore_flywheel_config = state.begin_config_eeprom_read();
+    }
     if !prepared.restore_flywheel_config
         && !state.deferred_config_persistence_ready(system_time_ticks)
-        && !state.deferred_trail_config_persistence_ready(system_time_ticks)
     {
         MainThreadTickOutcome::Finished(
             finish_float_out_boy_main_thread_tick(state, prepared),
@@ -359,18 +365,6 @@ fn finish_pending_main_thread_tick(
         let _ = migration;
     }
 
-    if let Some(config) = ctx
-        .with_state_mut(|state| state.begin_deferred_trail_config_persistence(system_time_ticks))
-        .flatten()
-    {
-        let stored = ctx
-            .with_effects(|effects| super::state::store_companion_trail_config(effects, &config));
-        let finished_at = ctx.firmware().clock().now();
-        let _ = ctx.with_state_mut(|state| {
-            state.finish_trail_config_persistence(&config, stored, finished_at);
-        });
-    }
-
     ctx.with_state_mut(|state| finish_float_out_boy_main_thread_tick(state, prepared))
 }
 
@@ -389,22 +383,9 @@ fn run_main_thread_startup_config(
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn run_main_thread_startup_trail_config(
-    ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
-) {
-    // Only apply the startup EEPROM load if no runtime SetTrailConfig has been
-    // accepted yet (initial boot revision is 0 and no persistence write is queued).
-    let trail_loaded = ctx.with_effects(super::state::load_companion_trail_config);
-    let _ = ctx.with_state_mut(|state| {
-        state.apply_persisted_trail_config_if_current(&trail_loaded, 0);
-    });
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
 fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>) {
     let startup_time = ctx.firmware().clock().now();
     let configure_beeper = run_main_thread_startup_config(ctx, startup_time);
-    run_main_thread_startup_trail_config(ctx);
     if configure_beeper {
         let _ = ctx
             .firmware()
@@ -451,9 +432,7 @@ impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
                 let source = ctx.with_state_mut(|state| state.controller_input_source());
                 if let Some(source) = source {
                     let telemetry = firmware.telemetry();
-                    let sampled_at = firmware.clock().now();
-                    let mut telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
-                    telemetry_snapshot.sampled_at = Some(sampled_at);
+                    let telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
                     let firmware_inputs = firmware.inputs();
                     let input = super::state::ControllerInputSnapshot::sample(
                         source,
@@ -558,9 +537,8 @@ fn run_aux_led_step(
         }
     });
     // If shutdown prevented returning `led_tick` to shared state, dropping
-    // `led_tick` tears down its `Ws2812Strip` via RAII and automatically
+    // `led_tick` at scope exit tears down its `Ws2812Strip` via RAII and automatically
     // retains the pinned DMA buffer and peripheral lease if teardown fails.
-    drop(led_tick);
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]

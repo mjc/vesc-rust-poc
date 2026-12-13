@@ -63,64 +63,40 @@ fn package_start_installs_float_out_boy_state_before_callbacks_like_float_out_bo
 }
 
 #[test]
-fn seed_startup_config_from_eeprom_exposes_persisted_bms_before_extension_init() {
-    let firmware = FirmwareTest::new();
-
-    let mut persisted = crate::config::FloatOutBoyConfigImage::defaults();
-    assert!(
-        persisted
-            .editor()
-            .set(crate::config::FloatOutBoyBmsConfig::ENABLED_FIELD, true)
-    );
-    let image = crate::package::state::float_out_boy_eeprom_image(&persisted);
-    firmware
-        .with_effects(|effects| effects.eeprom().write_bytes(&image))
-        .expect("write eeprom");
-
-    let package = firmware
-        .start_package_with::<crate::FloatOutBoyPackage>(|start| {
-            let mut started = super::install_float_out_boy_package_state(start)?;
-            super::seed_startup_config_from_eeprom(&mut started);
-            assert!(started.with_runtime_state(|state| state.serialized_config.bms().enabled()));
-            Ok(started)
-        })
-        .expect("install and seed startup config");
-    assert_eq!(
-        package.with_state(|state| state.serialized_config.bms().enabled()),
-        Some(true)
-    );
-    assert!(package.stop());
-    assert_no_runtime_state();
-}
-
-#[test]
-fn seed_startup_config_from_eeprom_ignores_untagged_refloat_eeprom() {
-    let firmware = FirmwareTest::new();
-
-    let mut refloat_like = crate::config::FloatOutBoyConfigImage::defaults();
-    assert!(
-        refloat_like
-            .editor()
-            .set(crate::config::FloatOutBoyBmsConfig::ENABLED_FIELD, true)
-    );
-    let mut image = crate::package::state::float_out_boy_eeprom_image(&refloat_like);
-    image[crate::package::state::FLOAT_OUT_BOY_EEPROM_TAG_OFFSET..].fill(0);
-    firmware
-        .with_effects(|effects| effects.eeprom().write_bytes(&image))
-        .expect("write eeprom");
-
-    let package = firmware
-        .start_package_with::<crate::FloatOutBoyPackage>(|start| {
-            let mut started = super::install_float_out_boy_package_state(start)?;
-            super::seed_startup_config_from_eeprom(&mut started);
-            assert!(!started.with_runtime_state(|state| state.serialized_config.bms().enabled()));
-            Ok(started)
-        })
-        .expect("install and seed startup config");
-    assert_eq!(
-        package.with_state(|state| state.serialized_config.bms().enabled()),
-        Some(false)
-    );
-    assert!(package.stop());
-    assert_no_runtime_state();
+fn refloat_startup_and_main_thread_see_the_same_persisted_bms_settings() {
+    use crate::config::{FloatOutBoyBmsConfig, FloatOutBoyConfigImage};
+    use crate::package::state::{load_persisted_config, store_persisted_config};
+    for enabled in [false, true] {
+        for gain in [1.0, 5.0, 10.0, 15.0] {
+            let firmware = FirmwareTest::new();
+            let mut config = FloatOutBoyConfigImage::defaults();
+            let mut editor = config.editor();
+            assert!(editor.set(FloatOutBoyBmsConfig::ENABLED_FIELD, enabled));
+            assert!(editor.set(
+                crate::config::FloatOutBoyBalanceConfig::ATR_ANGLE_LIMIT_FIELD,
+                vescpkg_rs::Angle::from_degrees(gain)
+            ));
+            assert!(firmware.with_effects(|effects| store_persisted_config(effects, &config)));
+            let package = firmware
+                .start_package_with::<crate::FloatOutBoyPackage>(|start| {
+                    let mut started = super::install_float_out_boy_package_state(start)?;
+                    super::seed_startup_config_from_eeprom(&mut started);
+                    Ok(started)
+                })
+                .unwrap();
+            assert_eq!(
+                package.with_state(FloatOutBoyPackageState::bms_enabled),
+                Some(enabled)
+            );
+            assert_eq!(
+                package.with_state(FloatOutBoyPackageState::active_config_image),
+                Some(config)
+            );
+            assert!(package.stop());
+            assert_eq!(
+                firmware.with_effects(load_persisted_config).value(),
+                &config
+            );
+        }
+    }
 }

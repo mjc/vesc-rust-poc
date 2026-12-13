@@ -60,6 +60,7 @@ pub struct MotorCurrentBounds {
 impl MotorCurrentBounds {
     /// Construct checked motor-current bounds, rejecting non-finite or inverted intervals.
     #[must_use]
+    #[cfg(test)]
     pub const fn try_new(min: MotorCurrent, max: MotorCurrent) -> Option<Self> {
         let min_amps = min.current().as_amps();
         let max_amps = max.current().as_amps();

@@ -703,7 +703,7 @@ fn footpad_and_status_progress_pixels_match_refloat() {
     );
 
     let mut low_battery = super::FloatOutBoyLedStripFrame::new(config);
-    low_battery.render_battery_status(0.1, Ratio::from_ratio_const(0.4), false, 0.0, overlay);
+    low_battery.render_battery_status(0.1, Ratio::ZERO, false, 0.0, overlay);
     assert_eq!(
         channels(&low_battery),
         [
@@ -1632,96 +1632,200 @@ fn ready_to_running_headlights_off_uses_accumulated_travel_and_reversed_polarity
 }
 
 #[test]
-fn low_battery_turns_whole_bar_red_headlights_on_snaps_and_paused_split_holds() {
-    let config = strip_first(5);
-    let channels = |frame: &super::FloatOutBoyLedStripFrame| {
-        core::array::from_fn(|index| {
-            frame
-                .physical_pixel(index)
-                .map(|pixel| pixel.channels)
-                .unwrap_or_default()
-        })
+fn knight_rider_keeps_pixels_behind_tail_at_backlight_across_strip_lengths() {
+    for count in [6_u8, 10, 16, 24] {
+        let strip_config = super::FloatOutBoyLedStripConfig {
+            order: super::FloatOutBoyLedStripOrder::First,
+            count,
+            color_order: super::FloatOutBoyLedColorOrder::Rgb,
+            reverse: false,
+        };
+        let bar = super::FloatOutBoyLedBarConfig {
+            brightness: Ratio::FULL,
+            primary_color: super::FloatOutBoyLedColor::Red,
+            secondary_color: super::FloatOutBoyLedColor::Black,
+            animation_mode: super::FloatOutBoyLedAnimationMode::KnightRider,
+            animation_speed: 1.0,
+        };
+        let mut frame = super::FloatOutBoyLedStripFrame::new(strip_config);
+        // At t = 2.0 s, time * 0.7 = 1.4, x1 is near the far right and pixels at index 0 are behind the tail.
+        frame.render_bar(bar, Ratio::FULL, 2.0);
+        let tail = f32::from((count / 3).saturating_add(1));
+        let len_f = f32::from(count);
+        let t = 2.0 * 0.7;
+        let x1 = len_f * vescpkg_rs::fmod(t, 2.0) - 0.5 * len_f - 1.0;
+        let x2 = 1.5 * len_f - len_f * vescpkg_rs::fmod(t - 1.0, 2.0);
+        for (i, px) in frame.pixels[..usize::from(count)].iter().enumerate() {
+            let idx = f32::from(u8::try_from(i).unwrap_or_default());
+            let d1 = x1 - idx;
+            let d2 = idx - x2;
+            if d1 > tail && d2 > tail {
+                // Behind both tails: must be backlight (~0.08 * 255 = 20), never saturated 255.
+                assert!(
+                    px.channels[0] <= 25,
+                    "count={count} pixel={i} behind tail saturated to red={}",
+                    px.channels[0]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rainbow_cycle_keeps_advancing_past_25_5_seconds_and_rainbow_roll_wraps_hues() {
+    let strip_config = super::FloatOutBoyLedStripConfig {
+        order: super::FloatOutBoyLedStripOrder::First,
+        count: 8,
+        color_order: super::FloatOutBoyLedColorOrder::Rgb,
+        reverse: false,
+    };
+    let cycle_bar = super::FloatOutBoyLedBarConfig {
+        brightness: Ratio::FULL,
+        primary_color: super::FloatOutBoyLedColor::Red,
+        secondary_color: super::FloatOutBoyLedColor::Black,
+        animation_mode: super::FloatOutBoyLedAnimationMode::RainbowCycle,
+        animation_speed: 1.0,
+    };
+    let mut at_25_5 = super::FloatOutBoyLedStripFrame::new(strip_config);
+    at_25_5.render_bar(cycle_bar, Ratio::FULL, 25.55);
+    let mut at_25_8 = super::FloatOutBoyLedStripFrame::new(strip_config);
+    at_25_8.render_bar(cycle_bar, Ratio::FULL, 25.85);
+    assert_ne!(at_25_5.pixels[0], at_25_8.pixels[0]);
+
+    let roll_bar = super::FloatOutBoyLedBarConfig {
+        animation_mode: super::FloatOutBoyLedAnimationMode::RainbowRoll,
+        ..cycle_bar
+    };
+    let mut rolled = super::FloatOutBoyLedStripFrame::new(strip_config);
+    rolled.render_bar(roll_bar, Ratio::FULL, 0.5);
+    // Pixels past halfway wrap modulo 256 instead of saturating to identical hue 255.
+    assert_ne!(rolled.pixels[5], rolled.pixels[7]);
+}
+
+#[test]
+fn battery_status_colors_low_bar_red_up_to_configured_red_bar_percentage() {
+    let config = super::FloatOutBoyLedStripConfig {
+        order: super::FloatOutBoyLedStripOrder::First,
+        count: 10,
+        color_order: super::FloatOutBoyLedColorOrder::Rgb,
+        reverse: false,
     };
     let overlay = super::FloatOutBoyLedOverlay {
-        brightness: Ratio::from_ratio_const(1.0),
-        blend: Ratio::from_ratio_const(1.0),
+        brightness: Ratio::FULL,
+        blend: Ratio::FULL,
     };
-    let mut low_battery = super::FloatOutBoyLedStripFrame::new(config);
-    low_battery.render_status_progress(
-        0.35,
-        super::FloatOutBoyStatusProgress::Battery,
-        Ratio::from_ratio_const(0.4),
-        false,
-        overlay,
+
+    let mut low = super::FloatOutBoyLedStripFrame::new(config);
+    // 20% battery on 10 LEDs -> ceil(2.0) = 2 <= red_count(2) -> RED_BAR_COLOR (0xff, 0x38, 0x28).
+    low.render_battery_status(0.20, Ratio::from_ratio_const(0.20), false, 0.0, overlay);
+    assert_eq!(
+        low.pixels[0],
+        super::FloatOutBoyLedPixel::rgb(0xff, 0x38, 0x28)
+    );
+
+    let mut normal = super::FloatOutBoyLedStripFrame::new(config);
+    // 30% battery on 10 LEDs -> ceil(3.0) = 3 > red_count(2) -> grey battery color (0x90, 0x90, 0x90).
+    normal.render_battery_status(0.30, Ratio::from_ratio_const(0.20), false, 0.0, overlay);
+    assert_eq!(
+        normal.pixels[0],
+        super::FloatOutBoyLedPixel::rgb(0x90, 0x90, 0x90)
+    );
+}
+
+#[test]
+fn headlights_midflight_cancel_and_paused_direction_transition_keep_blended_frames() {
+    let hardware = super::FloatOutBoyHardwareLedsConfig {
+        mode: super::FloatOutBoyLedMode::Internal,
+        status: super::FloatOutBoyLedStripConfig::default(),
+        front: strip_first(2),
+        rear: super::FloatOutBoyLedStripConfig {
+            order: super::FloatOutBoyLedStripOrder::Second,
+            ..strip_first(2)
+        },
+        ..Default::default()
+    };
+    let config = super::FloatOutBoyLedsConfig {
+        on: true,
+        headlights_on: true,
+        headlights_transition: super::FloatOutBoyLedTransition::Fade,
+        direction_transition: super::FloatOutBoyLedTransition::Fade,
+        front: bar_solid(FloatOutBoyLedColor::Blue),
+        headlights: bar_solid(FloatOutBoyLedColor::WhiteRgb),
+        taillights: bar_solid(FloatOutBoyLedColor::Red),
+        ..Default::default()
+    };
+
+    let mut renderer = super::FloatOutBoyLedRenderer::new(hardware, config, 0.0);
+    let make_input = |run_state, distance| super::FloatOutBoyLedUpdate {
+        run_state,
+        pitch_degrees: 1.0,
+        distance,
+        battery_level: 0.8,
+        ..Default::default()
+    };
+
+    // Ramp on_off_fade to full in Ready.
+    for tick in 1_u8..=25 {
+        renderer.update(
+            config,
+            make_input(crate::FloatOutBoyRunState::Ready, 0.0),
+            f32::from(tick) * 0.03,
+        );
+    }
+    // Start headlights transition on in Running at t=1.0, advance halfway to t=1.5.
+    renderer.update(
+        config,
+        make_input(crate::FloatOutBoyRunState::Running, 0.0),
+        1.0,
+    );
+    renderer.update(
+        config,
+        make_input(crate::FloatOutBoyRunState::Running, 0.0),
+        1.5,
+    );
+    let halfway_red = renderer.front.pixels[0].channels[0];
+    assert!(
+        halfway_red > 50,
+        "expected blended white/blue, got {halfway_red}"
+    );
+
+    // Cancel mid-flight (drop back to Ready at t=1.6): split retreats smoothly, still blended.
+    renderer.update(
+        config,
+        make_input(crate::FloatOutBoyRunState::Ready, 0.0),
+        1.6,
+    );
+    let retreating_red = renderer.front.pixels[0].channels[0];
+    assert!(
+        retreating_red > 20 && retreating_red < halfway_red,
+        "mid-flight cancel should smoothly reverse (halfway={halfway_red}, retreating={retreating_red})"
+    );
+
+    // Complete headlights transition on, then move backward 0.5 m to reach direction split 0.0,
+    // then stop moving: paused frame must stay blended between white and red!
+    renderer.update(
+        config,
+        make_input(crate::FloatOutBoyRunState::Running, 0.0),
+        3.0,
+    );
+    renderer.update(
+        config,
+        make_input(crate::FloatOutBoyRunState::Running, 0.0),
+        4.5,
+    );
+    renderer.update(
+        config,
+        make_input(crate::FloatOutBoyRunState::Running, -0.5),
+        4.6,
+    );
+    let mid_dir_pixel = renderer.front.pixels[0];
+    renderer.update(
+        config,
+        make_input(crate::FloatOutBoyRunState::Running, -0.5),
+        4.7,
     );
     assert_eq!(
-        channels(&low_battery),
-        [
-            [0xff, 0x38, 0x28, 0],
-            [134, 29, 21, 0],
-            [0, 0, 0, 0],
-            [0, 0, 0, 0],
-            [0, 0, 0, 0],
-        ]
+        renderer.front.pixels[0], mid_dir_pixel,
+        "paused mid-split direction transition must stay blended instead of snapping"
     );
-
-    let bar = bar_solid(super::FloatOutBoyLedColor::WhiteRgb);
-    let mut running_config = super::FloatOutBoyLedsConfig {
-        on: true,
-        headlights_on: false,
-        headlights: bar,
-        taillights: bar_solid(super::FloatOutBoyLedColor::Red),
-        front: bar,
-        rear: bar,
-        status_idle: bar,
-        ..Default::default()
-    };
-    let mut renderer = super::FloatOutBoyLedRenderer::new(
-        super::FloatOutBoyHardwareLedsConfig {
-            mode: super::FloatOutBoyLedMode::Internal,
-            front: strip_first(2),
-            ..Default::default()
-        },
-        running_config,
-        0.0,
-    );
-    let running_input = |distance: f32| super::FloatOutBoyLedUpdate {
-        run_state: crate::FloatOutBoyRunState::Running,
-        mode: crate::FloatOutBoyMode::Normal,
-        travel_direction: super::FloatOutBoyLedTravelDirection::Normal,
-        pitch_degrees: 5.0,
-        distance,
-        ..Default::default()
-    };
-    renderer.update(running_config, running_input(0.0), 0.1);
-    running_config.headlights_on = true;
-    renderer.update(running_config, running_input(0.0), 0.2);
-    for step in 1..=35_u16 {
-        renderer.update(
-            running_config,
-            running_input(0.0),
-            0.2 + f32::from(step) * 0.05,
-        );
-    }
-    renderer.update(running_config, running_input(-0.5), 2.1);
-    assert_f32_eq!(renderer.dynamics.direction().0, 0.0);
-    // Pausing mid-transition (`|split| < 1.0`) keeps split rendered across stationary ticks.
-    renderer.update(running_config, running_input(-0.5), 2.2);
-    assert_f32_eq!(renderer.dynamics.direction().0, 0.0);
-
-    // Turning headlights off then back on mid-split (`-0.2 < 0.0`) snaps direction to `-1.0`.
-    renderer.update(running_config, running_input(-0.6), 2.3);
-    assert_f32_eq!(renderer.dynamics.direction().0, -0.2);
-    running_config.headlights_on = false;
-    renderer.update(running_config, running_input(-0.6), 2.4);
-    for step in 1..=35_u16 {
-        renderer.update(
-            running_config,
-            running_input(-0.6),
-            2.4 + f32::from(step) * 0.05,
-        );
-    }
-    running_config.headlights_on = true;
-    renderer.update(running_config, running_input(-0.6), 4.3);
-    assert_eq!(renderer.dynamics.direction(), (-1.0, false));
 }

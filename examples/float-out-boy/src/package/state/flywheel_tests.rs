@@ -7,12 +7,13 @@ use crate::package::test_support::{
     tick_float_out_boy_state_and_handle_packet,
 };
 use crate::protocol::{FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyRideState};
-use vescpkg_rs::prelude::{Angle, AngularVelocity, Current, Ratio, SignedRatio, Voltage};
-use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::{
-    AngleCurrentGain, DutyCycle, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
-    ImuAngularRateYaw, MotorCurrent, RateCurrentGain, Temperature, TemperatureLimitStart, WireByte,
+use vescpkg_rs::WireByte;
+use vescpkg_rs::prelude::{
+    Angle, AngleCurrentGain, AngularVelocity, Current, DutyCycle, ImuAngularRate,
+    ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, MotorCurrent, RateCurrentGain,
+    Ratio, SignedRatio, Temperature, TemperatureLimitStart, Voltage,
 };
+use vescpkg_rs::test_support::FirmwareTest;
 
 fn send_flywheel(
     state: &mut FloatOutBoyPackageState,
@@ -648,9 +649,9 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
 
     let firmware = FirmwareTest::new();
     for packet in malformed {
-        let payloads = ready_at(Angle::from_degrees(80.0), Angle::ZERO);
-        let mut state = FloatOutBoyPackageState::new(payloads);
-        let before = FloatOutBoyPackageState::new(payloads);
+        let mut state =
+            FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(80.0), Angle::ZERO));
+        let before = state;
 
         assert!(
             !send_flywheel(&mut state, &firmware.telemetry(), &packet),
@@ -664,20 +665,21 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
         FloatOutBoyRunState::Startup,
         FloatOutBoyRunState::Running,
     ] {
-        let payloads = sample_all_data_payloads_with_ride_state(run_state, FloatOutBoyMode::Normal);
-        let mut state = FloatOutBoyPackageState::new(payloads);
-        let before = FloatOutBoyPackageState::new(payloads);
+        let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+            run_state,
+            FloatOutBoyMode::Normal,
+        ));
+        let before = state;
 
         assert!(send_flywheel(&mut state, &firmware.telemetry(), &valid));
         assert_eq!(state, before, "run_state={run_state:?}");
     }
 
-    let handtest_payloads = sample_all_data_payloads_with_ride_state(
+    let mut handtest = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::HandTest,
-    );
-    let mut handtest = FloatOutBoyPackageState::new(handtest_payloads);
-    let before = FloatOutBoyPackageState::new(handtest_payloads);
+    ));
+    let before = handtest;
 
     assert!(send_flywheel(&mut handtest, &firmware.telemetry(), &valid));
     assert_eq!(handtest, before);
@@ -787,7 +789,7 @@ fn headlight_konami_actions_are_temporary_and_start_confirmation() {
     let mut state = FloatOutBoyPackageState::new(ready_at(Angle::ZERO, Angle::ZERO));
     set_footpad(&mut state, FloatOutBoyFootpadState::None);
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[151] = crate::leds::FloatOutBoyLedMode::Both.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Both.id();
     assert!(state.store_serialized_config(&config));
     assert!(state.serialized_config.headlights_enabled());
 
@@ -863,7 +865,8 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
     set_footpad(&mut state, FloatOutBoyFootpadState::None);
     state.all_data_payloads = state
         .all_data_payloads
-        .with_balance_current(MotorCurrent::new(Current::ZERO));
+        .with_balance_current(MotorCurrent::new(Current::ZERO))
+        .with_booster_torque(crate::motor_torque::MotorTorque::ZERO);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -885,9 +888,13 @@ fn calibrated_flywheel_pitch_commands_the_expected_final_motor_current() {
     let expected = error * 8.0 * torque_output_scale * output_alpha();
     let actual = firmware.commanded_current().current().as_amps();
     // The calibrated 80° reference minus the live 79° pitch produces +1°.
-    // With Kp=8 A/°, zero rate and integral terms, and Refloat's 25 Hz output
+    // With Kp=8 A/°, zero rate/I/booster terms, and Refloat's 25 Hz output
     // EMA, the final motor command follows the signed setpoint error.
     assert!(expected < 0.0, "error={error}");
+    assert_eq!(
+        payloads.booster_torque(),
+        crate::motor_torque::MotorTorque::ZERO
+    );
     assert!(
         (actual - expected).abs() < 0.000_1,
         "actual={actual}, expected={expected}, payloads={payloads:?}",
@@ -972,71 +979,111 @@ fn either_single_footpad_aborts_flywheel_and_restores_config_without_current() {
 }
 
 #[test]
-fn command_flywheel_stop_while_running_exits_to_ready_normal_and_clears_wheelslip() {
+fn flywheel_stop_and_failed_recalibration_while_running_return_to_ready_normal() {
     let firmware = FirmwareTest::new();
+    // 1. Explicit stop command (0) while Running must drop to Ready + Normal.
+    let mut stopping =
+        FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(80.0), Angle::ZERO));
+    assert!(send_flywheel(
+        &mut stopping,
+        &firmware.telemetry(),
+        &flywheel_packet(&[0x81, 90, 0, 0, 0, 1]),
+    ));
+    stopping.all_data_payloads.set_ride_state(
+        stopping
+            .all_data_payloads()
+            .ride_state()
+            .with_run_state(FloatOutBoyRunState::Running),
+    );
+    assert!(send_flywheel(
+        &mut stopping,
+        &firmware.telemetry(),
+        &flywheel_packet(&[0x80, 0, 0, 0, 0, 0]),
+    ));
+    assert_eq!(
+        stopping.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Ready
+    );
+    assert_eq!(
+        stopping.all_data_payloads().ride_state().mode(),
+        FloatOutBoyMode::Normal
+    );
+
+    // 2. Failed recalibration (pitch out of calibration range) while Running must drop to Ready + Normal.
     let mut state = FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(80.0), Angle::ZERO));
     assert!(send_flywheel(
         &mut state,
         &firmware.telemetry(),
         &flywheel_packet(&[0x81, 90, 0, 0, 0, 1]),
     ));
-
-    let running_wheelslip = state
+    state.all_data_payloads = state
         .all_data_payloads()
-        .ride_state()
-        .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
-    state.all_data_payloads = state.all_data_payloads.with_ride_state(
-        FloatOutBoyRideState::new(
-            FloatOutBoyRunState::Running,
-            running_wheelslip.mode(),
-            running_wheelslip.setpoint_adjustment(),
-            running_wheelslip.stop_condition(),
-        )
-        .with_wheelslip(FloatOutBoyWheelSlipState::Detected),
-    );
-    set_footpad(&mut state, FloatOutBoyFootpadState::None);
-
+        .with_pitch(Angle::from_degrees(10.0))
+        .with_ride_state(
+            state
+                .all_data_payloads()
+                .ride_state()
+                .with_run_state(FloatOutBoyRunState::Running),
+        );
     assert!(send_flywheel(
         &mut state,
         &firmware.telemetry(),
-        &flywheel_packet(&[0x80, 0, 0, 0, 0, 0]),
+        &flywheel_packet(&[0x82, 0, 0, 0, 0, 0]),
     ));
-
-    let ride_state = state.all_data_payloads().ride_state();
-    assert_eq!(ride_state.run_state(), FloatOutBoyRunState::Ready);
-    assert_eq!(ride_state.mode(), FloatOutBoyMode::Normal);
-    assert_eq!(ride_state.wheelslip(), FloatOutBoyWheelSlipState::None);
+    assert_eq!(
+        state.all_data_payloads().ride_state().run_state(),
+        FloatOutBoyRunState::Ready
+    );
+    assert_eq!(
+        state.all_data_payloads().ride_state().mode(),
+        FloatOutBoyMode::Normal
+    );
 }
 
 #[test]
-fn headlight_konami_sequences_are_ignored_outside_ready() {
-    let _firmware = FirmwareTest::new();
-    let mut state = FloatOutBoyPackageState::new(ready_at(Angle::ZERO, Angle::ZERO));
+fn headlights_konami_only_toggles_in_ready_state() {
+    let mut state = FloatOutBoyPackageState::new(
+        crate::package::test_support::sample_all_data_payloads_with_ride_state(
+            FloatOutBoyRunState::Running,
+            FloatOutBoyMode::Normal,
+        ),
+    );
     let mut config = state.serialized_config.as_bytes().to_vec();
-    config[151] = crate::leds::FloatOutBoyLedMode::Both.id();
+    config[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&config));
-    assert!(state.led_runtime_status().headlights_enabled);
+    state.set_led_runtime_overrides(Some(true), Some(false));
 
-    for run_state in [FloatOutBoyRunState::Running, FloatOutBoyRunState::Startup] {
-        set_ride_state(&mut state, run_state);
-        for (index, footpad) in [
-            FloatOutBoyFootpadState::Right,
-            FloatOutBoyFootpadState::None,
-            FloatOutBoyFootpadState::Right,
-            FloatOutBoyFootpadState::None,
-            FloatOutBoyFootpadState::Left,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            set_footpad(&mut state, footpad);
-            refresh_konami_at(
-                &mut state,
-                Angle::ZERO,
-                u32::try_from(index + 1).unwrap_or(u32::MAX) * 1_501,
-            );
-        }
-        assert!(state.led_runtime_status().headlights_enabled);
-        assert_eq!(state.internal_led_confirmation_start_for_test(), None);
+    let sequence = [
+        FloatOutBoyFootpadState::Left,
+        FloatOutBoyFootpadState::None,
+        FloatOutBoyFootpadState::Left,
+        FloatOutBoyFootpadState::None,
+        FloatOutBoyFootpadState::Right,
+    ];
+    let mut ticks = 2_000_u32;
+    for fp in sequence {
+        set_footpad(&mut state, fp);
+        state.refresh_konami_runtime_state(Angle::ZERO, TimestampTicks::from_ticks(ticks));
+        ticks += 2_000;
     }
+    assert!(
+        !state.led_runtime_status().headlights_enabled,
+        "headlights Konami must not fire while Running"
+    );
+
+    state.all_data_payloads.set_ride_state(
+        state
+            .all_data_payloads()
+            .ride_state()
+            .with_run_state(FloatOutBoyRunState::Ready),
+    );
+    for fp in sequence {
+        set_footpad(&mut state, fp);
+        state.refresh_konami_runtime_state(Angle::ZERO, TimestampTicks::from_ticks(ticks));
+        ticks += 2_000;
+    }
+    assert!(
+        state.led_runtime_status().headlights_enabled,
+        "headlights Konami must toggle headlights in Ready"
+    );
 }

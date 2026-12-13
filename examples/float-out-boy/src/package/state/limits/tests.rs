@@ -19,11 +19,11 @@ fn float_out_boy_limits_keep_source_backed_typed_values() {
 
     assert_eq!(
         traction_loss::ACCELERATION_DETECT,
-        RpmPerSecond::from_rpm_per_second(10_000.0)
+        vescpkg_rs::RpmPerSecond::from_rpm_per_second(10_000.0)
     );
     assert_eq!(
         traction_loss::ACCELERATION_CLEAR,
-        RpmPerSecond::from_rpm_per_second(7_000.0)
+        vescpkg_rs::RpmPerSecond::from_rpm_per_second(7_000.0)
     );
     assert_eq!(traction_loss::DUTY, SignedRatio::from_ratio_const(0.3));
     assert_eq!(
