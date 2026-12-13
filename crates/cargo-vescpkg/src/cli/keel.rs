@@ -236,6 +236,15 @@ fn decode_config_persistence(bytes: &[u8]) -> Result<(&'static str, u32), String
     Ok((state, u32_at(bytes, 8)))
 }
 
+fn config_persistence_readback(response: Result<Vec<u8>, String>) -> (&'static str, Option<u32>) {
+    response
+        .ok()
+        .and_then(|reply| decode_config_persistence(&reply).ok())
+        .map_or(("unknown", None), |(status, revision)| {
+            (status, Some(revision))
+        })
+}
+
 fn decode_trace_row(bytes: &[u8]) -> Result<TraceRow, String> {
     if bytes.len() != 24 {
         return Err("invalid Keel trace row length".to_owned());
@@ -347,11 +356,18 @@ pub(super) fn run_config(command: KeelConfigArgs) -> ExitCode {
                 return Err("Keel config RAM readback mismatch".to_owned());
             }
         }
-        let save_status = exchange(link, b"KEEL\x02\x0d")?;
-        let (persistence, generation) = decode_config_persistence(&save_status)?;
+        // The durability query was added after the original Keel v2 protocol.
+        // Keep config read/write useful with older installed packages, while
+        // reporting durability as unknown if that additive query is unavailable.
+        let (persistence, generation) =
+            config_persistence_readback(exchange(link, b"KEEL\x02\x0d"));
         println!(
             "Keel config: eq_mode={} values={:?} pole_pairs={} persistence={} generation={}",
-            config.eq_mode, config.values, config.pole_pairs, persistence, generation
+            config.eq_mode,
+            config.values,
+            config.pole_pairs,
+            persistence,
+            generation.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
         );
         Ok(())
     }) {
@@ -519,6 +535,15 @@ mod tests {
 
         response[7] = 9;
         assert!(decode_config_persistence(&response).is_err());
+    }
+
+    #[test]
+    fn older_keel_without_persistence_query_reports_unknown_durability() {
+        let unsupported_reply: Result<Vec<u8>, String> =
+            Err("Keel did not answer the persistence query".to_owned());
+        let readback = config_persistence_readback(unsupported_reply);
+
+        assert_eq!(readback, ("unknown", None));
     }
     #[test]
     fn trace_row_uses_signed_high_range_scales() {
