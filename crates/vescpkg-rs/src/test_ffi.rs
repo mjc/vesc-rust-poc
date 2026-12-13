@@ -30,8 +30,84 @@ const LBM_VALUE_TAG_MASK: u32 = (1 << LBM_VALUE_SHIFT) - 1;
 const LBM_INT_TAG: u32 = 0x08;
 const LBM_FLOAT_VALUE: u32 = 0x10;
 const LOG_CAPACITY: usize = 128;
+const REGISTERED_EXTENSION_CAPACITY: usize = 16;
+const REGISTERED_EXTENSION_NAME_CAPACITY: usize = 48;
 static LOG_BYTES: [AtomicU8; LOG_CAPACITY] = [const { AtomicU8::new(0) }; LOG_CAPACITY];
 static LOG_LEN: AtomicUsize = AtomicUsize::new(0);
+static EXTENSION_REGISTRY_LOCK: AtomicBool = AtomicBool::new(false);
+
+struct RegisteredExtension {
+    name: [AtomicU8; REGISTERED_EXTENSION_NAME_CAPACITY],
+    len: AtomicUsize,
+    handler: AtomicUsize,
+}
+
+static REGISTERED_EXTENSIONS: [RegisteredExtension; REGISTERED_EXTENSION_CAPACITY] = [const {
+    RegisteredExtension {
+        name: [const { AtomicU8::new(0) }; REGISTERED_EXTENSION_NAME_CAPACITY],
+        len: AtomicUsize::new(0),
+        handler: AtomicUsize::new(0),
+    }
+};
+    REGISTERED_EXTENSION_CAPACITY];
+
+struct ExtensionRegistryGuard;
+
+impl ExtensionRegistryGuard {
+    fn acquire() -> Self {
+        while EXTENSION_REGISTRY_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for ExtensionRegistryGuard {
+    fn drop(&mut self) {
+        EXTENSION_REGISTRY_LOCK.store(false, Ordering::Release);
+    }
+}
+
+pub fn registered_extension_count() -> usize {
+    let _guard = ExtensionRegistryGuard::acquire();
+    REGISTERED_EXTENSIONS
+        .iter()
+        .filter(|entry| entry.len.load(Ordering::Relaxed) != 0)
+        .count()
+}
+
+pub fn registered_extension(name: &str) -> Option<vescpkg_rs_sys::ExtensionHandler> {
+    let _guard = ExtensionRegistryGuard::acquire();
+    let entry = REGISTERED_EXTENSIONS.iter().find(|entry| {
+        let len = entry.len.load(Ordering::Relaxed);
+        len == name.len()
+            && entry
+                .name
+                .iter()
+                .zip(name.as_bytes())
+                .take(len)
+                .all(|(byte, expected)| byte.load(Ordering::Relaxed) == *expected)
+    })?;
+    let address = entry.handler.load(Ordering::Relaxed);
+    (address != 0).then(|| {
+        // SAFETY: addresses are written only from `ExtensionHandler` values.
+        unsafe { core::mem::transmute::<usize, vescpkg_rs_sys::ExtensionHandler>(address) }
+    })
+}
+
+pub fn clear_registered_extensions() {
+    let _guard = ExtensionRegistryGuard::acquire();
+    for entry in &REGISTERED_EXTENSIONS {
+        entry.len.store(0, Ordering::Relaxed);
+        entry.handler.store(0, Ordering::Relaxed);
+        for byte in &entry.name {
+            byte.store(0, Ordering::Relaxed);
+        }
+    }
+}
 static ADC1_VOLTAGE: AtomicU32 = AtomicU32::new(1.2_f32.to_bits());
 static ADC2_VOLTAGE: AtomicU32 = AtomicU32::new(3.4_f32.to_bits());
 
@@ -77,6 +153,9 @@ pub unsafe fn set_pad(_gpio: *mut c_void, _pin: u32) {}
 pub unsafe fn clear_pad(_gpio: *mut c_void, _pin: u32) {}
 
 pub unsafe fn io_write(_pin: VescPin, _level: i32) -> bool {
+    DIGITAL_WRITE_COUNT.fetch_add(1, Ordering::Relaxed);
+    LAST_DIGITAL_WRITE_PIN.store(_pin.0, Ordering::Relaxed);
+    LAST_DIGITAL_WRITE_LEVEL.store(_level, Ordering::Release);
     true
 }
 
@@ -115,6 +194,9 @@ static LOCKED: AtomicBool = AtomicBool::new(false);
 static RESET_TIMEOUT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_OFF_DELAY_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_COUNT: AtomicUsize = AtomicUsize::new(0);
+static DIGITAL_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LAST_DIGITAL_WRITE_PIN: AtomicU32 = AtomicU32::new(u32::MAX);
+static LAST_DIGITAL_WRITE_LEVEL: AtomicI32 = AtomicI32::new(0);
 static DUTY_COUNT: AtomicUsize = AtomicUsize::new(0);
 static BRAKE_CURRENT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CURRENT_OFF_DELAY: AtomicU32 = AtomicU32::new(0);
@@ -323,6 +405,33 @@ static LBM_STRING: &CStr = c"vesc";
 const LBM_BYTE_ARRAY: u32 = 0x03;
 static CLOCK_TICKS: AtomicU32 = AtomicU32::new(0);
 static TIMER_TICKS: AtomicU32 = AtomicU32::new(0);
+static CLOCK_REMAINDER_US: AtomicU32 = AtomicU32::new(0);
+static REGISTERED_APP_DATA: AtomicUsize = AtomicUsize::new(0);
+static REGISTERED_IMU_READ: AtomicUsize = AtomicUsize::new(0);
+static REGISTERED_CUSTOM_GET: AtomicUsize = AtomicUsize::new(0);
+static REGISTERED_CUSTOM_SET: AtomicUsize = AtomicUsize::new(0);
+static REGISTERED_CUSTOM_XML: AtomicUsize = AtomicUsize::new(0);
+static SPAWNED_TYPE_LOCK: AtomicBool = AtomicBool::new(false);
+struct SpawnedTypesSync(
+    core::cell::UnsafeCell<[Option<(core::any::TypeId, bool)>; crate::thread::MAX_PACKAGE_THREADS]>,
+);
+// SAFETY: all access to the array is guarded by SPAWNED_TYPE_LOCK.
+unsafe impl Sync for SpawnedTypesSync {}
+static SPAWNED_TYPES: SpawnedTypesSync = SpawnedTypesSync(core::cell::UnsafeCell::new(
+    [None; crate::thread::MAX_PACKAGE_THREADS],
+));
+static REGISTERED_CUSTOM_LEN: AtomicUsize = AtomicUsize::new(0);
+struct SpawnedTypeGuard;
+
+impl Drop for SpawnedTypeGuard {
+    fn drop(&mut self) {
+        SPAWNED_TYPE_LOCK.store(false, Ordering::Release);
+    }
+}
+static LAST_APP_DATA_REPLY: [AtomicU8; crate::MAX_APP_DATA_PAYLOAD_LEN] =
+    [const { AtomicU8::new(0) }; crate::MAX_APP_DATA_PAYLOAD_LEN];
+static LAST_APP_DATA_REPLY_LEN: AtomicUsize = AtomicUsize::new(0);
+static HAS_APP_DATA_REPLY: AtomicBool = AtomicBool::new(false);
 static MUTEX_TOKEN: u8 = 0;
 static MUTEX_LOCK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static MUTEX_UNLOCK_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -376,6 +485,7 @@ fn reset_temperature_settings() {
 
 #[allow(clippy::too_many_lines, reason = "resets the flat fake-firmware state")]
 fn reset_motor_state() {
+    clear_digital_writes();
     RESET_TIMEOUT_COUNT.store(0, Ordering::Relaxed);
     CURRENT_OFF_DELAY_COUNT.store(0, Ordering::Relaxed);
     CURRENT_COUNT.store(0, Ordering::Relaxed);
@@ -558,6 +668,8 @@ fn reset_storage_and_sync() {
     NVM_SUPPORTED.store(true, Ordering::Relaxed);
     CLOCK_TICKS.store(0, Ordering::Relaxed);
     TIMER_TICKS.store(0, Ordering::Relaxed);
+    CLOCK_REMAINDER_US.store(0, Ordering::Relaxed);
+    reset_registrations();
     MUTEX_LOCK_COUNT.store(0, Ordering::Relaxed);
     MUTEX_UNLOCK_COUNT.store(0, Ordering::Relaxed);
     MUTEX_FREE_COUNT.store(0, Ordering::Relaxed);
@@ -583,6 +695,29 @@ pub(crate) fn copy_last_log(output: &mut [u8]) -> usize {
         *output = stored.load(Ordering::Relaxed);
     }
     len
+}
+
+pub(crate) fn digital_write_count() -> usize {
+    DIGITAL_WRITE_COUNT.load(Ordering::Acquire)
+}
+
+pub(crate) fn last_digital_write() -> Option<(crate::DigitalPin, crate::DigitalOutputLevel)> {
+    if DIGITAL_WRITE_COUNT.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    let pin = crate::DigitalPin::from_raw(LAST_DIGITAL_WRITE_PIN.load(Ordering::Relaxed))?;
+    let level = match LAST_DIGITAL_WRITE_LEVEL.load(Ordering::Acquire) {
+        0 => crate::DigitalOutputLevel::Low,
+        1 => crate::DigitalOutputLevel::High,
+        _ => return None,
+    };
+    Some((pin, level))
+}
+
+pub(crate) fn clear_digital_writes() {
+    DIGITAL_WRITE_COUNT.store(0, Ordering::Relaxed);
+    LAST_DIGITAL_WRITE_PIN.store(u32::MAX, Ordering::Relaxed);
+    LAST_DIGITAL_WRITE_LEVEL.store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn lock_firmware() -> FirmwareLockGuard {
@@ -1023,10 +1158,179 @@ pub unsafe fn timer_seconds_elapsed_since(timestamp: u32) -> f32 {
 
 pub(crate) fn set_clock_ticks(ticks: u32) {
     CLOCK_TICKS.store(ticks, Ordering::Relaxed);
+    CLOCK_REMAINDER_US.store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn set_timer_ticks(ticks: u32) {
     TIMER_TICKS.store(ticks, Ordering::Relaxed);
+}
+
+pub(crate) fn advance_us(micros: u64) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "firmware counters intentionally wrap at 32 bits"
+    )]
+    let timer_delta = micros as u32;
+    TIMER_TICKS.fetch_add(timer_delta, Ordering::Relaxed);
+    let fractional_us = micros % 100 + u64::from(CLOCK_REMAINDER_US.load(Ordering::Relaxed));
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the fractional remainder is always below 100 microseconds"
+    )]
+    let remainder = (fractional_us % 100) as u32;
+    CLOCK_REMAINDER_US.store(remainder, Ordering::Relaxed);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "firmware counters intentionally wrap at 32 bits"
+    )]
+    let clock_delta = (micros / 100 + fractional_us / 100) as u32;
+    CLOCK_TICKS.fetch_add(clock_delta, Ordering::Relaxed);
+}
+
+fn reset_registrations() {
+    REGISTERED_APP_DATA.store(0, Ordering::Relaxed);
+    REGISTERED_IMU_READ.store(0, Ordering::Relaxed);
+    REGISTERED_CUSTOM_GET.store(0, Ordering::Relaxed);
+    REGISTERED_CUSTOM_SET.store(0, Ordering::Relaxed);
+    REGISTERED_CUSTOM_XML.store(0, Ordering::Relaxed);
+    REGISTERED_CUSTOM_LEN.store(0, Ordering::Relaxed);
+    clear_spawned_threads();
+    clear_captured_app_data_reply();
+    clear_registered_extensions();
+}
+
+fn with_spawned_types<R>(
+    f: impl FnOnce(&mut [Option<(core::any::TypeId, bool)>; crate::thread::MAX_PACKAGE_THREADS]) -> R,
+) -> R {
+    while SPAWNED_TYPE_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        spin_loop();
+    }
+    let _guard = SpawnedTypeGuard;
+    // SAFETY: the spinlock grants exclusive access to the fixed array.
+    f(unsafe { &mut *SPAWNED_TYPES.0.get() })
+}
+
+pub(crate) fn record_spawned_thread_type(id: core::any::TypeId) {
+    with_spawned_types(|entries| {
+        if let Some(slot) = entries.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((id, false));
+        }
+    });
+}
+
+pub(crate) fn claim_spawned_thread_type(id: core::any::TypeId) -> bool {
+    with_spawned_types(|entries| {
+        let Some((_, claimed)) = entries
+            .iter_mut()
+            .flatten()
+            .find(|(entry_id, claimed)| *entry_id == id && !*claimed)
+        else {
+            return false;
+        };
+        *claimed = true;
+        true
+    })
+}
+
+pub(crate) fn clear_spawned_threads() {
+    with_spawned_types(|entries| entries.fill(None));
+}
+
+pub(crate) fn register_custom_config_len(len: usize) {
+    REGISTERED_CUSTOM_LEN.store(len, Ordering::Release);
+}
+
+pub(crate) fn registered_custom_config_len() -> usize {
+    REGISTERED_CUSTOM_LEN.load(Ordering::Acquire)
+}
+
+pub(crate) fn has_registered_app_data() -> bool {
+    REGISTERED_APP_DATA.load(Ordering::Acquire) != 0
+}
+
+pub(crate) fn has_registered_imu_read() -> bool {
+    REGISTERED_IMU_READ.load(Ordering::Acquire) != 0
+}
+
+pub(crate) fn has_registered_custom_config() -> bool {
+    REGISTERED_CUSTOM_GET.load(Ordering::Acquire) != 0
+        || REGISTERED_CUSTOM_SET.load(Ordering::Acquire) != 0
+        || REGISTERED_CUSTOM_XML.load(Ordering::Acquire) != 0
+}
+
+pub(crate) fn invoke_registered_app_data(data: *mut u8, len: u32) -> bool {
+    let pointer = REGISTERED_APP_DATA.load(Ordering::Acquire);
+    if pointer == 0 {
+        return false;
+    }
+    // SAFETY: the pointer was stored from the registered C ABI callback.
+    let callback: vescpkg_rs_sys::AppDataHandler = unsafe { core::mem::transmute(pointer) };
+    // SAFETY: caller provides a valid packet buffer for the callback duration.
+    unsafe { callback(data, len) };
+    true
+}
+
+pub(crate) fn invoke_registered_imu_read(
+    accel: *mut f32,
+    gyro: *mut f32,
+    mag: *mut f32,
+    dt: f32,
+) -> bool {
+    let pointer = REGISTERED_IMU_READ.load(Ordering::Acquire);
+    if pointer == 0 {
+        return false;
+    }
+    // SAFETY: pointer came from the matching IMU callback registration.
+    let callback: vescpkg_rs_sys::raw::ImuReadCallback = unsafe { core::mem::transmute(pointer) };
+    // SAFETY: caller provides three writable three-float arrays.
+    unsafe { callback(accel, gyro, mag, dt) };
+    true
+}
+
+pub(crate) fn invoke_registered_custom_config_get(out: *mut u8, is_default: bool) -> Option<usize> {
+    let pointer = REGISTERED_CUSTOM_GET.load(Ordering::Acquire);
+    if pointer == 0 {
+        return None;
+    }
+    // SAFETY: pointer came from the matching custom config registration.
+    let callback: vescpkg_rs_sys::raw::CustomConfigGet = unsafe { core::mem::transmute(pointer) };
+    // SAFETY: caller provides output storage of the configured callback size.
+    let len = unsafe { callback(out, is_default) };
+    usize::try_from(len).ok()
+}
+
+pub(crate) fn invoke_registered_custom_config_set(bytes: *mut u8) -> Option<bool> {
+    let pointer = REGISTERED_CUSTOM_SET.load(Ordering::Acquire);
+    if pointer == 0 {
+        return None;
+    }
+    // SAFETY: pointer came from the matching custom config registration.
+    let callback: vescpkg_rs_sys::raw::CustomConfigSet = unsafe { core::mem::transmute(pointer) };
+    // SAFETY: caller provides a mutable configuration buffer of the registered size.
+    Some(unsafe { callback(bytes) })
+}
+
+pub(crate) fn clear_captured_app_data_reply() {
+    LAST_APP_DATA_REPLY_LEN.store(0, Ordering::Relaxed);
+    HAS_APP_DATA_REPLY.store(false, Ordering::Release);
+}
+
+pub(crate) fn take_captured_app_data_reply()
+-> Option<([u8; crate::MAX_APP_DATA_PAYLOAD_LEN], usize)> {
+    if !HAS_APP_DATA_REPLY.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    let len = LAST_APP_DATA_REPLY_LEN
+        .load(Ordering::Acquire)
+        .min(crate::MAX_APP_DATA_PAYLOAD_LEN);
+    let mut bytes = [0; crate::MAX_APP_DATA_PAYLOAD_LEN];
+    for (dst, src) in bytes.iter_mut().zip(&LAST_APP_DATA_REPLY).take(len) {
+        *dst = src.load(Ordering::Relaxed);
+    }
+    Some((bytes, len))
 }
 
 pub(crate) fn set_analog_voltages(adc1: f32, adc2: f32) {
@@ -2568,8 +2872,12 @@ pub unsafe fn imu_get_quaternions(values: *mut f32) {
 }
 
 pub unsafe fn imu_set_read_callback(
-    _callback: Option<unsafe extern "C" fn(*mut f32, *mut f32, *mut f32, f32)>,
+    callback: Option<unsafe extern "C" fn(*mut f32, *mut f32, *mut f32, f32)>,
 ) {
+    REGISTERED_IMU_READ.store(
+        callback.map_or(0, |callback| callback as usize),
+        Ordering::Release,
+    );
 }
 
 pub unsafe fn ahrs_init_attitude_info(attitude: *mut AttitudeInfo) {
@@ -2704,27 +3012,115 @@ pub unsafe fn thread_set_priority(priority: i32) -> Option<()> {
 }
 
 pub unsafe fn lbm_add_extension(
-    _name: *const c_char,
-    _handler: vescpkg_rs_sys::ExtensionHandler,
+    name: *const c_char,
+    handler: vescpkg_rs_sys::ExtensionHandler,
 ) -> bool {
-    true
+    if name.is_null() {
+        return false;
+    }
+    // SAFETY: the registration API receives a NUL-terminated static extension name.
+    let Ok(name) = (unsafe { CStr::from_ptr(name) }).to_str() else {
+        return false;
+    };
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > REGISTERED_EXTENSION_NAME_CAPACITY {
+        return false;
+    }
+
+    let _guard = ExtensionRegistryGuard::acquire();
+    let existing = REGISTERED_EXTENSIONS.iter().position(|entry| {
+        let len = entry.len.load(Ordering::Relaxed);
+        len == bytes.len()
+            && entry
+                .name
+                .iter()
+                .zip(bytes)
+                .take(len)
+                .all(|(byte, expected)| byte.load(Ordering::Relaxed) == *expected)
+    });
+    let slot = existing.or_else(|| {
+        REGISTERED_EXTENSIONS
+            .iter()
+            .position(|entry| entry.len.load(Ordering::Relaxed) == 0)
+    });
+    if let Some(entry) = slot.and_then(|index| REGISTERED_EXTENSIONS.get(index)) {
+        for (slot, byte) in entry.name.iter().zip(bytes) {
+            slot.store(*byte, Ordering::Relaxed);
+        }
+        entry.handler.store(handler as usize, Ordering::Relaxed);
+        entry.len.store(bytes.len(), Ordering::Relaxed);
+    }
+    slot.is_some()
 }
 
-pub unsafe fn set_app_data_handler(_handler: Option<vescpkg_rs_sys::AppDataHandler>) -> bool {
+#[cfg(test)]
+mod extension_registration_tests {
+    use super::*;
+
+    unsafe extern "C" fn handler(_args: *mut u32, _count: u32) -> u32 {
+        0
+    }
+
+    #[test]
+    fn extension_registry_reports_capacity_and_allows_replacement() {
+        clear_registered_extensions();
+        for index in 0..REGISTERED_EXTENSION_CAPACITY {
+            let name = [b'e', b'0' + index as u8, 0];
+            // SAFETY: each name is NUL-terminated and the handler has the ABI type.
+            assert!(unsafe { lbm_add_extension(name.as_ptr().cast(), handler) });
+        }
+        // Replacing an existing name succeeds with every slot occupied.
+        // SAFETY: this name is NUL-terminated and the handler has the ABI type.
+        assert!(unsafe { lbm_add_extension(c"e0".as_ptr(), handler) });
+        // A seventeenth distinct name cannot be stored.
+        // SAFETY: the name is NUL-terminated and the handler has the ABI type.
+        assert!(!unsafe { lbm_add_extension(c"overflow".as_ptr(), handler) });
+        clear_registered_extensions();
+    }
+}
+
+pub unsafe fn set_app_data_handler(handler: Option<vescpkg_rs_sys::AppDataHandler>) -> bool {
+    REGISTERED_APP_DATA.store(
+        handler.map_or(0, |handler| handler as usize),
+        Ordering::Release,
+    );
     true
 }
 
 pub unsafe fn conf_custom_add_config(
-    _get_cfg: vescpkg_rs_sys::raw::CustomConfigGet,
-    _set_cfg: vescpkg_rs_sys::raw::CustomConfigSet,
-    _get_cfg_xml: vescpkg_rs_sys::raw::CustomConfigXml,
+    get_cfg: vescpkg_rs_sys::raw::CustomConfigGet,
+    set_cfg: vescpkg_rs_sys::raw::CustomConfigSet,
+    get_cfg_xml: vescpkg_rs_sys::raw::CustomConfigXml,
 ) {
+    REGISTERED_CUSTOM_LEN.store(0, Ordering::Release);
+    REGISTERED_CUSTOM_GET.store(get_cfg as usize, Ordering::Release);
+    REGISTERED_CUSTOM_SET.store(set_cfg as usize, Ordering::Release);
+    REGISTERED_CUSTOM_XML.store(get_cfg_xml as usize, Ordering::Release);
 }
 
-pub unsafe fn conf_custom_clear_configs() {}
+pub unsafe fn conf_custom_clear_configs() {
+    REGISTERED_CUSTOM_GET.store(0, Ordering::Release);
+    REGISTERED_CUSTOM_SET.store(0, Ordering::Release);
+    REGISTERED_CUSTOM_XML.store(0, Ordering::Release);
+    REGISTERED_CUSTOM_LEN.store(0, Ordering::Release);
+}
 
 pub unsafe fn get_arg(_prog_addr: u32) -> *mut *mut c_void {
     core::ptr::null_mut()
 }
 
-pub unsafe fn send_app_data(_data: *mut u8, _len: u32) {}
+pub unsafe fn send_app_data(data: *mut u8, len: u32) {
+    if len == 0 || data.is_null() {
+        return;
+    }
+    let copy_len = usize::try_from(len)
+        .unwrap_or(usize::MAX)
+        .min(crate::MAX_APP_DATA_PAYLOAD_LEN);
+    // SAFETY: firmware sends a readable reply of `len` bytes for this call.
+    let bytes = unsafe { core::slice::from_raw_parts(data, copy_len) };
+    for (slot, byte) in LAST_APP_DATA_REPLY.iter().zip(bytes) {
+        slot.store(*byte, Ordering::Relaxed);
+    }
+    LAST_APP_DATA_REPLY_LEN.store(copy_len, Ordering::Release);
+    HAS_APP_DATA_REPLY.store(true, Ordering::Release);
+}

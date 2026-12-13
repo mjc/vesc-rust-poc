@@ -5,21 +5,6 @@
 
 use super::state::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE_HEADER_LEN, FloatOutBoyPackageState};
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
-#[cfg(test)]
-use vescpkg_rs::MotorTelemetry;
-
-#[cfg(test)]
-pub(crate) fn handle_float_out_boy_app_data_packet(
-    state: &mut FloatOutBoyPackageState,
-    telemetry: &impl MotorTelemetry,
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
-    reply: &mut impl FnMut(&[u8]) -> bool,
-    command: FloatOutBoyAppDataCommand,
-    payload: &[u8],
-) -> bool {
-    state.handle_command_with_telemetry(telemetry, now, reply, command, payload)
-}
-
 pub(crate) struct FloatOutBoyAppData;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,6 +354,7 @@ fn handle_phased_alerts_list_packet(
         .is_ok()
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_phased_query_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
@@ -471,13 +457,15 @@ fn handle_phased_data_recorder_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
-) {
-    let _ = reply.write_with_scratch::<DATA_RESPONSE_CAPACITY>(|response| {
-        let data = response.get_mut(DATA_RESPONSE_HEADER_LEN..)?;
-        let snapshot =
-            context.with_state_mut(|state| state.prepare_data_recorder_reply(payload, data));
-        snapshot.write_to(response)
-    });
+) -> bool {
+    reply
+        .write_with_scratch::<DATA_RESPONSE_CAPACITY>(|response| {
+            let data = response.get_mut(DATA_RESPONSE_HEADER_LEN..)?;
+            let snapshot =
+                context.with_state_mut(|state| state.prepare_data_recorder_reply(payload, data));
+            snapshot.write_to(response)
+        })
+        .is_ok_and(|outcome| outcome == vescpkg_rs::AppDataReplyOutcome::Staged)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -486,19 +474,56 @@ fn handle_phased_state_command_packet(
     command: FloatOutBoyAppDataCommand,
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
-) {
+) -> bool {
     match command {
         FloatOutBoyAppDataCommand::ChargingState => {
-            let _ =
-                context.with_state_mut(|state| state.handle_charging_state_command(now(), payload));
+            context.with_state_mut(|state| state.handle_charging_state_command(now(), payload))
         }
         FloatOutBoyAppDataCommand::Remote => {
-            let _ = context.with_state_mut(|state| state.handle_remote_command(now(), payload));
+            context.with_state_mut(|state| state.handle_remote_command(now(), payload))
         }
         FloatOutBoyAppDataCommand::AlertsControl => {
             context.with_state_mut(|state| state.handle_alerts_control(payload));
+            true
         }
-        _ => {}
+        _ => false,
+    }
+}
+
+pub(super) fn dispatch_app_data(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    bytes: &[u8],
+    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+) -> bool {
+    let (command, payload) = match float_out_boy_command(bytes) {
+        Ok(Some(command)) => command,
+        Ok(None) => return false,
+        Err(error) => {
+            context.with_effects(|effects| log_float_out_boy_command_header_error(effects, error));
+            return false;
+        }
+    };
+    if let Some(handled) = handle_effectful_float_out_boy_packet(context, command, payload, now) {
+        return handled;
+    }
+    if let Some(handled) = handle_phased_tune_packet(context, reply, command, payload, now) {
+        return handled;
+    }
+    if let Some(handled) =
+        handle_phased_query_packet(context, telemetry, reply, command, payload, now)
+    {
+        return handled;
+    }
+    if let Some(handled) = handle_phased_lcm_packet(context, telemetry, reply, command, payload) {
+        return handled;
+    }
+    match command {
+        FloatOutBoyAppDataCommand::DataRecordRequest => {
+            handle_phased_data_recorder_packet(context, reply, payload)
+        }
+        _ => handle_phased_state_command_packet(context, command, payload, now),
     }
 }
 
@@ -510,45 +535,14 @@ impl vescpkg_rs::AppDataHandler for FloatOutBoyAppData {
         packet: vescpkg_rs::AppDataPacket<'_>,
         reply: &mut vescpkg_rs::AppDataReply<'_>,
     ) {
-        // C map: upstream `on_command_received` recovers `Data *` through
-        // `ARG(PROG_ADDR)` before app-data dispatch at
-        // `third_party/float-out-boy/src/main.c:2143-2225`.
         let firmware = context.firmware();
-        let mut now = || firmware.clock().now();
-        let bytes = packet.as_bytes();
-        let (command, payload) = match float_out_boy_command(bytes) {
-            Ok(Some(command)) => command,
-            Ok(None) => return,
-            Err(error) => {
-                context.with_effects(|effects| {
-                    log_float_out_boy_command_header_error(effects, error);
-                });
-                return;
-            }
-        };
-        if handle_effectful_float_out_boy_packet(context, command, payload, &mut now).is_some() {
-            return;
-        }
-        if handle_phased_tune_packet(context, reply, command, payload, &mut now).is_some() {
-            return;
-        }
-        let telemetry = firmware.telemetry();
-        if handle_phased_query_packet(context, &telemetry, reply, command, payload, &mut now)
-            .is_some()
-        {
-            return;
-        }
-        if handle_phased_lcm_packet(context, &telemetry, reply, command, payload).is_some() {
-            return;
-        }
-        match command {
-            FloatOutBoyAppDataCommand::DataRecordRequest => {
-                handle_phased_data_recorder_packet(context, reply, payload);
-            }
-            _ => {
-                handle_phased_state_command_packet(context, command, payload, &mut now);
-            }
-        }
+        let _ = dispatch_app_data(
+            context,
+            &firmware.telemetry(),
+            reply,
+            packet.as_bytes(),
+            &mut || firmware.clock().now(),
+        );
     }
 }
 

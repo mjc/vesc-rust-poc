@@ -1,6 +1,7 @@
 use super::{FloatOutBoyPackageState, config_storage::FLOAT_OUT_BOY_EEPROM_LEN};
 use crate::beeper::FloatOutBoyBeeperLevel;
 use crate::config::FloatOutBoyParkingBrakeMode;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::collect_beeper_ticks;
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
@@ -100,7 +101,7 @@ fn runtime_only_tunes_leave_persisted_config_unchanged_across_restart() {
     ];
 
     for packet in &packets {
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut now,
             &mut reply,
@@ -128,7 +129,7 @@ fn runtime_tune_refreshes_idle_epoch_like_refloat_reconfigure() {
     state.idle_ticks.restart(TimestampTicks::from_ticks(7));
     let mut now = || TimestampTicks::from_ticks(42);
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut |_| true,
@@ -170,7 +171,7 @@ fn other_reconfigure_commands_refresh_idle_epoch_like_refloat() {
     for packet in packets {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         state.idle_ticks.restart(TimestampTicks::from_ticks(7));
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(42),
             &mut |_| true,
@@ -189,7 +190,7 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
     state.idle_ticks.restart(TimestampTicks::from_ticks(7));
     state.internal_led_refresh_pending = false;
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(42),
         &mut |_| true,
@@ -229,7 +230,7 @@ fn non_reconfigure_tune_commands_preserve_idle_epoch_like_refloat() {
     for packet in packets {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         state.idle_ticks.restart(TimestampTicks::from_ticks(7));
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(42),
             &mut |_| true,
@@ -251,7 +252,7 @@ fn booster_command_decodes_nibbles_and_acknowledges_like_float_out_boy() {
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -296,7 +297,7 @@ fn booster_command_rejects_wrong_payload_length_without_alerting() {
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
 
-    assert!(!state.handle_packet_with_telemetry(
+    assert!(!state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -325,7 +326,7 @@ fn runtime_tune_applies_all_three_float_out_boy_blocks_and_long_acknowledgement(
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -390,7 +391,7 @@ fn extended_runtime_tune_applies_cutoff_orientation_and_speed_fields() {
     let mut packet = RUNTIME_TUNE_PACKET.to_vec();
     packet.extend_from_slice(&[0x54, 0x63]);
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -430,7 +431,7 @@ fn full_resolution_runtime_tune_overrides_coarse_tune_fields() {
     packet[28..30].copy_from_slice(&600_i16.to_be_bytes());
     packet[62..64].copy_from_slice(&10_000_u16.to_be_bytes());
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -472,7 +473,7 @@ fn runtime_tune_zero_speed_fields_preserve_existing_atr_filter_limits() {
             packet.extend_from_slice(&[0, 0, 0, 0, 0, 0, speeds]);
         }
 
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(0),
             &mut |_| true,
@@ -506,7 +507,7 @@ fn runtime_tune_preserves_float_out_boy_progressive_payload_lengths() {
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -522,7 +523,7 @@ fn runtime_tune_preserves_float_out_boy_progressive_payload_lengths() {
     block_one[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
     block_one[1] = FloatOutBoyAppDataCommand::RuntimeTune.id();
     block_one[2] = 0x22;
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -537,7 +538,7 @@ fn runtime_tune_preserves_float_out_boy_progressive_payload_lengths() {
     block_two[0] = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
     block_two[1] = FloatOutBoyAppDataCommand::RuntimeTune.id();
     block_two[14] = 0x22;
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -566,12 +567,7 @@ fn runtime_tune_updates_setpoint_smoothing_time_constants_only_when_complete() {
     // 25-byte payload (only 6 of the 7 smoothing bytes) leaves them unchanged.
     let mut partial = Vec::from(RUNTIME_TUNE_PACKET);
     partial.extend_from_slice(&[0x32, 0x33, 5, 10, 15, 20, 25, 30]);
-    assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
-        &mut now,
-        &mut reply,
-        &partial,
-    ));
+    assert!(state.dispatch_app_data_packet(&firmware.telemetry(), &mut now, &mut reply, &partial,));
     assert_f32_eq!(
         state
             .serialized_config
@@ -585,12 +581,9 @@ fn runtime_tune_updates_setpoint_smoothing_time_constants_only_when_complete() {
     // and clamps zero bytes to 0.01s.
     let mut complete = Vec::from(RUNTIME_TUNE_PACKET);
     complete.extend_from_slice(&[0x32, 0x33, 0, 12, 24, 35, 45, 55, 65]);
-    assert!(state.handle_packet_with_telemetry(
-        &firmware.telemetry(),
-        &mut now,
-        &mut reply,
-        &complete,
-    ));
+    assert!(
+        state.dispatch_app_data_packet(&firmware.telemetry(), &mut now, &mut reply, &complete,)
+    );
     let balance = state.serialized_config.balance();
     assert_f32_eq!(balance.atr_filter_time_constant().as_seconds(), 0.01);
     assert_f32_eq!(
@@ -632,7 +625,7 @@ fn tilt_tune_applies_duty_settings_and_three_short_beeps() {
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -666,7 +659,7 @@ fn tilt_tune_optional_speed_pushback_threshold_is_cutoff_compatible() {
         vescpkg_rs::WireByte::new(12)
     ));
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -682,7 +675,7 @@ fn tilt_tune_optional_speed_pushback_threshold_is_cutoff_compatible() {
 
     let mut extended = TILT_TUNE_PACKET.to_vec();
     extended.push(34);
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -704,7 +697,7 @@ fn tune_other_applies_startup_nose_and_input_settings_without_alerting() {
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -743,7 +736,7 @@ fn tune_other_decodes_cutoff_negative_variable_tilt_boundaries() {
         let mut packet = OTHER_TUNE_PACKET.to_vec();
         packet[12] = encoded;
 
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(0),
             &mut |_| true,
@@ -893,7 +886,7 @@ fn other_tune_packet(tilt_constant: u8, variable_max: u8) -> [u8; 14] {
 }
 
 fn apply_tune_packet(state: &mut FloatOutBoyPackageState, firmware: &FirmwareTest, packet: &[u8]) {
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -917,7 +910,7 @@ fn tune_other_applies_cutoff_secondary_flags() {
         let mut packet = OTHER_TUNE_PACKET.to_vec();
         packet.push(flags);
 
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(0),
             &mut |_| true,
@@ -956,7 +949,7 @@ fn tune_other_preserves_float_out_boy_payload_and_value_gates() {
     let mut now = || TimestampTicks::from_ticks(0);
     let mut reply = |_bytes: &[u8]| true;
 
-    assert!(!state.handle_packet_with_telemetry(
+    assert!(!state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -977,7 +970,7 @@ fn tune_other_preserves_float_out_boy_payload_and_value_gates() {
         ],
     ));
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -1001,7 +994,7 @@ fn tune_other_preserves_float_out_boy_payload_and_value_gates() {
     assert_eq!(&state.serialized_config.as_bytes()[67..84], original_nose);
 
     let original_input = state.serialized_config.as_bytes()[79..84].to_vec();
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -1036,7 +1029,7 @@ fn tune_tilt_clamps_duty_pushback_threshold_above_one_hundred_percent() {
     let mut reply = |_bytes: &[u8]| true;
 
     for duty in [101_u8, 120, u8::MAX] {
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut now,
             &mut reply,
@@ -1057,7 +1050,7 @@ fn tune_tilt_clamps_duty_pushback_threshold_above_one_hundred_percent() {
         );
     }
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut now,
         &mut reply,
@@ -1108,7 +1101,7 @@ fn all_tune_commands_preserve_reloadable_config_and_avoid_led_hardware_teardown(
     for packet in cases {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         state.internal_led_refresh_pending = false;
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(42),
             &mut |_| true,

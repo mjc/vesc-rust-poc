@@ -249,6 +249,15 @@ impl<S: PackageRuntimeState> ThreadContext<S> {
         Self { state }
     }
 
+    #[cfg(all(feature = "test-support", not(test), not(target_arch = "arm")))]
+    pub(crate) fn from_installed_state() -> Option<Self> {
+        let state = S::runtime_store()
+            .with_expected(crate::runtime::ExpectedState::Any, |state| {
+                NonNull::from(state)
+            })?;
+        Some(Self { state })
+    }
+
     /// Run a closure with shared read-only package-state access.
     #[must_use]
     pub fn with_state<R>(

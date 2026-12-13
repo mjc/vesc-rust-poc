@@ -1,5 +1,6 @@
 use super::*;
 use vescpkg_rs::prelude::{ElectricalSpeed, PidScale};
+use vescpkg_rs::test_support::FirmwareTest;
 
 fn input() -> RideModifierInput {
     RideModifierInput {
@@ -715,6 +716,7 @@ fn atr_covers_acceleration_speed_boost_braking_limit_and_recovery() {
 
 #[test]
 fn brake_and_turn_tilt_cover_source_gates_saturation_direction_and_return() {
+    let _firmware = FirmwareTest::new();
     let mut config = FloatOutBoyConfigImage::defaults();
     let mut editor = config.editor();
     assert!(vescpkg_rs::set_custom_config_fields!(

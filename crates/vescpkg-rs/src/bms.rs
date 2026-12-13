@@ -19,6 +19,12 @@ impl BmsTemperature {
     pub fn from_config_byte(encoded: u8) -> Self {
         Self(i32::from(i8::from_be_bytes([encoded])))
     }
+
+    /// Encode VESC's signed one-byte BMS temperature configuration.
+    #[must_use]
+    pub const fn to_config_byte(self) -> u8 {
+        self.0.to_le_bytes()[0]
+    }
 }
 
 /// Controls which configured temperature limits the BMS monitor checks.

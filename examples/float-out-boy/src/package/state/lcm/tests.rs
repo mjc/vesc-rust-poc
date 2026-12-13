@@ -1,4 +1,5 @@
 use super::*;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::send_app_data_reply;
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyRunState};
 use std::vec::Vec;
@@ -45,7 +46,7 @@ fn lcm_dispatch_recognizes_exactly_its_six_refloat_commands() {
             continue;
         }
         let mut replies = 0;
-        let handled = state.handle_packet_with_telemetry(
+        let handled = state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
             &mut |_| {
@@ -63,7 +64,7 @@ fn lcm_dispatch_recognizes_exactly_its_six_refloat_commands() {
 
     for packet in [&[][..], &[101][..], &[100, 24][..]] {
         let mut state = external_state();
-        assert!(!state.handle_packet_with_telemetry(
+        assert!(!state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
             &mut |_| true,
@@ -291,7 +292,7 @@ fn light_control_payload_is_forwarded_once_by_poll_and_device_info_echoes_name()
     let firmware = FirmwareTest::new();
     let mut state = external_state();
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -358,7 +359,7 @@ fn light_control_relay_is_safely_capped_at_refloats_64_byte_storage() {
     let mut command = vec![101, 26, 10, 20, 30];
     command.extend(0_u8..70);
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -376,7 +377,7 @@ fn refloat_reserved_lcm_debug_command_remains_undispatched() {
     let mut state = external_state();
     let mut sent = false;
 
-    assert!(!state.handle_packet_with_telemetry(
+    assert!(!state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || vescpkg_rs::prelude::TimestampTicks::from_ticks(0),
         &mut |_| {

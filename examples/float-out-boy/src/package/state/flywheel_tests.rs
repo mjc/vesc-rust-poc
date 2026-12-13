@@ -1,6 +1,7 @@
 use super::*;
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
-use crate::package::imu_callback::float_out_boy_imu_callback_with_state;
+use crate::package::imu_callback::FloatOutBoyImuRead;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{
     collect_beeper_ticks, output_alpha, run_stationary_imu_tick,
     sample_all_data_payloads_with_ride_state, stationary_imu_sample,
@@ -20,7 +21,7 @@ fn send_flywheel(
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     packet: &[u8],
 ) -> bool {
-    state.handle_packet_with_telemetry(
+    state.dispatch_app_data_packet(
         telemetry,
         &mut || {
             vescpkg_rs::test_support::with_firmware_effects(|effects| {
@@ -105,7 +106,7 @@ fn flywheel_start_calibrates_upright_attitude_and_applies_payload_overrides() {
         Angle::from_degrees(12.0),
     ));
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
@@ -229,7 +230,7 @@ fn flywheel_start_rejects_first_calibration_below_seventy_degrees() {
     let mut state = FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(69.0), Angle::ZERO));
     let before = state.serialized_config;
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
@@ -310,7 +311,7 @@ fn flywheel_stop_from_ready_or_running_restores_config_and_runtime_derivations()
         let return_step = state.runtime_tiltback_return_step();
         let balance = state.runtime_balance_loop_config();
 
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(99),
             &mut |_bytes| true,
@@ -322,13 +323,13 @@ fn flywheel_stop_from_ready_or_running_restores_config_and_runtime_derivations()
         assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(7));
         set_ride_state(&mut state, run_state);
         set_footpad(&mut state, FloatOutBoyFootpadState::None);
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(99),
             &mut |_bytes| true,
             &flywheel_packet(&[0x80, 0, 0, 0, 0, 0]),
         ));
-        assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(42));
+        assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(99));
 
         assert_eq!(
             state.all_data_payloads().ride_state().mode(),
@@ -367,7 +368,7 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
     ));
     let persisted = *state.serialized_config.as_bytes();
     assert!(state.store_serialized_config(&persisted));
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
@@ -390,7 +391,7 @@ fn rejected_forced_recalibration_restores_the_persisted_config() {
         9.0
     );
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(2),
         &mut |_bytes| true,
@@ -419,7 +420,7 @@ fn flywheel_runtime_applies_calibrated_pitch_and_roll_offsets() {
         Angle::from_degrees(80.0),
         Angle::from_degrees(12.0),
     ));
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
@@ -450,7 +451,7 @@ fn flywheel_pitch_rate_projection_uses_raw_roll_before_calibration_offset() {
             Angle::from_degrees(80.0),
             Angle::from_degrees(90.0),
         ));
-        assert!(state.handle_packet_with_telemetry(
+        assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || TimestampTicks::from_ticks(0),
             &mut |_bytes| true,
@@ -481,7 +482,8 @@ fn flywheel_pitch_rate_projection_uses_raw_roll_before_calibration_offset() {
             template.magnetic_field(),
             template.period(),
         );
-        float_out_boy_imu_callback_with_state(&mut state, sample);
+        vescpkg_rs::test_support::TestCallbackContext::new(&mut state)
+            .imu_read::<FloatOutBoyImuRead>(sample);
         assert!(!refresh_imu_and_finish_flywheel_restore(
             &mut state,
             &firmware,
@@ -553,7 +555,7 @@ fn flywheel_applies_duty_pushback_without_exposing_pushback_status() {
 fn flywheel_roll_wrap_uses_float_out_boy_strict_boundaries() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(80.0), Angle::ZERO));
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
@@ -589,7 +591,7 @@ fn flywheel_defaults_optional_speed_and_relaxed_roll_match_float_out_boy() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(80.0), Angle::ZERO));
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
@@ -1042,6 +1044,7 @@ fn flywheel_stop_and_failed_recalibration_while_running_return_to_ready_normal()
 
 #[test]
 fn headlights_konami_only_toggles_in_ready_state() {
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(
         crate::package::test_support::sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,

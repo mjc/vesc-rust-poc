@@ -7,12 +7,6 @@ use vescpkg_rs::{FirmwareEffects, TimestampTicks};
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ConfigEepromReadState {
-    #[default]
-    Idle,
-    Reading,
-}
 pub(super) type DeferredConfigPersistence = vescpkg_rs::DeferredPersistence<FloatOutBoyConfigImage>;
 pub(in crate::package) use vescpkg_rs::PersistedLoadOutcome as FloatOutBoyConfigLoadOutcome;
 
@@ -197,8 +191,7 @@ impl FloatOutBoyPackageState {
         now: TimestampTicks,
     ) -> Option<FloatOutBoyConfigImage> {
         let config = self.active_config_image();
-        let can_begin = self.config_can_persist_now(now)
-            && matches!(self.config_eeprom_read_state, ConfigEepromReadState::Idle);
+        let can_begin = self.config_can_persist_now(now);
         self.deferred_config_persistence.request(config, can_begin)
     }
 
@@ -206,19 +199,16 @@ impl FloatOutBoyPackageState {
         &self,
         now: TimestampTicks,
     ) -> bool {
-        matches!(
-            self.deferred_config_persistence,
-            vescpkg_rs::DeferredPersistence::Pending(_)
-        ) && self.config_can_persist_now(now)
-            && matches!(self.config_eeprom_read_state, ConfigEepromReadState::Idle)
+        self.deferred_config_persistence.has_pending()
+            && !self.deferred_config_persistence.is_busy()
+            && self.config_can_persist_now(now)
     }
 
     pub(in crate::package) fn begin_deferred_config_persistence(
         &mut self,
         now: TimestampTicks,
     ) -> Option<FloatOutBoyConfigImage> {
-        let can_begin = self.config_can_persist_now(now)
-            && matches!(self.config_eeprom_read_state, ConfigEepromReadState::Idle);
+        let can_begin = self.config_can_persist_now(now);
         self.deferred_config_persistence.begin_pending(can_begin)
     }
 
@@ -239,20 +229,15 @@ impl FloatOutBoyPackageState {
     }
 
     pub(super) const fn config_eeprom_operation_in_progress(&self) -> bool {
-        !matches!(self.config_eeprom_read_state, ConfigEepromReadState::Idle)
-            || self.config_persistence_blocks_engagement()
+        self.deferred_config_persistence.is_busy()
     }
 
     pub(in crate::package) fn begin_config_eeprom_read(&mut self) -> bool {
-        if self.config_eeprom_operation_in_progress() {
-            return false;
-        }
-        self.config_eeprom_read_state = ConfigEepromReadState::Reading;
-        true
+        self.deferred_config_persistence.begin_read()
     }
 
     pub(in crate::package) fn finish_config_eeprom_read(&mut self) {
-        self.config_eeprom_read_state = ConfigEepromReadState::Idle;
+        self.deferred_config_persistence.finish_read();
     }
 
     #[cfg(test)]

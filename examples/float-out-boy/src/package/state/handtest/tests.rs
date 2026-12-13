@@ -1,5 +1,6 @@
 use super::*;
 use crate::beeper::FloatOutBoyBeeperLevel;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{
     balance_filter_with_pitch, collect_beeper_ticks, editable_config_from_bytes,
     editable_config_from_state, sample_all_data_payloads_with_ride_state,
@@ -51,7 +52,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
     ));
     let original_config = *state.serialized_config();
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -74,7 +75,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
         expected_handtest_config.as_bytes()
     );
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -101,7 +102,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
     ));
     state.idle_ticks.restart(TimestampTicks::from_ticks(7));
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(99),
         &mut |_| true,
@@ -113,7 +114,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
     ));
     assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(7));
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(99),
         &mut |_| true,
@@ -123,7 +124,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
             0,
         ],
     ));
-    assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(42));
+    assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(99));
 }
 
 #[test]
@@ -155,7 +156,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
     ));
     state.replace_serialized_config_for_test(&volatile);
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -165,7 +166,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
             1,
         ],
     ));
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,

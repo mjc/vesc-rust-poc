@@ -7,6 +7,7 @@ use super::{
 };
 use crate::beeper::FloatOutBoyBeeperLevel;
 use crate::config::FloatOutBoyConfigImage;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{
     FloatOutBoyConfigTestBytes, collect_beeper_ticks, default_float_out_boy_config_bytes,
     editable_config_from_bytes, editable_config_from_state,
@@ -181,7 +182,7 @@ fn flywheel_and_handtest_restore_claim_eeprom_read_lock() {
         ));
     let mut now = || TimestampTicks::from_ticks(0);
     let mut discard = |_bytes: &[u8]| true;
-    assert!(dispatch_state.handle_packet_with_runtime(
+    assert!(dispatch_state.dispatch_app_data_packet_with_runtime(
         &telemetry.telemetry(),
         &imu,
         &mut now,
@@ -331,7 +332,7 @@ fn handle_config_command(
 ) -> bool {
     let mut packet = vec![FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, command.id()];
     packet.extend_from_slice(payload);
-    state.handle_packet_with_telemetry(
+    state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_bytes| true,
@@ -930,7 +931,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
         FloatOutBoyAppDataCommand::ConfigSave.id(),
     ];
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(1_500),
         &mut |_bytes| true,
@@ -938,7 +939,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
     ));
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.15));
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(2_000),
         &mut |_bytes| true,
@@ -1048,6 +1049,7 @@ fn lock_restores_persisted_config_then_disables_and_saves() {
         state.firmware_imu_migration_for_test(),
         FirmwareImuMigration::Applied
     );
+    assert!(!state.config_eeprom_operation_in_progress());
     assert_live_only_firmware_imu_migration(&firmware, 3);
     assert!(state.serialized_config.metadata().disabled());
     assert!(matches!(
@@ -1066,6 +1068,20 @@ fn lock_restores_persisted_config_then_disables_and_saves() {
     let restarted =
         FloatOutBoyPackageState::from_persisted_config(FloatOutBoyAllDataPayloads::default());
     assert!(restarted.serialized_config.metadata().disabled());
+
+    let writes_after_lock = firmware.eeprom_write_count();
+    assert!(handle_config_command(
+        &firmware,
+        &mut state,
+        FloatOutBoyAppDataCommand::Lock,
+        &[0],
+    ));
+    assert!(firmware.eeprom_write_count() > writes_after_lock);
+    assert!(!state.serialized_config.metadata().disabled());
+    assert!(!state.config_eeprom_operation_in_progress());
+    let reloaded =
+        FloatOutBoyPackageState::from_persisted_config(FloatOutBoyAllDataPayloads::default());
+    assert!(!reloaded.serialized_config.metadata().disabled());
 }
 
 #[test]
@@ -1081,7 +1097,7 @@ fn successful_lock_starts_led_confirmation_like_refloat() {
         1,
     ];
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(1_500),
         &mut |_bytes| true,

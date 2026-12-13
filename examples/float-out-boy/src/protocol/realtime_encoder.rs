@@ -1,4 +1,4 @@
-use super::all_data::push_compat_state_and_switch_bytes;
+use super::all_data::compat_state_and_switch_bytes;
 use super::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
     FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
@@ -6,7 +6,27 @@ use super::{
     FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeTail, FloatOutBoyRunState,
     degrees as float_out_boy_degrees, realtime_value,
 };
+use vescpkg_rs::VescMessage;
 use vescpkg_rs::prelude::SignedRatio;
+
+#[derive(VescMessage)]
+#[vesc_message(prefix = [
+    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+    FloatOutBoyAppDataCommand::RealtimeData.id()
+])]
+struct RealtimeDataHeaderWire {
+    data_mask: u8,
+    extra_flags: u8,
+    timestamp: u32,
+    state_flags: u32,
+}
+
+#[derive(VescMessage)]
+struct RealtimeDataTailWire {
+    active_alert_mask: u32,
+    reserved: u32,
+    firmware_fault_code: u8,
+}
 
 // Float Out Boy v1.2.1 `send_realtime_data` declares its fixed buffer at
 // `third_party/float-out-boy/src/main.c:1267-1269`.
@@ -48,7 +68,7 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
         packet.push_float32_auto(value);
     }
 
-    push_compat_state_and_switch_bytes(&mut packet, payloads);
+    packet.extend(&compat_state_and_switch_bytes(payloads));
     let (slot1, slot2) = if matches!(ride_state.charging(), FloatOutBoyChargingState::Charging) {
         (
             payloads.charging_current().current().as_amps(),
@@ -98,14 +118,17 @@ pub fn encode_float_out_boy_realtime_data_response_with_runtime(
 
     // Upstream `cmd_realtime_data` writes the realtime packet in
     // `third_party/float-out-boy/src/main.c:1904-1960`; QML consumes it at `ui.qml.in:853-925`.
-    packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
-    packet.push(FloatOutBoyAppDataCommand::RealtimeData.id());
-    packet.push(header.data_mask_compat());
-    packet.push(header.extra_flags_compat());
     // Upstream writes `d->time.now` at `third_party/float-out-boy/src/main.c:1931`; VESC timestamps are
     // represented as 100 us system ticks.
-    packet.push_u32(header.timestamp().as_ticks());
-    packet.push_u32(header.state_flags_compat());
+    packet.extend(
+        &RealtimeDataHeaderWire {
+            data_mask: header.data_mask_compat(),
+            extra_flags: header.extra_flags_compat(),
+            timestamp: header.timestamp().as_ticks(),
+            state_flags: header.state_flags_compat(),
+        }
+        .to_wire_bytes(),
+    );
 
     for item in FLOAT_OUT_BOY_REALTIME_DATA_ITEMS {
         packet.push_float16_auto(realtime_value(payloads, item, live));
@@ -120,9 +143,14 @@ pub fn encode_float_out_boy_realtime_data_response_with_runtime(
         packet.push_float16_auto(payloads.charging_voltage().voltage().as_volts());
     }
 
-    packet.push_u32(tail.active_alert_mask());
-    packet.push_u32(0);
-    packet.push(tail.firmware_fault_code().wire_code());
+    packet.extend(
+        &RealtimeDataTailWire {
+            active_alert_mask: tail.active_alert_mask(),
+            reserved: 0,
+            firmware_fault_code: tail.firmware_fault_code().wire_code(),
+        }
+        .to_wire_bytes(),
+    );
 
     packet
 }

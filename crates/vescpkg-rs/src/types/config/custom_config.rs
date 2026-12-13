@@ -170,6 +170,99 @@ pub trait CustomConfigWritableField<const LEN: usize>: Copy {
     ) -> Option<()>;
 }
 
+/// Type whose wire representation can be read from or written to custom-config bytes.
+pub trait CustomConfigCodec: Sized {
+    /// Number of bytes used by this type's wire representation.
+    const WIDTH: usize;
+
+    /// Decode this value at `offset`, returning `None` when the bytes are out of range.
+    fn read_from_image<const LEN: usize>(
+        image: &CustomConfigImage<LEN>,
+        offset: usize,
+    ) -> Option<Self>;
+
+    /// Decode this value at `offset`, returning the type's default when out of range.
+    fn read_or_default<const LEN: usize>(image: &CustomConfigImage<LEN>, offset: usize) -> Self;
+
+    /// Encode this value into an editor, returning `false` when the write is invalid.
+    fn write_to_editor<const LEN: usize>(
+        editor: &mut CustomConfigEditor<'_, LEN>,
+        offset: usize,
+        value: Self,
+    ) -> bool;
+}
+
+/// A custom-config field descriptor whose value type supplies its wire codec.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CustomConfigCodecField<T>(u16, PhantomData<T>);
+
+impl<T> Clone for CustomConfigCodecField<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for CustomConfigCodecField<T> {}
+
+impl<T> CustomConfigCodecField<T> {
+    /// Create a field descriptor, marking offsets that cannot be represented as invalid.
+    #[must_use]
+    pub const fn new(offset: usize) -> Self {
+        Self(CustomConfigOffset::new(offset).0, PhantomData)
+    }
+
+    fn offset(self) -> Option<usize> {
+        CustomConfigOffset(self.0).get()
+    }
+
+    /// Read this field using `T`'s custom-config wire codec.
+    #[must_use]
+    pub fn read<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> Option<T>
+    where
+        T: CustomConfigCodec,
+    {
+        T::read_from_image(image, self.offset()?)
+    }
+
+    /// Read this field, returning `T`'s default when its bytes are out of range.
+    #[must_use]
+    pub fn read_or_default<const LEN: usize>(self, image: &CustomConfigImage<LEN>) -> T
+    where
+        T: CustomConfigCodec,
+    {
+        self.offset().map_or_else(
+            || T::read_or_default(image, usize::MAX),
+            |offset| T::read_or_default(image, offset),
+        )
+    }
+}
+
+/// A typed custom-config field that can write its value through an editor.
+pub trait CustomConfigEditableField {
+    /// Semantic value accepted by this field.
+    type Value;
+
+    /// Write the value into the supplied custom-config editor.
+    fn write_field<const LEN: usize>(
+        self,
+        editor: &mut CustomConfigEditor<'_, LEN>,
+        value: Self::Value,
+    ) -> bool;
+}
+
+impl<T: CustomConfigCodec> CustomConfigEditableField for CustomConfigCodecField<T> {
+    type Value = T;
+
+    fn write_field<const LEN: usize>(
+        self,
+        editor: &mut CustomConfigEditor<'_, LEN>,
+        value: Self::Value,
+    ) -> bool {
+        self.offset()
+            .is_some_and(|offset| T::write_to_editor(editor, offset, value))
+    }
+}
+
 impl<const LEN: usize> CustomConfigEditor<'_, LEN> {
     /// Edit validated custom-config storage borrowed from callback-owned memory.
     #[must_use]
@@ -1026,4 +1119,257 @@ writable_config_fields! {
     CustomConfigFlagField => bool;
     CustomConfigWireByteField => WireByte;
     CustomConfigWireU16Field => u16;
+}
+
+macro_rules! codec_u16_backed {
+    ($ty:ty, $decode:expr, $encode:expr) => {
+        impl CustomConfigCodec for $ty {
+            const WIDTH: usize = 2;
+
+            fn read_from_image<const LEN: usize>(
+                image: &CustomConfigImage<LEN>,
+                offset: usize,
+            ) -> Option<Self> {
+                let raw = CustomConfigWireU16Field::__from_generated::<LEN>(offset).read(image)?;
+                Some(($decode)(raw))
+            }
+
+            fn read_or_default<const LEN: usize>(
+                image: &CustomConfigImage<LEN>,
+                offset: usize,
+            ) -> Self {
+                let raw = CustomConfigWireU16Field::__from_generated::<LEN>(offset)
+                    .__read_or_default(image);
+                ($decode)(raw)
+            }
+
+            fn write_to_editor<const LEN: usize>(
+                editor: &mut CustomConfigEditor<'_, LEN>,
+                offset: usize,
+                value: Self,
+            ) -> bool {
+                CustomConfigWireU16Field::__from_generated::<LEN>(offset)
+                    .write(editor, ($encode)(value))
+                    .is_some()
+            }
+        }
+    };
+}
+
+macro_rules! codec_wire_byte {
+    ($ty:ty, $decode:expr, $encode:expr) => {
+        impl CustomConfigCodec for $ty {
+            const WIDTH: usize = 1;
+
+            fn read_from_image<const LEN: usize>(
+                image: &CustomConfigImage<LEN>,
+                offset: usize,
+            ) -> Option<Self> {
+                let raw = CustomConfigWireByteField::__from_generated::<LEN>(offset).read(image)?;
+                Some(($decode)(raw))
+            }
+
+            fn read_or_default<const LEN: usize>(
+                image: &CustomConfigImage<LEN>,
+                offset: usize,
+            ) -> Self {
+                let raw = CustomConfigWireByteField::__from_generated::<LEN>(offset)
+                    .__read_or_default(image);
+                ($decode)(raw)
+            }
+
+            fn write_to_editor<const LEN: usize>(
+                editor: &mut CustomConfigEditor<'_, LEN>,
+                offset: usize,
+                value: Self,
+            ) -> bool {
+                CustomConfigWireByteField::__from_generated::<LEN>(offset)
+                    .write(editor, ($encode)(value))
+                    .is_some()
+            }
+        }
+    };
+}
+
+impl CustomConfigCodec for bool {
+    const WIDTH: usize = 1;
+
+    fn read_from_image<const LEN: usize>(
+        image: &CustomConfigImage<LEN>,
+        offset: usize,
+    ) -> Option<Self> {
+        CustomConfigFlagField::__from_generated::<LEN>(offset).read(image)
+    }
+
+    fn read_or_default<const LEN: usize>(image: &CustomConfigImage<LEN>, offset: usize) -> Self {
+        CustomConfigFlagField::__from_generated::<LEN>(offset).__read_or_default(image)
+    }
+
+    fn write_to_editor<const LEN: usize>(
+        editor: &mut CustomConfigEditor<'_, LEN>,
+        offset: usize,
+        value: Self,
+    ) -> bool {
+        CustomConfigFlagField::__from_generated::<LEN>(offset)
+            .write(editor, value)
+            .is_some()
+    }
+}
+
+codec_wire_byte!(u8, WireByte::as_u8, WireByte::new);
+codec_wire_byte!(WireByte, core::convert::identity, core::convert::identity);
+
+impl CustomConfigCodec for i8 {
+    const WIDTH: usize = 1;
+
+    fn read_from_image<const LEN: usize>(
+        image: &CustomConfigImage<LEN>,
+        offset: usize,
+    ) -> Option<Self> {
+        CustomConfigWireByteField::__from_generated::<LEN>(offset)
+            .read(image)
+            .map(|value| value.as_u8().cast_signed())
+    }
+
+    fn read_or_default<const LEN: usize>(image: &CustomConfigImage<LEN>, offset: usize) -> Self {
+        CustomConfigWireByteField::__from_generated::<LEN>(offset)
+            .__read_or_default(image)
+            .as_u8()
+            .cast_signed()
+    }
+
+    fn write_to_editor<const LEN: usize>(
+        editor: &mut CustomConfigEditor<'_, LEN>,
+        offset: usize,
+        value: Self,
+    ) -> bool {
+        CustomConfigWireByteField::__from_generated::<LEN>(offset)
+            .write(editor, WireByte::new(value.cast_unsigned()))
+            .is_some()
+    }
+}
+
+codec_u16_backed!(u16, core::convert::identity, core::convert::identity);
+codec_u16_backed!(i16, u16::cast_signed, i16::cast_unsigned);
+macro_rules! codec_u32_backed {
+    ($ty:ty, $decode:expr, $encode:expr) => {
+        impl CustomConfigCodec for $ty {
+            const WIDTH: usize = 4;
+
+            fn read_from_image<const LEN: usize>(
+                image: &CustomConfigImage<LEN>,
+                offset: usize,
+            ) -> Option<Self> {
+                let high = CustomConfigWireU16Field::__from_generated::<LEN>(offset).read(image)?;
+                let low_offset = offset.checked_add(2)?;
+                let low =
+                    CustomConfigWireU16Field::__from_generated::<LEN>(low_offset).read(image)?;
+                Some(($decode)((u32::from(high) << 16) | u32::from(low)))
+            }
+
+            fn read_or_default<const LEN: usize>(
+                image: &CustomConfigImage<LEN>,
+                offset: usize,
+            ) -> Self {
+                Self::read_from_image(image, offset).unwrap_or_default()
+            }
+
+            fn write_to_editor<const LEN: usize>(
+                editor: &mut CustomConfigEditor<'_, LEN>,
+                offset: usize,
+                value: Self,
+            ) -> bool {
+                let bytes = ($encode)(value).to_be_bytes();
+                write_wire_bytes(editor, offset, &bytes)
+            }
+        }
+    };
+}
+
+codec_u32_backed!(u32, core::convert::identity, core::convert::identity);
+codec_u32_backed!(i32, u32::cast_signed, i32::cast_unsigned);
+
+impl CustomConfigCodec for f32 {
+    const WIDTH: usize = 4;
+
+    fn read_from_image<const LEN: usize>(
+        image: &CustomConfigImage<LEN>,
+        offset: usize,
+    ) -> Option<Self> {
+        let high = CustomConfigWireU16Field::__from_generated::<LEN>(offset).read(image)?;
+        let low_offset = offset.checked_add(2)?;
+        let low = CustomConfigWireU16Field::__from_generated::<LEN>(low_offset).read(image)?;
+        Some(f32::from_bits((u32::from(high) << 16) | u32::from(low)))
+    }
+
+    fn read_or_default<const LEN: usize>(image: &CustomConfigImage<LEN>, offset: usize) -> Self {
+        Self::read_from_image(image, offset).unwrap_or(0.0)
+    }
+
+    fn write_to_editor<const LEN: usize>(
+        editor: &mut CustomConfigEditor<'_, LEN>,
+        offset: usize,
+        value: Self,
+    ) -> bool {
+        let bytes = value.to_bits().to_be_bytes();
+        write_wire_bytes(editor, offset, &bytes)
+    }
+}
+
+macro_rules! codec_unit_field {
+    ($ty:ty, $field:ident) => {
+        impl CustomConfigCodec for $ty {
+            const WIDTH: usize = 2;
+
+            fn read_from_image<const LEN: usize>(
+                image: &CustomConfigImage<LEN>,
+                offset: usize,
+            ) -> Option<Self> {
+                $field::__from_generated::<LEN>(offset).read(image)
+            }
+
+            fn read_or_default<const LEN: usize>(
+                image: &CustomConfigImage<LEN>,
+                offset: usize,
+            ) -> Self {
+                $field::__from_generated::<LEN>(offset).__read_or_default(image)
+            }
+
+            fn write_to_editor<const LEN: usize>(
+                editor: &mut CustomConfigEditor<'_, LEN>,
+                offset: usize,
+                value: Self,
+            ) -> bool {
+                $field::__from_generated::<LEN>(offset)
+                    .write(editor, value)
+                    .is_some()
+            }
+        }
+    };
+}
+
+codec_unit_field!(crate::ElectricalSpeed, CustomConfigElectricalSpeedField);
+codec_unit_field!(crate::VescSeconds, CustomConfigDurationField);
+codec_unit_field!(crate::units::Voltage, CustomConfigVoltageField);
+codec_unit_field!(crate::SampleRate, CustomConfigSampleRateField);
+
+codec_wire_byte!(
+    crate::BmsTemperature,
+    |byte: WireByte| crate::BmsTemperature::from_config_byte(byte.as_u8()),
+    |temperature: crate::BmsTemperature| WireByte::new(temperature.to_config_byte())
+);
+
+fn write_wire_bytes<const LEN: usize>(
+    editor: &mut CustomConfigEditor<'_, LEN>,
+    offset: usize,
+    bytes: &[u8],
+) -> bool {
+    let Some(end) = offset.checked_add(bytes.len()) else {
+        return false;
+    };
+    let Some(destination) = editor.0.get_mut(offset..end) else {
+        return false;
+    };
+    destination.copy_from_slice(bytes);
+    true
 }

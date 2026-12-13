@@ -34,36 +34,17 @@ const FLOAT_OUT_BOY_WORKING_AREA_BYTES: usize = 3_072;
 /// third_party/vesc/lispBM/lispif_c_lib.c:98-125.
 fn float_out_boy_runtime_threads() -> impl vescpkg_rs::ThreadSpecGroup<FloatOutBoyPackageState> {
     (
-        vescpkg_rs::ThreadSpec::stateful::<FloatOutBoyMainThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
+        vescpkg_rs::ThreadSpec::worker::<FloatOutBoyMainWorker, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
             vescpkg_rs::thread_name!("FOB main"),
         ),
-        vescpkg_rs::ThreadSpec::stateful::<FloatOutBoyAuxThread, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
+        vescpkg_rs::ThreadSpec::worker::<FloatOutBoyAuxWorker, FLOAT_OUT_BOY_WORKING_AREA_BYTES>(
             vescpkg_rs::thread_name!("FOB aux"),
         ),
     )
 }
 
-/// Run Float Out Boy's source-backed main thread tick loop.
-///
-/// Upstream `float_out_boy_thd` calls `configure(d)` at
-/// `third_party/float-out-boy/src/main.c:770`, then loops until `should_terminate()` at
-/// `third_party/float-out-boy/src/main.c:772`. This narrow Rust tick ports the currently
-/// source-backed caller tick, then sleeps the configured `loop_time_us` like
-/// `third_party/float-out-boy/src/main.c:1080`.
-#[cfg(test)]
-pub(crate) fn run_float_out_boy_main_thread_with<F: FnMut() -> u32>(
-    threads: &impl FirmwareThreads,
-    mut tick: F,
-) {
-    while !threads.should_terminate() {
-        threads.sleep_for(Duration::from_micros(u64::from(tick())));
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FloatOutBoyMainThreadTick {
-    #[cfg(test)]
-    pub(crate) sleep_us: u32,
     pub(crate) beeper_pin_level: Option<vescpkg_rs::DigitalOutputLevel>,
 }
 
@@ -120,105 +101,7 @@ fn finish_float_out_boy_main_thread_tick(
         None
     };
 
-    FloatOutBoyMainThreadTick {
-        #[cfg(test)]
-        sleep_us: FloatOutBoyPackageState::configured_loop_time_us(),
-        beeper_pin_level,
-    }
-}
-
-#[cfg(test)]
-#[inline]
-pub(crate) fn tick_float_out_boy_main_thread_with(
-    state: &mut FloatOutBoyPackageState,
-    telemetry: &impl MotorTelemetry,
-    imu: &impl Imu,
-    motor: &impl MotorOutput,
-    footpad_adc1: AdcVoltage,
-    footpad_adc2: AdcVoltage,
-    system_time_ticks: TimestampTicks,
-) -> FloatOutBoyMainThreadTick {
-    let elapsed = VescSeconds::from_seconds(
-        f32::from(
-            u16::try_from(FloatOutBoyPackageState::configured_loop_time_us()).unwrap_or(u16::MAX),
-        ) / 1_000_000.0,
-    );
-    tick_float_out_boy_main_thread_with_elapsed(
-        state,
-        telemetry,
-        imu,
-        motor,
-        footpad_adc1,
-        footpad_adc2,
-        system_time_ticks,
-        elapsed,
-    )
-}
-
-#[cfg(test)]
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn tick_float_out_boy_main_thread_with_elapsed(
-    state: &mut FloatOutBoyPackageState,
-    telemetry: &impl MotorTelemetry,
-    imu: &impl Imu,
-    motor: &impl MotorOutput,
-    footpad_adc1: AdcVoltage,
-    footpad_adc2: AdcVoltage,
-    system_time_ticks: TimestampTicks,
-    elapsed: VescSeconds,
-) -> FloatOutBoyMainThreadTick {
-    if !state.motor_config_initialized_for_test() {
-        let settings = vescpkg_rs::test_support::with_firmware_effects(|effects| {
-            effects.firmware().settings()
-        });
-        state.refresh_motor_config_runtime_state(telemetry, settings);
-    }
-    let telemetry_snapshot = super::state::snapshot_motor_runtime(telemetry);
-    let prepared = prepare_float_out_boy_main_thread_tick(
-        state,
-        &telemetry_snapshot,
-        imu,
-        motor,
-        (footpad_adc1, footpad_adc2),
-        system_time_ticks,
-        elapsed,
-    );
-    if let Some(command) = prepared.foc_audio {
-        let audio =
-            vescpkg_rs::test_support::with_firmware_effects(|effects| effects.firmware().audio());
-        command.apply(audio);
-    }
-    if prepared.restore_flywheel_config {
-        let loaded =
-            vescpkg_rs::test_support::with_firmware_effects(super::state::load_persisted_config);
-        state.begin_restore_persisted_config(&loaded, system_time_ticks);
-        state.finish_config_eeprom_read();
-        let migration = vescpkg_rs::test_support::with_firmware_effects(
-            super::state::migrate_legacy_firmware_imu_settings,
-        );
-        state.finish_configure_active(migration);
-    }
-    finish_float_out_boy_main_thread_tick(state, prepared)
-}
-
-/// Run Float Out Boy's source-backed auxiliary thread scheduler shell.
-///
-/// Upstream `aux_thd` optionally lowers its current thread priority at
-/// `third_party/float-out-boy/src/main.c:1133-1135`, checks the non-running odometer backup
-/// threshold from `main.c:1142-1146`, loops until `should_terminate()` at `main.c:1139`,
-/// and sleeps at `1e6 / LEDS_REFRESH_RATE` at `main.c:1155`. The refresh rate is `30` in
-/// `third_party/float-out-boy/src/leds.h:26`.
-#[cfg(test)]
-pub(crate) fn run_float_out_boy_aux_thread_with(threads: &impl FirmwareThreads) {
-    if let Ok(priority) = ThreadPriority::try_new(-1) {
-        let _ = threads.set_priority(priority);
-    }
-    while !threads.should_terminate() {
-        threads.sleep_for(Duration::from_micros(u64::from(
-            FLOAT_OUT_BOY_AUX_LOOP_TIME_US,
-        )));
-    }
+    FloatOutBoyMainThreadTick { beeper_pin_level }
 }
 
 /// Refresh the source-backed auxiliary state and report whether a backup is due.
@@ -401,90 +284,94 @@ fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackag
     });
 }
 
-#[derive(Default)]
-struct FloatOutBoyMainThread;
+pub(crate) struct FloatOutBoyMainWorker {
+    timing: FixedRateLoopTiming,
+    loop_timer: vescpkg_rs::TimerInstant,
+}
 
-impl vescpkg_rs::FirmwareThread for FloatOutBoyMainThread {
+impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
     type State = FloatOutBoyPackageState;
 
-    fn run(self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) {
-        // C map: Float Out Boy v1.2.1 `float_out_boy_thd` starts at
-        // `third_party/float-out-boy/src/main.c:767`.
+    fn start(ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Self> {
         run_main_thread_startup(ctx);
+        Some(Self {
+            timing: FixedRateLoopTiming::from_sample_rate(
+                crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
+            ),
+            loop_timer: ctx.firmware().clock().timer_now(),
+        })
+    }
 
-        let timing = FixedRateLoopTiming::from_sample_rate(
-            crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
-        );
-        let mut next_sleep = timing.nominal_sleep();
-        let mut loop_timer = ctx.firmware().clock().timer_now();
-        while !ctx.firmware().threads().should_terminate() {
+    fn initial_sleep(&self) -> Duration {
+        self.timing.nominal_sleep()
+    }
+
+    fn step(&mut self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Duration> {
+        let firmware = ctx.firmware();
+        let elapsed = firmware.clock().timer_elapsed_since(self.loop_timer);
+        self.loop_timer = firmware.clock().timer_now();
+        // C map: Float Out Boy `footpad_sensor_update` reads ADC1/ADC2 at
+        // `third_party/float-out-boy/src/footpad_sensor.c:28-31`; VESC
+        // defines those enum slots at `third_party/vesc/lispBM/c_libs/vesc_c_if.h:219-220`.
+        let tick = {
             let firmware = ctx.firmware();
-            firmware.threads().sleep_for(next_sleep);
-            let elapsed = firmware.clock().timer_elapsed_since(loop_timer);
-            loop_timer = firmware.clock().timer_now();
-            // C map: Float Out Boy `footpad_sensor_update` reads ADC1/ADC2 at
-            // `third_party/float-out-boy/src/footpad_sensor.c:28-31`; VESC
-            // defines those enum slots at `third_party/vesc/lispBM/c_libs/vesc_c_if.h:219-220`.
-            let tick = {
-                let firmware = ctx.firmware();
-                let (footpad_voltage1, footpad_voltage2) =
-                    read_float_out_boy_footpads(firmware.gpio());
-                let source = ctx.with_state_mut(|state| state.controller_input_source());
-                if let Some(source) = source {
-                    let telemetry = firmware.telemetry();
-                    let telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
-                    let firmware_inputs = firmware.inputs();
-                    let input = super::state::ControllerInputSnapshot::sample(
-                        source,
-                        firmware_inputs,
-                        || firmware.clock().timer_now(),
-                    );
-                    let imu = firmware.imu();
-                    let motor = firmware.motor();
-                    let tick_or_pending = ctx.with_state_mut(|state| {
-                        prepare_main_thread_state_tick(
-                            state,
-                            &MainThreadStateTickInputs {
-                                input,
-                                telemetry: &telemetry_snapshot,
-                                imu: &imu,
-                                motor: &motor,
-                                footpads: (footpad_voltage1, footpad_voltage2),
-                                elapsed,
-                            },
-                            || firmware.clock().now(),
-                            || firmware.clock().timer_elapsed_since(input.sampled_at),
-                        )
+            let (footpad_voltage1, footpad_voltage2) = read_float_out_boy_footpads(firmware.gpio());
+            let source = ctx.with_state_mut(|state| state.controller_input_source());
+            if let Some(source) = source {
+                let telemetry = firmware.telemetry();
+                let telemetry_snapshot = super::state::snapshot_motor_runtime(&telemetry);
+                let firmware_inputs = firmware.inputs();
+                let input =
+                    super::state::ControllerInputSnapshot::sample(source, firmware_inputs, || {
+                        firmware.clock().timer_now()
                     });
+                let imu = firmware.imu();
+                let motor = firmware.motor();
+                let tick_or_pending = ctx.with_state_mut(|state| {
+                    prepare_main_thread_state_tick(
+                        state,
+                        &MainThreadStateTickInputs {
+                            input,
+                            telemetry: &telemetry_snapshot,
+                            imu: &imu,
+                            motor: &motor,
+                            footpads: (footpad_voltage1, footpad_voltage2),
+                            elapsed,
+                        },
+                        || firmware.clock().now(),
+                        || firmware.clock().timer_elapsed_since(input.sampled_at),
+                    )
+                });
 
-                    match tick_or_pending {
-                        Some(MainThreadTickOutcome::Finished(tick, foc_audio)) => {
-                            if let Some(command) = foc_audio {
-                                command.apply(firmware.audio());
-                            }
-                            Some(tick)
+                match tick_or_pending {
+                    Some(MainThreadTickOutcome::Finished(tick, foc_audio)) => {
+                        if let Some(command) = foc_audio {
+                            command.apply(firmware.audio());
                         }
-                        Some(MainThreadTickOutcome::Pending {
-                            system_time_ticks,
-                            prepared,
-                        }) => {
-                            if let Some(command) = prepared.foc_audio {
-                                command.apply(firmware.audio());
-                            }
-                            finish_pending_main_thread_tick(ctx, system_time_ticks, prepared)
-                        }
-                        None => None,
+                        Some(tick)
                     }
-                } else {
-                    None
+                    Some(MainThreadTickOutcome::Pending {
+                        system_time_ticks,
+                        prepared,
+                    }) => {
+                        if let Some(command) = prepared.foc_audio {
+                            command.apply(firmware.audio());
+                        }
+                        finish_pending_main_thread_tick(ctx, system_time_ticks, prepared)
+                    }
+                    None => None,
                 }
-            };
-            if let Some(level) = tick.and_then(|tick| tick.beeper_pin_level) {
-                let _ = ctx.firmware().gpio().write_digital(DigitalPin::PPM, level);
+            } else {
+                None
             }
-            next_sleep =
-                timing.sleep_after_work(ctx.firmware().clock().timer_elapsed_since(loop_timer));
+        };
+        if let Some(level) = tick.and_then(|tick| tick.beeper_pin_level) {
+            let _ = ctx.firmware().gpio().write_digital(DigitalPin::PPM, level);
         }
+        Some(
+            self.timing
+                .sleep_after_work(ctx.firmware().clock().timer_elapsed_since(self.loop_timer)),
+        )
     }
 }
 
@@ -605,27 +492,29 @@ fn run_aux_thread_tick(
     run_aux_housekeeping_step(ctx, odometer, system_time_ticks);
 }
 
-#[derive(Default)]
-struct FloatOutBoyAuxThread;
+pub(crate) struct FloatOutBoyAuxWorker {
+    last_imu_sample_rate: vescpkg_rs::prelude::SampleRate,
+}
 
-impl vescpkg_rs::FirmwareThread for FloatOutBoyAuxThread {
+impl vescpkg_rs::Worker for FloatOutBoyAuxWorker {
     type State = FloatOutBoyPackageState;
 
-    fn run(self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) {
+    fn start(ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Self> {
         // C map: Float Out Boy v1.2.1 `aux_thd` starts at
         // `third_party/float-out-boy/src/main.c:1130`.
         if !run_aux_thread_startup(ctx) {
-            return;
+            return None;
         }
-        let mut last_imu_sample_rate = ctx.firmware().settings().imu_sample_rate();
-        while !ctx.firmware().threads().should_terminate() {
-            run_aux_thread_tick(ctx, &mut last_imu_sample_rate);
-            ctx.firmware()
-                .threads()
-                .sleep_for(Duration::from_micros(u64::from(
-                    FLOAT_OUT_BOY_AUX_LOOP_TIME_US,
-                )));
-        }
+        Some(Self {
+            last_imu_sample_rate: ctx.firmware().settings().imu_sample_rate(),
+        })
+    }
+
+    fn step(&mut self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Duration> {
+        run_aux_thread_tick(ctx, &mut self.last_imu_sample_rate);
+        Some(Duration::from_micros(u64::from(
+            FLOAT_OUT_BOY_AUX_LOOP_TIME_US,
+        )))
     }
 }
 

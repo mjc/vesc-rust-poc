@@ -1,5 +1,6 @@
-use super::{FloatOutBoyAppData, handle_float_out_boy_app_data_packet};
+use super::FloatOutBoyAppData;
 use crate::package::FloatOutBoyPackageState;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{
     default_float_out_boy_config_bytes, editable_config_from_state, sample_all_data_payloads,
     sample_all_data_payloads_with_ride_state,
@@ -19,24 +20,16 @@ fn handle_packet(
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     packet: AppDataPacket<'_>,
 ) -> bool {
-    let Some((command, payload)) = vescpkg_rs::protocol_app_data::parse_app_data_command(
-        packet.as_bytes(),
-        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-    ) else {
-        return false;
-    };
     let mut now = || now;
-    let mut record_packet = |bytes: &[u8]| {
-        sent.push(Vec::from(bytes));
-        true
-    };
-    handle_float_out_boy_app_data_packet(
+    crate::package::test_support::dispatch_app_data_with_telemetry(
         state,
         telemetry,
         &mut now,
-        &mut record_packet,
-        command,
-        payload,
+        &mut |bytes| {
+            sent.push(Vec::from(bytes));
+            true
+        },
+        packet.as_bytes(),
     )
 }
 
@@ -585,7 +578,7 @@ fn lcm_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
     let firmware = phased_query_test_firmware();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     state.set_lcm_hardware_mode_for_test(crate::leds::FloatOutBoyLedMode::External);
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
         &mut || TimestampTicks::from_ticks(0),
         &mut |_| true,
@@ -707,14 +700,23 @@ fn data_recorder_status_reply_preserves_wire_bytes() {
 #[test]
 fn data_recorder_callback_preserves_header_and_paged_data() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    let mut discard_reply = |_: &[u8]| true;
-    state.handle_data_recorder_packet(&mut discard_reply, &[1, 1, 1]);
-    for timestamp in 1..=24 {
-        state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
-    }
-    state.handle_data_recorder_packet(&mut discard_reply, &[1, 1, 0]);
-
     let mut context = TestCallbackContext::new(&mut state);
+    let mut enable = [
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+        FloatOutBoyAppDataCommand::DataRecordRequest.id(),
+        1,
+        1,
+        1,
+    ];
+    let _ = context.app_data::<FloatOutBoyAppData>(&enable);
+    for timestamp in 1..=24 {
+        context.context_mut().with_state_mut(|state| {
+            state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
+        });
+    }
+    enable[4] = 0;
+    let _ = context.app_data::<FloatOutBoyAppData>(&enable);
+
     let header = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
         FloatOutBoyAppDataCommand::DataRecordRequest.id(),

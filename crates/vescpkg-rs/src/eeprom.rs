@@ -165,9 +165,9 @@ impl<T> PersistedValue<T> {
     }
 }
 
-/// Latest-value-wins state for persistence performed outside a live-state lock.
+/// Write phase for latest-value-wins persistence.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum DeferredPersistence<T> {
+enum WriteState<T> {
     /// No write is pending or active.
     #[default]
     Clean,
@@ -179,20 +179,27 @@ pub enum DeferredPersistence<T> {
     Failed(T),
 }
 
+/// Latest-value-wins persistence state with mutually exclusive EEPROM reads.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DeferredPersistence<T> {
+    write: WriteState<T>,
+    reading: bool,
+}
+
 impl<T> DeferredPersistence<T> {
     /// Request persistence, beginning now when allowed and otherwise retaining the latest value.
     #[must_use]
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub fn request(&mut self, value: T, can_begin: bool) -> Option<T> {
-        if let Self::Writing(pending) = self {
+        if let WriteState::Writing(pending) = &mut self.write {
             *pending = Some(value);
             return None;
         }
-        if can_begin {
-            *self = Self::Writing(None);
+        if can_begin && !self.reading {
+            self.write = WriteState::Writing(None);
             Some(value)
         } else {
-            *self = Self::Pending(value);
+            self.write = WriteState::Pending(value);
             None
         }
     }
@@ -200,16 +207,16 @@ impl<T> DeferredPersistence<T> {
     /// Begin a queued write when package policy permits it.
     #[must_use]
     pub fn begin_pending(&mut self, can_begin: bool) -> Option<T> {
-        if !can_begin {
+        if !can_begin || self.reading {
             return None;
         }
-        match core::mem::take(self) {
-            Self::Pending(value) => {
-                *self = Self::Writing(None);
+        match core::mem::take(&mut self.write) {
+            WriteState::Pending(value) => {
+                self.write = WriteState::Writing(None);
                 Some(value)
             }
             state => {
-                *self = state;
+                self.write = state;
                 None
             }
         }
@@ -217,34 +224,34 @@ impl<T> DeferredPersistence<T> {
 
     /// Finish an active write, retaining a newer queued value or the failed value.
     pub fn finish(&mut self, attempted: T, stored: bool) {
-        *self = match core::mem::take(self) {
-            Self::Writing(Some(pending)) => Self::Pending(pending),
-            Self::Writing(None) if stored => Self::Clean,
-            Self::Writing(None) => Self::Failed(attempted),
+        self.write = match core::mem::take(&mut self.write) {
+            WriteState::Writing(Some(pending)) => WriteState::Pending(pending),
+            WriteState::Writing(None) if stored => WriteState::Clean,
+            WriteState::Writing(None) => WriteState::Failed(attempted),
             state => state,
         };
     }
 
     /// Discard inactive work, or queue a value behind the write currently in progress.
     pub fn supersede(&mut self, value: T) {
-        *self = match self {
-            Self::Writing(_) => Self::Writing(Some(value)),
-            Self::Clean | Self::Pending(_) | Self::Failed(_) => Self::Clean,
+        self.write = match self.write {
+            WriteState::Writing(_) => WriteState::Writing(Some(value)),
+            WriteState::Clean | WriteState::Pending(_) | WriteState::Failed(_) => WriteState::Clean,
         };
     }
 
     /// Discard pending or failed persistence work without interrupting an active write.
     pub fn drop_pending(&mut self) {
-        *self = match core::mem::take(self) {
-            Self::Writing(_) => Self::Writing(None),
-            Self::Clean | Self::Pending(_) | Self::Failed(_) => Self::Clean,
+        self.write = match core::mem::take(&mut self.write) {
+            WriteState::Writing(_) => WriteState::Writing(None),
+            WriteState::Clean | WriteState::Pending(_) | WriteState::Failed(_) => WriteState::Clean,
         };
     }
 
     /// Move a failed value back to the pending state.
     pub fn retry_failed(&mut self) {
-        *self = match core::mem::take(self) {
-            Self::Failed(value) => Self::Pending(value),
+        self.write = match core::mem::take(&mut self.write) {
+            WriteState::Failed(value) => WriteState::Pending(value),
             state => state,
         };
     }
@@ -252,10 +259,46 @@ impl<T> DeferredPersistence<T> {
     /// Return whether persistence is currently executing outside the live-state lock.
     #[must_use]
     pub const fn is_writing(&self) -> bool {
-        match self {
-            Self::Writing(_) => true,
-            Self::Clean | Self::Pending(_) | Self::Failed(_) => false,
+        match self.write {
+            WriteState::Writing(_) => true,
+            WriteState::Clean | WriteState::Pending(_) | WriteState::Failed(_) => false,
         }
+    }
+
+    /// Return whether a value is queued for a later write.
+    #[must_use]
+    pub const fn has_pending(&self) -> bool {
+        match self.write {
+            WriteState::Pending(_) | WriteState::Writing(Some(_)) => true,
+            WriteState::Clean | WriteState::Writing(None) | WriteState::Failed(_) => false,
+        }
+    }
+
+    /// Return whether an EEPROM read currently holds the operation lock.
+    #[must_use]
+    pub const fn is_reading(&self) -> bool {
+        self.reading
+    }
+
+    /// Return whether a read or write is currently active.
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        self.reading || self.is_writing()
+    }
+
+    /// Begin an EEPROM read when neither a read nor write is active.
+    #[must_use]
+    pub fn begin_read(&mut self) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        self.reading = true;
+        true
+    }
+
+    /// Release the EEPROM read lock.
+    pub fn finish_read(&mut self) {
+        self.reading = false;
     }
 }
 

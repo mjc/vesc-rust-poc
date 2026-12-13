@@ -1,4 +1,3 @@
-use super::float_out_boy_imu_callback_with_state;
 use crate::package::FloatOutBoyPackageState;
 use crate::package::test_support::{
     balance_filter_with_pitch, edit_config, sample_all_data_payloads_with_ride_state,
@@ -83,7 +82,8 @@ fn imu_callback_state_update_feeds_normal_balance_pitch_like_float_out_boy_loop(
         FloatOutBoyMode::Normal,
     ));
 
-    float_out_boy_imu_callback_with_state(&mut state, pitch_rate_imu_sample());
+    TestCallbackContext::new(&mut state)
+        .imu_read::<super::FloatOutBoyImuRead>(pitch_rate_imu_sample());
     state.refresh_runtime_state(&telemetry.telemetry(), &imu, TimestampTicks::from_ticks(0));
 
     // Upstream `imu_ref_callback` updates the balance filter at

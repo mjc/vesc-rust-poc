@@ -127,7 +127,7 @@ pub(super) fn tick_float_out_boy_state_and_handle_packet(
     state.refresh_runtime_state(telemetry, imu, now);
     let mut now = || now;
     let mut discard = |_bytes: &[u8]| true;
-    state.handle_packet_with_runtime(telemetry, imu, &mut now, &mut discard, bytes)
+    dispatch_app_data_with_telemetry(state, telemetry, &mut now, &mut discard, bytes)
 }
 
 pub(super) fn edit_config(
@@ -181,7 +181,8 @@ pub(super) fn stationary_imu_sample(pitch: Angle) -> vescpkg_rs::ImuReadSample {
 }
 
 pub(super) fn run_stationary_imu_tick(state: &mut FloatOutBoyPackageState, pitch: Angle) {
-    super::imu_callback::float_out_boy_imu_callback_with_state(state, stationary_imu_sample(pitch));
+    TestCallbackContext::new(state)
+        .imu_read::<super::imu_callback::FloatOutBoyImuRead>(stationary_imu_sample(pitch));
 }
 
 pub(super) fn output_alpha() -> f32 {
@@ -208,7 +209,8 @@ pub(super) fn send_app_data_reply(
     packet: &[u8],
 ) -> (bool, std::vec::Vec<u8>) {
     let mut reply = std::vec::Vec::new();
-    let handled = state.handle_packet_with_telemetry(
+    let handled = dispatch_app_data_with_telemetry(
+        state,
         telemetry,
         &mut || now,
         &mut |bytes| {
@@ -220,16 +222,87 @@ pub(super) fn send_app_data_reply(
     (handled, reply)
 }
 
-pub(crate) fn set_float_out_boy_custom_config_for_test(
+pub(super) fn dispatch_app_data_with_telemetry(
     state: &mut FloatOutBoyPackageState,
-    config: &[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN],
+    telemetry: &impl vescpkg_rs::MotorTelemetry,
+    now: &mut impl FnMut() -> TimestampTicks,
+    on_reply: &mut impl FnMut(&[u8]) -> bool,
+    packet: &[u8],
 ) -> bool {
-    TestCallbackContext::new(state)
-        .set_custom_config::<
-            super::FloatOutBoyCustomConfig,
-            { crate::config::FLOAT_OUT_BOY_CONFIG_LEN },
-        >(config)
-        .is_ok()
+    let mut context = TestCallbackContext::new(state);
+    let (handled, reply) = context.with_reply(|context, reply| {
+        crate::package::callbacks::dispatch_app_data(context, telemetry, reply, packet, now)
+    });
+    if let Some(bytes) = reply.as_bytes() {
+        let _ = on_reply(bytes);
+    }
+    handled
+}
+
+/// Compatibility adapter for state tests; all packet behavior runs through the
+/// production phased callback dispatcher.
+pub(crate) trait FloatOutBoyAppDataTestExt {
+    fn dispatch_app_data_packet(
+        &mut self,
+        telemetry: &impl vescpkg_rs::MotorTelemetry,
+        now: &mut impl FnMut() -> TimestampTicks,
+        reply: &mut impl FnMut(&[u8]) -> bool,
+        bytes: &[u8],
+    ) -> bool;
+    fn dispatch_app_data_command(
+        &mut self,
+        telemetry: &impl vescpkg_rs::MotorTelemetry,
+        now: &mut impl FnMut() -> TimestampTicks,
+        reply: &mut impl FnMut(&[u8]) -> bool,
+        command: FloatOutBoyAppDataCommand,
+        payload: &[u8],
+    ) -> bool;
+    fn dispatch_app_data_packet_with_runtime(
+        &mut self,
+        telemetry: &impl vescpkg_rs::MotorTelemetry,
+        _imu: &impl vescpkg_rs::Imu,
+        now: &mut impl FnMut() -> TimestampTicks,
+        reply: &mut impl FnMut(&[u8]) -> bool,
+        bytes: &[u8],
+    ) -> bool;
+}
+
+impl FloatOutBoyAppDataTestExt for FloatOutBoyPackageState {
+    fn dispatch_app_data_packet(
+        &mut self,
+        telemetry: &impl vescpkg_rs::MotorTelemetry,
+        now: &mut impl FnMut() -> TimestampTicks,
+        reply: &mut impl FnMut(&[u8]) -> bool,
+        bytes: &[u8],
+    ) -> bool {
+        dispatch_app_data_with_telemetry(self, telemetry, now, reply, bytes)
+    }
+
+    fn dispatch_app_data_command(
+        &mut self,
+        telemetry: &impl vescpkg_rs::MotorTelemetry,
+        now: &mut impl FnMut() -> TimestampTicks,
+        reply: &mut impl FnMut(&[u8]) -> bool,
+        command: FloatOutBoyAppDataCommand,
+        payload: &[u8],
+    ) -> bool {
+        let mut packet = std::vec::Vec::with_capacity(payload.len() + 2);
+        packet.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
+        packet.push(command.id());
+        packet.extend_from_slice(payload);
+        dispatch_app_data_with_telemetry(self, telemetry, now, reply, &packet)
+    }
+
+    fn dispatch_app_data_packet_with_runtime(
+        &mut self,
+        telemetry: &impl vescpkg_rs::MotorTelemetry,
+        _imu: &impl vescpkg_rs::Imu,
+        now: &mut impl FnMut() -> TimestampTicks,
+        reply: &mut impl FnMut(&[u8]) -> bool,
+        bytes: &[u8],
+    ) -> bool {
+        dispatch_app_data_with_telemetry(self, telemetry, now, reply, bytes)
+    }
 }
 
 pub(crate) trait FloatOutBoyFirmwareTestExt {

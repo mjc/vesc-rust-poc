@@ -1,5 +1,6 @@
 use super::FloatOutBoyPackageState;
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
+use crate::package::test_support::FloatOutBoyAppDataTestExt;
 use crate::package::test_support::{
     run_stationary_imu_tick, sample_all_data_payloads, sample_all_data_payloads_with_ride_state,
 };
@@ -42,7 +43,7 @@ fn handle_all_data_mode(
     };
 
     state
-        .handle_packet_with_telemetry(
+        .dispatch_app_data_packet(
             telemetry,
             &mut now,
             &mut reply,
@@ -353,7 +354,7 @@ fn realtime_voltage_and_temperatures_refresh_from_motor_telemetry() {
         true
     };
 
-    assert!(state.handle_packet_with_telemetry(
+    assert!(state.dispatch_app_data_packet(
         &telemetry,
         &mut now,
         &mut reply,
@@ -419,7 +420,7 @@ fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
     let expected_wheelslip_ticks = now;
     let mut now = || now;
     let mut discard = |_bytes: &[u8]| true;
-    assert!(state.handle_packet_with_runtime(
+    assert!(state.dispatch_app_data_packet_with_runtime(
         &telemetry,
         &imu,
         &mut now,

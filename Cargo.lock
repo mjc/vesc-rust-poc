@@ -1470,6 +1470,16 @@ name = "vescpkg-build-support"
 version = "0.1.0"
 
 [[package]]
+name = "vescpkg-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "vescpkg-rs",
+]
+
+[[package]]
 name = "vescpkg-rs"
 version = "0.1.0"
 dependencies = [
@@ -1480,6 +1490,7 @@ dependencies = [
  "pin-init",
  "rstest",
  "vesc-protocol",
+ "vescpkg-derive",
  "vescpkg-rs-sys",
  "vescpkg-rs-units",
 ]

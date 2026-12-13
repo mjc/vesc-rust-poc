@@ -1,56 +1,41 @@
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyChargingState};
-use vescpkg_rs::WrappingTimer;
 use vescpkg_rs::prelude::TimestampTicks;
 use vescpkg_rs::prelude::{BatteryCurrent, BatteryVoltage, Current, Voltage};
+use vescpkg_rs::{VescMessage, WrappingTimer};
 
-const CHARGING_WIRE_SCALE: f32 = 10.0;
-
-fn decode_charging_voltage(hi: u8, lo: u8) -> BatteryVoltage {
-    BatteryVoltage::new(Voltage::from_volts(
-        f32::from(i16::from_be_bytes([hi, lo])) / CHARGING_WIRE_SCALE,
-    ))
-}
-
-fn decode_charging_current(hi: u8, lo: u8) -> BatteryCurrent {
-    BatteryCurrent::new(Current::from_amps(
-        f32::from(i16::from_be_bytes([hi, lo])) / CHARGING_WIRE_SCALE,
-    ))
+// C map: `charging_state_request` expects magic 151 plus signed float16
+// voltage/current with scale 10 at `third_party/float-out-boy/src/charging.c:37-63`.
+#[derive(VescMessage)]
+#[vesc_message(id = 151, allow_trailing)]
+struct ChargingStateCommand {
+    charging: u8,
+    #[vesc_message(scale = 10.0, wire = i16)]
+    voltage_volts: f32,
+    #[vesc_message(scale = 10.0, wire = i16)]
+    current_amps: f32,
 }
 
 pub(super) fn handle_command(payloads: &mut FloatOutBoyAllDataPayloads, payload: &[u8]) -> bool {
     // Float Out Boy v1.2.1 routes COMMAND_CHARGING_STATE at `third_party/float-out-boy/src/main.c:2267-2269`;
     // the command ID is defined in `third_party/float-out-boy/src/charging.h:25`.
-    let [
-        151,
-        charging,
-        voltage_hi,
-        voltage_lo,
-        current_hi,
-        current_lo,
-        ..,
-    ] = payload
-    else {
+    let Some(command) = ChargingStateCommand::decode(payload) else {
         return false;
     };
 
-    // C map: `charging_state_request` expects magic 151 plus signed float16
-    // voltage/current with scale 10 at `third_party/float-out-boy/src/charging.c:37-63`.
-    let (voltage, current) = match *charging {
+    let (voltage, current) = match command.charging {
         0 => (
             BatteryVoltage::new(Voltage::ZERO),
             BatteryCurrent::new(Current::ZERO),
         ),
         _ => (
-            decode_charging_voltage(*voltage_hi, *voltage_lo),
-            decode_charging_current(*current_hi, *current_lo),
+            BatteryVoltage::new(Voltage::from_volts(command.voltage_volts)),
+            BatteryCurrent::new(Current::from_amps(command.current_amps)),
         ),
     };
 
     // C map: the same packet writes `state->charging` before storing
     // voltage/current at `third_party/float-out-boy/src/charging.c:53-63`.
-    let ride_state = payloads.ride_state().with_charging(match *charging {
-        // C map: `charging_state_request` writes `state->charging` from the
-        // packet byte at `third_party/float-out-boy/src/charging.c:37-63`.
+    let ride_state = payloads.ride_state().with_charging(match command.charging {
         0 => FloatOutBoyChargingState::NotCharging,
         _ => FloatOutBoyChargingState::Charging,
     });

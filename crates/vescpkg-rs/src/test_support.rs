@@ -130,6 +130,23 @@ pub struct TestAppDataReply {
 }
 
 impl TestAppDataReply {
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[allow(
+        clippy::large_types_passed_by_value,
+        reason = "takes ownership of the one-shot fixed-size capture"
+    )]
+    fn from_captured(bytes: Option<([u8; crate::MAX_APP_DATA_PAYLOAD_LEN], usize)>) -> Self {
+        match bytes {
+            Some((bytes, len)) => Self {
+                bytes,
+                len: Some(len),
+            },
+            None => Self {
+                bytes: [0; crate::MAX_APP_DATA_PAYLOAD_LEN],
+                len: None,
+            },
+        }
+    }
     fn from_buffer(buffer: &crate::firmware::AppDataReplyBuffer) -> Self {
         let mut bytes = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
         let len = buffer.as_bytes().map(|slice| {
@@ -220,6 +237,8 @@ impl<P: crate::VescPackage> TestPackage<P> {
         >,
     ) -> Result<Self, crate::PackageStartError> {
         let lock = PackageSlotGuard::acquire();
+        #[cfg(all(feature = "test-support", not(test)))]
+        crate::test_ffi::clear_spawned_threads();
         let mut info = crate::LoaderInfo::new();
         let started = start(crate::PackageStart::from_info(&mut info))?;
         if !started.finish_start(true) {
@@ -304,10 +323,177 @@ impl<P: crate::VescPackage> TestPackage<P> {
         self.with_state(|state| *C::current_config(state).as_bytes())
     }
 
+    /// Dispatch through the app-data callback registered by this package.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_app_data(&self, packet: &[u8]) -> Option<TestAppDataReply> {
+        if !crate::test_ffi::has_registered_app_data() {
+            return None;
+        }
+        crate::test_ffi::clear_captured_app_data_reply();
+        if packet.len() > crate::MAX_APP_DATA_PAYLOAD_LEN {
+            return None;
+        }
+        let len = u32::try_from(packet.len()).ok()?;
+        let mut copy = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
+        copy.get_mut(..packet.len())?.copy_from_slice(packet);
+        let _ = crate::test_ffi::invoke_registered_app_data(copy.as_mut_ptr(), len);
+        Some(TestAppDataReply::from_captured(
+            crate::test_ffi::take_captured_app_data_reply(),
+        ))
+    }
+
+    /// Dispatch through the IMU callback registered by this package.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_imu_read(&self, sample: crate::ImuReadSample) -> bool {
+        if !crate::test_ffi::has_registered_imu_read() {
+            return false;
+        }
+        let accel = sample.acceleration();
+        let gyro = sample.angular_rate();
+        let mag = sample.magnetic_field();
+        let mut accel = [accel.x().as_g(), accel.y().as_g(), accel.z().as_g()];
+        let mut gyro = [
+            gyro.roll().as_radians_per_second(),
+            gyro.pitch().as_radians_per_second(),
+            gyro.yaw().as_radians_per_second(),
+        ];
+        let mut mag = [
+            mag.x().as_microteslas(),
+            mag.y().as_microteslas(),
+            mag.z().as_microteslas(),
+        ];
+        crate::test_ffi::invoke_registered_imu_read(
+            accel.as_mut_ptr(),
+            gyro.as_mut_ptr(),
+            mag.as_mut_ptr(),
+            sample.period().as_seconds(),
+        )
+    }
+
+    /// Dispatch through the registered custom-config getter.
+    #[cfg(all(feature = "test-support", not(test)))]
+    pub fn dispatch_custom_config_get(&self, is_default: bool, out: &mut [u8]) -> Option<usize> {
+        if !crate::test_ffi::has_registered_custom_config() {
+            return None;
+        }
+        let registered_len = crate::test_ffi::registered_custom_config_len();
+        if registered_len == 0 || registered_len > crate::MAX_APP_DATA_PAYLOAD_LEN {
+            return None;
+        }
+        let mut bytes = crate::rust_alloc::vec![0_u8; registered_len];
+        let len =
+            crate::test_ffi::invoke_registered_custom_config_get(bytes.as_mut_ptr(), is_default)?;
+        if len != registered_len {
+            return None;
+        }
+        let copy_len = len.min(out.len());
+        out.get_mut(..copy_len)?
+            .copy_from_slice(bytes.get(..copy_len)?);
+        Some(len)
+    }
+
+    /// Dispatch through the registered custom-config setter.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_custom_config_set(&self, bytes: &[u8]) -> Option<bool> {
+        let registered_len = crate::test_ffi::registered_custom_config_len();
+        if registered_len == 0 || bytes.len() != registered_len {
+            return None;
+        }
+        let mut copy = crate::rust_alloc::vec::Vec::from(bytes);
+        crate::test_ffi::invoke_registered_custom_config_set(copy.as_mut_ptr())
+    }
+
+    /// Dispatch through the registered `LispBM` extension handler with raw arguments.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_extension(
+        &self,
+        name: &str,
+        args: &[crate::LispValue],
+    ) -> Option<crate::LispValue> {
+        const MAX_ARGUMENTS: usize = 16;
+
+        let handler = crate::test_ffi::registered_extension(name)?;
+        if args.len() > MAX_ARGUMENTS {
+            return None;
+        }
+        let mut raw_args = [vescpkg_rs_sys::LbmValue(0); MAX_ARGUMENTS];
+        for (raw, value) in raw_args.iter_mut().zip(args) {
+            *raw = value.raw();
+        }
+        let arg_count = u32::try_from(args.len()).ok()?;
+        // SAFETY: the fixed stack buffer contains `arg_count` valid LispBM values,
+        // and the registered function pointer has the firmware extension ABI.
+        let result = unsafe { handler(raw_args.as_mut_ptr().cast(), arg_count) };
+        Some(crate::LispValue::from_raw(vescpkg_rs_sys::LbmValue(result)))
+    }
+
+    /// Construct a typed host worker only when this package spawned its adapter.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn worker<W>(&self) -> Option<TestWorker<'_, W>>
+    where
+        W: crate::Worker<State = P::State> + 'static,
+    {
+        if !crate::test_ffi::claim_spawned_thread_type(core::any::TypeId::of::<
+            crate::WorkerThread<W>,
+        >()) {
+            return None;
+        }
+        let mut ctx = crate::ThreadContext::from_installed_state()?;
+        let worker = W::start(&mut ctx)?;
+        Some(TestWorker {
+            worker,
+            ctx,
+            _package: core::marker::PhantomData,
+        })
+    }
+
     /// Explicitly stop the package and return whether its stop hook ran.
     #[must_use]
     pub fn stop(mut self) -> bool {
-        self.info.stop_for_test()
+        let stopped = self.info.stop_for_test();
+        #[cfg(all(feature = "test-support", not(test)))]
+        crate::test_ffi::clear_spawned_threads();
+        stopped
+    }
+}
+
+/// Host handle that advances one iteration of the same production worker used by firmware.
+#[cfg(all(feature = "test-support", not(test), not(target_arch = "arm")))]
+pub struct TestWorker<'a, W: crate::Worker> {
+    worker: W,
+    ctx: crate::ThreadContext<W::State>,
+    _package: core::marker::PhantomData<&'a ()>,
+}
+
+#[cfg(all(feature = "test-support", not(test), not(target_arch = "arm")))]
+impl<W: crate::Worker> TestWorker<'_, W> {
+    /// Return the worker's initial firmware delay.
+    #[must_use]
+    pub fn initial_sleep(&self) -> core::time::Duration {
+        self.worker.initial_sleep()
+    }
+
+    /// Run one bounded worker iteration.
+    pub fn step(&mut self) -> Option<core::time::Duration> {
+        self.worker
+            .step(&mut self.ctx)
+            .map(|delay| delay.max(crate::thread::MIN_WORKER_SLEEP))
+    }
+
+    /// Borrow the worker-local state.
+    #[must_use]
+    pub const fn inner(&self) -> &W {
+        &self.worker
+    }
+
+    /// Mutably borrow the worker-local state.
+    pub fn inner_mut(&mut self) -> &mut W {
+        &mut self.worker
     }
 }
 
@@ -315,6 +501,8 @@ impl<P: crate::VescPackage> TestPackage<P> {
 impl<P: crate::VescPackage> Drop for TestPackage<P> {
     fn drop(&mut self) {
         let _ = self.info.stop_for_test();
+        #[cfg(all(feature = "test-support", not(test)))]
+        crate::test_ffi::clear_spawned_threads();
     }
 }
 
@@ -430,6 +618,12 @@ impl FirmwareTest {
             effects: crate::FirmwareEffects::new(),
             _lock: lock,
         }
+    }
+
+    /// Return how many distinct `LispBM` extension names firmware accepted.
+    #[must_use]
+    pub fn registered_extension_count(&self) -> usize {
+        crate::test_ffi::registered_extension_count()
     }
 
     /// Start a [`crate::VescPackage`] under this host firmware fixture.
@@ -572,6 +766,23 @@ impl FirmwareTest {
         self.firmware.gpio()
     }
 
+    /// Return how many digital GPIO writes the fake firmware has observed.
+    #[must_use]
+    pub fn digital_write_count(&self) -> usize {
+        crate::test_ffi::digital_write_count()
+    }
+
+    /// Return the most recent fake firmware digital GPIO write.
+    #[must_use]
+    pub fn last_digital_write(&self) -> Option<(crate::DigitalPin, crate::DigitalOutputLevel)> {
+        crate::test_ffi::last_digital_write()
+    }
+
+    /// Clear digital GPIO writes recorded by the fake firmware.
+    pub fn clear_digital_writes(&self) {
+        crate::test_ffi::clear_digital_writes();
+    }
+
     /// Configure the raw firmware values returned for ADC1 and ADC2.
     pub fn set_analog_voltages(&self, adc1: f32, adc2: f32) {
         crate::test_ffi::set_analog_voltages(adc1, adc2);
@@ -603,6 +814,11 @@ impl FirmwareTest {
     /// Set the fake high-resolution timer counter.
     pub fn set_timer_ticks(&self, ticks: u32) {
         crate::test_ffi::set_timer_ticks(ticks);
+    }
+
+    /// Advance the fake system clock and microsecond timer together.
+    pub fn advance_us(&self, micros: u64) {
+        crate::test_ffi::advance_us(micros);
     }
 
     /// Configure the fake CAN status duty-cycle value.
