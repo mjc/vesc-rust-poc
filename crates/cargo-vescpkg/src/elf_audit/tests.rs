@@ -1401,3 +1401,26 @@ fn stack_audit_section_parsing_and_validation() {
     let nobits_elf = build_arm_elf(2, 40, &bad_nobits, &symbols[..2]);
     assert!(super::inspect_elf_stack_audit(&nobits_elf).is_err());
 }
+
+#[test]
+fn only_writable_loaded_compiler_tables_qualify_for_a_rebuild() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("app.elf");
+    let table = ".Lswitch.table.reply";
+    for (name, flags, expected) in [
+        (table, 0x3, true),
+        ("app_table", 0x3, false),
+        (table, 0x2, false),
+        (table, 0x1, false),
+    ] {
+        let mut sections = valid_sections().to_vec();
+        sections.push(TestSection::progbits(".data", flags, &[0; 12]));
+        let elf = build_arm_elf(2, 40, &sections, &[(name, 0, 4, 1)]);
+        std::fs::write(&path, elf).unwrap();
+        assert_eq!(
+            super::has_writable_switch_table(&path),
+            expected,
+            "{name} flags {flags}"
+        );
+    }
+}

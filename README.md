@@ -49,7 +49,23 @@ untouched. The generated project pins a Git revision of the SDK. To develop
 against this checkout, run `cargo vescpkg init my-controller --sdk-path .`
 from the repository root.
 
-See the [package guide](docs/package-flow.md) for the message handler and
+## Simulate a controller
+
+To try a stateful app, generate the monitor from this checkout. It reads
+motor speed and answers a `status` message after each sample.
+
+```console
+$ cargo vescpkg init my-monitor --template monitor --sdk-path .
+$ cd my-monitor
+$ cargo run -- 1200 0 900
+Motor status: moving
+Motor status: stopped
+Motor status: moving
+$ cargo test
+$ cargo vescpkg build
+```
+
+See the [package guide](docs/package-flow.md) for simulated inputs and the
 [command reference](docs/cargo-vescpkg-command.md) for the build options.
 
 ## Build Float Out Boy

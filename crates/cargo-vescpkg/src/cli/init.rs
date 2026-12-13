@@ -3,12 +3,17 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::InitArgs;
+use super::{InitArgs, InitTemplate};
 
 const SDK_REV: &str = "6a71918284f2c593c8948b340205f905559afb19";
 
 pub(super) fn run_init(args: InitArgs) -> ExitCode {
-    match initialize(&args.path, args.name.as_deref(), args.sdk_path.as_deref()) {
+    match initialize(
+        &args.path,
+        args.name.as_deref(),
+        args.sdk_path.as_deref(),
+        args.template,
+    ) {
         Ok(path) => {
             println!("Created VESC Rust package at {}", path.display());
             println!("Try the package on your computer");
@@ -16,9 +21,12 @@ pub(super) fn run_init(args: InitArgs) -> ExitCode {
                 "  cd '{}'",
                 path.display().to_string().replace('\'', "'\\''")
             );
-            println!("  cargo run -- ping");
+            match args.template {
+                InitTemplate::Starter => println!("  cargo run -- ping"),
+                InitTemplate::Monitor => println!("  cargo run -- 1200 0 900"),
+            }
             println!("  cargo test");
-            println!("To change the reply, edit src/app.rs and run the tests again.");
+            println!("To change the behavior, edit src/app.rs and run the tests again.");
             println!("Build the STM32 package");
             println!("  cargo vescpkg doctor");
             println!("  cargo vescpkg build");
@@ -31,11 +39,49 @@ pub(super) fn run_init(args: InitArgs) -> ExitCode {
     }
 }
 
+struct ProjectSource {
+    dependencies: &'static str,
+    main: &'static str,
+    app: &'static str,
+    firmware: &'static str,
+    readme: &'static str,
+}
+
+impl InitTemplate {
+    fn source(self, local: bool) -> ProjectSource {
+        match self {
+            Self::Starter => ProjectSource {
+                dependencies: "target.thumbv7em-none-eabihf.dependencies",
+                main: include_str!("../../templates/src/main.rs"),
+                app: include_str!("../../templates/src/app.rs"),
+                firmware: if local {
+                    "vescpkg_rs::vesc_app!(Package, crate::app::handle_message, library);\n"
+                } else {
+                    // The published Git revision predates vesc_app!.
+                    include_str!("../../templates/src/firmware.rs")
+                },
+                readme: include_str!("../../templates/README.md.in"),
+            },
+            Self::Monitor => ProjectSource {
+                dependencies: "dependencies",
+                main: include_str!("../../templates/monitor/main.rs"),
+                app: include_str!("../../templates/monitor/app.rs"),
+                firmware: "vescpkg_rs::vesc_app!(Package, state = crate::app::Monitor, library);\n",
+                readme: include_str!("../../templates/monitor/README.md.in"),
+            },
+        }
+    }
+}
+
 fn initialize(
     root: &Path,
     requested_name: Option<&str>,
     sdk_path: Option<&Path>,
+    template: InitTemplate,
 ) -> Result<PathBuf, String> {
+    if template == InitTemplate::Monitor && sdk_path.is_none() {
+        return Err("the monitor needs the local SDK. Pass --sdk-path /path/to/vesc-rust-poc or run with --sdk-path . from the repository root".to_owned());
+    }
     let root = absolute_target(root)?;
     if root.exists() {
         if !root.is_dir() {
@@ -81,9 +127,11 @@ fn initialize(
             format!(r#"git = "https://github.com/mjc/vesc-rust-poc.git", rev = "{SDK_REV}""#);
         (source.clone(), source)
     };
+    let source = template.source(sdk_path.is_some());
     let manifest = include_str!("../../templates/Cargo.toml.in")
         .replace("{{crate_name}}", &crate_name)
         .replace("{{display_name}}", &display_name)
+        .replace("{{dependencies}}", source.dependencies)
         .replace("{{sdk}}", &sdk)
         .replace("{{support}}", &support);
     let files = [
@@ -97,27 +145,12 @@ fn initialize(
             "build.rs",
             include_str!("../../templates/build.rs").to_owned(),
         ),
-        (
-            "src/main.rs",
-            include_str!("../../templates/src/main.rs").to_owned(),
-        ),
-        (
-            "src/firmware.rs",
-            if sdk_path.is_some() {
-                "vescpkg_rs::vesc_app!(Package, crate::app::handle_message, library);\n".to_owned()
-            } else {
-                // The published revision predates vesc_app!. Keep its adapter
-                // separate from the handler authors edit and run on the host.
-                include_str!("../../templates/src/firmware.rs").to_owned()
-            },
-        ),
-        (
-            "src/app.rs",
-            include_str!("../../templates/src/app.rs").to_owned(),
-        ),
+        ("src/main.rs", source.main.to_owned()),
+        ("src/firmware.rs", source.firmware.to_owned()),
+        ("src/app.rs", source.app.to_owned()),
         (
             "README.md",
-            include_str!("../../templates/README.md.in").replace("{{display_name}}", &display_name),
+            source.readme.replace("{{display_name}}", &display_name),
         ),
         (
             "package/code.lisp",
@@ -186,13 +219,13 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::initialize;
+    use super::{InitTemplate, initialize};
 
     #[test]
     fn initializes_a_standalone_package_with_pinned_sdk_and_workspace_boundary() {
         let temp = tempdir().expect("temp dir");
         let target = temp.path().join("my-board");
-        initialize(&target, None, None).expect("initialize package");
+        initialize(&target, None, None, InitTemplate::Starter).expect("initialize package");
         let manifest = fs::read_to_string(target.join("Cargo.toml")).expect("manifest");
         assert!(manifest.contains("[workspace]"));
         assert!(manifest.contains("rev = \"6a71918284f2c593c8948b340205f905559afb19\""));
@@ -205,12 +238,21 @@ mod tests {
     fn initializes_a_host_first_application_and_readme_without_asset_placeholders() {
         let temp = tempdir().expect("temp dir");
         let target = temp.path().join("my-board");
-        initialize(&target, None, None).expect("initialize package");
+        initialize(&target, None, None, InitTemplate::Starter).expect("initialize package");
 
         assert!(target.join("README.md").is_file());
         assert!(target.join("src/app.rs").is_file());
         assert!(!target.join("package/README.md").exists());
         assert!(!target.join("package/assets/README.txt").exists());
+    }
+
+    #[test]
+    fn monitor_template_requires_local_sdk_before_creating_project() {
+        let temp = tempdir().expect("temp dir");
+        let target = temp.path().join("my-monitor");
+        let error = initialize(&target, None, None, InitTemplate::Monitor).unwrap_err();
+        assert!(error.contains("--sdk-path"));
+        assert!(!target.exists());
     }
 
     #[test]
@@ -228,10 +270,13 @@ mod tests {
             "bad\"name",
             "build",
         ] {
-            assert!(initialize(&target, Some(name), None).is_err(), "{name:?}");
+            assert!(
+                initialize(&target, Some(name), None, InitTemplate::Starter).is_err(),
+                "{name:?}"
+            );
             assert!(!target.exists());
         }
-        assert!(initialize(&target, None, Some(temp.path())).is_err());
+        assert!(initialize(&target, None, Some(temp.path()), InitTemplate::Starter).is_err());
         assert!(!target.exists());
     }
 
@@ -241,7 +286,7 @@ mod tests {
         let target = temp.path().join("occupied");
         fs::create_dir(&target).expect("target dir");
         fs::write(target.join("keep.txt"), "keep").expect("existing file");
-        assert!(initialize(&target, Some("example"), None).is_err());
+        assert!(initialize(&target, Some("example"), None, InitTemplate::Starter).is_err());
         assert_eq!(
             fs::read_to_string(target.join("keep.txt")).expect("preserved"),
             "keep"
@@ -261,7 +306,8 @@ mod tests {
         )
         .expect("support manifest");
         let target = temp.path().join("package");
-        initialize(&target, Some("example"), Some(&sdk)).expect("initialize");
+        initialize(&target, Some("example"), Some(&sdk), InitTemplate::Starter)
+            .expect("initialize");
         let manifest = fs::read_to_string(target.join("Cargo.toml")).expect("manifest");
         assert!(manifest.contains(sdk.join("crates/vescpkg-rs").to_str().expect("utf8 path")));
         assert!(
@@ -283,7 +329,7 @@ mod tests {
         let link = temp.path().join("linked");
         fs::create_dir(&actual).expect("actual dir");
         symlink(&actual, &link).expect("symlink");
-        assert!(initialize(&link, Some("example"), None).is_err());
+        assert!(initialize(&link, Some("example"), None, InitTemplate::Starter).is_err());
         assert_eq!(
             fs::read_dir(actual).expect("actual remains empty").count(),
             0

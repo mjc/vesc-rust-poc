@@ -1,0 +1,23 @@
+# {{display_name}}
+
+Try the monitor with three simulated motor speeds.
+
+```console
+$ cargo run -- 1200 0 900
+Motor status: moving
+Motor status: stopped
+Motor status: moving
+```
+
+Each number is one sample in electrical revolutions per minute (ERPM).
+The app reports movement above 1 ERPM in either direction. It reports
+`unknown` until a reading arrives and whenever a reading is unavailable.
+Try `cargo run -- -30 0 NaN` to exercise reverse motion and missing data.
+
+Edit `update` in `src/app.rs` to change the threshold. Run `cargo test` to
+check the results. On the controller the SDK samples every 100 milliseconds
+plus processing time. Send the app-data message `status` to read the latest
+result. The monitor never commands the motor.
+
+Run `cargo vescpkg doctor` to check the tools, then `cargo vescpkg build`
+to create the STM32 package. The command prints the archive path.

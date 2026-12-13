@@ -170,3 +170,5 @@ pub unsafe fn finish_init_in_place<T, E>(
         Err(err) => Err(slot.init_err(err)),
     }
 }
+
+pub use crate::application::start_application;

@@ -9,7 +9,6 @@ mod custom_config;
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 pub(crate) use app_data::AppDataReplyBuffer;
 pub use app_data::{
     AppDataHandler, AppDataPacket, AppDataReply, AppDataReplyError, AppDataReplyOutcome,

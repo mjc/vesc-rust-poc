@@ -191,6 +191,33 @@ pub(crate) fn audit_elf_path(path: &Path, options: AuditOptions) -> Result<(), B
     crate::build::validate_native_stack(path)
 }
 
+/// LLVM can lower a match on static slices to an array of absolute pointers.
+/// Only consider a rebuild for a compiler-generated table in writable memory.
+pub(crate) fn has_writable_switch_table(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Ok(sections) = parse_elf32(&bytes) else {
+        return false;
+    };
+    sections
+        .iter()
+        .filter(|section| section.sh_type == SHT_SYMTAB)
+        .any(|table| {
+            symtab_entries(&sections, table).is_ok_and(|symbols| {
+                symbols.iter().any(|symbol| {
+                    symbol.name.starts_with(".Lswitch.table.")
+                        && sections
+                            .get(usize::from(symbol.st_shndx))
+                            .is_some_and(|section| {
+                                let required = SHF_ALLOC | SHF_WRITE;
+                                section.sh_flags & required == required
+                            })
+                })
+            })
+        })
+}
+
 /// Audit raw ARM ELF32 flat-image bytes in memory.
 pub(crate) fn audit_elf_bytes(bytes: &[u8], options: AuditOptions) -> Result<(), String> {
     let sections = parse_elf32(bytes)?;

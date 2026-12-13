@@ -90,6 +90,11 @@ The directory name supplies the Cargo package name unless you pass `--name`.
 Pass `--sdk-path /path/to/vesc-rust-poc` to use a local SDK checkout in place
 of the pinned Git dependencies.
 
+The default `--template starter` generates a message handler. For a periodic
+app with a desktop simulator, use `--template monitor --sdk-path .` from the
+repository root. The monitor requires the local SDK because the pinned Git
+revision predates `VescApp`. See the [monitor walkthrough](package-flow.md#simulate-a-stateful-app).
+
 Edit `src/app.rs` to change the reply. The starter responds to `ping` with
 `pong` and echoes other nonempty messages. Run `cargo run -- ping` to try it
 without hardware. Run `cargo test` to check the examples in that file.
@@ -125,6 +130,12 @@ Build options:
 - `--profile <name>` defaults to `release`;
 - `--features <list>` forwards Cargo's feature list unchanged;
 - `--compression <zopfli|fast>` selects Zopfli (`zopfli`, default) or fast level-9 `flate2` (`fast`) zlib compression for `.vescpkg` archives.
+
+When a compiler-generated lookup table prevents the loader from relocating
+a package, the build retries once with jump tables disabled on supported
+compilers (Rust 1.93 and newer). The retry runs the full audit again. On
+older compilers, write each reply inside its match arm to avoid a table
+of pointers to static strings.
 
 The build consumes Cargo metadata and compiler-artifact JSON, links a single
 binary or static-library payload, rejects unsupported absolute data

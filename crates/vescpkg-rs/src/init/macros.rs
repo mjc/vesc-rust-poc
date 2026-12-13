@@ -1,4 +1,11 @@
-/// Turn an ordinary message handler into a stateless VESC package.
+/// Run a message handler or a stateful [`crate::VescApp`] as a VESC package.
+///
+/// Use `vesc_app!(Package, state = MyApp)` for periodic updates and messages.
+/// The SDK registers the handler, starts one worker with a 2048-byte working
+/// area, and calls [`crate::VescApp::stop`] when it releases installed state.
+/// Use [`crate::vesc_package!`] for custom thread sizing or scheduling.
+///
+/// For a simple request and response, pass a function instead.
 ///
 /// The function receives one packet. Return `Some(bytes)` to reply, or
 /// `None` to stay silent. The SDK copies up to 511 bytes before the callback
@@ -18,10 +25,41 @@
 /// assert_eq!(handle_message(b"ping"), Some(b"pong".as_slice()));
 /// ```
 ///
-/// Omit `library` in a binary. For state, typed packet writers, sensors or
-/// configuration, use [`crate::vesc_package!`] with a [`crate::AppDataHandler`].
+/// Omit `library` to generate the default host entrypoint.
 #[macro_export]
 macro_rules! vesc_app {
+    ($package:ident, state = $app:ty $(, $mode:ident)? $(,)?) => {
+        struct $package;
+
+        impl $crate::VescPackage for $package {
+            type State = $app;
+
+            fn start(start: $crate::PackageStart<'_>) -> $crate::PackageStartResult<'_, Self::State> {
+                $crate::__macro_support::start_application::<Self>(start)
+            }
+
+            fn stop(state: &mut Self::State) -> $crate::PackageStopDisposition {
+                <$app as $crate::VescApp>::stop(state);
+                $crate::PackageStopDisposition::Drop
+            }
+        }
+
+        impl $crate::AppDataHandler for $package {
+            type State = $app;
+
+            fn handle(
+                context: &mut $crate::StatefulCallbackContext<'_, Self::State>,
+                packet: $crate::AppDataPacket<'_>,
+                reply: &mut $crate::AppDataReply<'_>,
+            ) {
+                context.with_state_mut(|app| {
+                    <$app as $crate::VescApp>::on_message(app, packet.as_bytes(), reply);
+                });
+            }
+        }
+
+        $crate::vesc_package!($package, state = $app, app_data = $package $(, $mode)?);
+    };
     ($package:ident, $handler:path $(, $mode:ident)? $(,)?) => {
         $crate::vesc_package! {
             struct $package { app_data: $package, } $(, $mode)?

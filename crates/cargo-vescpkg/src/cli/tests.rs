@@ -69,6 +69,8 @@ fn parse_args_accepts_standalone_build_and_init_arguments() {
         "Demo Package",
         "--sdk-path",
         "/repo",
+        "--template",
+        "monitor",
     ])
     .expect("parse init") else {
         panic!("expected init command");
@@ -76,6 +78,8 @@ fn parse_args_accepts_standalone_build_and_init_arguments() {
     assert_eq!(args.path, PathBuf::from("demo"));
     assert_eq!(args.name.as_deref(), Some("Demo Package"));
     assert_eq!(args.sdk_path, Some(PathBuf::from("/repo")));
+    assert_eq!(args.template, super::InitTemplate::Monitor);
+    assert!(parse_args(["cargo-vescpkg", "init", "--template", "other"]).is_err());
 }
 
 #[test]

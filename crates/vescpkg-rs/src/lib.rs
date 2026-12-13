@@ -166,6 +166,10 @@ mod alloc;
 mod mem;
 
 mod advanced_foc;
+mod application;
+#[cfg(not(target_arch = "arm"))]
+pub use application::AppSimulator;
+pub use application::{AppInputs, VescApp};
 #[cfg(feature = "math")]
 mod ahrs;
 mod audio;
@@ -472,6 +476,8 @@ pub use types::*;
 
 /// Curated imports for native VESC package code.
 pub mod prelude {
+    #[cfg(not(target_arch = "arm"))]
+    pub use crate::AppSimulator;
     pub use crate::types::*;
     pub use crate::units::{
         Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, FluxLinkage,
@@ -495,6 +501,7 @@ pub mod prelude {
         ThreadName, ThreadSpec, ThreadWorkingAreaSize, TypedThreadSpec, VescPackage, vesc_app,
         vesc_package,
     };
+    pub use crate::{AppInputs, VescApp};
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};
 }

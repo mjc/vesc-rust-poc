@@ -91,6 +91,14 @@ struct BuildArgs {
     compression: PackageCompression,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum InitTemplate {
+    /// Reply to messages with a single function.
+    Starter,
+    /// Simulate a periodic motor speed monitor. Requires --sdk-path.
+    Monitor,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct InitArgs {
     /// Directory to initialize.
@@ -102,6 +110,9 @@ struct InitArgs {
     /// Use a local vesc-rust-poc checkout instead of the pinned Git revision.
     #[arg(long, value_name = "PATH")]
     sdk_path: Option<PathBuf>,
+    /// Starter project to generate.
+    #[arg(long, value_enum, default_value = "starter")]
+    template: InitTemplate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]

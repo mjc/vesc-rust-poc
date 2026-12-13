@@ -91,14 +91,7 @@ fn build_package_artifacts(
     validate_target(&options.target)?;
     let metadata = cargo_metadata(root, options)?;
     let package = select_package(&metadata, options.package.as_deref())?;
-    let artifacts = cargo_build(root, options, &package)?;
-    crate::elf_audit::audit_elf_path(
-        &artifacts.elf,
-        crate::elf_audit::AuditOptions {
-            audit_builtins: package.audit_builtins,
-            strict_writable_and_got: package.audit_builtins,
-        },
-    )?;
+    let artifacts = build_audited_payload(root, options, &package)?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
     let artifact_root = metadata_target_dir(&metadata)?.join("vescpkg");
@@ -608,13 +601,51 @@ fn metadata_target_dir(metadata: &Value) -> Result<PathBuf, BuildError> {
         .ok_or_else(|| BuildError("Cargo metadata has no target directory".to_owned()))
 }
 
-fn cargo_build(
+fn build_audited_payload(
     root: &Path,
     options: &BuildOptions,
     package: &PackageMetadata,
 ) -> Result<CargoArtifacts, BuildError> {
+    let audit = crate::elf_audit::AuditOptions {
+        audit_builtins: package.audit_builtins,
+        strict_writable_and_got: package.audit_builtins,
+    };
     let mut command = cargo_build_command(root, options, package)?;
-    let output = command_output(&mut command)?;
+    let artifacts = cargo_build(&mut command, package)?;
+    let Err(error) = crate::elf_audit::audit_elf_path(&artifacts.elf, audit) else {
+        return Ok(artifacts);
+    };
+
+    // Disabling all jump tables costs code space. Only retry affected apps,
+    // and keep the original diagnostic on compilers predating this option.
+    if !crate::elf_audit::has_writable_switch_table(&artifacts.elf) {
+        return Err(error);
+    }
+    let mut compiler = Command::new("rustc");
+    if let Some(dir) = command.get_current_dir() {
+        compiler.current_dir(dir);
+    }
+    if !compiler
+        .args(["-C", "jump-tables=no", "--print", "sysroot"])
+        .output()
+        .is_ok_and(|result| result.status.success())
+    {
+        return Err(BuildError(format!(
+            "{error}\nUse Rust 1.93 or later for automatic lookup table removal, or write the reply inside each match arm."
+        )));
+    }
+    eprintln!("Rebuilding without compiler-generated lookup tables for the VESC loader.");
+    command.args(["-C", "jump-tables=no"]);
+    let rebuilt = cargo_build(&mut command, package)?;
+    crate::elf_audit::audit_elf_path(&rebuilt.elf, audit)?;
+    Ok(rebuilt)
+}
+
+fn cargo_build(
+    command: &mut Command,
+    package: &PackageMetadata,
+) -> Result<CargoArtifacts, BuildError> {
+    let output = command_output(command)?;
     let (payload, out_dir) = output
         .stdout
         .split(|byte| *byte == b'\n')

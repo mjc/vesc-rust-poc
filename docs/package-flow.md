@@ -28,6 +28,55 @@ Before making the archive, run `cargo vescpkg doctor` to check the build
 tools. Run `cargo vescpkg build` to compile and package the app. The command
 prints the archive path and does not install it.
 
+## Simulate a stateful app
+
+From the SDK repository root, create a monitor that reports the latest
+motor speed as `moving`, `stopped` or `unknown`.
+
+```console
+$ cargo vescpkg init my-monitor --template monitor --sdk-path .
+$ cd my-monitor
+$ cargo run -- -30 0 NaN
+Motor status: moving
+Motor status: stopped
+Motor status: unknown
+$ cargo test
+```
+
+Each number supplies one speed in electrical revolutions per minute.
+A negative value represents reverse motion. `NaN` simulates a missing
+reading. The example treats speeds from −1 to 1 ERPM as stopped.
+
+Edit the `VescApp` implementation in `src/app.rs`. The SDK calls `start`
+once to create the app, `update` to deliver readings, `on_message` for
+incoming messages, and `stop` before releasing the installed state.
+Only `start` is required. The generated firmware adapter connects these
+methods to the controller.
+
+To test the app at a particular point in time, set the readings and advance
+the simulator's clock. The default update interval is 100 milliseconds.
+
+```rust
+let mut app = AppSimulator::<Monitor>::new();
+app.set_inputs(AppInputs { erpm: Some(1200.0), ..Default::default() });
+app.advance_ms(99);
+assert_eq!(app.message(b"status"), Some(&b"unknown"[..]));
+app.advance_ms(1);
+assert_eq!(app.message(b"status"), Some(&b"moving"[..]));
+```
+
+For one update per sample, call `app.step(inputs)`. You can also supply
+`input_voltage` in volts and `pitch_radians` in radians. Each field is
+optional. Both the simulator and the controller treat non-finite values as
+missing. On hardware, pitch is unavailable until the IMU is ready.
+
+The simulator runs your logic without sleeping. It doesn't model motor
+physics, thread timing or the electrical behavior of the controller.
+On hardware the SDK waits `UPDATE_INTERVAL_MS` before each update, then
+reads the sensors and runs your code. Keep handlers short because messages
+and updates share exclusive access to your app. Use `cargo vescpkg build`
+to compile and audit the same app for STM32.
+
 ## Add firmware features
 
 When using the SDK from this checkout, `vescpkg_rs::vesc_app!(Package,
@@ -35,8 +84,8 @@ app::handle_message)` supplies the stateless firmware adapter. Projects
 pinned to the earlier SDK use an explicit adapter with the same behavior.
 Neither form requires changes to `src/app.rs`.
 
-For an app with state, use `vesc_package!` to install it and register typed
-handlers. List any required subsystems before the state initializer. The
+For custom threading or additional callbacks, use `vesc_package!` to install
+state and register typed handlers. List any required subsystems before the state initializer. The
 SDK checks them before starting the package and reports the first missing
 firmware entry. See the [startup examples](../crates/vescpkg-rs/tests/startup.rs)
 for configuration, app data, IMU callbacks and retry after failed startup.

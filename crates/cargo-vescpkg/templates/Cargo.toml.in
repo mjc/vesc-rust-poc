@@ -11,7 +11,7 @@ name = "{{display_name}}"
 version = "0.1.0"
 audit-builtins = true
 
-[target.thumbv7em-none-eabihf.dependencies]
+[{{dependencies}}]
 vescpkg-rs = { {{sdk}} }
 
 [build-dependencies]
