@@ -2,8 +2,9 @@
 //! on BLE. Only frozen, disarmed captures can be paged out, oldest row first.
 extern crate alloc;
 use self::alloc::vec::Vec;
+use super::wire::{TraceRow, TraceSummaryReply};
 use super::{PackageStartError, Reading};
-use vesc_protocol::buffer::{LeWriter, saturating_trunc_f32_to_i16 as quantize};
+use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
 use vescpkg_rs::{FirmwareDataRecorderBuffer, RingCursor};
 
 const CAPACITY: usize = 448;
@@ -112,7 +113,6 @@ impl Trace {
         let Some(slot) = self.cursor.write_slot(capacity) else {
             return;
         };
-        let mut row = [0; ROW_BYTES];
         let s = r.frame.sample;
         let time = r.frame.acquired_us;
         let (age, amps) = previous.map_or((u16::MAX, 0.), |(issued, amps)| {
@@ -123,27 +123,20 @@ impl Trace {
                 amps,
             )
         });
-        let mut w = LeWriter::new(&mut row);
-        if w.write_u32(time).is_err()
-            || w.write_i16(quantize(s.dt * 1e6)).is_err()
-            || w.write_u16(age).is_err()
-        {
-            return;
+        let row = TraceRow {
+            time_us: time,
+            period_us: quantize(s.dt * 1e6),
+            command_age_us: age,
+            pitch: quantize(s.pitch * 10_000.),
+            rate: quantize(s.rate * 1_000.),
+            speed: quantize(s.speed * 1_000.),
+            erpm: quantize(r.erpm),
+            iq: quantize(s.iq * 200.),
+            amps: quantize(amps * 200.),
+            adc0: quantize(r.adc[0] * 1000.),
+            adc1: quantize(r.adc[1] * 1000.),
         }
-        for value in [
-            s.pitch * 10_000.,
-            s.rate * 1_000.,
-            s.speed * 1_000.,
-            r.erpm,
-            s.iq * 200.,
-            amps * 200.,
-            r.adc[0] * 1000.,
-            r.adc[1] * 1000.,
-        ] {
-            if w.write_i16(quantize(value)).is_err() {
-                return;
-            }
-        }
+        .to_wire_bytes();
         if storage.write(slot, &row) {
             self.cursor.commit_write(capacity);
         }
@@ -176,26 +169,29 @@ impl Trace {
             }
             _ => return None,
         };
-        let mut out = [0; 64];
-        let mut w = LeWriter::new(&mut out);
-        w.write_bytes(b"KEEL\x02\x06").ok()?;
-        w.write_u8(u8::from(self.stop.is_some())).ok()?;
-        w.write_u8(self.stop.unwrap_or(0)).ok()?;
-        w.write_u32(self.id).ok()?;
         let storage = self.storage.as_ref()?;
         let capacity = storage.capacity();
-        w.write_u16(u16::try_from(self.cursor.len(capacity)).ok()?)
-            .ok()?;
-        w.write_u16(index).ok()?;
+        let mut rows = [0; 48];
         for i in usize::from(index)..usize::from(index) + 2 {
             if let Some(slot) = self.cursor.slot_at(i, capacity) {
                 let mut row = [0; ROW_BYTES];
                 if !storage.read(slot, &mut row) {
                     return None;
                 }
-                w.write_bytes(&row).ok()?;
+                let start = (i - usize::from(index)) * ROW_BYTES;
+                rows[start..start + ROW_BYTES].copy_from_slice(&row);
             }
         }
+        let reply = TraceSummaryReply {
+            stopped: self.stop.is_some(),
+            stop: self.stop.unwrap_or(0),
+            id: self.id,
+            row_count: u16::try_from(self.cursor.len(capacity)).ok()?,
+            offset: index,
+            rows,
+        };
+        let mut out = [0; 64];
+        reply.encode(&mut out)?;
         Some(out)
     }
 }

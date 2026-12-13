@@ -1,0 +1,11 @@
+<ConfigParams><Params>
+<param name="equilibrium_mode" type="enum"/>
+<param name="pole_pairs" type="int"/>
+<param name="radius_m" type="float"/><param name="kt_nm_per_a" type="float"/>
+<param name="mass_kg" type="float"/><param name="wheel_inertia_kg_m2" type="float"/>
+<param name="posture_gain_deg_per_grade" type="float"/>
+<param name="drive_a" type="float"/><param name="brake_a" type="float"/>
+<param name="discharge_a" type="float"/><param name="charge_a" type="float"/>
+<param name="min_v" type="float"/><param name="max_v" type="float"/>
+<param name="resistance_ohm" type="float"/>
+</Params></ConfigParams>

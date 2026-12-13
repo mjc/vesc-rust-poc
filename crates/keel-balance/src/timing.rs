@@ -1,7 +1,9 @@
 //! Read-only timing history. Record the same events during disarmed previews so
 //! the bench can expose scheduler jitter without requesting motor output.
+use super::wire::TimingReply;
 use keel_core::lifecycle::Frame;
-use vesc_protocol::buffer::{CursorError, LeWriter, saturating_trunc_f32_to_u32};
+use vesc_protocol::buffer::CursorError;
+use vesc_protocol::buffer::saturating_trunc_f32_to_u32;
 
 #[derive(Clone, Copy, Default)]
 #[repr(u8)]
@@ -71,29 +73,24 @@ impl Timing {
     }
 
     pub fn encode(&self, count: u32, armed: bool) -> Result<[u8; 64], CursorError> {
-        let mut bytes = [0; 64];
-        let mut w = LeWriter::new(&mut bytes);
-        w.write_bytes(b"KEEL\x02\x05")?;
-        w.write_u8(u8::from(armed))?;
-        w.write_u8(self.stop as u8)?;
-        for value in [
+        Ok(TimingReply {
+            armed,
+            stop: self.stop as u8,
             count,
-            self.max_callback_gap,
-            self.max_period_error,
-            self.period_errors,
-            self.max_wait,
-            self.max_age,
-            self.late,
-            self.skipped,
-            self.superseded,
-            self.max_worker_gap,
-            self.worker_gaps,
-            self.callback_gaps,
-            self.min_callback_gap.unwrap_or(0),
-            self.max_sensor_period,
-        ] {
-            w.write_u32(value)?;
+            max_callback_gap: self.max_callback_gap,
+            max_period_error: self.max_period_error,
+            period_errors: self.period_errors,
+            max_wait: self.max_wait,
+            max_age: self.max_age,
+            late: self.late,
+            skipped: self.skipped,
+            superseded: self.superseded,
+            max_worker_gap: self.max_worker_gap,
+            worker_gaps: self.worker_gaps,
+            callback_gaps: self.callback_gaps,
+            min_callback_gap: self.min_callback_gap.unwrap_or(0),
+            max_sensor_period: self.max_sensor_period,
         }
-        Ok(bytes)
+        .to_wire_bytes())
     }
 }

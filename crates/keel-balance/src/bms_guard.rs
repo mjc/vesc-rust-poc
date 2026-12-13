@@ -1,0 +1,181 @@
+#![forbid(unsafe_code)]
+
+use vescpkg_rs::{
+    BmsFaults, BmsMonitor, BmsPolicy, BmsSample, BmsTemperature, BmsTemperaturePolicy,
+    BmsThresholds, TimestampTicks, VescSeconds, Voltage,
+};
+
+const POLICY: BmsPolicy = BmsPolicy::new(
+    VescSeconds::ZERO,
+    VescSeconds::from_seconds(5.0),
+    VescSeconds::from_seconds(3.0),
+    BmsTemperaturePolicy::NonPositiveMaxDisables,
+);
+
+const THRESHOLDS: BmsThresholds = BmsThresholds::new(
+    Voltage::from_volts(2.80),
+    Voltage::from_volts(4.30),
+    Voltage::from_volts(0.5),
+    BmsTemperature::from_degrees_celsius(0),
+    BmsTemperature::from_degrees_celsius(60),
+    BmsTemperature::from_degrees_celsius(60),
+);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BmsStatus {
+    pub(crate) active: bool,
+    pub(crate) cell_over_voltage: bool,
+    pub(crate) cell_under_voltage: bool,
+    pub(crate) over_temp: bool,
+    pub(crate) connection_lost: bool,
+    pub(crate) faults: BmsFaults,
+}
+
+impl BmsStatus {
+    pub(crate) const fn warning_active(self) -> bool {
+        !self.faults.is_empty()
+    }
+
+    pub(crate) const fn hv_alert(self) -> bool {
+        self.cell_over_voltage
+    }
+
+    pub(crate) const fn lv_alert(self) -> bool {
+        self.cell_under_voltage
+    }
+}
+
+pub(crate) struct BmsGuard {
+    monitor: BmsMonitor,
+    enabled: bool,
+}
+
+impl BmsGuard {
+    pub(crate) const fn new() -> Self {
+        Self {
+            monitor: BmsMonitor::new(POLICY),
+            enabled: false,
+        }
+    }
+
+    /// Enable monitoring before a sample arrives, for systems requiring BMS presence.
+    #[allow(dead_code)]
+    pub(crate) fn enable(&mut self, now: TimestampTicks) {
+        if !self.enabled {
+            self.monitor.initialize_start_epoch(now);
+            self.enabled = true;
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn record_sample(&mut self, sample: BmsSample, now: TimestampTicks) {
+        self.enable(now);
+        self.monitor.record_sample(sample);
+    }
+
+    /// Ingest a decoded sample received over CAN or Lisp telemetry.
+    #[allow(dead_code)]
+    pub(crate) fn ingest_sample(&mut self, sample: BmsSample, now: TimestampTicks) {
+        self.record_sample(sample, now);
+    }
+
+    pub(crate) fn refresh(&mut self, now: TimestampTicks) -> BmsStatus {
+        if !self.enabled {
+            return BmsStatus::default();
+        }
+
+        self.monitor.refresh(true, THRESHOLDS, now);
+        let sample = self.monitor.sample();
+        let mut faults = self.monitor.faults();
+
+        // The shared monitor's generic threshold evaluator uses strict comparisons;
+        // this guard's configured alert limits are inclusive.
+        faults.set(
+            BmsFaults::CELL_OVER_VOLTAGE,
+            faults.contains(BmsFaults::CELL_OVER_VOLTAGE)
+                || sample.cell_high_voltage() >= THRESHOLDS.cell_high_voltage(),
+        );
+        faults.set(
+            BmsFaults::CELL_UNDER_VOLTAGE,
+            faults.contains(BmsFaults::CELL_UNDER_VOLTAGE)
+                || sample.cell_low_voltage() <= THRESHOLDS.cell_low_voltage(),
+        );
+        let over_temp = sample.cell_high_temperature() >= THRESHOLDS.cell_high_temperature()
+            || sample.bms_high_temperature() >= THRESHOLDS.bms_high_temperature();
+        faults.set(BmsFaults::CELL_OVER_TEMPERATURE, over_temp);
+        faults.set(BmsFaults::BMS_OVER_TEMPERATURE, over_temp);
+
+        BmsStatus {
+            active: true,
+            cell_over_voltage: faults.contains(BmsFaults::CELL_OVER_VOLTAGE),
+            cell_under_voltage: faults.contains(BmsFaults::CELL_UNDER_VOLTAGE),
+            over_temp,
+            connection_lost: faults.contains(BmsFaults::CONNECTION),
+            faults,
+        }
+    }
+}
+
+impl Default for BmsGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BmsGuard;
+    use vescpkg_rs::{BmsSample, TimestampTicks, VescSeconds};
+
+    fn sample(low: f32, high: f32, cell_temp: i32, bms_temp: i32) -> BmsSample {
+        BmsSample::try_from_telemetry(low, high, 20, cell_temp, bms_temp, 0.0)
+            .expect("valid test sample")
+    }
+
+    #[test]
+    fn remains_inactive_without_a_smart_bms_sample() {
+        let mut guard = BmsGuard::new();
+        for tick in [0, 3_000, 60_000] {
+            assert_eq!(
+                guard.refresh(TimestampTicks::from_ticks(tick)),
+                Default::default()
+            );
+        }
+    }
+
+    #[test]
+    fn reports_inclusive_cell_voltage_limits_and_temperature_fault() {
+        let now = TimestampTicks::from_ticks(1_000);
+
+        let mut high = BmsGuard::new();
+        high.record_sample(sample(3.5, 4.30, 20, 20), now);
+        assert!(high.refresh(now).cell_over_voltage);
+
+        let mut low = BmsGuard::new();
+        low.record_sample(sample(2.80, 4.0, 20, 20), now);
+        assert!(low.refresh(now).cell_under_voltage);
+
+        let mut hot = BmsGuard::new();
+        hot.record_sample(sample(3.5, 4.0, 20, 60), now);
+        assert!(hot.refresh(now).over_temp);
+    }
+
+    #[test]
+    fn reports_connection_timeout_after_startup_grace() {
+        let mut guard = BmsGuard::new();
+        guard.record_sample(
+            sample(3.5, 4.0, 20, 20).with_message_age(VescSeconds::from_seconds(6.0)),
+            TimestampTicks::from_ticks(0),
+        );
+        assert!(
+            !guard
+                .refresh(TimestampTicks::from_ticks(29_999))
+                .connection_lost
+        );
+        assert!(
+            guard
+                .refresh(TimestampTicks::from_ticks(30_001))
+                .connection_lost
+        );
+    }
+}

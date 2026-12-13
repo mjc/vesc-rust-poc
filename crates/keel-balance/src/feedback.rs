@@ -3,8 +3,9 @@
 use core::num::NonZeroU32;
 
 use vescpkg_rs::{
-    AudioChannel, FirmwareFault, FirmwareFaultHistory, Frequency, HapticBeatDuration,
-    HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Ratio, SampleRate, SampleRateTracker,
+    Angle, AngularVelocity, AudioChannel, FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier,
+    Firmware, FirmwareFault, FirmwareFaultHistory, Frequency, HapticBeatDuration, HapticPlayback,
+    HapticPulsePattern, HapticPulsePlayer, Ratio, SampleRate, SampleRateTracker,
     SampleRateTrackingPolicy, Speed, TimestampTicks, VescSeconds, Voltage, WrappingTimer,
 };
 
@@ -14,6 +15,7 @@ pub(crate) enum WarningKind {
     Voltage,
     Thermal,
     OneSided,
+    Current,
 }
 
 pub(crate) struct HapticFeedback {
@@ -37,6 +39,7 @@ impl HapticFeedback {
             WarningKind::Voltage => (2_500, 4),
             WarningKind::Thermal => (2_000, 4),
             WarningKind::OneSided => (1_000, 4),
+            WarningKind::Current => (1_000, 2),
         };
         HapticPulsePattern::repeating(
             HapticBeatDuration::from_ticks(ticks).unwrap_or_else(|| {
@@ -45,6 +48,45 @@ impl HapticFeedback {
             }),
             NonZeroU32::new(beats).unwrap_or_else(|| unreachable!()),
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn select_warning_full(
+        &mut self,
+        driving: bool,
+        margin: f32,
+        duty: f32,
+        one_sided: bool,
+        motor_c: f32,
+        fet_c: f32,
+        volts: f32,
+        min_v: f32,
+        max_v: f32,
+        current_amps: f32,
+        current_limit_amps: f32,
+        bms_hv: bool,
+        bms_lv: bool,
+        bms_temp: bool,
+        now: TimestampTicks,
+    ) -> Option<WarningKind> {
+        if bms_hv || bms_lv || bms_temp {
+            return Some(WarningKind::Voltage);
+        }
+        let warning = self.select_warning(
+            driving, margin, duty, one_sided, motor_c, fet_c, volts, min_v, max_v, now,
+        );
+        if driving
+            && vescpkg_rs::current_limit_saturation(
+                vescpkg_rs::Current::from_amps(current_amps),
+                vescpkg_rs::Current::from_amps(current_limit_amps),
+            )
+            .as_ratio()
+                >= 0.90
+        {
+            Some(WarningKind::Current)
+        } else {
+            warning
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -115,6 +157,7 @@ impl HapticFeedback {
                     WarningKind::OneSided => 340.0,
                     WarningKind::Voltage => 220.0,
                     WarningKind::Thermal => 190.0,
+                    WarningKind::Current => 310.0,
                 };
                 let _ = audio.play_tone(AudioChannel::FIRST, Frequency::from_hertz(freq), voltage);
                 self.tone_active = true;
@@ -138,6 +181,43 @@ impl HapticFeedback {
             let _ = audio.stop_tone();
             self.tone_active = false;
         }
+    }
+}
+
+pub(crate) fn worker_loop_timing() -> vescpkg_rs::FixedRateLoopTiming {
+    vescpkg_rs::FixedRateLoopTiming::from_sample_rate(SampleRate::from_hertz(1_000.0))
+}
+
+pub(crate) fn next_worker_sleep(
+    timing: &mut vescpkg_rs::FixedRateLoopTiming,
+    _fw: Firmware,
+) -> core::time::Duration {
+    (*timing).nominal_sleep()
+}
+
+#[allow(dead_code)]
+pub(crate) struct TelemetrySmoother(FilteredSlew);
+
+#[allow(dead_code)]
+impl TelemetrySmoother {
+    pub(crate) fn new(config: FilteredSlewConfig, rate: SampleRate) -> Self {
+        let mut inner = FilteredSlew::default();
+        inner.configure(config, rate);
+        Self(inner)
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        target: Angle,
+        max_speed: AngularVelocity,
+        elapsed: vescpkg_rs::VescSeconds,
+    ) {
+        self.0
+            .update(target, max_speed, FilteredSlewMultiplier::ONE, elapsed);
+    }
+
+    pub(crate) fn value(&self) -> Angle {
+        self.0.value()
     }
 }
 
@@ -190,8 +270,13 @@ impl RuntimeMonitors {
 
 #[cfg(test)]
 mod tests {
-    use super::{HapticFeedback, RuntimeMonitors, WarningKind};
-    use vescpkg_rs::{FirmwareFault, TimestampTicks, test_support::FirmwareTest};
+    use super::{
+        HapticFeedback, RuntimeMonitors, TelemetrySmoother, WarningKind, worker_loop_timing,
+    };
+    use vescpkg_rs::{
+        Angle, AngularVelocity, FilteredSlewConfig, FirmwareFault, SampleRate, TimestampTicks,
+        VescSeconds, test_support::FirmwareTest,
+    };
 
     fn select(
         feedback: &mut HapticFeedback,
@@ -219,6 +304,87 @@ mod tests {
         let mut feedback = HapticFeedback::new();
         assert_eq!(select(&mut feedback, false, 0.0, 63.0, 0), None);
         assert_eq!(select(&mut feedback, true, 0.2, 63.0, 1), None);
+    }
+
+    fn select_full(
+        feedback: &mut HapticFeedback,
+        current: f32,
+        bms: [bool; 3],
+    ) -> Option<WarningKind> {
+        feedback.select_warning_full(
+            true,
+            0.5,
+            0.2,
+            false,
+            25.0,
+            25.0,
+            63.0,
+            45.0,
+            66.0,
+            current,
+            20.0,
+            bms[0],
+            bms[1],
+            bms[2],
+            TimestampTicks::from_ticks(0),
+        )
+    }
+
+    #[test]
+    fn current_saturation_warns_at_ninety_percent() {
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(
+            select_full(&mut feedback, 18.0, [false; 3]),
+            Some(WarningKind::Current)
+        );
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(select_full(&mut feedback, 17.9, [false; 3]), None);
+    }
+
+    #[test]
+    fn bms_alerts_take_priority_immediately() {
+        for bms in [
+            [true, false, false],
+            [false, true, false],
+            [false, false, true],
+        ] {
+            let mut feedback = HapticFeedback::new();
+            assert_eq!(
+                select_full(&mut feedback, 0.0, bms),
+                Some(WarningKind::Voltage)
+            );
+        }
+    }
+
+    #[test]
+    fn worker_timing_has_bounded_nonzero_period() {
+        let timing = worker_loop_timing();
+        let period = timing.nominal_sleep();
+        assert!(!period.is_zero());
+        assert!(period <= core::time::Duration::from_millis(2));
+    }
+
+    #[test]
+    fn telemetry_smoother_moves_monotonically_without_overshoot() {
+        let config = FilteredSlewConfig {
+            time_constant: VescSeconds::from_seconds(0.1),
+            engaging_time_constant: VescSeconds::from_seconds(0.1),
+            disengaging_time_constant: VescSeconds::from_seconds(0.1),
+            winddown_time_constant: VescSeconds::from_seconds(0.1),
+        };
+        let mut smoother = TelemetrySmoother::new(config, SampleRate::from_hertz(500.0));
+        let target = Angle::from_degrees(20.0);
+        let mut previous = smoother.value().as_degrees();
+        for _ in 0..500 {
+            smoother.update(
+                target,
+                AngularVelocity::from_degrees_per_second(100.0),
+                VescSeconds::from_seconds(0.002),
+            );
+            let value = smoother.value().as_degrees();
+            assert!(value >= previous && value <= 20.0);
+            previous = value;
+        }
     }
 
     #[test]

@@ -1,8 +1,8 @@
+use super::wire::{ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, StatusReply};
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Output, Pads, Panel, Session,
     StatefulCallbackContext, now,
 };
-use vesc_protocol::buffer::{CursorError, LeWriter};
 
 impl Session {
     fn arm(&mut self, time: u32, mode: super::ArmMode) -> bool {
@@ -59,14 +59,16 @@ impl Session {
             }
             [12] => return Some(self.encode_diagnostics(time)),
             // Old clients label commands 1 and 2 as 2 A and 6 A. Reject both.
-            [4, a, b, c, d] => {
-                let token = u32::from_le_bytes([*a, *b, *c, *d]);
+            [4, ..] => {
+                let command = ArmCommand::decode(data)?;
+                let token = command.token;
                 accepted = self.challenge.take() == Some(token)
                     && time.wrapping_sub(token) < 750_000
                     && self.arm(time, super::ArmMode::Handtest);
             }
-            [9, a, b, c, d] => {
-                let token = u32::from_le_bytes([*a, *b, *c, *d]);
+            [9, ..] => {
+                let command = ArmCommand::decode(data)?;
+                let token = command.token;
                 accepted = self.challenge.take() == Some(token)
                     && time.wrapping_sub(token) < 750_000
                     && self.arm(time, super::ArmMode::Ride);
@@ -76,85 +78,107 @@ impl Session {
         if !self.armed {
             self.challenge = Some(time);
         }
-        self.encode(time, accepted).ok()
+        Some(self.encode(time, accepted))
     }
 
-    fn encode(&self, time: u32, accepted: bool) -> Result<[u8; 64], CursorError> {
-        let mut bytes = [0; 64];
-        let mut w = LeWriter::new(&mut bytes);
-        w.write_bytes(b"KEEL\x02")?;
-        w.write_u8(u8::from(accepted))?;
-        w.write_u8(self.mode as u8)?;
-        w.write_u8(self.stage)?;
-        w.write_u32(time)?;
-        w.write_u32(self.count)?;
-        w.write_u32(self.processed)?;
-        w.write_u32(self.max_work_us)?;
+    fn encode(&self, time: u32, accepted: bool) -> [u8; 64] {
         let Some(r) = self.reading else {
-            return Ok(bytes);
+            return StatusReply {
+                accepted,
+                mode: self.mode as u8,
+                stage: self.stage,
+                time_us: time,
+                count: self.count,
+                processed: self.processed,
+                max_work_us: self.max_work_us,
+                adc0: 0.,
+                adc1: 0.,
+                pitch: 0.,
+                erpm: 0.,
+                iq: 0.,
+                issued: 0.,
+                volts: 0.,
+                predicted: 0.,
+                roll: 0.,
+                acquired_us: 0,
+            }
+            .to_wire_bytes();
         };
         let s = r.frame.sample;
-        for value in [
-            r.adc[0],
-            r.adc[1],
-            -s.pitch.to_degrees(),
-            r.erpm,
-            s.iq,
-            self.issued,
-            r.volts,
-            self.predicted,
-            r.frame.roll.to_degrees(),
-        ] {
-            w.write_f32(value)?;
+        StatusReply {
+            accepted,
+            mode: self.mode as u8,
+            stage: self.stage,
+            time_us: time,
+            count: self.count,
+            processed: self.processed,
+            max_work_us: self.max_work_us,
+            adc0: r.adc[0],
+            adc1: r.adc[1],
+            pitch: -s.pitch.to_degrees(),
+            erpm: r.erpm,
+            iq: s.iq,
+            issued: self.issued,
+            volts: r.volts,
+            predicted: self.predicted,
+            roll: r.frame.roll.to_degrees(),
+            acquired_us: r.frame.acquired_us,
         }
-        // Keep the acquisition clock distinct from the reply challenge at byte 8.
-        w.write_u32(r.frame.acquired_us)?;
-        Ok(bytes)
+        .to_wire_bytes()
     }
 
     fn encode_config(&self, op: u8, accepted: bool) -> [u8; 64] {
         let c = self.config;
-        let mut b = [0; 64];
-        b[..6].copy_from_slice(&[75, 69, 69, 76, 2, op]);
-        b[6] = u8::from(accepted);
-        b[7] = c.board.mode as u8;
-        let vals = [
-            c.board.radius_m,
-            c.board.kt_nm_per_a,
-            c.board.mass_kg,
-            c.board.wheel_inertia_kg_m2,
-            c.board.posture_gain_deg_per_grade,
-            c.drive_a,
-            c.brake_a,
-            c.discharge_a,
-            c.charge_a,
-            c.min_v,
-            c.max_v,
-        ];
-        for (i, v) in vals.into_iter().enumerate() {
-            b[8 + i * 4..12 + i * 4].copy_from_slice(&v.to_le_bytes());
+        ConfigReply {
+            operation: op,
+            accepted,
+            mode: c.board.mode as u8,
+            radius_m: c.board.radius_m,
+            kt_nm_per_a: c.board.kt_nm_per_a,
+            mass_kg: c.board.mass_kg,
+            wheel_inertia_kg_m2: c.board.wheel_inertia_kg_m2,
+            posture_gain_deg_per_grade: c.board.posture_gain_deg_per_grade,
+            drive_a: c.drive_a,
+            brake_a: c.brake_a,
+            discharge_a: c.discharge_a,
+            charge_a: c.charge_a,
+            min_v: c.min_v,
+            max_v: c.max_v,
+            pole_pairs: c.board.pole_pairs,
+            reserved: [0; 10],
         }
-        b[52..54].copy_from_slice(&c.board.pole_pairs.to_le_bytes());
-        b
+        .to_wire_bytes()
     }
     fn decode_config(&mut self, eq: u8, p: &[u8]) -> bool {
         if p.len() != 49 || eq > 1 || p[0] != 0 || p[47..].iter().any(|v| *v != 0) {
             return false;
         }
-        let f = |i: usize| f32::from_le_bytes(p[i..i + 4].try_into().unwrap_or([0; 4]));
+        let Some(payload) = ConfigWritePayload::decode(p) else {
+            return false;
+        };
+        if payload.reserved != [0; 2] {
+            return false;
+        }
         let mut b = self.config.board;
         b.mode = if eq == 0 {
             super::EquilibriumMode::Physical
         } else {
             super::EquilibriumMode::Integral
         };
-        b.radius_m = f(1);
-        b.kt_nm_per_a = f(5);
-        b.mass_kg = f(9);
-        b.wheel_inertia_kg_m2 = f(13);
-        b.posture_gain_deg_per_grade = f(17);
-        b.pole_pairs = u16::from_le_bytes([p[45], p[46]]);
-        let vals = [f(21), f(25), f(29), f(33), f(37), f(41)];
+        b.radius_m = payload.radius_m;
+        b.kt_nm_per_a = payload.kt_nm_per_a;
+        b.mass_kg = payload.mass_kg;
+        b.wheel_inertia_kg_m2 = payload.wheel_inertia_kg_m2;
+        b.posture_gain_deg_per_grade = payload.posture_gain_deg_per_grade;
+        b.pole_pairs = payload.pole_pairs;
+        let vals = [
+            payload.drive_a,
+            payload.brake_a,
+            payload.discharge_a,
+            payload.charge_a,
+            payload.min_v,
+            payload.max_v,
+        ];
         let [drive, brake, discharge, charge, min_v, max_v] = vals;
         let valid = b.validate().is_some()
             && drive.is_finite()
@@ -180,6 +204,7 @@ impl Session {
                 min_v,
                 max_v,
             };
+            self.sync_config_image();
             let _replaced = self
                 .eeprom_persist
                 .request((self.config, self.resistance_ohm), false);
@@ -190,28 +215,22 @@ impl Session {
     }
     fn encode_diagnostics(&self, time: u32) -> [u8; 64] {
         let d = self.diagnostics;
-        let mut b = [0; 64];
-        b[..6].copy_from_slice(b"KEEL\x02\x0c");
-        b[6] = self.mode as u8;
-        b[7] = self.stage;
-        b[8..12].copy_from_slice(&time.to_le_bytes());
-        for (i, v) in [
-            d.speed,
-            d.equilibrium,
-            d.attitude,
-            d.pushback,
-            d.margin,
-            d.duty,
-            d.motor_c,
-            d.fet_c,
-            d.grade * 100.,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            b[12 + i * 4..16 + i * 4].copy_from_slice(&v.to_le_bytes());
+        DiagnosticsReply {
+            mode: self.mode as u8,
+            stage: self.stage,
+            time_us: time,
+            speed: d.speed,
+            equilibrium: d.equilibrium,
+            attitude: d.attitude,
+            pushback: d.pushback,
+            margin: d.margin,
+            duty: d.duty,
+            motor_c: d.motor_c,
+            fet_c: d.fet_c,
+            grade_x100: d.grade * 100.,
+            reserved: [0; 16],
         }
-        b
+        .to_wire_bytes()
     }
 }
 

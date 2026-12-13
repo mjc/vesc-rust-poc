@@ -7,14 +7,19 @@ use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Rolling,
 use keel_core::ride::{BoardParams, EquilibriumMode};
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::{Current, Firmware, MotorCurrent};
+mod bms_guard;
 mod config_store;
 mod feedback;
 mod inputs;
+mod leds;
 mod panel;
+mod rt_plot;
+mod terminal_cmd;
 #[cfg(test)]
 mod tests;
 mod timing;
 mod trace;
+mod wire;
 
 // Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
 const HANDTEST_AMPS: f32 = Handtest::CURRENT_LIMIT;
@@ -46,6 +51,7 @@ pub struct Session {
     mode: ArmMode,
     armed: bool,
     config: Config,
+    config_image: config_store::KeelConfigImage,
     selected: u32,
     stage: u8,
     issued: f32,
@@ -89,6 +95,11 @@ struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
+        Self::defaults()
+    }
+}
+impl Config {
+    const fn defaults() -> Self {
         Self {
             board: BoardParams::pint(),
             drive_a: 55.,
@@ -150,6 +161,9 @@ impl Session {
             mode: crate::ArmMode::Ride,
             armed: true,
             config: Config::default(),
+            config_image: config_store::KeelConfigImage::from_raw_bytes(
+                config_store::encode_image(Config::default(), 0.05),
+            ),
             selected: 0,
             stage: 1,
             issued: 0.0,
@@ -183,16 +197,26 @@ impl Session {
         resistance_ohm: f32,
         recorder: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
     ) -> Result<Self, PackageStartError> {
+        let config_image = config_store::KeelConfigImage::from_raw_bytes(
+            config_store::encode_image(config, resistance_ohm),
+        );
         Ok(Self {
             attitude: keel_core::attitude::Attitude::default(),
             trace: trace::Trace::new_with_recorder(recorder)?,
             config,
+            config_image,
             resistance_ohm,
             armed: true,
             mode: ArmMode::Ride,
             stage: 1,
             ..Self::default()
         })
+    }
+
+    fn sync_config_image(&mut self) {
+        self.config_image = config_store::KeelConfigImage::from_raw_bytes(
+            config_store::encode_image(self.config, self.resistance_ohm),
+        );
     }
 
     fn lifecycle_stop(&mut self, stage: u8, motor: &impl Output) {
@@ -419,6 +443,13 @@ struct Worker {
     haptic: feedback::HapticFeedback,
     monitors: Option<feedback::RuntimeMonitors>,
     shutdown_guard: Option<vescpkg_rs::ShutdownInhibit>,
+    loop_timing: vescpkg_rs::FixedRateLoopTiming,
+    bms: bms_guard::BmsGuard,
+    plot: rt_plot::RtPlot,
+    leds: leds::StatusLeds,
+    terminal: Option<vescpkg_rs::StatefulTerminalRegistration<terminal_cmd::KeelTerminal>>,
+    owns: bool,
+    firmware: Option<Firmware>,
 }
 
 impl Default for Worker {
@@ -431,6 +462,13 @@ impl Default for Worker {
             haptic: feedback::HapticFeedback::new(),
             monitors: None,
             shutdown_guard: None,
+            loop_timing: feedback::worker_loop_timing(),
+            bms: bms_guard::BmsGuard::new(),
+            plot: rt_plot::RtPlot::new(),
+            leds: leds::StatusLeds::new(),
+            terminal: None,
+            owns: false,
+            firmware: None,
         }
     }
 }
@@ -508,12 +546,11 @@ impl Worker {
     }
 }
 
-impl vescpkg_rs::FirmwareThread for Worker {
+impl vescpkg_rs::Worker for Worker {
     type State = Session;
-    fn run(mut self, ctx: &mut vescpkg_rs::ThreadContext<Session>) {
+    fn start(ctx: &mut vescpkg_rs::ThreadContext<Session>) -> Option<Self> {
+        let mut self_ = Self::default();
         let fw = ctx.firmware();
-        let motor = fw.motor();
-        let mut owns = false;
         let (config, resistance) =
             ctx.with_effects(|effects| config_store::load_or_calibrate(fw, effects));
         let _ = ctx.with_state_mut(|s| {
@@ -522,133 +559,180 @@ impl vescpkg_rs::FirmwareThread for Worker {
                     s.config != config || s.resistance_ohm.to_bits() != resistance.to_bits();
                 s.config = config;
                 s.resistance_ohm = resistance;
+                s.sync_config_image();
                 if changed {
                     s.generation = s.generation.wrapping_add(1);
                 }
             }
         });
-        while !fw.threads().should_terminate() {
-            let Some(next) = ctx.with_state_mut(|s| self.take(s, now(fw), &motor)) else {
-                break;
+        self_.firmware = Some(fw);
+        self_.monitors = Some(feedback::RuntimeMonitors::new(fw.clock().now()));
+        let _ = self_
+            .leds
+            .open(fw, vescpkg_rs::stm32::ws2812::OutputPin::B6);
+        self_.plot.set_enabled(false);
+        self_.terminal = Some(
+            fw.terminal()
+                .register_stateful::<terminal_cmd::KeelTerminal>(
+                    c"keel",
+                    c"Keel Balance status and configuration",
+                    c"[status|config]",
+                )
+                .ok()?,
+        );
+        Some(self_)
+    }
+
+    fn step(
+        &mut self,
+        ctx: &mut vescpkg_rs::ThreadContext<Session>,
+    ) -> Option<core::time::Duration> {
+        let fw = ctx.firmware();
+        let motor = fw.motor();
+        let next = ctx
+            .with_state_mut(|s| self.take(s, now(fw), &motor))
+            .flatten();
+        if let Some(job) = next {
+            let stamp = fw.clock().now();
+            let monitors = self
+                .monitors
+                .get_or_insert_with(|| feedback::RuntimeMonitors::new(stamp));
+            let fault = fw.telemetry().firmware_fault();
+            monitors.observe_fault(fault, stamp);
+            monitors.observe_sample(stamp, job.frame.sample.dt);
+            let start = fw.clock().timer_now();
+            let result = self.solve(&job, now(fw));
+            let elapsed = vesc_protocol::buffer::saturating_trunc_f32_to_u32(
+                fw.clock().timer_elapsed_since(start).as_seconds() * 1e6,
+            );
+            let mut diagnostics = Diagnostics {
+                speed: job.speed,
+                duty: job.duty,
+                motor_c: job.motor_c,
+                fet_c: job.fet_c,
+                ..Diagnostics::default()
             };
-            if let Some(job) = next {
-                let stamp = fw.clock().now();
-                let monitors = self
-                    .monitors
-                    .get_or_insert_with(|| feedback::RuntimeMonitors::new(stamp));
-                let fault = fw.telemetry().firmware_fault();
-                monitors.observe_fault(fault, stamp);
-                monitors.observe_sample(stamp, job.frame.sample.dt);
-                let start = fw.clock().timer_now();
-                let result = self.solve(&job, now(fw));
-                let elapsed = vesc_protocol::buffer::saturating_trunc_f32_to_u32(
-                    fw.clock().timer_elapsed_since(start).as_seconds() * 1e6,
-                );
-                let mut diagnostics = Diagnostics {
-                    speed: job.speed,
-                    duty: job.duty,
-                    motor_c: job.motor_c,
-                    fet_c: job.fet_c,
-                    ..Diagnostics::default()
-                };
-                if let Some(r) = self.rolling.as_ref() {
-                    diagnostics.equilibrium = r.equilibrium_amps();
-                    diagnostics.attitude = r.attitude_amps();
-                    diagnostics.pushback = r.pushback_deg();
-                    diagnostics.grade = r.estimated_grade();
+            if let Some(r) = self.rolling.as_ref() {
+                diagnostics.equilibrium = r.equilibrium_amps();
+                diagnostics.attitude = r.attitude_amps();
+                diagnostics.pushback = r.pushback_deg();
+                diagnostics.grade = r.estimated_grade();
+            }
+            diagnostics.margin = job.margin;
+            let driving = ctx.with_state_mut(|s| {
+                s.finish(&job, result, now(fw), elapsed, diagnostics, &motor);
+                if let Some(monitors) = self.monitors.as_ref() {
+                    s.observed_hz = monitors.observed_hz() as u32;
+                    s.active_fault_code = if s.firmware_fault.is_some() {
+                        s.firmware_fault_code
+                    } else {
+                        monitors.active_fault_code()
+                    };
+                    s.fault_events = monitors.fault_record_count() as u32;
                 }
-                diagnostics.margin = job.margin;
-                let Some(driving) = ctx.with_state_mut(|s| {
-                    s.finish(&job, result, now(fw), elapsed, diagnostics, &motor);
-                    if let Some(monitors) = self.monitors.as_ref() {
-                        s.observed_hz = monitors.observed_hz() as u32;
-                        s.active_fault_code = if s.firmware_fault.is_some() {
-                            s.firmware_fault_code
-                        } else {
-                            monitors.active_fault_code()
-                        };
-                        s.fault_events = monitors.fault_record_count() as u32;
+                s.driving
+            })?;
+            self.owns = driving;
+        }
+        self.owns = ctx.with_state(|s| s.driving)?;
+        let owns = self.owns;
+        if owns && self.shutdown_guard.is_none() {
+            self.shutdown_guard = fw.inputs().inhibit_shutdown().ok();
+        }
+        if !owns {
+            self.shutdown_guard = None;
+            self.haptic.silence(&fw.audio());
+            let pending = ctx
+                .with_state_mut(|s| {
+                    s.eeprom_persist.retry_failed();
+                    s.eeprom_persist.begin_pending(!s.driving)
+                })
+                .flatten();
+            if let Some((cfg, res)) = pending {
+                let stored =
+                    ctx.with_effects(|effects| config_store::persist(fw, effects, cfg, res));
+                let _ = ctx.with_state_mut(|s| {
+                    s.eeprom_persist.finish((cfg, res), stored);
+                    if stored {
+                        s.persisted = true;
                     }
-                    s.driving
-                }) else {
-                    break;
-                };
-                owns = driving;
+                });
             }
-            if owns && self.shutdown_guard.is_none() {
-                self.shutdown_guard = fw.inputs().inhibit_shutdown().ok();
-            }
-            if !owns {
-                self.shutdown_guard = None;
-                self.haptic.silence(&fw.audio());
-                let pending = ctx
-                    .with_state_mut(|s| {
-                        s.eeprom_persist.retry_failed();
-                        s.eeprom_persist.begin_pending(!s.driving)
-                    })
-                    .flatten();
-                if let Some((cfg, res)) = pending {
-                    let stored =
-                        ctx.with_effects(|effects| config_store::persist(fw, effects, cfg, res));
-                    let _ = ctx.with_state_mut(|s| {
-                        s.eeprom_persist.finish((cfg, res), stored);
-                        if stored {
-                            s.persisted = true;
-                        }
-                    });
-                }
-            } else if let Some((
+        } else if let Some((margin, duty, one_sided, motor_c, fet_c, volts, speed, min_v, max_v)) =
+            ctx.with_state_mut(|s| {
+                s.reading.map(|r| {
+                    (
+                        r.margin,
+                        r.duty_ratio().as_ratio(),
+                        r.frame.pads == Pads::One,
+                        r.motor_temp().as_degrees_celsius(),
+                        r.fet_temp().as_degrees_celsius(),
+                        r.bus_voltage().as_volts(),
+                        r.wheel_speed().as_meters_per_second(),
+                        s.config.min_v,
+                        s.config.max_v,
+                    )
+                })
+            })
+            .flatten()
+        {
+            let stamp = fw.clock().now();
+            let telemetry = fw.telemetry();
+            let current = ctx
+                .with_state(|s| s.reading.map(|reading| reading.phase_current().as_amps()))
+                .flatten()
+                .unwrap_or(0.0);
+            let limit = telemetry.drive_current_limit().as_amps();
+            let bms = self.bms.refresh(stamp);
+            let warning = feedback::HapticFeedback::select_warning_full(
+                &mut self.haptic,
+                self.owns,
                 margin,
                 duty,
                 one_sided,
                 motor_c,
                 fet_c,
                 volts,
-                speed,
                 min_v,
                 max_v,
-            )) = ctx
-                .with_state_mut(|s| {
-                    s.reading.map(|r| {
-                        (
-                            r.margin,
-                            r.duty,
-                            r.frame.pads == Pads::One,
-                            r.motor_c,
-                            r.fet_c,
-                            r.volts,
-                            r.frame.sample.speed,
-                            s.config.min_v,
-                            s.config.max_v,
-                        )
-                    })
-                })
-                .flatten()
-            {
-                let stamp = fw.clock().now();
-                let warning = feedback::HapticFeedback::select_warning(
-                    &mut self.haptic,
-                    owns,
-                    margin,
-                    duty,
-                    one_sided,
-                    motor_c,
-                    fet_c,
-                    volts,
-                    min_v,
-                    max_v,
-                    stamp,
-                );
-                self.haptic.update(warning, speed, stamp, &fw.audio());
+                current,
+                limit,
+                bms.hv_alert(),
+                bms.lv_alert(),
+                bms.over_temp,
+                stamp,
+            );
+            self.haptic.update(warning, speed, stamp, &fw.audio());
+            let _ = self
+                .plot
+                .emit(&fw.plot(), stamp, rt_plot::PlotSample::default());
+            let _ = self.leds.paint(leds::StatusLedSnapshot {
+                armed: true,
+                driving: self.owns,
+                ride_mode: true,
+                warning: warning.is_some(),
+                fault: bms.warning_active(),
+                pad_left: false,
+                pad_right: false,
+                battery_fraction: 0.5,
+            });
+        }
+        Some(feedback::next_worker_sleep(&mut self.loop_timing, fw))
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(fw) = self.firmware {
+            self.haptic.silence(&fw.audio());
+            if self.owns {
+                fw.motor().release();
             }
-            fw.threads()
-                .sleep_for(core::time::Duration::from_micros(300));
         }
-        self.haptic.silence(&fw.audio());
-        if owns {
-            motor.release();
-        }
+        self.owns = false;
         self.shutdown_guard = None;
+        self.leds.close();
+        self.terminal = None;
     }
 }
 
@@ -677,11 +761,12 @@ impl VescPackage for KeelBalance {
         start: PackageStart<'_>,
     ) -> Result<StatefulPackageStart<'_, Session>, PackageStartError> {
         let mut runtime = install_session_state(start)?;
-        runtime.spawn_threads([vescpkg_rs::ThreadSpec::stateful::<Worker, 3072>(
-            vescpkg_rs::thread_name!("Keel"),
-        )])?;
-        runtime.register_app_data::<Panel>()?;
+        runtime.spawn_threads([vescpkg_rs::ThreadSpec::stateful::<
+            vescpkg_rs::WorkerThread<Worker>,
+            3072,
+        >(vescpkg_rs::thread_name!("Keel"))])?;
         runtime.register_imu_read_callback::<Sample>()?;
+        runtime.register_callbacks::<config_store::KeelCustomConfig, Panel, 64>()?;
         Ok(runtime)
     }
 }
@@ -691,5 +776,6 @@ vescpkg_rs::vesc_package!(
     state = Session,
     app_data = Panel,
     imu_read = Sample,
+    custom_config = (config_store::KeelCustomConfig, 64),
     library
 );

@@ -1,0 +1,228 @@
+#![forbid(unsafe_code)]
+//! Allocation-free terminal reporting for Keel Balance.
+
+use core::ffi::CStr;
+use vescpkg_rs::{FirmwareLog, StatefulCallbackContext, StatefulTerminalHandler, TerminalArgs};
+
+const USAGE: &[u8] = b"keel [status|config]";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Status,
+    Config,
+    Usage,
+}
+
+fn parse_command(arg: Option<&CStr>) -> Command {
+    match arg.map(CStr::to_bytes) {
+        None | Some(b"status") => Command::Status,
+        Some(b"config") => Command::Config,
+        Some(_) => Command::Usage,
+    }
+}
+
+pub(crate) struct KeelTerminal;
+
+#[derive(Clone, Copy)]
+struct Status {
+    mode: u8,
+    stage: u8,
+    armed: bool,
+    driving: bool,
+    count: u32,
+    observed_hz: u32,
+    active_fault_code: u8,
+    fault_events: u32,
+    persisted: bool,
+    max_work_us: u32,
+}
+
+#[derive(Clone, Copy)]
+struct ConfigSnapshot {
+    board: keel_core::ride::BoardParams,
+    resistance_ohm: f32,
+    drive_a: f32,
+    brake_a: f32,
+    discharge_a: f32,
+    charge_a: f32,
+    min_v: f32,
+    max_v: f32,
+}
+
+impl StatefulTerminalHandler for KeelTerminal {
+    type State = super::Session;
+
+    fn run(ctx: &mut StatefulCallbackContext<'_, Self::State>, mut args: TerminalArgs<'_>) {
+        let arg = args.next();
+        let mut log = FirmwareLog::<192>::new();
+        match parse_command(arg) {
+            Command::Status => {
+                let snapshot = ctx.with_state(|s| Status {
+                    mode: s.mode as u8,
+                    stage: s.stage,
+                    armed: s.armed,
+                    driving: s.driving,
+                    count: s.count,
+                    observed_hz: s.observed_hz,
+                    active_fault_code: s.active_fault_code,
+                    fault_events: s.fault_events,
+                    persisted: s.persisted,
+                    max_work_us: s.max_work_us,
+                });
+                format_status_line(&mut log, snapshot);
+            }
+            Command::Config => {
+                let snapshot = ctx.with_state(|s| ConfigSnapshot {
+                    board: s.config.board,
+                    resistance_ohm: s.resistance_ohm,
+                    drive_a: s.config.drive_a,
+                    brake_a: s.config.brake_a,
+                    discharge_a: s.config.discharge_a,
+                    charge_a: s.config.charge_a,
+                    min_v: s.config.min_v,
+                    max_v: s.config.max_v,
+                });
+                format_config_line(&mut log, snapshot);
+            }
+            Command::Usage => log.write_bytes(USAGE),
+        }
+        ctx.with_effects(|effects| {
+            let _ = log.flush(effects);
+        });
+    }
+}
+
+fn bool_byte(value: bool) -> u8 {
+    u8::from(value)
+}
+
+fn write_fixed<const N: usize>(log: &mut FirmwareLog<N>, value: f32) {
+    if !value.is_finite() {
+        log.write_bytes(b"?");
+        return;
+    }
+    let scaled = (value.abs() * 1000.0 + 0.5) as u32;
+    if value.is_sign_negative() {
+        log.write_bytes(b"-");
+    }
+    log.write_u32(scaled / 1000);
+    log.write_bytes(b".");
+    let fractional = scaled % 1000;
+    if fractional < 100 {
+        log.write_bytes(b"0");
+    }
+    if fractional < 10 {
+        log.write_bytes(b"0");
+    }
+    log.write_u32(fractional);
+}
+
+fn format_status_line<const N: usize>(log: &mut FirmwareLog<N>, s: Status) {
+    log.write_bytes(b"mode=");
+    log.write_bytes(match s.mode {
+        0 => b"disarmed",
+        1 => b"handtest",
+        _ => b"ride",
+    });
+    log.write_bytes(b" stage=");
+    log.write_u8_decimal(s.stage);
+    log.write_bytes(b" armed=");
+    log.write_u8_decimal(bool_byte(s.armed));
+    log.write_bytes(b" driving=");
+    log.write_u8_decimal(bool_byte(s.driving));
+    log.write_bytes(b" count=");
+    log.write_u32(s.count);
+    log.write_bytes(b" observed_hz=");
+    log.write_u32(s.observed_hz);
+    log.write_bytes(b" active_fault_code=");
+    log.write_u8_decimal(s.active_fault_code);
+    log.write_bytes(b" fault_events=");
+    log.write_u32(s.fault_events);
+    log.write_bytes(b" persisted=");
+    log.write_u8_decimal(bool_byte(s.persisted));
+    log.write_bytes(b" max_work_us=");
+    log.write_u32(s.max_work_us);
+}
+
+fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapshot) {
+    log.write_bytes(b"radius_m=");
+    write_fixed(log, c.board.radius_m);
+    log.write_bytes(b" kt_nm_per_a=");
+    write_fixed(log, c.board.kt_nm_per_a);
+    log.write_bytes(b" mass_kg=");
+    write_fixed(log, c.board.mass_kg);
+    log.write_bytes(b" pole_pairs=");
+    log.write_u32(u32::from(c.board.pole_pairs));
+    log.write_bytes(b" resistance_ohm=");
+    write_fixed(log, c.resistance_ohm);
+    log.write_bytes(b" drive_a=");
+    write_fixed(log, c.drive_a);
+    log.write_bytes(b" brake_a=");
+    write_fixed(log, c.brake_a);
+    log.write_bytes(b" discharge_a=");
+    write_fixed(log, c.discharge_a);
+    log.write_bytes(b" charge_a=");
+    write_fixed(log, c.charge_a);
+    log.write_bytes(b" min_v=");
+    write_fixed(log, c.min_v);
+    log.write_bytes(b" max_v=");
+    write_fixed(log, c.max_v);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Command, ConfigSnapshot, Status, format_config_line, format_status_line, parse_command,
+    };
+
+    #[test]
+    fn formats_status_fields() {
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_status_line(
+            &mut log,
+            Status {
+                mode: 2,
+                stage: 3,
+                armed: true,
+                driving: false,
+                count: 42,
+                observed_hz: 500,
+                active_fault_code: 7,
+                fault_events: 9,
+                persisted: true,
+                max_work_us: 1200,
+            },
+        );
+        assert_eq!(log.as_bytes(), b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persisted=1 max_work_us=1200");
+    }
+
+    #[test]
+    fn formats_config_fields() {
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_config_line(
+            &mut log,
+            ConfigSnapshot {
+                board: keel_core::ride::BoardParams::pint(),
+                resistance_ohm: 0.05,
+                drive_a: 55.,
+                brake_a: 35.,
+                discharge_a: 22.,
+                charge_a: 6.,
+                min_v: 45.,
+                max_v: 66.,
+            },
+        );
+        assert!(log.as_bytes().starts_with(b"radius_m="));
+        assert!(log.as_bytes().windows(9).any(|w| w == b" drive_a="));
+        assert!(log.as_bytes().windows(7).any(|w| w == b" max_v="));
+    }
+
+    #[test]
+    fn usage_for_help_or_unknown_argument() {
+        assert_eq!(super::USAGE, b"keel [status|config]");
+        assert_eq!(parse_command(None), Command::Status);
+        assert_eq!(parse_command(Some(c"config")), Command::Config);
+        assert_eq!(parse_command(Some(c"help")), Command::Usage);
+        assert_eq!(parse_command(Some(c"unknown")), Command::Usage);
+    }
+}

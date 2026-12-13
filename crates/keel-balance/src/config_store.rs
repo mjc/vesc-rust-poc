@@ -2,9 +2,48 @@
 //! independent of firmware and other packages' EEPROM layouts.
 
 use keel_core::ride::{BoardParams, EquilibriumMode};
-use vescpkg_rs::{Firmware, FirmwareEffects};
+use vescpkg_rs::{
+    ConfigBytes, ConfigXml, Firmware, FirmwareEffects, StatefulCallbackContext,
+    StatefulCustomConfigCallback, VescConfig,
+};
 
 const IMAGE_LEN: usize = 64;
+
+/// Typed description of the Keel-owned `KL02` settings image.
+#[derive(Clone, Copy, VescConfig)]
+#[vesc_config(len = 64, signature = [b'K', b'L', b'0', b'2'], image = KeelConfigImage)]
+pub(crate) struct KeelConfigSchema {
+    #[vesc_config(offset = 4)]
+    pub version: u8,
+    #[vesc_config(offset = 5)]
+    pub equilibrium_mode: u8,
+    #[vesc_config(offset = 6)]
+    pub pole_pairs: u16,
+    #[vesc_config(offset = 8)]
+    pub radius_m: f32,
+    #[vesc_config(offset = 12)]
+    pub kt_nm_per_a: f32,
+    #[vesc_config(offset = 16)]
+    pub mass_kg: f32,
+    #[vesc_config(offset = 20)]
+    pub wheel_inertia_kg_m2: f32,
+    #[vesc_config(offset = 24)]
+    pub posture_gain_deg_per_grade: f32,
+    #[vesc_config(offset = 28)]
+    pub drive_a: f32,
+    #[vesc_config(offset = 32)]
+    pub brake_a: f32,
+    #[vesc_config(offset = 36)]
+    pub discharge_a: f32,
+    #[vesc_config(offset = 40)]
+    pub charge_a: f32,
+    #[vesc_config(offset = 44)]
+    pub min_v: f32,
+    #[vesc_config(offset = 48)]
+    pub max_v: f32,
+    #[vesc_config(offset = 52)]
+    pub resistance_ohm: f32,
+}
 
 pub(crate) fn encode_image(config: super::Config, resistance_ohm: f32) -> [u8; IMAGE_LEN] {
     let mut image = [0; IMAGE_LEN];
@@ -52,24 +91,28 @@ pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Option<(super::Config, f3
         _ => return None,
     };
     let pole_pairs = u16::from_le_bytes(bytes[6..8].try_into().ok()?);
-    let mut values = [0_f32; 12];
-    for (index, value) in values.iter_mut().enumerate() {
-        let offset = 8 + index * 4;
-        *value = f32::from_le_bytes(bytes[offset..offset + 4].try_into().ok()?);
-    }
+    let radius_m = read_f32(bytes, 8)?;
+    let kt_nm_per_a = read_f32(bytes, 12)?;
+    let mass_kg = read_f32(bytes, 16)?;
+    let wheel_inertia_kg_m2 = read_f32(bytes, 20)?;
+    let posture_gain_deg_per_grade = read_f32(bytes, 24)?;
     let board = BoardParams {
-        radius_m: values[0],
-        kt_nm_per_a: values[1],
-        mass_kg: values[2],
-        wheel_inertia_kg_m2: values[3],
-        posture_gain_deg_per_grade: values[4],
+        radius_m,
+        kt_nm_per_a,
+        mass_kg,
+        wheel_inertia_kg_m2,
+        posture_gain_deg_per_grade,
         pole_pairs,
         mode,
     }
     .validate()?;
-    let (drive_a, brake_a, discharge_a, charge_a, min_v, max_v, resistance) = (
-        values[5], values[6], values[7], values[8], values[9], values[10], values[11],
-    );
+    let drive_a = read_f32(bytes, 28)?;
+    let brake_a = read_f32(bytes, 32)?;
+    let discharge_a = read_f32(bytes, 36)?;
+    let charge_a = read_f32(bytes, 40)?;
+    let min_v = read_f32(bytes, 44)?;
+    let max_v = read_f32(bytes, 48)?;
+    let resistance = read_f32(bytes, 52)?;
     if !valid(drive_a, 0.0, 200.0)
         || !valid(brake_a, 0.0, 200.0)
         || !valid(discharge_a, 0.0, 200.0)
@@ -92,6 +135,12 @@ pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Option<(super::Config, f3
             max_v,
         },
         resistance,
+    ))
+}
+
+fn read_f32(bytes: &[u8; IMAGE_LEN], offset: usize) -> Option<f32> {
+    Some(f32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
     ))
 }
 
@@ -145,24 +194,86 @@ pub(crate) fn persist(
         .is_ok()
 }
 
+/// VESC Tool settings bridge for the active Keel session.
+pub(crate) struct KeelCustomConfig;
+
+impl StatefulCustomConfigCallback<IMAGE_LEN> for KeelCustomConfig {
+    type State = super::Session;
+    type Error = ();
+
+    fn default_config() -> ConfigBytes<'static, IMAGE_LEN> {
+        static DEFAULT: [u8; IMAGE_LEN] = [
+            75, 76, 48, 50, 1, 0, 15, 0, 20, 174, 7, 62, 57, 180, 32, 63, 91, 146, 160, 66, 143,
+            194, 117, 61, 0, 0, 0, 0, 0, 0, 92, 66, 0, 0, 12, 66, 0, 0, 176, 65, 0, 0, 192, 64, 0,
+            0, 52, 66, 0, 0, 132, 66, 205, 204, 76, 61, 0, 0, 0, 0, 198, 225, 194, 16,
+        ];
+        ConfigBytes::new(&DEFAULT)
+    }
+
+    fn current_config(state: &Self::State) -> ConfigBytes<'_, IMAGE_LEN> {
+        ConfigBytes::new(state.config_image.as_bytes())
+    }
+
+    fn set_config(
+        context: &mut StatefulCallbackContext<'_, Self::State>,
+        config: ConfigBytes<'_, IMAGE_LEN>,
+    ) -> Result<(), Self::Error> {
+        let Some((cfg, resistance)) = decode_image(config.as_bytes()) else {
+            return Err(());
+        };
+        context.with_state_mut(|state| {
+            if state.driving {
+                return Err(());
+            }
+            state.config = cfg;
+            state.resistance_ohm = resistance;
+            state.sync_config_image();
+            state.generation = state.generation.wrapping_add(1);
+            state.challenge = None;
+            let _ = state.eeprom_persist.request((cfg, resistance), false);
+            Ok(())
+        })
+    }
+
+    fn config_xml() -> ConfigXml<'static> {
+        ConfigXml::new(include_bytes!("config_xml.xml"))
+    }
+}
+
+impl Default for KeelConfigImage {
+    fn default() -> Self {
+        Self::from_raw_bytes([
+            75, 76, 48, 50, 1, 0, 15, 0, 20, 174, 7, 62, 57, 180, 32, 63, 91, 146, 160, 66, 143,
+            194, 117, 61, 0, 0, 0, 0, 0, 0, 92, 66, 0, 0, 12, 66, 0, 0, 176, 65, 0, 0, 192, 64, 0,
+            0, 52, 66, 0, 0, 132, 66, 205, 204, 76, 61, 0, 0, 0, 0, 198, 225, 194, 16,
+        ])
+    }
+}
+
 fn valid(value: f32, min: f32, max: f32) -> bool {
     value.is_finite() && value > min && value <= max
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = !0_u32;
-    for &byte in bytes {
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
         crc ^= u32::from(byte);
-        for _ in 0..8 {
+        let mut bit = 0;
+        while bit < 8 {
             crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
+            bit += 1;
         }
+        index += 1;
     }
     !crc
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_image, encode_image};
+    use super::{KeelCustomConfig, decode_image, encode_image};
+    use vescpkg_rs::StatefulCustomConfigCallback;
 
     #[test]
     fn keel_image_round_trips_and_foreign_images_are_ignored() {
@@ -174,5 +285,14 @@ mod tests {
         let mut foreign = image;
         foreign[..4].copy_from_slice(b"FOB1");
         assert!(decode_image(&foreign).is_none());
+    }
+
+    #[test]
+    fn default_image_is_a_valid_keel_configuration() {
+        let bytes = KeelCustomConfig::default_config().as_bytes();
+        assert_eq!(&bytes[..4], b"KL02");
+        let (config, resistance) = decode_image(bytes).expect("valid defaults");
+        assert_eq!(config.drive_a, 55.0);
+        assert_eq!(resistance, 0.05);
     }
 }

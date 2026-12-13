@@ -3,7 +3,9 @@ use super::{
     StatefulCallbackContext, now,
 };
 use keel_core::lifecycle::{Electrical, Envelope, Handtest, IMU_PERIOD, Supply};
-use vescpkg_rs::{AnalogPin, ImuReadHandler, ImuReadSample};
+use vescpkg_rs::{
+    AdcVoltage, AnalogPin, Current, ImuReadHandler, ImuReadSample, Temperature, Voltage,
+};
 
 pub(super) struct VescMath;
 
@@ -22,27 +24,45 @@ impl keel_core::attitude::Math for VescMath {
     }
 }
 
-fn pads(adc: [f32; 2]) -> Pads {
+fn pads(adc: [Option<AdcVoltage>; 2]) -> Pads {
     let [a, b] = adc;
-    if !adc.iter().all(|v| (0. ..=3.35).contains(v)) {
+    let (Some(a), Some(b)) = (a, b) else {
+        return Pads::Invalid;
+    };
+    let (a, b) = (a.voltage(), b.voltage());
+    if ![a, b].iter().all(|v| (0.0..=3.35).contains(&v.as_volts())) {
         return Pads::Invalid;
     }
-    if a >= 1.5 && b >= 1.5 {
+    let active = Voltage::from_volts(1.5);
+    let released = Voltage::from_volts(0.6);
+    if a >= active && b >= active {
         Pads::Both
-    } else if a <= 0.6 && b <= 0.6 {
+    } else if a <= released && b <= released {
         Pads::Released
-    } else if a >= 1.5 || b >= 1.5 {
+    } else if a >= active || b >= active {
         Pads::One
     } else {
         Pads::Indeterminate
     }
 }
 
-fn positive_cap(value: f32, ceiling: f32) -> f32 {
-    if value.is_finite() {
-        value.min(ceiling)
+fn cap_current(measured: Current, ceiling: Current) -> Current {
+    if measured.as_amps().is_finite() {
+        Current::from_amps(measured.as_amps().min(ceiling.as_amps()))
     } else {
-        0.
+        Current::ZERO
+    }
+}
+
+fn cap_temp(measured: Temperature, ceiling: Temperature) -> Temperature {
+    if measured.as_degrees_celsius().is_finite() {
+        Temperature::from_degrees_celsius(
+            measured
+                .as_degrees_celsius()
+                .min(ceiling.as_degrees_celsius()),
+        )
+    } else {
+        Temperature::ZERO
     }
 }
 
@@ -51,6 +71,24 @@ fn project(q: [f32; 4], acc: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
 }
 
 impl Reading {
+    pub(super) fn bus_voltage(&self) -> Voltage {
+        Voltage::from_volts(self.volts)
+    }
+    pub(super) fn wheel_speed(&self) -> vescpkg_rs::Speed {
+        vescpkg_rs::Speed::from_meters_per_second(self.frame.sample.speed)
+    }
+    pub(super) fn duty_ratio(&self) -> vescpkg_rs::SignedRatio {
+        vescpkg_rs::SignedRatio::from_ratio_const(self.duty)
+    }
+    pub(super) fn motor_temp(&self) -> Temperature {
+        Temperature::from_degrees_celsius(self.motor_c)
+    }
+    pub(super) fn fet_temp(&self) -> Temperature {
+        Temperature::from_degrees_celsius(self.fet_c)
+    }
+    pub(super) fn phase_current(&self) -> Current {
+        Current::from_amps(self.frame.sample.iq)
+    }
     #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
     fn read(
         fw: Firmware,
@@ -68,12 +106,9 @@ impl Reading {
         let fault_active = firmware_fault.active_and_wire_code().0;
         let output_disabled = fw.inputs().output_disabled().unwrap_or(false);
         let gpio = fw.gpio();
-        let adc = [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| {
-            gpio.sample_analog(pin)
-                .ok()
-                .flatten()
-                .map_or(f32::NAN, vescpkg_rs::AdcVoltage::as_volts)
-        });
+        let adc_typed =
+            [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| gpio.sample_analog(pin).ok().flatten());
+        let adc = adc_typed.map(|v| v.map_or(0.0, AdcVoltage::as_volts));
         let erpm = motor.electrical_speed().rpm().as_revolutions_per_minute();
         let q = imu_state.orientation().quaternion();
         let q = [
@@ -121,30 +156,28 @@ impl Reading {
         };
         let volts = motor.input_voltage().voltage().as_volts();
         let limits = Envelope {
-            drive_a: positive_cap(
-                motor.drive_current_limit().as_amps(),
-                if ride { config.drive_a } else { HANDTEST_AMPS },
-            ),
-            brake_a: positive_cap(
-                motor.brake_current_limit().as_amps(),
-                if ride { config.brake_a } else { HANDTEST_AMPS },
-            ),
+            drive_a: cap_current(
+                Current::from_amps(motor.drive_current_limit().as_amps()),
+                Current::from_amps(if ride { config.drive_a } else { HANDTEST_AMPS }),
+            )
+            .as_amps(),
+            brake_a: cap_current(
+                Current::from_amps(motor.brake_current_limit().as_amps()),
+                Current::from_amps(if ride { config.brake_a } else { HANDTEST_AMPS }),
+            )
+            .as_amps(),
             min_v: if ride { config.min_v } else { 50. },
             max_v: if ride { config.max_v } else { 65. },
-            max_motor_c: positive_cap(
-                motor
-                    .motor_temperature_limit_start()
-                    .temperature()
-                    .as_degrees_celsius(),
-                if ride { 85. } else { 65. },
-            ),
-            max_fet_c: positive_cap(
-                motor
-                    .mosfet_temperature_limit_start()
-                    .temperature()
-                    .as_degrees_celsius(),
-                if ride { 75. } else { 60. },
-            ),
+            max_motor_c: cap_temp(
+                motor.motor_temperature_limit_start().temperature(),
+                Temperature::from_degrees_celsius(if ride { 85. } else { 65. }),
+            )
+            .as_degrees_celsius(),
+            max_fet_c: cap_temp(
+                motor.mosfet_temperature_limit_start().temperature(),
+                Temperature::from_degrees_celsius(if ride { 75. } else { 60. }),
+            )
+            .as_degrees_celsius(),
             max_abs_duty: if ride { 0.95 } else { 0.12 },
         };
         let a = imu.acceleration();
@@ -186,7 +219,7 @@ impl Reading {
                 vertical,
                 roll,
                 acquired_us,
-                pads: pads(adc),
+                pads: pads(adc_typed),
                 protection,
             },
             adc,
@@ -293,8 +326,80 @@ fn both_channels_must_cross_the_active_threshold() {
         (f32::NAN, 2., Pads::Invalid),
         (2., 3.5, Pads::Invalid),
     ] {
-        assert_eq!(pads([left, right]), expected);
+        assert_eq!(
+            pads([
+                Some(AdcVoltage::from_volts(left)),
+                Some(AdcVoltage::from_volts(right))
+            ]),
+            expected
+        );
     }
+}
+
+#[test]
+fn caps_non_finite_measurements_and_respects_ceilings() {
+    assert_eq!(
+        cap_current(Current::from_amps(42.0), Current::from_amps(30.0)).as_amps(),
+        30.0
+    );
+    assert_eq!(
+        cap_current(Current::from_amps(-5.0), Current::from_amps(30.0)).as_amps(),
+        -5.0
+    );
+    assert_eq!(
+        cap_current(Current::from_amps(f32::NAN), Current::from_amps(30.0)),
+        Current::ZERO
+    );
+    assert_eq!(
+        cap_temp(
+            Temperature::from_degrees_celsius(90.0),
+            Temperature::from_degrees_celsius(75.0)
+        )
+        .as_degrees_celsius(),
+        75.0
+    );
+    assert_eq!(
+        cap_temp(
+            Temperature::from_degrees_celsius(f32::INFINITY),
+            Temperature::from_degrees_celsius(75.0)
+        ),
+        Temperature::ZERO
+    );
+}
+
+#[test]
+fn reading_exposes_typed_units_without_changing_values() {
+    let reading = Reading {
+        frame: Frame {
+            sample: Observation {
+                pitch: 0.0,
+                rate: 0.0,
+                speed: 4.25,
+                iq: -12.5,
+                dt: 0.002,
+            },
+            vertical: 0.0,
+            roll: 0.0,
+            acquired_us: 0,
+            pads: Pads::Both,
+            protection: Protection::Blocked,
+        },
+        adc: [0.0; 2],
+        volts: 58.0,
+        erpm: 0.0,
+        margin: 0.0,
+        duty: -0.25,
+        motor_c: 42.0,
+        fet_c: 51.0,
+        unloaded: false,
+        config_generation: 0,
+    };
+    assert_eq!(reading.bus_voltage().as_volts(), 58.0);
+    assert_eq!(reading.wheel_speed().as_meters_per_second(), 4.25);
+    assert_eq!(reading.duty_ratio().as_ratio(), -0.25);
+    assert_eq!(reading.motor_temp().as_degrees_celsius(), 42.0);
+    assert_eq!(reading.fet_temp().as_degrees_celsius(), 51.0);
+    assert_eq!(reading.phase_current().as_amps(), -12.5);
 }
 
 #[test]

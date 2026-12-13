@@ -32,6 +32,66 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
 }
 
 #[test]
+fn firmware_test_starts_real_package_and_worker_callbacks() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw
+        .start_package::<KeelBalance>()
+        .expect("start Keel package");
+    let mut worker = package.worker::<Worker>().expect("start Keel worker");
+
+    let default_image = package
+        .current_custom_config::<config_store::KeelCustomConfig, 64>()
+        .expect("installed custom config");
+    assert_eq!(&default_image[..4], b"KL02");
+
+    fw.set_clock_ticks(20);
+    assert!(
+        package
+            .imu_read::<Sample>(pitch_rate_imu_sample())
+            .is_some()
+    );
+    assert!(worker.step().is_some());
+
+    let status = package
+        .dispatch_app_data(b"KEEL\x02\x00")
+        .expect("registered Panel callback");
+    assert_eq!(status.as_bytes().unwrap().len(), 64);
+
+    let (mut config, resistance) = config_store::decode_image(&default_image).unwrap();
+    config.drive_a = 54.0;
+    let updated = config_store::encode_image(config, resistance);
+    assert!(
+        package
+            .set_custom_config::<config_store::KeelCustomConfig, 64>(&updated)
+            .is_some_and(|result| result.is_ok())
+    );
+    assert_eq!(
+        package.current_custom_config::<config_store::KeelCustomConfig, 64>(),
+        Some(updated)
+    );
+    package.with_state_mut(|state| state.driving = true);
+    assert!(
+        package
+            .set_custom_config::<config_store::KeelCustomConfig, 64>(&updated)
+            .is_some_and(|result| result.is_err())
+    );
+    package.with_state_mut(|state| state.driving = false);
+    let mut foreign = updated;
+    foreign[..4].copy_from_slice(b"FOB1");
+    assert!(
+        package
+            .set_custom_config::<config_store::KeelCustomConfig, 64>(&foreign)
+            .is_some_and(|result| result.is_err())
+    );
+
+    assert!(package.stop());
+}
+
+#[test]
 fn ready_timing_stop_survives_disarm_until_next_session() {
     for expected in [1, 3, 6] {
         let mut rig = Rig::default();
