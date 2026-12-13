@@ -79,9 +79,9 @@ impl Controller {
             return None;
         }
         let iq = s.iq.clamp(-60., 60.);
-        let delivered = self.pending[0];
-        self.pending.rotate_left(1);
-        self.pending[4] = issued;
+        // Keep this fixed delay in registers. A slice rotation links memmove on ARM.
+        let [delivered, next, second, third, fourth] = self.pending;
+        self.pending = [next, second, third, fourth, issued];
         if let Some(last) = self.previous {
             let ratio = s.dt / 0.002;
             let fraction = relax(ratio);
@@ -114,3 +114,6 @@ impl Controller {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

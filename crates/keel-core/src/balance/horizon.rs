@@ -79,8 +79,10 @@ impl Endpoint {
         rate: 0.,
         surge: 0.,
     };
-    fn moved(mut self, block: usize, moves: Vector) -> Self {
-        for (column, amps) in EFFECT.iter().zip(moves) {
+    // Keep the endpoint calculation in the caller's stack frame on Cortex-M.
+    #[cfg_attr(target_arch = "arm", inline(always))]
+    fn moved(mut self, block: usize, moves: &Vector) -> Self {
+        for (column, &amps) in EFFECT.iter().zip(moves) {
             let e = column[block];
             self.pitch += e.pitch * amps;
             self.rate += e.rate * amps;
@@ -96,12 +98,14 @@ const EFFECT: [[Endpoint; 4]; 4] = [
     Model::ZERO.endpoints([0., 0., 0., 1.]),
 ];
 
-struct Problem {
-    free: [Endpoint; 4],
+struct Problem<'a> {
+    free: &'a [Endpoint; 4],
     issued: f32,
 }
-impl Problem {
-    fn cost(&self, moves: Vector) -> f32 {
+impl Problem<'_> {
+    // Avoid stacking a second set of floating-point registers inside the solver.
+    #[cfg_attr(target_arch = "arm", inline(always))]
+    fn cost(&self, moves: &Vector) -> f32 {
         let mut cost = 0.;
         let mut prev = self.issued;
         for (b, &amps) in moves.iter().enumerate() {
@@ -116,7 +120,7 @@ impl Problem {
         }
         cost
     }
-    fn direction(&self, moves: Vector, bounds: Bounds) -> Option<Vector> {
+    fn direction(&self, moves: &Vector, bounds: Bounds) -> Option<Vector> {
         let mut h = [[0.; 4]; 4];
         let mut grad = [0.; 4];
         for (i, &amps) in moves.iter().enumerate() {
@@ -197,18 +201,18 @@ pub(super) fn optimize(
     bounds: Bounds,
 ) -> Option<Vector> {
     let problem = Problem {
-        free: state.endpoints([0.; 4]),
+        free: &state.endpoints([0.; 4]),
         issued,
     };
     let mut moves = initial.map(|a| bounds.project(a));
     for _ in 0..6 {
-        let delta = problem.direction(moves, bounds)?;
-        let before = problem.cost(moves);
+        let delta = problem.direction(&moves, bounds)?;
+        let before = problem.cost(&moves);
         let mut scale = 1.;
         let mut improved = false;
         for _ in 0..5 {
             let next = core::array::from_fn(|i| bounds.project(moves[i] + scale * delta[i]));
-            if problem.cost(next) <= before {
+            if problem.cost(&next) <= before {
                 moves = next;
                 improved = true;
                 break;
