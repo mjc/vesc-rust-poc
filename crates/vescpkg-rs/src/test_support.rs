@@ -1430,6 +1430,19 @@ impl FirmwareTest {
     }
 
     #[must_use]
+    /// Set measured FOC q-axis current independently of commanded current.
+    pub fn with_q_axis_current(self, current: crate::QCurrent) -> Self {
+        crate::test_ffi::set_foc_iq_current(current);
+        self
+    }
+
+    /// Count explicit motor release requests since fixture creation.
+    #[must_use]
+    pub fn motor_release_count(&self) -> usize {
+        crate::test_ffi::motor_release_count()
+    }
+
+    #[must_use]
     /// Return the number of motor-watchdog timeout resets.
     pub fn reset_timeout_count(&self) -> usize {
         crate::test_ffi::motor_output().reset_timeout_count

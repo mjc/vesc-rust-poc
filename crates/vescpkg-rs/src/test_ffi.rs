@@ -28,7 +28,10 @@ use vescpkg_rs_sys::{CfgParam, FaultCode, HardwareType, LbmValue, VescPin, VescP
 const LBM_VALUE_SHIFT: u32 = 4;
 const LBM_VALUE_TAG_MASK: u32 = (1 << LBM_VALUE_SHIFT) - 1;
 const LBM_INT_TAG: u32 = 0x08;
-const LBM_FLOAT_VALUE: u32 = 0x10;
+const LBM_FLOAT_TAG: u32 = 0x05;
+const LBM_FLOAT_VALUE: u32 = LBM_FLOAT_TAG;
+const LBM_FLOAT_SLOT_SHIFT: u32 = 8;
+const LBM_FLOAT_SLOTS: usize = 64;
 const LOG_CAPACITY: usize = 128;
 const REGISTERED_EXTENSION_CAPACITY: usize = 16;
 const REGISTERED_EXTENSION_NAME_CAPACITY: usize = 48;
@@ -269,6 +272,8 @@ static CONFIG_STORE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static INPUT_CURRENT: AtomicU32 = AtomicU32::new(0);
 static INPUT_CURRENT_UNFILTERED: AtomicU32 = AtomicU32::new(0);
 static DUTY_CYCLE: AtomicU32 = AtomicU32::new(0);
+static FOC_IQ_CURRENT: AtomicU32 = AtomicU32::new(2.5_f32.to_bits());
+static RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static FOC_ID_CURRENT: AtomicU32 = AtomicU32::new(0);
 static HAS_FOC_ID_CURRENT: AtomicBool = AtomicBool::new(false);
 static FOC_AUDIO_AVAILABLE: AtomicBool = AtomicBool::new(true);
@@ -395,7 +400,9 @@ const NVM_BYTES: usize = 256;
 static NVM: [AtomicU8; NVM_BYTES] = [const { AtomicU8::new(0) }; NVM_BYTES];
 static NVM_FAILURE: AtomicBool = AtomicBool::new(false);
 static NVM_SUPPORTED: AtomicBool = AtomicBool::new(true);
-static LBM_FLOAT_BITS: AtomicU32 = AtomicU32::new(0);
+static LBM_FLOAT_TABLE: [AtomicU32; LBM_FLOAT_SLOTS] =
+    [const { AtomicU32::new(0) }; LBM_FLOAT_SLOTS];
+static LBM_FLOAT_NEXT: AtomicUsize = AtomicUsize::new(0);
 static LBM_CONS_CAR: AtomicU32 = AtomicU32::new(0);
 static LBM_CONS_CDR: AtomicU32 = AtomicU32::new(0);
 static LBM_SYMBOL_ID: AtomicU32 = AtomicU32::new(0);
@@ -560,6 +567,8 @@ fn reset_motor_state() {
     INPUT_CURRENT.store(0.0_f32.to_bits(), Ordering::Relaxed);
     INPUT_CURRENT_UNFILTERED.store(8.0_f32.to_bits(), Ordering::Relaxed);
     DUTY_CYCLE.store(0.0_f32.to_bits(), Ordering::Relaxed);
+    RELEASE_COUNT.store(0, Ordering::Relaxed);
+    FOC_IQ_CURRENT.store(2.5_f32.to_bits(), Ordering::Relaxed);
     FOC_ID_CURRENT.store(0.0_f32.to_bits(), Ordering::Relaxed);
     HAS_FOC_ID_CURRENT.store(false, Ordering::Relaxed);
     FOC_AUDIO_AVAILABLE.store(true, Ordering::Relaxed);
@@ -882,7 +891,20 @@ pub(crate) fn set_nvm_supported(supported: bool) {
 }
 
 pub unsafe fn lbm_is_number(value: LbmValue) -> bool {
-    value.0 & LBM_VALUE_TAG_MASK == LBM_INT_TAG || value.0 == LBM_FLOAT_VALUE
+    value.0 & LBM_VALUE_TAG_MASK == LBM_INT_TAG || float_slot(value).is_some()
+}
+
+fn float_slot(value: LbmValue) -> Option<usize> {
+    if value.0 & LBM_VALUE_TAG_MASK != LBM_FLOAT_TAG {
+        return None;
+    }
+    let slot = (value.0 >> LBM_FLOAT_SLOT_SHIFT) as usize;
+    (slot < LBM_FLOAT_SLOTS).then_some(slot)
+}
+
+fn encode_lbm_float_slot(slot: usize) -> LbmValue {
+    let slot = u32::from(u8::try_from(slot).unwrap_or_default());
+    LbmValue((slot << LBM_FLOAT_SLOT_SHIFT) | LBM_FLOAT_VALUE)
 }
 
 pub unsafe fn lbm_dec_as_u32(value: LbmValue) -> u32 {
@@ -894,8 +916,10 @@ pub unsafe fn lbm_dec_as_i32(value: LbmValue) -> i32 {
 }
 
 pub unsafe fn lbm_dec_as_float(value: LbmValue) -> f32 {
-    if value.0 == LBM_FLOAT_VALUE {
-        f32::from_bits(LBM_FLOAT_BITS.load(Ordering::Relaxed))
+    if let Some(slot) = float_slot(value) {
+        LBM_FLOAT_TABLE
+            .get(slot)
+            .map_or(0.0, |bits| f32::from_bits(bits.load(Ordering::Relaxed)))
     } else if value.0 & LBM_VALUE_TAG_MASK == LBM_INT_TAG {
         decode_lbm_integer(value) as f32
     } else {
@@ -912,8 +936,19 @@ pub unsafe fn lbm_enc_i(value: i32) -> LbmValue {
 }
 
 pub unsafe fn lbm_enc_float(value: f32) -> LbmValue {
-    LBM_FLOAT_BITS.store(value.to_bits(), Ordering::Relaxed);
-    LbmValue(LBM_FLOAT_VALUE)
+    let bits = value.to_bits();
+    let populated_slots = LBM_FLOAT_NEXT.load(Ordering::Relaxed).min(LBM_FLOAT_SLOTS);
+    for (slot, stored_bits) in LBM_FLOAT_TABLE.iter().enumerate().take(populated_slots) {
+        if stored_bits.load(Ordering::Relaxed) == bits {
+            return encode_lbm_float_slot(slot);
+        }
+    }
+
+    let slot = LBM_FLOAT_NEXT.fetch_add(1, Ordering::Relaxed) % LBM_FLOAT_SLOTS;
+    if let Some(stored_bits) = LBM_FLOAT_TABLE.get(slot) {
+        stored_bits.store(bits, Ordering::Relaxed);
+    }
+    encode_lbm_float_slot(slot)
 }
 
 pub unsafe fn lbm_dec_char(value: LbmValue) -> u8 {
@@ -1188,6 +1223,10 @@ pub(crate) fn advance_us(micros: u64) {
 }
 
 fn reset_registrations() {
+    LBM_FLOAT_NEXT.store(0, Ordering::Relaxed);
+    for slot in &LBM_FLOAT_TABLE {
+        slot.store(0, Ordering::Relaxed);
+    }
     REGISTERED_APP_DATA.store(0, Ordering::Relaxed);
     REGISTERED_IMU_READ.store(0, Ordering::Relaxed);
     REGISTERED_CUSTOM_GET.store(0, Ordering::Relaxed);
@@ -2219,7 +2258,13 @@ pub unsafe fn mc_get_sampling_frequency_now() -> f32 {
     20_000.0
 }
 
-pub unsafe fn mc_release_motor() {}
+pub unsafe fn mc_release_motor() {
+    RELEASE_COUNT.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn motor_release_count() -> usize {
+    RELEASE_COUNT.load(Ordering::Relaxed)
+}
 
 pub unsafe fn mc_wait_for_motor_release(_timeout: f32) -> bool {
     true
@@ -2401,8 +2446,12 @@ pub unsafe fn foc_get_id() -> Option<f32> {
         .then(|| load(&FOC_ID_CURRENT))
 }
 
+pub(crate) fn set_foc_iq_current(value: crate::QCurrent) {
+    store(&FOC_IQ_CURRENT, value.as_amps());
+}
+
 pub unsafe fn foc_get_iq() -> Option<f32> {
-    Some(2.5)
+    Some(load(&FOC_IQ_CURRENT))
 }
 
 pub unsafe fn foc_get_vd() -> Option<f32> {

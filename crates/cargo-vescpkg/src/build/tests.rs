@@ -1,8 +1,10 @@
 use super::{
     BuildOptions, PackageCompression, PackageMetadata, PayloadKind, VESC_TARGET,
-    build_package_bytes, cargo_build_command, cargo_message_artifacts, command_failure_message,
-    package_slug, select_package, stage_generated_assets, staged_artifacts_match_stamp,
-    validate_descriptor_fullscreen, validate_target, write_build_stamp,
+    VESCPKG_IN_BUILD_SCRIPT_ENV, build_package_bytes, cargo_build_command,
+    cargo_build_command_with_target_dir, cargo_message_artifacts, command_failure_message,
+    package_elf_path, package_slug, select_package, stage_generated_assets,
+    staged_artifacts_match_stamp, sync_staged_directory, validate_descriptor_fullscreen,
+    validate_target, write_build_stamp,
 };
 use crate::package::Package;
 use crate::package_wire::parse_vescpkg;
@@ -583,4 +585,115 @@ fn staged_artifacts_stamp_requires_matching_elf_and_options() {
         &options,
         &elf_path,
     ));
+}
+
+#[test]
+fn package_elf_prefers_verified_nested_build_over_stale_direct_build() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let output_dir = dir.path().join("pkg-0.1.0");
+    fs::create_dir_all(&output_dir).expect("output dir");
+    let elf_path = dir
+        .path()
+        .join("vescpkg-target/thumbv7em-none-eabihf/release/pkg");
+    fs::create_dir_all(elf_path.parent().expect("elf parent")).expect("elf parent dir");
+    fs::write(&elf_path, b"elf-bytes").expect("write elf");
+
+    let options = BuildOptions {
+        package: "pkg".to_owned(),
+        manifest_path: None,
+        target: VESC_TARGET.to_owned(),
+        profile: "release".to_owned(),
+        features: None,
+        compression: PackageCompression::Zopfli,
+    };
+    write_build_stamp(&output_dir, "pkg", &options, &elf_path).expect("write stamp");
+    let relative = std::path::Path::new("thumbv7em-none-eabihf/release/pkg");
+    let direct = dir.path().join(relative);
+    fs::create_dir_all(direct.parent().unwrap()).unwrap();
+    fs::write(&direct, b"old direct build").unwrap();
+    let resolve = || package_elf_path(dir.path(), relative, &output_dir, "pkg", &options);
+    assert_eq!(resolve(), elf_path);
+    fs::write(&elf_path, b"mutated-elf").expect("mutate elf");
+    assert_eq!(resolve(), direct);
+}
+
+#[test]
+fn nested_build_script_command_isolates_target_dir_and_rustflags() {
+    let package = PackageMetadata {
+        id: "fixture".to_owned(),
+        name: "keel".to_owned(),
+        target_name: "keel".to_owned(),
+        version: "0.1.0".to_owned(),
+        display_name: "Keel".to_owned(),
+        payload_kind: PayloadKind::Binary,
+        qml_fullscreen: false,
+        audit_builtins: true,
+        deny_panic: false,
+    };
+    let options = BuildOptions {
+        package: "keel".to_owned(),
+        manifest_path: None,
+        target: VESC_TARGET.to_owned(),
+        profile: "release".to_owned(),
+        features: None,
+        compression: PackageCompression::Zopfli,
+    };
+    let nested = Path::new("/tmp/outer/vescpkg-target");
+    let command =
+        cargo_build_command_with_target_dir(Path::new("/repo"), &options, &package, Some(nested))
+            .expect("nested command");
+    let envs = command
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(envs.contains(&(
+        "CARGO_TARGET_DIR".to_owned(),
+        Some(nested.display().to_string()),
+    )));
+    assert!(envs.contains(&(VESCPKG_IN_BUILD_SCRIPT_ENV.to_owned(), Some("1".to_owned()),)));
+    assert!(envs.contains(&("CARGO_ENCODED_RUSTFLAGS".to_owned(), None)));
+    assert!(envs.contains(&("RUSTFLAGS".to_owned(), None)));
+    assert!(envs.contains(&("CARGO_MAKEFLAGS".to_owned(), None)));
+}
+
+#[test]
+fn sync_staged_directory_preserves_unchanged_output_and_replaces_changed_output() {
+    let root = tempfile::tempdir().expect("temp root");
+    let output_dir = root.path().join("Keel-0.1.0");
+
+    let stage1 = tempfile::tempdir_in(root.path()).expect("stage1");
+    fs::write(stage1.path().join("Keel-0.1.0.vescpkg"), b"v1").expect("write v1");
+    sync_staged_directory(stage1, &output_dir, root.path()).expect("initial sync");
+    assert_eq!(
+        fs::read(output_dir.join("Keel-0.1.0.vescpkg")).expect("read v1"),
+        b"v1"
+    );
+
+    let mtime_v1 = fs::metadata(output_dir.join("Keel-0.1.0.vescpkg"))
+        .expect("v1 metadata")
+        .modified()
+        .expect("v1 mtime");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let stage2 = tempfile::tempdir_in(root.path()).expect("stage2");
+    fs::write(stage2.path().join("Keel-0.1.0.vescpkg"), b"v1").expect("write identical v1");
+    sync_staged_directory(stage2, &output_dir, root.path()).expect("idempotent sync");
+    let mtime_same = fs::metadata(output_dir.join("Keel-0.1.0.vescpkg"))
+        .expect("same metadata")
+        .modified()
+        .expect("same mtime");
+    assert_eq!(mtime_v1, mtime_same);
+
+    let stage3 = tempfile::tempdir_in(root.path()).expect("stage3");
+    fs::write(stage3.path().join("Keel-0.1.0.vescpkg"), b"v2").expect("write v2");
+    sync_staged_directory(stage3, &output_dir, root.path()).expect("update sync");
+    assert_eq!(
+        fs::read(output_dir.join("Keel-0.1.0.vescpkg")).expect("read v2"),
+        b"v2"
+    );
 }

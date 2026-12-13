@@ -13,6 +13,9 @@ members = [
     "examples/alloc-smoke",
     "examples/control-loop-smoke",
     "examples/float-out-boy",
+    "crates/keel-core",
+    "crates/keel-sim",
+    "crates/keel",
 ]
 default-members = [
     "crates/cargo-vescpkg",
@@ -20,6 +23,9 @@ default-members = [
     "examples/alloc-smoke",
     "examples/control-loop-smoke",
     "examples/float-out-boy",
+    "crates/keel-core",
+    "crates/keel-sim",
+    "crates/keel",
 ]
 resolver = "2"
 

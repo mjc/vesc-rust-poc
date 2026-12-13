@@ -10,6 +10,7 @@ mod symbols;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(feature = "cli", test))]
 pub(crate) use symbols::demangle_rust_symbol;
 use symbols::validate_builtin_symbols;
 #[cfg(test)]
@@ -50,6 +51,7 @@ const SHN_UNDEF: u16 = 0;
 const SHN_LORESERVE: u16 = 0xff00;
 const SHN_ABS: u16 = 0xfff1;
 
+#[cfg(feature = "cli")]
 const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
 const STT_SECTION: u8 = 3;
@@ -127,12 +129,14 @@ struct RawSectionHeader {
 struct ElfSymbol<'a> {
     name: &'a str,
     st_value: u32,
+    #[cfg(feature = "cli")]
     st_size: u32,
     sym_type: u8,
     st_shndx: u16,
 }
 
 /// Allocated ELF32 section metadata for native size reporting.
+#[cfg(feature = "cli")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ElfSectionSize {
     pub(crate) name: String,
@@ -143,6 +147,7 @@ pub(crate) struct ElfSectionSize {
 }
 
 /// One defined, non-zero-sized symbol residing in an allocated ELF32 section.
+#[cfg(feature = "cli")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ElfLoadedSymbol {
     pub(crate) raw_name: String,
@@ -155,6 +160,7 @@ pub(crate) struct ElfLoadedSymbol {
 }
 
 /// Parsed section and symbol size inventory extracted from an ARM ELF32 image.
+#[cfg(feature = "cli")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ElfSizeInspection {
     pub(crate) alloc_sections: Vec<ElfSectionSize>,
@@ -443,6 +449,7 @@ fn symtab_entries<'a>(
     for entry in symtab.data.chunks_exact(SYMBOL_ENTRY_SIZE) {
         let st_name = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
         let st_value = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        #[cfg(feature = "cli")]
         let st_size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
         let st_info = entry[12];
         let st_shndx = u16::from_le_bytes([entry[14], entry[15]]);
@@ -450,6 +457,7 @@ fn symtab_entries<'a>(
         symbols.push(ElfSymbol {
             name,
             st_value,
+            #[cfg(feature = "cli")]
             st_size,
             sym_type: st_info & 0x0f,
             st_shndx,
@@ -1014,6 +1022,7 @@ fn is_unwind_section_name(name: &str) -> bool {
         || name.starts_with(".eh_frame_hdr.")
 }
 
+#[cfg(feature = "cli")]
 fn is_arm_mapping_symbol(name: &str) -> bool {
     match name {
         "$a" | "$t" | "$d" => true,
@@ -1021,6 +1030,7 @@ fn is_arm_mapping_symbol(name: &str) -> bool {
     }
 }
 
+#[cfg(any(feature = "cli", test))]
 fn prefer_symbol_alias(
     candidate_raw: &str,
     candidate_is_func: bool,
@@ -1048,6 +1058,7 @@ fn prefer_symbol_alias(
 }
 
 /// Extract allocated section sizes and deduplicated loaded symbol sizes from an ARM ELF32 image.
+#[cfg(feature = "cli")]
 pub(crate) fn inspect_elf_sizes(bytes: &[u8]) -> Result<ElfSizeInspection, String> {
     let sections = parse_elf32(bytes)?;
     let mut alloc_sections = Vec::new();

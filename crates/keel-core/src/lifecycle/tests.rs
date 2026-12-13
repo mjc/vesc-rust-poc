@@ -1,0 +1,834 @@
+use super::*;
+
+#[test]
+fn pintv_startup_matches_refloat_and_trail_handtest_feedback() {
+    // First ten session 7 inputs, nose-down positive. Expected amps from
+    // Refloat e96ddab pid_control at 500 Hz and Float Out Boy's HandTest
+    // balance loop at measured dt. Both use 30 deg/s centering and zero Ki.
+    let mut feedback = crate::ride::Ride::default();
+    for (pitch, rate, dt, refloat, trail) in [
+        (-0.01736, 0., 0.001_749, 0., 0.),
+        (-0.01736, 0., 0.002_044, -0.31429, -0.32594),
+        (-0.01737, -0.003, 0.001_930, -0.87148, -0.87316),
+        (-0.01734, 0.0139, 0.001_951, -1.42340, -1.42286),
+        (-0.01732, 0.0139, 0.001_893, -2.11437, -2.09415),
+        (-0.01728, 0.0256, 0.001_893, -2.79861, -2.76397),
+        (-0.01724, 0.0192, 0.002_272, -3.69564, -3.79110),
+        (-0.01718, 0.0267, 0.001_978, -4.57067, -4.64809),
+        (-0.01716, 0.0085, 0.001_879, -5.21399, -5.24920),
+        (-0.01714, 0.0053, 0.001_914, -5.68694, -5.70382),
+    ] {
+        let s = Observation {
+            pitch,
+            rate,
+            dt,
+            ..frame().sample
+        };
+        let amps = feedback.update(s, 0., Bounds::symmetric(7.)).unwrap();
+        assert!((amps - trail).abs() < 0.0001);
+        assert!((amps - refloat).abs() < 0.1);
+    }
+}
+
+#[test]
+fn free_deck_returns_to_level_and_centering_resets_on_contact_loss() {
+    for sign in [-1., 1.] {
+        let mut handtest = Handtest::default();
+        let mut f = frame();
+        f.sample.pitch = sign * 0.01;
+        f.protection = Protection::Available(Bounds::symmetric(7.));
+        let mut issued = 0.;
+        let mut first = None;
+        for k in 0..500 {
+            f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+            f.acquired_us += 2000;
+            match handtest.tick(f, f.acquired_us, issued) {
+                Decision::Request(a) => {
+                    first.get_or_insert(a);
+                    issued = a;
+                }
+                _ if k < 130 => continue,
+                other => panic!("{other:?}"),
+            }
+            // Equal and opposite torques, no external hand or ankle torque.
+            let s = &mut f.sample;
+            s.iq += 0.5 * (issued - s.iq);
+            let torque = 0.62775 * s.iq;
+            s.speed += s.dt * 0.1325 * torque / 0.06;
+            s.pitch += s.dt * (s.rate - 0.5 * s.dt * torque / 0.5);
+            s.rate -= s.dt * torque / 0.5;
+            assert!(s.speed.abs() < Handtest::SPEED_LIMIT);
+        }
+        assert!(f.sample.pitch.abs() < 0.0001 && f.sample.rate.abs() < 0.001);
+        assert!(f.sample.speed.abs() < 0.001);
+        // Hold off level, release under load, then engage again from rest.
+        f.sample.pitch = sign * 0.01;
+        f.sample.iq = sign * 5.;
+        for _ in 0..40 {
+            f.acquired_us += 2000;
+            let Decision::Request(a) = handtest.tick(f, f.acquired_us, issued) else {
+                panic!("lost engagement");
+            };
+            issued = a;
+        }
+        assert!(issued * sign > 6.99);
+        f.pads = Pads::One;
+        f.acquired_us += 2000;
+        assert_eq!(
+            handtest.tick(f, f.acquired_us, issued),
+            Decision::Stopped(Stop::Contact)
+        );
+        f.sample.iq = 0.;
+        f.sample.rate = 0.;
+        f.sample.speed = 0.;
+        for k in 0..=130 {
+            f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+            f.acquired_us += 2000;
+            let result = handtest.tick(f, f.acquired_us, 0.);
+            if k == 130 {
+                assert_eq!(result, Decision::Request(first.unwrap()));
+            }
+        }
+    }
+}
+
+fn frame() -> Frame {
+    Frame {
+        sample: Observation {
+            pitch: 0.01,
+            rate: 0.,
+            speed: 0.,
+            iq: 0.,
+            dt: 0.002,
+        },
+        vertical: 0.,
+        roll: 0.,
+        acquired_us: 0,
+        pads: Pads::Released,
+        protection: Protection::Available(Bounds {
+            low: -15.,
+            high: 25.,
+        }),
+    }
+}
+
+fn run(bench: &mut Bench, frame: &mut Frame, n: usize) -> Decision {
+    let mut decision = Decision::Waiting;
+    for _ in 0..n {
+        frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+        decision = bench.tick(*frame, frame.acquired_us, 0.);
+    }
+    decision
+}
+
+fn run_rolling(rolling: &mut Rolling, frame: &mut Frame, n: usize) -> Decision {
+    let mut decision = Decision::Waiting;
+    for _ in 0..n {
+        frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+        decision = rolling.tick(*frame, frame.acquired_us, 0.);
+    }
+    decision
+}
+
+fn engaged() -> (Bench, Frame) {
+    let mut bench = Bench::default();
+    let mut f = frame();
+    f.acquired_us = u32::MAX - 200_000;
+    assert_eq!(run(&mut bench, &mut f, 55), Decision::Ready);
+    f.pads = Pads::Both;
+    assert_eq!(run(&mut bench, &mut f, 70), Decision::Settling);
+    assert!(matches!(run(&mut bench,&mut f,10), Decision::Request(i) if i>0.));
+    (bench, f)
+}
+
+fn rolling_engaged() -> (Rolling, Frame) {
+    let mut runtime = Rolling::default();
+    let mut f = frame();
+    for _ in 0..55 {
+        f.acquired_us = f.acquired_us.wrapping_add(2000);
+        runtime.tick(f, f.acquired_us, 1.);
+    }
+    f.pads = Pads::Both;
+    for _ in 0..76 {
+        f.acquired_us = f.acquired_us.wrapping_add(2000);
+        runtime.tick(f, f.acquired_us, 1.);
+    }
+    for _ in 0..5 {
+        f.acquired_us = f.acquired_us.wrapping_add(2000);
+        if matches!(runtime.tick(f, f.acquired_us, 1.), Decision::Request(_)) {
+            return (runtime, f);
+        }
+    }
+    panic!("rolling fixture did not engage");
+}
+
+#[test]
+fn require_release_then_continuous_level_contact_even_after_clock_wrap() {
+    let mut bench = Bench::default();
+    let mut f = frame();
+    f.pads = Pads::Both;
+    assert_eq!(run(&mut bench, &mut f, 500), Decision::Waiting);
+    f.pads = Pads::Released;
+    assert_eq!(run(&mut bench, &mut f, 55), Decision::Ready);
+    f.pads = Pads::One;
+    assert_eq!(run(&mut bench, &mut f, 100), Decision::Ready);
+    f.pads = Pads::Both;
+    f.sample.pitch = 0.09;
+    assert_eq!(run(&mut bench, &mut f, 120), Decision::Waiting);
+    f.sample.pitch = 0.;
+    assert_eq!(run(&mut bench, &mut f, 120), Decision::Waiting);
+    let (mut bench, mut f) = engaged();
+    f.pads = Pads::One;
+    assert_eq!(run(&mut bench, &mut f, 1), Decision::Stopped(Stop::Contact));
+    f.pads = Pads::Both;
+    assert_eq!(run(&mut bench, &mut f, 150), Decision::Waiting);
+}
+
+#[test]
+fn every_rejection_requires_a_new_release() {
+    for (fault, reason) in [
+        (0, Stop::Timing),
+        (1, Stop::Timing),
+        (2, Stop::Limits),
+        (3, Stop::Attitude),
+        (4, Stop::Contact),
+        (5, Stop::Sensor),
+        (6, Stop::Limits),
+        (7, Stop::Speed),
+        (8, Stop::Timing),
+        (9, Stop::Timing),
+        (10, Stop::Sensor),
+    ] {
+        let (mut bench, mut f) = engaged();
+        let mut bad = f;
+        bad.acquired_us = bad.acquired_us.wrapping_add(2000);
+        let mut now = bad.acquired_us;
+        match fault {
+            0 => bad.acquired_us = f.acquired_us,
+            1 => now += 6000,
+            2 => bad.protection = Protection::Blocked,
+            3 => bad.roll = 0.5,
+            4 => bad.pads = Pads::Invalid,
+            5 => bad.sample.rate = f32::NAN,
+            6 => bad.protection = Protection::Available(Bounds::symmetric(f32::NAN)),
+            7 => bad.sample.speed = 3.,
+            8 => bad.sample.dt = 0.,
+            9 => bad.acquired_us += 1,
+            _ => bad.sample.iq = f32::INFINITY,
+        }
+        assert_eq!(bench.tick(bad, now, 0.), Decision::Stopped(reason));
+        f.acquired_us = now;
+        assert_eq!(run(&mut bench, &mut f, 200), Decision::Waiting);
+    }
+}
+
+#[test]
+fn asymmetric_limits_follow_each_sample_and_drop_out_on_lost_authority() {
+    let (mut bench, mut f) = engaged();
+    f.protection = Protection::Available(Bounds { low: -1., high: 3. });
+    for i in 0..300 {
+        f.sample.pitch = if i % 2 == 0 { 0.12 } else { -0.12 };
+        assert!(
+            matches!(run(&mut bench,&mut f,1),Decision::Request(a) if (-1.0..=3.).contains(&a))
+        );
+    }
+    f.protection = Protection::Available(Bounds::symmetric(0.));
+    assert_eq!(run(&mut bench, &mut f, 1), Decision::Stopped(Stop::Limits));
+}
+
+#[test]
+fn stalled_stream_cancels_and_stale_arrivals_cannot_rearm() {
+    let (mut bench, f) = engaged();
+    assert_eq!(bench.expire(f.acquired_us + 3000), None);
+    assert_eq!(bench.expire(f.acquired_us + 3001), Some(Stop::Timing));
+    let mut next = f;
+    assert_eq!(run(&mut bench, &mut next, 200), Decision::Waiting);
+}
+
+#[test]
+fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
+    let ok = Envelope {
+        drive_a: 25.,
+        brake_a: 15.,
+        min_v: 48.,
+        max_v: 65.,
+        max_motor_c: 80.,
+        max_fet_c: 70.,
+        max_abs_duty: 0.7,
+    };
+    let sample = Electrical {
+        volts: 60.,
+        motor_c: 24.,
+        fet_c: 30.,
+        duty: 0.1,
+        traction: true,
+        firmware_fault: false,
+    };
+    for (speed, low, high) in [(0., -15., 15.), (0.5, -15., 25.), (-0.5, -25., 15.)] {
+        let Protection::Available(bounds) = ok.check(sample, speed) else {
+            panic!("unexpected inhibition")
+        };
+        assert!((bounds.low - low).abs() < 1e-6 && (bounds.high - high).abs() < 1e-6);
+    }
+    for bad in [
+        Electrical {
+            volts: 47.,
+            ..sample
+        },
+        Electrical {
+            volts: 66.,
+            ..sample
+        },
+        Electrical {
+            motor_c: 80.,
+            ..sample
+        },
+        Electrical {
+            fet_c: 70.,
+            ..sample
+        },
+        Electrical {
+            duty: -0.8,
+            ..sample
+        },
+        Electrical {
+            traction: false,
+            ..sample
+        },
+        Electrical {
+            firmware_fault: true,
+            ..sample
+        },
+        Electrical {
+            motor_c: f32::NAN,
+            ..sample
+        },
+    ] {
+        assert!(matches!(ok.check(bad, 0.), Protection::Blocked));
+    }
+    for bad in [
+        Envelope {
+            drive_a: f32::NAN,
+            ..ok
+        },
+        Envelope { brake_a: 0., ..ok },
+        Envelope {
+            max_fet_c: f32::INFINITY,
+            ..ok
+        },
+    ] {
+        assert!(matches!(bad.check(sample, 0.), Protection::Blocked));
+    }
+}
+
+#[test]
+fn acquisition_age_and_callback_expiry_use_separate_clocks() {
+    let mut bench = Bench::default();
+    let mut f = frame();
+    f.acquired_us = u32::MAX - 2000;
+    let arrival = f.acquired_us.wrapping_add(4000);
+    assert_eq!(bench.tick(f, arrival, 0.), Decision::Waiting);
+    assert_eq!(bench.expire(arrival + 3000), None);
+    assert_eq!(bench.expire(arrival + 3001), Some(Stop::Timing));
+    assert_eq!(
+        bench.tick(f, arrival + 1, 0.),
+        Decision::Stopped(Stop::Timing)
+    );
+
+    let (mut bench, mut f) = engaged();
+    f.acquired_us += 2000;
+    assert_eq!(
+        bench.tick(f, f.acquired_us + 1001, 0.),
+        Decision::Stopped(Stop::Timing)
+    );
+}
+
+#[test]
+fn pintv_callback_jitter_preserves_the_solver_input() {
+    let (mut jittered, mut f) = engaged();
+    let (mut aligned, mut reference) = engaged();
+    // IMU periods and callback gaps from the end of handtest 4. The
+    // fifth pair is a synthetic catch-up to avoid clock drift on repeats.
+    let intervals = [
+        (1718_u16, 1700_u32),
+        (1826, 1800),
+        (1847, 1900),
+        (1688, 2000),
+        (2121, 1800),
+    ];
+    let mut issued = 0.;
+    for (period, gap) in intervals.into_iter().cycle().take(160) {
+        f.acquired_us = f.acquired_us.wrapping_add(gap);
+        reference.acquired_us = reference.acquired_us.wrapping_add(u32::from(period));
+        f.sample.dt = f32::from(period) / 1e6;
+        reference.sample.dt = f.sample.dt;
+        let actual = jittered.tick(f, f.acquired_us, issued);
+        assert_eq!(
+            actual,
+            aligned.tick(reference, reference.acquired_us, issued)
+        );
+        let Decision::Request(amps) = actual else {
+            panic!("unexpected {actual:?}")
+        };
+        issued = amps;
+    }
+}
+
+#[test]
+fn individual_sensor_callback_and_worker_deadlines_remain_mandatory() {
+    for (dt, gap, wait) in [
+        (f32::NAN, 2000, 0),
+        (0.000_499, 2000, 0),
+        (0.003_001, 2000, 0),
+        (0.002, 499, 0),
+        (0.002, 3001, 0),
+        (0.002, 2000, 1001),
+    ] {
+        let (mut bench, mut f) = engaged();
+        f.acquired_us = f.acquired_us.wrapping_add(gap);
+        f.sample.dt = dt;
+        assert_eq!(
+            bench.tick(f, f.acquired_us.wrapping_add(wait), 1.),
+            Decision::Stopped(Stop::Timing)
+        );
+        f.sample.dt = 0.002;
+        assert_eq!(run(&mut bench, &mut f, 110), Decision::Waiting);
+    }
+}
+
+#[test]
+fn delayed_worker_on_previous_tick_cannot_mask_a_callback_gap() {
+    let (mut bench, mut f) = engaged();
+    f.acquired_us = f.acquired_us.wrapping_add(2000);
+    let arrival = f.acquired_us.wrapping_add(500);
+    assert!(matches!(bench.tick(f, arrival, 0.), Decision::Request(_)));
+    // The worker sees only 2501 us between jobs. The package missed its
+    // independent 3000 us acquisition deadline.
+    f.acquired_us = f.acquired_us.wrapping_add(3001);
+    assert_eq!(
+        bench.tick(f, f.acquired_us, 0.),
+        Decision::Stopped(Stop::Timing)
+    );
+}
+
+#[test]
+fn handtest_uses_ride_control_and_only_limits_current() {
+    for sign in [-1., 1.] {
+        let mut f = frame();
+        f.protection = Protection::Available(Bounds::symmetric(60.));
+        f.sample.pitch = 0.;
+        let mut bench = Handtest::default();
+        let mut ride = Ride::default();
+        let mut issued = 0.;
+        for k in 0..=190 {
+            f.acquired_us += 2000;
+            f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+            if k > 130 {
+                f.sample.pitch = sign * if k < 160 { 0.002 } else { 0.02 };
+                f.sample.speed = sign * 0.55;
+                f.vertical = 1.75;
+            }
+            let output = bench.tick(f, f.acquired_us, issued);
+            if k < 130 {
+                continue;
+            }
+            let full = ride
+                .update(f.sample, f.vertical, Bounds::symmetric(60.))
+                .unwrap();
+            let Decision::Request(amps) = output else {
+                panic!("{output:?}")
+            };
+            if k < 160 {
+                assert_eq!(amps.to_bits(), full.to_bits());
+            }
+            assert!(amps.abs() <= 7.);
+            if k == 190 {
+                assert!(sign * amps > 6.99 && sign * full > 20.);
+            }
+            issued = amps;
+        }
+    }
+}
+
+#[test]
+fn rolling_mount_carve_and_heel_lift_across_clock_wrap() {
+    for direction in [-1., 1.] {
+        let mut runtime = Rolling::default();
+        let mut f = frame();
+        f.acquired_us = u32::MAX - 450_000;
+        let mut step = |mut f: Frame, ticks: u32| {
+            let mut result = Decision::Waiting;
+            for _ in 0..ticks {
+                f.acquired_us = f.acquired_us.wrapping_add(2000);
+                result = runtime.tick(f, f.acquired_us, 1.);
+            }
+            result
+        };
+        f.sample.pitch = 0.34;
+        assert_eq!(step(f, 52), Decision::Ready);
+        f.acquired_us = f.acquired_us.wrapping_add(104_000);
+        f.pads = Pads::Both;
+        f.sample.pitch = 0.;
+        assert_eq!(step(f, 76), Decision::Request(0.));
+        f.acquired_us = f.acquired_us.wrapping_add(152_000);
+        f.sample.speed = 4. * direction;
+        f.roll = 0.35;
+        f.pads = Pads::One;
+        f.sample.pitch = 0.012 * direction;
+        assert!(matches!(step(f, 220), Decision::Request(a) if a*direction > 7.));
+        f.acquired_us = f.acquired_us.wrapping_add(440_000);
+        f.sample.speed = 0.;
+        f.roll = 0.;
+        assert!(matches!(step(f, 125), Decision::Request(_)));
+        f.acquired_us = f.acquired_us.wrapping_add(250_000);
+        assert_eq!(step(f, 1), Decision::Stopped(Stop::Contact));
+        f.acquired_us = f.acquired_us.wrapping_add(2000);
+        f.pads = Pads::Both;
+        assert_eq!(step(f, 150), Decision::Waiting);
+    }
+}
+
+#[test]
+fn pack_authority_uses_relative_rotor_speed_and_preserves_signed_power_limits() {
+    let supply = Supply {
+        discharge_a: 18.,
+        charge_a: 5.,
+        resistance_ohm: 0.04,
+    };
+    for direction in [-1., 1.] {
+        for i in 0_u16..=200 {
+            let omega = direction * f32::from(i);
+            let caps = supply.limit(Bounds::symmetric(60.), 57., omega).unwrap();
+            for j in -20_i16..=20 {
+                let amps = (f32::from(j) * 3.).clamp(caps.low, caps.high);
+                let power = 0.62775 * omega * amps + 1.5 * 0.04 * amps * amps;
+                assert!((-285.001..=1026.001).contains(&power));
+            }
+            if i == 0 {
+                assert!(caps.high >= 59.99 && caps.low <= -59.99);
+            }
+            if i == 200 {
+                assert!(caps.high > 2. && caps.low < -2. && caps.high < 9. && caps.low > -9.);
+            }
+        }
+    }
+    assert!(supply.limit(Bounds::symmetric(40.), f32::NAN, 0.).is_none());
+}
+
+#[test]
+fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
+    for sign in [-1., 1.] {
+        let mut f = frame();
+        let mut runtime = Rolling::default();
+        f.sample.pitch = 0.;
+        for k in 0..=130 {
+            f.acquired_us += 2000;
+            f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+            runtime.tick(f, f.acquired_us, 1.);
+        }
+        f.sample.speed = sign * 6.;
+        let envelope = Envelope {
+            drive_a: 40.,
+            brake_a: 30.,
+            min_v: 46.,
+            max_v: 63.,
+            max_motor_c: 80.,
+            max_fet_c: 75.,
+            max_abs_duty: 0.95,
+        };
+        let e = Electrical {
+            volts: 58.,
+            motor_c: 34.,
+            fet_c: 28.,
+            duty: sign * 0.81,
+            traction: true,
+            firmware_fault: false,
+        };
+        let supply = Supply {
+            discharge_a: 20.,
+            charge_a: 5.,
+            resistance_ohm: 0.04,
+        };
+        let (protection, margin) = envelope.rolling(e, supply, f.sample.speed);
+        f.protection = protection;
+        assert!(margin.abs() < f32::EPSILON);
+        for _ in 0..50 {
+            f.acquired_us += 2000;
+            let Decision::Request(amps) = runtime.tick(f, f.acquired_us, margin) else {
+                panic!()
+            };
+            assert!(amps * sign > 0.);
+        }
+        assert!((runtime.pushback_deg() - sign * 0.3).abs() < 0.001);
+        f.pads = Pads::Released;
+        f.sample.speed = sign * 0.05;
+        f.sample.pitch = -sign * 0.25;
+        f.acquired_us += 2000;
+        assert_eq!(
+            runtime.tick(f, f.acquired_us, 1.),
+            Decision::Stopped(Stop::Contact)
+        );
+        assert!(runtime.pushback_deg().abs() < f32::EPSILON);
+    }
+}
+
+#[test]
+fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
+    use crate::ride::{BoardParams, EquilibriumMode};
+
+    let params = BoardParams {
+        mode: EquilibriumMode::Integral,
+        posture_gain_deg_per_grade: 15.,
+        radius_m: 0.15,
+        kt_nm_per_a: 0.72,
+        mass_kg: 95.,
+        ..BoardParams::pint()
+    };
+    let mut runtime = Rolling::with_params(params).unwrap();
+    let mut f = frame();
+    f.sample.pitch = 0.;
+    for k in 0..=130 {
+        f.acquired_us += 2000;
+        f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+        runtime.tick(f, f.acquired_us, 1.);
+    }
+    f.sample.pitch = 0.02;
+    for _ in 0..100 {
+        f.acquired_us += 2000;
+        assert!(matches!(
+            runtime.tick(f, f.acquired_us, 1.),
+            Decision::Request(_)
+        ));
+    }
+    assert!(runtime.equilibrium_amps() > 0.5);
+
+    // Stop via attitude limit must clear dynamic state while keeping Integral mode and posture gain.
+    f.sample.pitch = 0.35;
+    f.acquired_us += 2000;
+    assert_eq!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Stopped(Stop::Attitude)
+    );
+    assert!(runtime.equilibrium_amps().abs() < f32::EPSILON);
+    assert_eq!(runtime.ride().mode(), EquilibriumMode::Integral);
+    assert!((runtime.ride().posture_gain() - 15.).abs() < f32::EPSILON);
+    assert_eq!(runtime.params(), params);
+
+    // Watchdog expiry after receiving a fresh frame must also preserve configuration.
+    f.sample.pitch = 0.;
+    f.pads = Pads::Released;
+    f.acquired_us += 2000;
+    assert_eq!(runtime.tick(f, f.acquired_us, 1.), Decision::Waiting);
+    assert_eq!(runtime.expire(f.acquired_us + 5000), Some(Stop::Timing));
+    assert_eq!(runtime.ride().mode(), EquilibriumMode::Integral);
+    assert!((runtime.ride().posture_gain() - 15.).abs() < f32::EPSILON);
+    assert_eq!(runtime.params(), params);
+}
+
+#[test]
+fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
+    use crate::ride::BoardParams;
+
+    let params = BoardParams {
+        radius_m: 0.15,
+        kt_nm_per_a: 0.72,
+        mass_kg: 95.,
+        posture_gain_deg_per_grade: 20.,
+        ..BoardParams::pint()
+    };
+    let mut runtime = Rolling::with_params(params).unwrap();
+    assert!(
+        (runtime.params().heel_lift_mps() - BoardParams::pint().heel_lift_mps() * 0.15 / 0.1325)
+            .abs()
+            < 1e-6
+    );
+    let mut f = frame();
+    f.sample.pitch = 0.;
+    for k in 0..=130 {
+        f.acquired_us += 2000;
+        f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+        runtime.tick(f, f.acquired_us, 1.);
+    }
+    let climb = params.weight() * 0.05 * params.radius_m / params.kt_nm_per_a;
+    f.sample.speed = 3.;
+    f.sample.iq = climb;
+    for _ in 0..1500 {
+        f.acquired_us += 2000;
+        assert!(matches!(
+            runtime.tick(f, f.acquired_us, 1.),
+            Decision::Request(_)
+        ));
+    }
+    let retained = runtime.equilibrium_amps();
+    assert!(
+        (retained - climb).abs() < 0.1,
+        "climb equilibrium {retained}, expected {climb}"
+    );
+    f.acquired_us += 2000;
+    let Decision::Request(with_pushback) = runtime.tick(f, f.acquired_us, 0.) else {
+        panic!()
+    };
+    assert!(runtime.pushback_deg() > 0.);
+    assert!((runtime.equilibrium_amps() - retained).abs() < 0.01);
+    assert!(runtime.equilibrium_amps() <= 0.70 * 60.);
+    assert!(
+        runtime.attitude_amps() > 0.,
+        "nose-up pushback should add positive nose-down-frame feedback"
+    );
+    let expected_attitude = 20. * runtime.pushback_deg() * (0.6075 / params.kt_nm_per_a);
+    assert!(
+        (runtime.attitude_amps() - expected_attitude).abs() < 1e-5,
+        "optional posture must be shed while pushback is active: {} vs {expected_attitude}",
+        runtime.attitude_amps()
+    );
+    assert!(
+        with_pushback > retained,
+        "pushback must add over retained climb support: {with_pushback} <= {retained}"
+    );
+}
+
+#[test]
+fn rolling_tolerates_two_timing_glitches_but_stops_on_third_or_long_gap() {
+    let (mut runtime, mut f) = rolling_engaged();
+    for _ in 0..2 {
+        f.acquired_us = f.acquired_us.wrapping_add(4000);
+        f.sample.dt = 0.004;
+        assert!(matches!(
+            runtime.tick(f, f.acquired_us, 1.),
+            Decision::Request(_)
+        ));
+    }
+    f.acquired_us = f.acquired_us.wrapping_add(4000);
+    assert_eq!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Stopped(Stop::Timing)
+    );
+
+    let (mut runtime, mut f) = rolling_engaged();
+    f.acquired_us = f.acquired_us.wrapping_add(12_000);
+    f.sample.dt = 0.010;
+    assert_eq!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Stopped(Stop::Timing)
+    );
+}
+
+#[test]
+fn rolling_unloaded_grace_period_does_not_disarm_until_150_ms() {
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.dt = 0.001;
+    for _ in 0..150 {
+        f.acquired_us = f.acquired_us.wrapping_add(1000);
+        assert_eq!(
+            runtime.tick_unloaded(f, f.acquired_us),
+            Decision::Request(0.)
+        );
+    }
+    f.acquired_us = f.acquired_us.wrapping_add(1000);
+    assert_eq!(
+        runtime.tick_unloaded(f, f.acquired_us),
+        Decision::Stopped(Stop::Limits)
+    );
+}
+
+#[test]
+fn rolling_reloads_after_brief_unload_without_timing_stop() {
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.dt = 0.001;
+    for _ in 0..50 {
+        f.acquired_us = f.acquired_us.wrapping_add(1000);
+        assert_eq!(
+            runtime.tick_unloaded(f, f.acquired_us),
+            Decision::Request(0.)
+        );
+    }
+    f.acquired_us = f.acquired_us.wrapping_add(1000);
+    assert!(matches!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Request(_)
+    ));
+
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.dt = 0.001;
+    f.acquired_us = f.acquired_us.wrapping_add(11_000);
+    assert_eq!(
+        runtime.tick_unloaded(f, f.acquired_us),
+        Decision::Stopped(Stop::Timing)
+    );
+}
+
+#[test]
+fn indeterminate_pads_do_not_mount_or_reset_contact_loss_timer() {
+    let mut runtime = Rolling::default();
+    let mut f = frame();
+    f.pads = Pads::Indeterminate;
+    assert_eq!(run_rolling(&mut runtime, &mut f, 70), Decision::Waiting);
+
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.speed = 3.;
+    f.pads = Pads::Indeterminate;
+    assert!(matches!(
+        run_rolling(&mut runtime, &mut f, 100),
+        Decision::Request(_)
+    ));
+    assert_eq!(
+        run_rolling(&mut runtime, &mut f, 26),
+        Decision::Stopped(Stop::Contact)
+    );
+}
+
+#[test]
+fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.speed = 3.;
+    f.protection = Protection::Available(Bounds { low: 0., high: 25. });
+    f.acquired_us += 2000;
+    assert!(matches!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Request(_)
+    ));
+    assert!(runtime.one_sided_authority());
+    assert!(runtime.pushback_deg() > 0.);
+
+    let envelope = Envelope {
+        drive_a: 40.,
+        brake_a: 30.,
+        min_v: 46.,
+        max_v: 63.,
+        max_motor_c: 80.,
+        max_fet_c: 75.,
+        max_abs_duty: 0.8,
+    };
+    let supply = Supply {
+        discharge_a: 20.,
+        charge_a: 5.,
+        resistance_ohm: 0.04,
+    };
+    let electrical = Electrical {
+        volts: 58.,
+        motor_c: 30.,
+        fet_c: 30.,
+        duty: 0.65,
+        traction: true,
+        firmware_fault: false,
+    };
+    let (_, margin) = envelope.rolling_with_warn(
+        electrical,
+        supply,
+        4.,
+        crate::ride::BoardParams::pint(),
+        0.70,
+    );
+    assert!((margin - 0.5).abs() < 0.001);
+    let (blocked, _) = envelope.rolling_with_warn(
+        Electrical {
+            duty: 0.8,
+            ..electrical
+        },
+        supply,
+        4.,
+        crate::ride::BoardParams::pint(),
+        0.70,
+    );
+    assert!(matches!(blocked, Protection::Blocked));
+}

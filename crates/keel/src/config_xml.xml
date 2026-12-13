@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ConfigParams>
+  <Params>
+    <config_name><longName>Configuration</longName><type>3</type><transmittable>0</transmittable><valString>KeelBalanceConfig</valString><maxLen>0</maxLen></config_name>
+    <hw_name><longName>Hardware</longName><type>3</type><transmittable>0</transmittable><valString>Keel Balance</valString></hw_name>
+    <equilibrium_mode><longName>Equilibrium Mode</longName><type>4</type><transmittable>1</transmittable><valInt>0</valInt><enumNames>Physical</enumNames><enumNames>Integral</enumNames><vTx>0</vTx></equilibrium_mode>
+    <pole_pairs><longName>Pole Pairs</longName><type>2</type><transmittable>1</transmittable><valInt>15</valInt><minInt>4</minInt><maxInt>60</maxInt><stepInt>1</stepInt><suffix></suffix><vTx>9</vTx><vTx>3</vTx></pole_pairs>
+    <radius_m><longName>Wheel Radius</longName><type>1</type><transmittable>1</transmittable><valDouble>0.133</valDouble><minDouble>0.05</minDouble><maxDouble>0.5</maxDouble><stepDouble>0.001</stepDouble><suffix>m</suffix><vTx>9</vTx></radius_m>
+    <kt_nm_per_a><longName>Motor Torque Constant</longName><type>1</type><transmittable>1</transmittable><valDouble>0.628</valDouble><minDouble>0.1</minDouble><maxDouble>3</maxDouble><stepDouble>0.001</stepDouble><suffix>Nm/A</suffix><vTx>9</vTx></kt_nm_per_a>
+    <mass_kg><longName>Board Mass</longName><type>1</type><transmittable>1</transmittable><valDouble>80</valDouble><minDouble>5</minDouble><maxDouble>200</maxDouble><stepDouble>0.1</stepDouble><suffix>kg</suffix><vTx>9</vTx></mass_kg>
+    <wheel_inertia_kg_m2><longName>Wheel Inertia</longName><type>1</type><transmittable>1</transmittable><valDouble>0.015</valDouble><minDouble>0.001</minDouble><maxDouble>1</maxDouble><stepDouble>0.001</stepDouble><suffix>kg m2</suffix><vTx>9</vTx></wheel_inertia_kg_m2>
+    <posture_gain_deg_per_grade><longName>Posture Gain</longName><type>1</type><transmittable>1</transmittable><valDouble>0</valDouble><minDouble>0</minDouble><maxDouble>30</maxDouble><stepDouble>0.1</stepDouble><suffix>deg/grade</suffix><vTx>9</vTx></posture_gain_deg_per_grade>
+    <drive_a><longName>Drive Current</longName><type>1</type><transmittable>1</transmittable><valDouble>55</valDouble><minDouble>1</minDouble><maxDouble>200</maxDouble><stepDouble>1</stepDouble><suffix>A</suffix><vTx>9</vTx></drive_a>
+    <brake_a><longName>Brake Current</longName><type>1</type><transmittable>1</transmittable><valDouble>35</valDouble><minDouble>1</minDouble><maxDouble>200</maxDouble><stepDouble>1</stepDouble><suffix>A</suffix><vTx>9</vTx></brake_a>
+    <discharge_a><longName>Discharge Current</longName><type>1</type><transmittable>1</transmittable><valDouble>22</valDouble><minDouble>1</minDouble><maxDouble>200</maxDouble><stepDouble>1</stepDouble><suffix>A</suffix><vTx>9</vTx></discharge_a>
+    <charge_a><longName>Charge Current</longName><type>1</type><transmittable>1</transmittable><valDouble>6</valDouble><minDouble>1</minDouble><maxDouble>200</maxDouble><stepDouble>0.5</stepDouble><suffix>A</suffix><vTx>9</vTx></charge_a>
+    <min_v><longName>Minimum Voltage</longName><type>1</type><transmittable>1</transmittable><valDouble>45</valDouble><minDouble>1</minDouble><maxDouble>150</maxDouble><stepDouble>0.1</stepDouble><suffix>V</suffix><vTx>9</vTx></min_v>
+    <max_v><longName>Maximum Voltage</longName><type>1</type><transmittable>1</transmittable><valDouble>66</valDouble><minDouble>1</minDouble><maxDouble>150</maxDouble><stepDouble>0.1</stepDouble><suffix>V</suffix><vTx>9</vTx></max_v>
+    <resistance_ohm><longName>Motor Resistance</longName><type>1</type><transmittable>1</transmittable><valDouble>0.05</valDouble><minDouble>0.005</minDouble><maxDouble>0.5</maxDouble><stepDouble>0.001</stepDouble><suffix>Ohm</suffix><vTx>9</vTx></resistance_ohm>
+  </Params>
+  <SerOrder>
+    <ser>equilibrium_mode</ser><ser>pole_pairs</ser><ser>radius_m</ser><ser>kt_nm_per_a</ser>
+    <ser>mass_kg</ser><ser>wheel_inertia_kg_m2</ser><ser>posture_gain_deg_per_grade</ser>
+    <ser>drive_a</ser><ser>brake_a</ser><ser>discharge_a</ser><ser>charge_a</ser>
+    <ser>min_v</ser><ser>max_v</ser><ser>resistance_ohm</ser>
+  </SerOrder>
+  <Grouping>
+    <group><groupName>Keel Balance</groupName>
+      <subgroup><subgroupName>Board Geometry &amp; Motor</subgroupName><subgroupParams>
+        <param>equilibrium_mode</param><param>pole_pairs</param><param>radius_m</param><param>kt_nm_per_a</param>
+        <param>mass_kg</param><param>wheel_inertia_kg_m2</param><param>posture_gain_deg_per_grade</param><param>resistance_ohm</param>
+      </subgroupParams></subgroup>
+      <subgroup><subgroupName>Electrical Limits</subgroupName><subgroupParams>
+        <param>drive_a</param><param>brake_a</param><param>discharge_a</param><param>charge_a</param><param>min_v</param><param>max_v</param>
+      </subgroupParams></subgroup>
+    </group>
+  </Grouping>
+</ConfigParams>

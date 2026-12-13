@@ -1,0 +1,276 @@
+use super::*;
+
+#[test]
+fn pitch_and_rate_have_separate_physical_effects() {
+    assert!(keel(0.01, 0.0) > 0.0);
+    assert!(keel(0.0, 0.1) > 0.0);
+    assert!(keel(0.01, -0.5) < 0.0);
+    assert!((keel(1.0, 1.0) - 60.0).abs() < 1e-10);
+}
+
+#[test]
+fn both_controllers_preserve_level_coasting() {
+    for mode in [Mode::Refloat, Mode::Keel] {
+        let s = Case {
+            maneuver: Maneuver::Coast,
+            ..Case::default()
+        };
+        let result = run::<2, 40>(s, mode, |_| {});
+        assert_eq!(result.exit, None);
+        assert!(result.peak_deg.abs() + result.rms_a.abs() + result.delta_speed.abs() < 1e-12);
+    }
+}
+
+#[test]
+fn reversing_every_input_mirrors_the_whole_trajectory() {
+    for mode in [Mode::Refloat, Mode::Keel] {
+        for maneuver in [Maneuver::Accelerate, Maneuver::Brake, Maneuver::Bump] {
+            let forward = Case {
+                maneuver,
+                ..Case::default()
+            };
+            let reverse = Case {
+                direction: -1.0,
+                ..forward
+            };
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            let first = run::<4, 40>(forward, mode, |t| a.push(t));
+            let second = run::<4, 40>(reverse, mode, |t| b.push(t));
+            assert_eq!(first.exit, second.exit);
+            assert_eq!(a.len(), b.len());
+            assert!(first.peak_deg > 0.0);
+            for (left, right) in a.iter().zip(b) {
+                assert!((left.state.deck + right.state.deck).abs() < 1e-9);
+                assert!((left.current + right.current).abs() < 1e-9);
+                assert!((left.state.speed + right.state.speed).abs() < 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
+fn failure_sample_survives_and_cannot_be_scored_as_settled() {
+    let mut rows = Vec::new();
+    let result = run::<1, 40>(
+        Case {
+            initial_pitch: 0.27,
+            ..Case::default()
+        },
+        Mode::Keel,
+        |row| rows.push(row),
+    );
+    assert_eq!(result.exit, Some((0, Exit::Angle)));
+    assert_eq!(rows.len(), 1);
+    assert!(result.peak_deg > 15.0);
+    assert_eq!(result.settle_ms, None);
+}
+
+#[test]
+fn incomplete_runs_do_not_produce_performance_deltas() {
+    let ok = Score {
+        peak_deg: 2.0,
+        settle_ms: Some(32),
+        ..Score::default()
+    };
+    let bad = Score {
+        exit: Some((6, Exit::Angle)),
+        ..Score::default()
+    };
+    assert!(differences(&ok, &bad).is_none());
+    assert!(differences(&bad, &ok).is_none());
+    let other = Score {
+        peak_deg: 1.5,
+        settle_ms: Some(35),
+        ..Score::default()
+    };
+    let delta = differences(&ok, &other).unwrap();
+    assert!((delta.peak + 0.5).abs() < 1e-9);
+    assert_eq!(delta.settle, Some(3));
+    assert_eq!(differences(&ok, &Score::default()).unwrap().settle, None);
+}
+
+#[test]
+fn refloat_saturation_is_visible_before_smoothing() {
+    let mut r = Refloat::new();
+    let request = r.step(0.20, 0.0, 0.0, DT);
+    assert!(request.abs() < LIMIT);
+    assert!(r.limited());
+    r.step(0.0, 0.0, 0.0, DT);
+    assert!(!r.limited());
+}
+
+#[test]
+fn sanity_checks_preserve_every_regression_even_when_current_improves() {
+    let reference = Score {
+        peak_deg: 2.0,
+        settle_ms: Some(50),
+        impulse: 20.0,
+        rms_a: 10.0,
+        ..Score::default()
+    };
+    let mut candidate = Score {
+        peak_deg: 2.25,
+        settle_ms: Some(100),
+        impulse: 21.0,
+        rms_a: 5.0,
+        ..Score::default()
+    };
+    assert_eq!(flags(&reference, &candidate), "");
+    candidate.peak_deg = 2.26;
+    candidate.impulse = 21.01;
+    candidate.settle_ms = Some(101);
+    assert_eq!(flags(&reference, &candidate), "pitch|impulse|settling");
+    candidate.settle_ms = None;
+    assert_eq!(flags(&reference, &candidate), "pitch|impulse|unsettled");
+    candidate.exit = Some((100, Exit::Angle));
+    assert_eq!(flags(&reference, &candidate), "new_exit");
+    let later = Score {
+        exit: Some((101, Exit::Angle)),
+        ..Score::default()
+    };
+    assert_eq!(flags(&later, &candidate), "earlier_exit");
+    assert_eq!(flags(&candidate, &later), "both_exited");
+}
+
+#[test]
+fn equal_inputs_do_not_require_equal_current_or_pitch() {
+    let reference = Score {
+        peak_deg: 2.0,
+        rms_a: 10.0,
+        settle_ms: Some(50),
+        ..Score::default()
+    };
+    let candidate = Score {
+        peak_deg: 1.1,
+        rms_a: 8.0,
+        settle_ms: Some(60),
+        ..Score::default()
+    };
+    assert!(flags(&reference, &candidate).is_empty());
+    assert!(differences(&reference, &candidate).unwrap().peak < 0.0);
+}
+
+#[test]
+fn predictive_replays_only_aligned_delayed_measurements() {
+    for mode in [Mode::Predictive, Mode::Coupled] {
+        check_replay(mode);
+    }
+}
+
+fn check_replay(mode: Mode) {
+    let case = Case {
+        maneuver: Maneuver::Accelerate,
+        rider_rate_gain: 0.05,
+        ..Case::default()
+    };
+    let mut rows = Vec::new();
+    run::<2, 10>(case, mode, |r| rows.push(r));
+    let mut replay = predictive::Predictive::default();
+    replay.coupled = matches!(mode, Mode::Coupled);
+    let mut motor = Drive::<3>::default();
+    let mut peak = 0_f64;
+    for (tick, row) in rows.iter().enumerate() {
+        let expected = if let Some(t) = tick.checked_sub(2) {
+            let s = rows[t].state;
+            let rotor = s.speed / case.model().radius - s.deck_rate;
+            let iq = t.checked_sub(1).map_or(0., |k| rows[k].current);
+            replay.command(s.deck, s.deck_rate, rotor, iq)
+        } else {
+            0.
+        };
+        assert!(expected.is_finite() && expected.abs() <= LIMIT);
+        assert!(
+            (row.request - expected).abs() < 1e-10,
+            "request at tick {tick}"
+        );
+        let delivered = motor.advance(expected, (-LIMIT, LIMIT), DT, 0.002).unwrap();
+        assert!(
+            (row.current - delivered.mean).abs() < 1e-10,
+            "motor at tick {tick}"
+        );
+        peak = peak.max(expected.abs());
+    }
+    assert!(peak > 0.1);
+}
+
+#[test]
+fn predictor_preserves_uniform_motion_and_mirrors_slope_and_rider_inputs() {
+    for mode in [Mode::Predictive, Mode::Coupled] {
+        check_mirrors(mode);
+    }
+}
+
+fn check_mirrors(mode: Mode) {
+    use terrain::Terrain;
+    for (surface, maneuver) in [
+        (Terrain::Level, Maneuver::Coast),
+        (Terrain::Uphill, Maneuver::Brake),
+        (Terrain::Downhill, Maneuver::Accelerate),
+        (Terrain::Rise, Maneuver::Coast),
+        (Terrain::Dip, Maneuver::Coast),
+    ] {
+        let [a, b] = [-1., 1.].map(|direction| {
+            let c = Case {
+                direction,
+                maneuver,
+                rider_rate_gain: 0.05,
+                ..Case::default()
+            };
+            let mut currents = Vec::new();
+            let score = trial_on::<2, 10>(
+                c,
+                mode,
+                riders::Profile::Original,
+                surface.model(c),
+                2500,
+                |row| {
+                    assert!(row.request.is_finite() && row.request.abs() <= LIMIT);
+                    currents.push(row.current);
+                },
+            );
+            if matches!(surface, Terrain::Level) {
+                assert!(score.exit.is_none());
+                assert!(score.delta_speed.abs() + score.rms_a.abs() < 1e-9);
+            }
+            (score.exit, currents)
+        });
+        assert_eq!(a.0, b.0);
+        assert_eq!(a.1.len(), b.1.len());
+        assert!(a.1.iter().zip(b.1).all(|(x, y)| (x + y).abs() < 1e-8));
+    }
+}
+
+#[test]
+fn ride_responds_to_measured_terrain_and_mirrors_travel() {
+    for surface in [
+        terrain::Terrain::Rise,
+        terrain::Terrain::Dip,
+        terrain::Terrain::Uphill,
+    ] {
+        let traces = [-1., 1.].map(|direction| {
+            let case = Case {
+                direction,
+                maneuver: Maneuver::Coast,
+                rider_rate_gain: 0.05,
+                ..Case::default()
+            };
+            let mut trace = Vec::new();
+            let score = trial_on::<2, 0>(
+                case,
+                Mode::Ride,
+                riders::Profile::Original,
+                surface.model(case),
+                END,
+                |row| trace.push(direction * row.request),
+            );
+            assert_eq!(score.exit, None, "{surface:?}: {score:?}");
+            assert!(trace.iter().any(|x| x.abs() > 0.1));
+            if !matches!(surface, terrain::Terrain::Uphill) {
+                assert!(trace[..102].iter().all(|x| x.abs() < 1e-6));
+            }
+            trace
+        });
+        assert_eq!(traces[0], traces[1]);
+    }
+}

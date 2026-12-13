@@ -23,6 +23,8 @@ use core::ptr;
 #[cfg(feature = "alloc")]
 use core::ptr::NonNull;
 #[cfg(feature = "alloc")]
+use core::sync::atomic::{AtomicUsize, Ordering, fence};
+#[cfg(feature = "alloc")]
 use rust_alloc::alloc::{alloc, alloc_zeroed, dealloc};
 
 #[cfg(feature = "alloc")]
@@ -203,6 +205,124 @@ impl<T> Drop for FallibleBox<T> {
     fn drop(&mut self) {
         // SAFETY: this owner initialized the value exactly once and has not
         // moved or dropped it since, so its destructor must run exactly once.
+        unsafe { ptr::drop_in_place(self.pointer.as_ptr()) };
+        deallocate_value(self.pointer);
+    }
+}
+
+#[cfg(feature = "alloc")]
+struct ArcInner<T> {
+    strong: AtomicUsize,
+    value: T,
+}
+
+/// A fallibly allocated thread-safe reference-counted pointer with no OOM panic path.
+#[cfg(feature = "alloc")]
+#[derive(Debug)]
+pub struct FallibleArc<T> {
+    pointer: NonNull<ArcInner<T>>,
+}
+
+// SAFETY: shared ownership can move between threads when the value is Send and Sync.
+#[cfg(feature = "alloc")]
+unsafe impl<T: Send + Sync> Send for FallibleArc<T> {}
+
+// SAFETY: the value is only exposed through shared references and is Sync.
+#[cfg(feature = "alloc")]
+unsafe impl<T: Send + Sync> Sync for FallibleArc<T> {}
+
+#[cfg(feature = "alloc")]
+impl<T> FallibleArc<T> {
+    /// Allocate and initialize one shared value, returning it on allocation failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original value when the global allocator cannot reserve memory.
+    pub fn try_new(value: T) -> Result<Self, T> {
+        let layout = Layout::new::<ArcInner<T>>();
+        // ArcInner is non-zero-sized because it contains AtomicUsize.
+        // SAFETY: `layout` is valid for one ArcInner<T> allocation.
+        let Some(pointer) = NonNull::new(unsafe { alloc(layout) }.cast::<ArcInner<T>>()) else {
+            return Err(value);
+        };
+        // SAFETY: pointer is a fresh allocation for one ArcInner<T> with this layout.
+        unsafe {
+            pointer.as_ptr().write(ArcInner {
+                strong: AtomicUsize::new(1),
+                value,
+            });
+        };
+        Ok(Self { pointer })
+    }
+
+    /// Try to create another shared owner, returning `None` if the count is saturated.
+    #[must_use]
+    pub fn try_clone(&self) -> Option<Self> {
+        // SAFETY: `self` owns a live strong reference to this allocation.
+        let strong = unsafe { &self.pointer.as_ref().strong };
+        let limit = usize::try_from(isize::MAX).unwrap_or(usize::MAX / 2);
+        let mut current = strong.load(Ordering::Relaxed);
+        loop {
+            if current >= limit {
+                return None;
+            }
+            match strong.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        pointer: self.pointer,
+                    });
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    /// Return the number of live shared owners.
+    #[must_use]
+    pub fn strong_count(&self) -> usize {
+        // SAFETY: `self` owns a live strong reference to this allocation.
+        unsafe { self.pointer.as_ref().strong.load(Ordering::Acquire) }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<T> Deref for FallibleArc<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        // SAFETY: a live strong reference keeps ArcInner allocated and immutable.
+        unsafe { &self.pointer.as_ref().value }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<T: PartialEq> PartialEq for FallibleArc<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<T: Eq> Eq for FallibleArc<T> {}
+
+#[cfg(feature = "alloc")]
+impl<T> Drop for FallibleArc<T> {
+    fn drop(&mut self) {
+        // SAFETY: `self` owns a live strong reference to this allocation.
+        if unsafe { self.pointer.as_ref() }
+            .strong
+            .fetch_sub(1, Ordering::Release)
+            != 1
+        {
+            return;
+        }
+        fence(Ordering::Acquire);
+        // SAFETY: this was the final strong owner, so the value is dropped once.
         unsafe { ptr::drop_in_place(self.pointer.as_ptr()) };
         deallocate_value(self.pointer);
     }
@@ -456,6 +576,40 @@ mod tests {
     };
     #[cfg(feature = "alloc")]
     use core::alloc::{GlobalAlloc, Layout};
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn fallible_arc_shares_and_drops_once() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[derive(Debug)]
+        struct DropCounter(Arc<AtomicUsize>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let first = super::FallibleArc::try_new(DropCounter(Arc::clone(&drops))).expect("allocate");
+        assert_eq!(first.strong_count(), 1);
+        let second = first.try_clone().expect("clone");
+        assert_eq!(first.strong_count(), 2);
+        drop(first);
+        assert_eq!(second.strong_count(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        drop(second);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn fallible_arc_is_send_and_sync_for_send_sync_inner() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<super::FallibleArc<u32>>();
+    }
     #[cfg(feature = "alloc")]
     #[test]
     fn allocation_request_includes_alignment_and_header_space() {

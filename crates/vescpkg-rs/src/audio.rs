@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{AudioChannel, Frequency, SampleRate, VescSeconds, Voltage};
 
+#[cfg(not(target_arch = "arm"))]
 static AUDIO_SAMPLE_TABLE_LEASE: AtomicBool = AtomicBool::new(false);
 
 /// Failure returned by a FOC audio operation.
@@ -66,6 +67,8 @@ pub struct FocAudio {
 #[must_use = "dropping FocAudioSampleTable immediately stops and clears the firmware audio table"]
 pub struct FocAudioSampleTable {
     audio: FocAudio,
+    #[cfg(target_arch = "arm")]
+    flags: &'static crate::runtime::CallbackFlags,
     _samples: &'static [f32],
 }
 
@@ -161,7 +164,13 @@ impl FocAudio {
         if !unsafe { crate::ffi::foc_stop_audio_available() } {
             return Err(FocAudioError::Unavailable);
         }
-        if AUDIO_SAMPLE_TABLE_LEASE
+        #[cfg(target_arch = "arm")]
+        let flags = crate::runtime::current_callback_flags().ok_or(FocAudioError::Unavailable)?;
+        #[cfg(target_arch = "arm")]
+        let lease = &flags.audio_sample_table_lease;
+        #[cfg(not(target_arch = "arm"))]
+        let lease = &AUDIO_SAMPLE_TABLE_LEASE;
+        if lease
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
@@ -177,15 +186,17 @@ impl FocAudio {
             )
         } {
             None => {
-                release_sample_table();
+                release_sample_table(lease);
                 Err(FocAudioError::Unavailable)
             }
             Some(false) => {
-                release_sample_table();
+                release_sample_table(lease);
                 Err(FocAudioError::Rejected)
             }
             Some(true) => Ok(FocAudioSampleTable {
                 audio: *self,
+                #[cfg(target_arch = "arm")]
+                flags,
                 _samples: samples,
             }),
         }
@@ -212,13 +223,17 @@ impl Drop for FocAudioSampleTable {
     fn drop(&mut self) {
         // Keep the lease bit set if firmware cannot stop and clear the active table.
         if self.audio.stop(FocAudioStopMode::Reset).is_ok() {
-            release_sample_table();
+            #[cfg(target_arch = "arm")]
+            release_sample_table(&self.flags.audio_sample_table_lease);
+            #[cfg(not(target_arch = "arm"))]
+            release_sample_table(&AUDIO_SAMPLE_TABLE_LEASE);
         }
     }
 }
 
 #[cfg(all(feature = "test-support", not(test)))]
 pub(crate) fn reset_sample_table_lease() {
+    #[cfg(not(target_arch = "arm"))]
     AUDIO_SAMPLE_TABLE_LEASE.store(false, Ordering::Release);
 }
 
@@ -255,8 +270,8 @@ fn c_int_length(length: usize) -> Result<c_int, FocAudioError> {
     c_int::try_from(length).map_err(|_| FocAudioError::BufferTooLong)
 }
 
-fn release_sample_table() {
-    AUDIO_SAMPLE_TABLE_LEASE.store(false, Ordering::Release);
+fn release_sample_table(lease: &AtomicBool) {
+    lease.store(false, Ordering::Release);
 }
 
 fn command_result(result: Option<bool>) -> Result<(), FocAudioError> {

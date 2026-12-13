@@ -1,0 +1,2 @@
+module Vedder.vesc.vescinterface
+singleton VescIf 1.0 VescIf.qml

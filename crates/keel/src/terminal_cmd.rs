@@ -1,0 +1,334 @@
+#![forbid(unsafe_code)]
+//! Allocation-free terminal reporting for Keel Balance.
+
+use core::ffi::CStr;
+use vescpkg_rs::{
+    FirmwareFaultWireCode, FirmwareLog, StatefulCallbackContext, StatefulTerminalHandler,
+    TerminalArgs,
+};
+
+const USAGE: &[u8] = b"keel [status|config|plot on|plot off]";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Status,
+    Config,
+    Plot(Option<bool>),
+    Usage,
+}
+
+fn parse_command(arg: Option<&CStr>, subarg: Option<&CStr>) -> Command {
+    match (arg.map(CStr::to_bytes), subarg.map(CStr::to_bytes)) {
+        (None, _) | (Some(b"status"), None) => Command::Status,
+        (Some(b"config"), None) => Command::Config,
+        (Some(b"plot"), None) => Command::Plot(None),
+        (Some(b"plot"), Some(b"on")) => Command::Plot(Some(true)),
+        (Some(b"plot"), Some(b"off")) => Command::Plot(Some(false)),
+        _ => Command::Usage,
+    }
+}
+
+pub(crate) struct KeelTerminal;
+
+#[derive(Clone, Copy)]
+struct Status {
+    mode: u8,
+    stage: u8,
+    armed: bool,
+    driving: bool,
+    count: u32,
+    observed_hz: u32,
+    active_fault_code: u8,
+    fault_events: u32,
+    persisted: bool,
+    max_work_us: u32,
+}
+
+#[derive(Clone, Copy)]
+struct ConfigSnapshot {
+    board: keel_core::ride::BoardParams,
+    resistance_ohm: f32,
+    drive_a: f32,
+    brake_a: f32,
+    discharge_a: f32,
+    charge_a: f32,
+    min_v: f32,
+    max_v: f32,
+}
+
+impl StatefulTerminalHandler for KeelTerminal {
+    type State = super::Session;
+
+    fn run(ctx: &mut StatefulCallbackContext<'_, Self::State>, mut args: TerminalArgs<'_>) {
+        let arg = args.next();
+        let subarg = args.next();
+        let mut log = FirmwareLog::<192>::new();
+        match parse_command(arg, subarg) {
+            Command::Status => {
+                let snapshot = ctx.with_state(|s| Status {
+                    mode: s.mode as u8,
+                    stage: s.stage,
+                    armed: s.armed,
+                    driving: s.driving,
+                    count: s.count,
+                    observed_hz: s.observed_hz,
+                    active_fault_code: s.active_fault_code,
+                    fault_events: s.fault_events,
+                    persisted: s.persisted,
+                    max_work_us: s.max_work_us,
+                });
+                let fw = ctx.firmware();
+                let telemetry = fw.telemetry();
+                let fault_desc = telemetry.firmware_fault_description_for(
+                    FirmwareFaultWireCode::from_wire_code(snapshot.active_fault_code),
+                );
+                let abi_rev = fw
+                    .capabilities()
+                    .revision()
+                    .minimum_slot_count()
+                    .and_then(|count| u32::try_from(count).ok());
+                format_status_line(&mut log, snapshot, fault_desc, abi_rev);
+            }
+            Command::Config => {
+                let snapshot = ctx.with_state(|s| ConfigSnapshot {
+                    board: s.config.board,
+                    resistance_ohm: s.resistance_ohm,
+                    drive_a: s.config.drive_a,
+                    brake_a: s.config.brake_a,
+                    discharge_a: s.config.discharge_a,
+                    charge_a: s.config.charge_a,
+                    min_v: s.config.min_v,
+                    max_v: s.config.max_v,
+                });
+                format_config_line(&mut log, snapshot);
+            }
+            Command::Plot(setting) => {
+                let enabled = if let Some(enabled) = setting {
+                    ctx.with_state_mut(|s| s.plot_enabled = enabled);
+                    enabled
+                } else {
+                    ctx.with_state(|s| s.plot_enabled)
+                };
+                format_plot_line(&mut log, enabled);
+            }
+            Command::Usage => log.write_bytes(USAGE),
+        }
+        ctx.with_effects(|effects| {
+            let _ = log.flush(effects);
+        });
+    }
+}
+
+fn format_plot_line<const N: usize>(log: &mut FirmwareLog<N>, enabled: bool) {
+    log.write_bytes(b"keel plot: ");
+    log.write_bytes(if enabled { b"on" } else { b"off" });
+}
+
+fn bool_byte(value: bool) -> u8 {
+    u8::from(value)
+}
+
+fn write_fixed<const N: usize>(log: &mut FirmwareLog<N>, value: f32) {
+    if !value.is_finite() {
+        log.write_bytes(b"?");
+        return;
+    }
+    let scaled = vesc_protocol::buffer::saturating_trunc_f32_to_u32(value.abs() * 1000.0 + 0.5);
+    if value.is_sign_negative() {
+        log.write_bytes(b"-");
+    }
+    log.write_u32(scaled / 1000);
+    log.write_bytes(b".");
+    let fractional = scaled % 1000;
+    if fractional < 100 {
+        log.write_bytes(b"0");
+    }
+    if fractional < 10 {
+        log.write_bytes(b"0");
+    }
+    log.write_u32(fractional);
+}
+
+fn format_status_line<const N: usize>(
+    log: &mut FirmwareLog<N>,
+    s: Status,
+    fault_desc: Option<&str>,
+    abi_rev: Option<u32>,
+) {
+    log.write_bytes(b"mode=");
+    log.write_bytes(match s.mode {
+        0 => b"disarmed",
+        1 => b"handtest",
+        _ => b"ride",
+    });
+    log.write_bytes(b" stage=");
+    log.write_u8_decimal(s.stage);
+    log.write_bytes(b" armed=");
+    log.write_u8_decimal(bool_byte(s.armed));
+    log.write_bytes(b" driving=");
+    log.write_u8_decimal(bool_byte(s.driving));
+    log.write_bytes(b" count=");
+    log.write_u32(s.count);
+    log.write_bytes(b" observed_hz=");
+    log.write_u32(s.observed_hz);
+    log.write_bytes(b" active_fault_code=");
+    log.write_u8_decimal(s.active_fault_code);
+    if let Some(description) = fault_desc {
+        log.write_bytes(b"(");
+        log.write_bytes(description.as_bytes());
+        log.write_bytes(b")");
+    }
+    if let Some(revision) = abi_rev {
+        log.write_bytes(b" abi=");
+        log.write_u32(revision);
+    }
+    log.write_bytes(b" fault_events=");
+    log.write_u32(s.fault_events);
+    log.write_bytes(b" persisted=");
+    log.write_u8_decimal(bool_byte(s.persisted));
+    log.write_bytes(b" max_work_us=");
+    log.write_u32(s.max_work_us);
+}
+
+fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapshot) {
+    log.write_bytes(b"radius_m=");
+    write_fixed(log, c.board.radius_m);
+    log.write_bytes(b" kt_nm_per_a=");
+    write_fixed(log, c.board.kt_nm_per_a);
+    log.write_bytes(b" mass_kg=");
+    write_fixed(log, c.board.mass_kg);
+    log.write_bytes(b" pole_pairs=");
+    log.write_u32(u32::from(c.board.pole_pairs));
+    log.write_bytes(b" resistance_ohm=");
+    write_fixed(log, c.resistance_ohm);
+    log.write_bytes(b" drive_a=");
+    write_fixed(log, c.drive_a);
+    log.write_bytes(b" brake_a=");
+    write_fixed(log, c.brake_a);
+    log.write_bytes(b" discharge_a=");
+    write_fixed(log, c.discharge_a);
+    log.write_bytes(b" charge_a=");
+    write_fixed(log, c.charge_a);
+    log.write_bytes(b" min_v=");
+    write_fixed(log, c.min_v);
+    log.write_bytes(b" max_v=");
+    write_fixed(log, c.max_v);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Command, ConfigSnapshot, Status, format_config_line, format_plot_line, format_status_line,
+        parse_command,
+    };
+
+    #[test]
+    fn formats_status_fields() {
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_status_line(
+            &mut log,
+            Status {
+                mode: 2,
+                stage: 3,
+                armed: true,
+                driving: false,
+                count: 42,
+                observed_hz: 500,
+                active_fault_code: 7,
+                fault_events: 9,
+                persisted: true,
+                max_work_us: 1200,
+            },
+            None,
+            None,
+        );
+        assert_eq!(log.as_bytes(), b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persisted=1 max_work_us=1200");
+    }
+
+    #[test]
+    fn formats_named_fault_and_abi_revision() {
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_status_line(
+            &mut log,
+            Status {
+                mode: 0,
+                stage: 0,
+                armed: false,
+                driving: false,
+                count: 0,
+                observed_hz: 0,
+                active_fault_code: 3,
+                fault_events: 0,
+                persisted: false,
+                max_work_us: 0,
+            },
+            Some("OVER_VOLTAGE"),
+            Some(123),
+        );
+        let named_fault = b"active_fault_code=3(OVER_VOLTAGE)";
+        assert!(
+            log.as_bytes()
+                .windows(named_fault.len())
+                .any(|w| w == named_fault)
+        );
+        assert!(log.as_bytes().windows(8).any(|w| w == b" abi=123"));
+    }
+
+    #[test]
+    fn formats_config_fields() {
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_config_line(
+            &mut log,
+            ConfigSnapshot {
+                board: keel_core::ride::BoardParams::pint(),
+                resistance_ohm: 0.05,
+                drive_a: 55.,
+                brake_a: 35.,
+                discharge_a: 22.,
+                charge_a: 6.,
+                min_v: 45.,
+                max_v: 66.,
+            },
+        );
+        assert!(log.as_bytes().starts_with(b"radius_m="));
+        assert!(log.as_bytes().windows(9).any(|w| w == b" drive_a="));
+        assert!(log.as_bytes().windows(7).any(|w| w == b" max_v="));
+    }
+
+    #[test]
+    fn usage_for_help_or_unknown_argument() {
+        assert_eq!(super::USAGE, b"keel [status|config|plot on|plot off]");
+        assert_eq!(parse_command(None, None), Command::Status);
+        assert_eq!(parse_command(Some(c"config"), None), Command::Config);
+        assert_eq!(parse_command(Some(c"help"), None), Command::Usage);
+        assert_eq!(parse_command(Some(c"unknown"), None), Command::Usage);
+        assert_eq!(
+            parse_command(Some(c"plot"), Some(c"unknown")),
+            Command::Usage
+        );
+    }
+
+    #[test]
+    fn parses_plot_toggle_and_query() {
+        assert_eq!(parse_command(Some(c"plot"), None), Command::Plot(None));
+        assert_eq!(
+            parse_command(Some(c"plot"), Some(c"on")),
+            Command::Plot(Some(true))
+        );
+        assert_eq!(
+            parse_command(Some(c"plot"), Some(c"off")),
+            Command::Plot(Some(false))
+        );
+    }
+
+    #[test]
+    fn formats_plot_state() {
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_plot_line(&mut log, true);
+        assert_eq!(log.as_bytes(), b"keel plot: on");
+
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_plot_line(&mut log, false);
+        assert_eq!(log.as_bytes(), b"keel plot: off");
+    }
+}

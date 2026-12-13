@@ -47,6 +47,8 @@ pub(crate) struct CallbackFlags {
     pub(crate) pwm_callback_active: AtomicBool,
     pub(crate) terminal_owned: AtomicBool,
     pub(crate) terminal_active: AtomicBool,
+    pub(crate) shutdown_inhibit_live: AtomicBool,
+    pub(crate) audio_sample_table_lease: AtomicBool,
 }
 
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
@@ -69,6 +71,8 @@ impl CallbackFlags {
             pwm_callback_active: AtomicBool::new(false),
             terminal_owned: AtomicBool::new(false),
             terminal_active: AtomicBool::new(false),
+            shutdown_inhibit_live: AtomicBool::new(false),
+            audio_sample_table_lease: AtomicBool::new(false),
         }
     }
 

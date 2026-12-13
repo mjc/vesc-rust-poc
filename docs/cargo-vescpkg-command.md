@@ -50,8 +50,12 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
 | `custom-app-data` | package-specific | Send decimal payload bytes to the installed package and wait for app-data |
+| `keel-status` | read-only, package-specific | Read Keel status and diagnostics, including named equilibrium and preview currents, from the installed Keel Balance package |
+| `keel-config` | package-specific | Read or update Keel Balance configuration; persist it as a signature-committed `KL02` EEPROM image when stationary, and auto-calibrate an uninitialized image from VESC motor settings (with no Float Out Boy import) |
+| `keel-trace` | package-specific | Export retained Keel Balance trace samples to CSV, using optional CCM data-recorder backing, and optionally resume the trace afterward |
 | `custom-config` | read-only | Fetch custom-config index 0 as raw bytes |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
+| `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
 | `firmware-imu` | read-only or firmware-config-mutating | Read IMU gains, update them live, or update and store them |
 | `fob-log` | read-only, package-specific | Capture bounded Float Out Boy command 31 responses to stdout or a host CSV file |
 | `fob-trail-config` | read-only or package-config-mutating | Read or update Trail Feel companion config (`SetTrailConfig` saves to EEPROM when stopped) |
@@ -130,10 +134,21 @@ firmware configuration:
 ```console
 cargo run -p cargo-vescpkg -- custom-config --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- firmware-values --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- motion-log --device "Floatwheel PintV" --samples 100 --output motion.csv
 cargo run -p cargo-vescpkg -- firmware-imu --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- lisp-stats --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 ```
+
+`motion-log` requires a new output path and accepts 1 to 65,535 samples
+(default 100). It requests IMU data and selective setup values in sequence on
+one connection. Each complete pair includes both request and reply times in
+microseconds from capture start. A disconnect leaves completed rows in place.
+The firmware reports angles in radians, gyro rates in degrees per second and
+acceleration in g. Speed depends on firmware calibration. The current columns
+are filtered setup totals across controllers, unsuitable for measuring
+individual motor Iq. See the [Keel turn checks](../crates/keel-sim/README.md#check-a-board-recording)
+for timing and motion analysis.
 
 Package-specific read-only probes:
 

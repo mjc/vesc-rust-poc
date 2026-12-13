@@ -33,6 +33,9 @@ const PEDANTIC_PACKAGES: &[&str] = &[
     "vesc-protocol",
     "vescpkg-derive",
     "float-out-boy-protocol",
+    "keel-core",
+    "keel-sim",
+    "vescpkg-build-support",
     "vescpkg-rs-sys",
     "vescpkg-rs-units",
     "vescpkg-rs",
@@ -43,17 +46,20 @@ const PEDANTIC_PACKAGES: &[&str] = &[
 const ARM_CLIPPY_PACKAGES: &[&str] = &[
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
+    "keel",
     "vesc-example-float-out-boy",
 ];
 const SAFE_EXAMPLES: &[&str] = &[
     "examples/alloc-smoke",
     "examples/control-loop-smoke",
+    "crates/keel",
     "examples/float-out-boy",
 ];
 const PACKAGING_EXAMPLES: &[&str] = &[
     "vesc-example-float-out-boy",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
+    "keel",
 ];
 
 fn main() -> ExitCode {
@@ -388,6 +394,21 @@ fn run_clippy_pedantic(root: &Path) -> Result<(), String> {
     args.extend_from_slice(CLIPPY_PEDANTIC_FLAGS);
     cargo_status(root, &args)?;
 
+    // Keel's host build script depends on cargo-vescpkg. Check the crate
+    // itself here. Its SDK dependencies are listed above, and the host CLI
+    // retains the workspace lint policy in run_clippy.
+    let mut keel = vec![
+        "clippy",
+        "-p",
+        "keel",
+        "--all-targets",
+        "--all-features",
+        "--no-deps",
+        "--",
+    ];
+    keel.extend_from_slice(CLIPPY_PEDANTIC_FLAGS);
+    cargo_status(root, &keel)?;
+
     // `--all-features` enables `alloc`, so also check the supported host test
     // helpers without it; conditional imports can otherwise escape this gate.
     let mut host_args = vec![
@@ -461,8 +482,12 @@ fn run_arm_clippy(root: &Path) -> Result<(), String> {
             "--release",
             "--target",
             ARM_TARGET,
-            "--",
         ];
+        if *package == "keel" {
+            // Keep host packaging code out of the ARM lint group.
+            args.push("--no-deps");
+        }
+        args.push("--");
         args.extend_from_slice(CLIPPY_PEDANTIC_FLAGS);
         cargo_status(root, &args)?;
     }

@@ -6,8 +6,11 @@
 
 use crate::types::{JoystickX, JoystickY, PpmAge, PpmInput, RemoteAge};
 use crate::{SignedRatio, VescSeconds};
-use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "arm"))]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
 
+#[cfg(not(target_arch = "arm"))]
 static SHUTDOWN_INHIBIT_LIVE: AtomicBool = AtomicBool::new(false);
 
 /// Failure returned when an input/safety capability is unavailable or rejects a request.
@@ -166,6 +169,8 @@ impl core::ops::Deref for InputsEffects<'_> {
 /// RAII guard that keeps firmware automatic shutdown inhibited.
 #[must_use = "dropping ShutdownInhibit immediately re-enables firmware automatic shutdown"]
 pub struct ShutdownInhibit {
+    #[cfg(target_arch = "arm")]
+    flags: &'static crate::runtime::CallbackFlags,
     _private: (),
 }
 
@@ -174,7 +179,12 @@ impl Drop for ShutdownInhibit {
         // Keep the guard's ownership bit if firmware cannot restore shutdown.
         // SAFETY: `shutdown_disable` takes a boolean scalar with no pointer preconditions.
         if unsafe { crate::ffi::shutdown_disable(false) }.is_some() {
+            #[cfg(not(target_arch = "arm"))]
             SHUTDOWN_INHIBIT_LIVE.store(false, Ordering::Release);
+            #[cfg(target_arch = "arm")]
+            self.flags
+                .shutdown_inhibit_live
+                .store(false, Ordering::Release);
         }
     }
 }
@@ -257,20 +267,30 @@ impl FirmwareInputs {
 
     /// Inhibit firmware automatic shutdown until the guard is dropped.
     pub fn inhibit_shutdown(&self) -> Result<ShutdownInhibit, InputError> {
-        SHUTDOWN_INHIBIT_LIVE
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        #[cfg(target_arch = "arm")]
+        let flags = crate::runtime::current_callback_flags().ok_or(InputError::Unsupported)?;
+        #[cfg(target_arch = "arm")]
+        let live = &flags.shutdown_inhibit_live;
+        #[cfg(not(target_arch = "arm"))]
+        let live = &SHUTDOWN_INHIBIT_LIVE;
+        live.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_err(|_| InputError::Busy)?;
         // SAFETY: `shutdown_disable` takes a boolean scalar with no pointer preconditions.
         if unsafe { crate::ffi::shutdown_disable(true) }.is_none() {
-            SHUTDOWN_INHIBIT_LIVE.store(false, Ordering::Release);
+            live.store(false, Ordering::Release);
             return Err(InputError::Unsupported);
         }
-        Ok(ShutdownInhibit { _private: () })
+        Ok(ShutdownInhibit {
+            #[cfg(target_arch = "arm")]
+            flags,
+            _private: (),
+        })
     }
 }
 
 #[cfg(all(feature = "test-support", not(test)))]
 pub(crate) fn reset_shutdown_inhibit() {
+    #[cfg(not(target_arch = "arm"))]
     SHUTDOWN_INHIBIT_LIVE.store(false, Ordering::Release);
 }
 

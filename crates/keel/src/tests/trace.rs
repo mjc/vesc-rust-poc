@@ -1,0 +1,211 @@
+use super::*;
+
+fn request(r: &mut Rig, op: &[u8]) -> Option<[u8; 64]> {
+    r.session
+        .packet(op, r.input.acquired_us.wrapping_add(600), &r.motor)
+}
+fn page(header: &[u8; 64], index: u16) -> [u8; 12] {
+    let mut op = *b"KEEL\x02\x07\0\0\0\0\0\0";
+    op[6..10].copy_from_slice(&header[8..12]);
+    op[10..].copy_from_slice(&index.to_le_bytes());
+    op
+}
+fn word(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+}
+fn signed(b: &[u8], i: usize) -> i16 {
+    i16::from_le_bytes(b[i..i + 2].try_into().unwrap())
+}
+
+#[test]
+fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
+    let mut r = Rig::default();
+    r.input.acquired_us = u32::MAX - 1_000_000;
+    r.input.sample.rate = -0.25;
+    r.input.sample.speed = 0.125;
+    r.input.sample.iq = -1.5;
+    r.run(641, Pads::Released);
+    let head = request(&mut r, b"KEEL\x02\x06").unwrap();
+    assert_eq!(&head[..8], b"KEEL\x02\x06\0\0");
+    let count = u16::from_le_bytes([head[12], head[13]]);
+    assert_eq!(count, 448);
+    r.run(550, Pads::Released);
+    for index in (0..count).step_by(2) {
+        let bytes = request(&mut r, &page(&head, index)).unwrap();
+        assert_eq!(&head[..14], &bytes[..14]);
+        assert_eq!(&bytes[14..16], &index.to_le_bytes());
+        for j in 0..2 {
+            let row = &bytes[16 + 24 * j..];
+            let k = 641 - u32::from(count) + 1 + u32::from(index) + u32::try_from(j).unwrap();
+            assert_eq!(word(row, 0), (u32::MAX - 1_000_000).wrapping_add(k * 2000));
+            assert_eq!(signed(row, 4), 2000);
+            assert_eq!(signed(row, 6), -1);
+            assert_eq!(signed(row, 8), 100);
+            assert_eq!(signed(row, 10), -250);
+            assert_eq!(signed(row, 12), 125);
+            assert_eq!(signed(row, 16), -300);
+            assert_eq!(signed(row, 18), 0);
+        }
+    }
+    assert!(request(&mut r, &page(&head, count)).is_none());
+    assert_eq!(r.motor.calls.get(), 0);
+    r.input.sample.speed = 0.;
+    r.input.sample.iq = 0.;
+    r.input.sample.rate = 0.;
+    r.run(1, Pads::Released);
+    r.arm();
+    assert!(r.session.armed);
+    assert!(request(&mut r, b"KEEL\x02\x06").is_none());
+    assert!(request(&mut r, &page(&head, 0)).is_none());
+    r.run(5, Pads::Released);
+    request(&mut r, b"KEEL\x02\x03").unwrap();
+    assert!(request(&mut r, &page(&head, 0)).is_none());
+    let new = request(&mut r, b"KEEL\x02\x06").unwrap();
+    assert_eq!(&new[6..8], &[1, 0]);
+    assert_eq!(signed(&new, 12), 5);
+    let odd = request(&mut r, &page(&new, 4)).unwrap();
+    assert_eq!(&odd[40..], &[0; 24]);
+}
+
+#[test]
+fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
+    let mut r = Rig::engaged();
+    let command = r.session.issued;
+    let mut f = r.input;
+    f.acquired_us = f.acquired_us.wrapping_add(2000);
+    f.pads = Pads::One;
+    r.session.publish(
+        Reading {
+            frame: f,
+            adc: [0.125, 3.125],
+            erpm: -201.5,
+            volts: 59.,
+            margin: 1.,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
+            unloaded: false,
+            config_generation: r.session.generation,
+        },
+        f.acquired_us,
+        &r.motor,
+    );
+    assert_eq!(r.motor.releases.get(), 1);
+    r.run(20, Pads::Released);
+    request(&mut r, b"KEEL\x02\x03").unwrap();
+    let head = request(&mut r, b"KEEL\x02\x06").unwrap();
+    assert_eq!(&head[6..8], &[1, 8]);
+    let count = u16::from_le_bytes([head[12], head[13]]);
+    let last = request(&mut r, &page(&head, count - 1)).unwrap();
+    assert_eq!(word(&last, 16), f.acquired_us);
+    assert_eq!(signed(&last, 22), 1600);
+    assert_eq!(signed(&last, 30), -201);
+    assert!((f32::from(signed(&last, 34)) * 0.005 - command).abs() < 0.0026);
+    assert_eq!(signed(&last, 36), 125);
+    assert_eq!(signed(&last, 38), 3125);
+    assert_eq!(r.motor.releases.get(), 1);
+}
+
+#[test]
+fn trace_high_range_keeps_rolling_speed_and_current_without_clipping() {
+    let mut r = Rig::default();
+    r.input.sample.speed = 18.5;
+    r.input.sample.iq = 48.;
+    r.run(1, Pads::Released);
+    let head = request(&mut r, b"KEEL\x02\x06").unwrap();
+    let n = u16::from_le_bytes([head[12], head[13]]);
+    let row = request(&mut r, &page(&head, n - 1)).unwrap();
+    let row = &row[16..40];
+    assert_eq!(signed(row, 12), 18_500);
+    assert_eq!(signed(row, 16), 9_600);
+}
+
+#[test]
+fn trace_requires_matching_id_to_resume_and_keeps_the_arm_challenge() {
+    let mut r = Rig::default();
+    let status = request(&mut r, b"KEEL\x02\x00").unwrap();
+    let snapshot = request(&mut r, b"KEEL\x02\x06").unwrap();
+    let mut resume = *b"KEEL\x02\x08\0\0\0\0";
+    assert!(request(&mut r, &resume).is_none());
+    resume[6..].copy_from_slice(&snapshot[8..12]);
+    assert_eq!(request(&mut r, &resume).unwrap()[5], 8);
+    assert!(request(&mut r, &resume).is_none());
+    assert!(request(&mut r, &page(&snapshot, 0)).is_none());
+    r.run(3, Pads::Released);
+    let next = request(&mut r, b"KEEL\x02\x06").unwrap();
+    assert_ne!(&snapshot[8..12], &next[8..12]);
+    assert_eq!(signed(&next, 12), 3);
+    assert!(request(&mut r, &resume).is_none());
+    let mut arm = *b"KEEL\x02\x04\0\0\0\0";
+    arm[6..].copy_from_slice(&status[8..12]);
+    assert_eq!(request(&mut r, &arm).unwrap()[6], 1);
+    resume[6..].copy_from_slice(&next[8..12]);
+    assert!(request(&mut r, &resume).is_none());
+    assert_eq!(r.motor.calls.get(), 0);
+}
+
+#[test]
+fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
+    use vescpkg_rs::FirmwareDataRecorderBuffer;
+
+    let capacity = 4096 / 24;
+    let mut trace = super::super::trace::Trace::new_with_recorder(Some(
+        FirmwareDataRecorderBuffer::for_test(4096),
+    ))
+    .unwrap();
+    let rig = Rig::default();
+    for index in 0..capacity + 3 {
+        let mut frame = rig.input;
+        frame.acquired_us = u32::try_from(index).unwrap();
+        trace.record(
+            Reading {
+                frame,
+                adc: [0.; 2],
+                erpm: 0.,
+                volts: 0.,
+                margin: 0.,
+                duty: 0.,
+                motor_c: 0.,
+                fet_c: 0.,
+                unloaded: false,
+                config_generation: 0,
+            },
+            None,
+        );
+    }
+    let header = trace.packet(b"\x06").unwrap();
+    assert_eq!(
+        u16::from_le_bytes([header[12], header[13]]) as usize,
+        capacity
+    );
+    let mut page = [0; 7];
+    page[0] = 7;
+    page[1..5].copy_from_slice(&header[8..12]);
+    let data = trace.packet(&page).unwrap();
+    assert_eq!(u32::from_le_bytes(data[16..20].try_into().unwrap()), 3);
+    assert!(trace.packet(b"\x08\0\0\0\0").is_none());
+    let mut resume = [8, 0, 0, 0, 0];
+    resume[1..].copy_from_slice(&header[8..12]);
+    assert!(trace.packet(&resume).is_some());
+
+    let mut fallback = super::super::trace::Trace::new_with_recorder(None).unwrap();
+    let mut frame = rig.input;
+    frame.acquired_us = 99;
+    fallback.record(
+        Reading {
+            frame,
+            adc: [0.; 2],
+            erpm: 0.,
+            volts: 0.,
+            margin: 0.,
+            duty: 0.,
+            motor_c: 0.,
+            fet_c: 0.,
+            unloaded: false,
+            config_generation: 0,
+        },
+        None,
+    );
+    let heap_header = fallback.packet(b"\x06").unwrap();
+    assert_eq!(u16::from_le_bytes([heap_header[12], heap_header[13]]), 1);
+}

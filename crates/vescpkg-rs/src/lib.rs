@@ -533,7 +533,7 @@ pub use vescpkg_rs_units::{
 };
 
 #[cfg(feature = "alloc")]
-pub use alloc::{FallibleBox, VescAllocator};
+pub use alloc::{FallibleArc, FallibleBox, VescAllocator};
 pub use can_bus::{
     CanBus, CanError, CanHardwareType, CanReceiverCallback, CanReceiverGuard, CanReceiverHandler,
     CanReceiverId, CanRemoteMotor, CanStatus, CanStatus2, CanStatus3, CanStatus4, CanStatus5,
@@ -614,7 +614,10 @@ pub use runtime::{
 };
 pub use sample_rate_tracker::{SampleRateTracker, SampleRateTrackingPolicy};
 pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
-pub use terminal::{Terminal, TerminalArgs, TerminalError, TerminalHandler, TerminalRegistration};
+pub use terminal::{
+    StatefulTerminalHandler, StatefulTerminalRegistration, Terminal, TerminalArgs, TerminalError,
+    TerminalHandler, TerminalRegistration,
+};
 pub use thread::{
     Firmware, FirmwareThread, FirmwareThreadControl, FirmwareThreads, SpawnThreadSpec,
     StatefulThread, StatelessFirmwareThread, StatelessThread, StatelessThreadContext,
@@ -679,12 +682,13 @@ pub mod prelude {
         LispCtx, LispValue, MotorOutput, MotorTelemetry, NvmEffects, PackageStart,
         PackageStartError, PackageStopDisposition, PacketWriter, SemaphoreWaitOutcome, SettingsMut,
         SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
-        StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
-        StatelessThread, StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec,
-        ThreadWorkingAreaSize, TypedThreadSpec, VescPackage, Worker, WorkerThread,
+        StatefulLbmExtension, StatefulPackageStart, StatefulTerminalHandler,
+        StatefulTerminalRegistration, StatefulThread, StatelessFirmwareThread, StatelessThread,
+        StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec, ThreadWorkingAreaSize,
+        TypedThreadSpec, VescPackage, Worker, WorkerThread,
     };
     #[cfg(feature = "alloc")]
-    pub use crate::{FallibleBox, VescAllocator};
+    pub use crate::{FallibleArc, FallibleBox, VescAllocator};
     #[cfg(feature = "macros")]
     pub use crate::{VescConfig, VescMessage};
 }

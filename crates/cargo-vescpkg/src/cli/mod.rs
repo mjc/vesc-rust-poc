@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::package_format::PackageCompression;
 
 mod fob;
+mod keel;
 mod packages;
 mod probes;
 mod qml;
@@ -41,6 +42,15 @@ enum Command {
     CustomAppData(CustomAppDataArgs),
     CustomConfig(DeviceArgs),
     FirmwareValues(DeviceArgs),
+    /// Stream read-only firmware IMU and wheel observations to a new CSV.
+    MotionLog {
+        #[command(flatten)]
+        device: DeviceArgs,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value = "100")]
+        samples: NonZeroU16,
+    },
     FirmwareImu(FirmwareImuArgs),
     FobLog(FobLogArgs),
     #[command(name = "fob-trail-config")]
@@ -53,6 +63,12 @@ enum Command {
     FobContactLog(FobContactLogArgs),
     #[command(name = "fob-contact-dump")]
     FobContactDump(FobContactDumpArgs),
+    #[command(name = "keel-status")]
+    KeelStatus(DeviceArgs),
+    #[command(name = "keel-config")]
+    KeelConfig(KeelConfigArgs),
+    #[command(name = "keel-trace")]
+    KeelTrace(KeelTraceArgs),
     LispStats(DeviceArgs),
     #[command(name = "qml-read")]
     QmlRead(QmlReadArgs),
@@ -407,6 +423,48 @@ struct QmlReadArgs {
     device: DeviceArgs,
 }
 
+#[derive(Debug, Clone, PartialEq, Args)]
+struct KeelConfigArgs {
+    #[arg(long)]
+    radius_m: Option<f32>,
+    #[arg(long)]
+    kt: Option<f32>,
+    #[arg(long)]
+    mass_kg: Option<f32>,
+    #[arg(long)]
+    wheel_inertia: Option<f32>,
+    #[arg(long)]
+    posture_gain: Option<f32>,
+    #[arg(long)]
+    drive_a: Option<f32>,
+    #[arg(long)]
+    brake_a: Option<f32>,
+    #[arg(long)]
+    discharge_a: Option<f32>,
+    #[arg(long)]
+    charge_a: Option<f32>,
+    #[arg(long)]
+    min_v: Option<f32>,
+    #[arg(long)]
+    max_v: Option<f32>,
+    #[arg(long)]
+    pole_pairs: Option<u16>,
+    #[arg(long, value_parser = ["physical", "integral"])]
+    eq_mode: Option<String>,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct KeelTraceArgs {
+    #[arg(long, default_value = "keel-trace.csv")]
+    output: PathBuf,
+    #[arg(long)]
+    resume: bool,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct PackageEraseArgs {
     #[command(flatten)]
@@ -433,6 +491,20 @@ where
         Ok(Command::CustomAppData(command)) => probes::run_custom_app_data(command),
         Ok(Command::CustomConfig(command)) => probes::run_custom_config(command),
         Ok(Command::FirmwareValues(command)) => probes::run_firmware_values(command),
+        Ok(Command::MotionLog {
+            device,
+            output,
+            samples,
+        }) => match crate::package_transport::motion::log(device.into_target(), &output, samples) {
+            Ok(()) => {
+                println!("Recorded {samples} motion samples in {}", output.display());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Motion capture failed: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(Command::FirmwareImu(command)) => probes::run_firmware_imu(command),
         Ok(Command::FobLog(command)) => fob::run_fob_log(command),
         Ok(Command::FobTrailConfig(command)) => fob::run_fob_trail_config(command),
@@ -440,6 +512,9 @@ where
         Ok(Command::FobTrailDump(command)) => fob::run_fob_trail_dump(command),
         Ok(Command::FobContactLog(command)) => fob::run_fob_contact_log(command),
         Ok(Command::FobContactDump(command)) => fob::run_fob_contact_dump(command),
+        Ok(Command::KeelStatus(command)) => keel::run_status(command),
+        Ok(Command::KeelConfig(command)) => keel::run_config(command),
+        Ok(Command::KeelTrace(command)) => keel::run_trace(command),
         Ok(Command::LispStats(command)) => probes::run_lisp_stats(command),
         Ok(Command::QmlRead(command)) => qml::run_qml_read(&command),
         Ok(Command::ControlLoopProbe(command)) => probes::run_control_loop_probe(command),
