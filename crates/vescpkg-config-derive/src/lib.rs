@@ -4,7 +4,9 @@
 mod choice;
 mod image;
 mod import;
+mod inputs;
 mod message;
+mod telemetry;
 mod xml;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +77,30 @@ pub fn derive_message(input: proc_macro::TokenStream) -> proc_macro::TokenStream
 #[proc_macro_derive(VescChoice, attributes(vesc_choice))]
 pub fn derive_choice(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     choice::expand(&parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Derive telemetry field metadata from a named struct.
+#[proc_macro_derive(VescTelemetry, attributes(metric))]
+pub fn derive_telemetry(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    telemetry::expand_telemetry(&parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Derive event metadata and event ID matching from an enum.
+#[proc_macro_derive(VescEvent, attributes(event))]
+pub fn derive_event(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    telemetry::expand_event(&parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Derive typed input requirements and selective sampling from a named struct.
+#[proc_macro_derive(VescInputs, attributes(required, optional))]
+pub fn derive_inputs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    inputs::expand(&parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }

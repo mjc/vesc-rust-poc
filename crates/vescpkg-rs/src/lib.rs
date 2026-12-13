@@ -168,7 +168,12 @@ mod alloc;
 mod mem;
 
 mod advanced_foc;
+pub mod app_model;
 mod application;
+pub use app_model::{
+    ControllerConfig, OverrunPolicy, PeriodicClock, Reading, ReadingExt, Sample, SchedulePolicy,
+    Tick, Unavailable, duration_from_10khz_ticks,
+};
 #[cfg(not(target_arch = "arm"))]
 pub use application::simulator::{
     AppSimulator, CsvRideReplay, ReplayError, ReplayFrame, ReplayOptions,
@@ -180,6 +185,12 @@ pub use application::{
     APP_OUTPUT_CAPACITY, AppClock, AppContext, AppEvent, AppFailure, AppInputs, AppOutputs,
     AppReadings, AppSettings, AppTelemetry, BatteryView, ConfigurableApp, ControlInputsView,
     ControllerView, ImuView, MotorView, VescApp,
+};
+pub mod telemetry;
+pub mod typed_inputs;
+pub use telemetry::{
+    EventQueue, EventSchema, EventVariantMeta, MetricSlot, OverflowPolicy, TelemetryFieldMeta,
+    TelemetrySchema,
 };
 #[cfg(feature = "math")]
 mod ahrs;
@@ -230,7 +241,13 @@ pub use control::{
     PidController, SlewRateLimiter,
 };
 pub use firmware_str::FirmwareStr;
+pub use typed_inputs::{
+    FirmwareInputSource, HostInputSource, InputRequirement, InputSignal, InputSource, RequiredAbi,
+    TypedInputs,
+};
 pub use uart::UartDuplexMode;
+#[cfg(feature = "config-derive")]
+pub use vescpkg_config_derive::{VescEvent, VescInputs, VescTelemetry};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -511,6 +528,10 @@ pub use types::*;
 pub mod prelude {
     #[cfg(not(target_arch = "arm"))]
     pub use crate::HostMessageClient;
+    pub use crate::app_model::{
+        ControllerConfig, OverrunPolicy, PeriodicClock, Reading, ReadingExt, Sample,
+        SchedulePolicy, Tick, Unavailable,
+    };
     #[cfg(not(target_arch = "arm"))]
     pub use crate::application::simulator::{
         AppSimulator, CsvRideReplay, ReplayError, ReplayFrame, ReplayOptions,
@@ -522,6 +543,14 @@ pub mod prelude {
         AppClock, AppContext, AppEvent, AppFailure, AppInputs, AppOutputs, AppReadings,
         AppSettings, AppTelemetry, BatteryView, ConfigurableApp, ControlInputsView, ControllerView,
         ImuView, MotorView, VescApp,
+    };
+    pub use crate::telemetry::{
+        EventQueue, EventSchema, EventVariantMeta, MetricSlot, OverflowPolicy, TelemetryFieldMeta,
+        TelemetrySchema,
+    };
+    pub use crate::typed_inputs::{
+        FirmwareInputSource, HostInputSource, InputRequirement, InputSignal, InputSource,
+        RequiredAbi, TypedInputs,
     };
     pub use crate::types::*;
     pub use crate::units::{
@@ -556,6 +585,8 @@ pub mod prelude {
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};
     pub use crate::{MovingAverage, RingBuffer, RingBufferIter};
+    #[cfg(feature = "config-derive")]
+    pub use crate::{VescEvent, VescInputs, VescTelemetry};
 }
 
 /// VESC-domain semantic wrappers over generic embedded units.
