@@ -53,6 +53,8 @@ pub struct ControlLoopState {
     sampled_input: i16,
     output: i16,
     tick_count: u32,
+    #[cfg(feature = "multi-worker")]
+    aux_tick_count: u32,
 }
 
 impl Default for ControlLoopState {
@@ -70,6 +72,8 @@ impl ControlLoopState {
             sampled_input: 0,
             output: 0,
             tick_count: 0,
+            #[cfg(feature = "multi-worker")]
+            aux_tick_count: 0,
         }
     }
 
@@ -95,6 +99,19 @@ impl ControlLoopState {
     #[must_use]
     pub const fn tick_count(self) -> u32 {
         self.tick_count
+    }
+
+    /// Return the number of completed auxiliary worker ticks.
+    #[cfg(feature = "multi-worker")]
+    #[must_use]
+    pub const fn aux_tick_count(self) -> u32 {
+        self.aux_tick_count
+    }
+
+    /// Record one auxiliary worker tick.
+    #[cfg(feature = "multi-worker")]
+    pub fn aux_tick(&mut self) {
+        self.aux_tick_count = self.aux_tick_count.wrapping_add(1);
     }
 
     /// Replace the requested setpoint without touching the sampled input.
@@ -177,6 +194,27 @@ impl Worker for ControlLoopWorker {
     }
 }
 
+/// Bounded auxiliary worker used to exercise multiple package threads.
+#[cfg(feature = "multi-worker")]
+pub struct ControlLoopAuxWorker;
+
+#[cfg(feature = "multi-worker")]
+impl Worker for ControlLoopAuxWorker {
+    type State = ControlLoopState;
+
+    fn start(ctx: &mut ThreadContext<Self::State>) -> Option<Self> {
+        if let Ok(priority) = vescpkg_rs::ThreadPriority::try_new(-1) {
+            let _ = ctx.firmware().threads().set_priority(priority);
+        }
+        Some(Self)
+    }
+
+    fn step(&mut self, ctx: &mut ThreadContext<Self::State>) -> Option<Duration> {
+        let _ = ctx.with_state_mut(ControlLoopState::aux_tick);
+        Some(Duration::from_millis(100))
+    }
+}
+
 struct ControlLoopAppData;
 
 impl AppDataHandler for ControlLoopAppData {
@@ -228,6 +266,16 @@ pub fn start(
     start: &mut StatefulPackageStart<'_, ControlLoopState>,
 ) -> Result<(), PackageStartError> {
     const STACK_BYTES: usize = 1_024;
+    #[cfg(feature = "multi-worker")]
+    start.spawn_threads((
+        ThreadSpec::worker::<ControlLoopWorker, STACK_BYTES>(vescpkg_rs::thread_name!(
+            "Control Loop"
+        )),
+        ThreadSpec::worker::<ControlLoopAuxWorker, STACK_BYTES>(vescpkg_rs::thread_name!(
+            "Control Aux"
+        )),
+    ))?;
+    #[cfg(not(feature = "multi-worker"))]
     start.spawn_threads([ThreadSpec::worker::<ControlLoopWorker, STACK_BYTES>(
         vescpkg_rs::thread_name!("Control Loop"),
     )])?;
@@ -262,6 +310,8 @@ mod tests {
             sampled_input: i16::MIN,
             output: 0,
             tick_count: 0,
+            #[cfg(feature = "multi-worker")]
+            aux_tick_count: 0,
         };
         state.tick();
         assert_eq!(state.output(), i16::MAX);
@@ -362,6 +412,39 @@ mod tests {
         let reply = pkg
             .dispatch_app_data(&encode_status_command())
             .expect("registered callback");
+        let status = ControlLoopStatus::decode(reply.as_bytes().expect("status reply"))
+            .expect("decode status");
+        assert_eq!(status.setpoint(), 100);
+        assert_eq!(status.sampled_input(), 50);
+        assert_eq!(status.output(), 100);
+        assert_eq!(status.tick_count(), 1);
+        assert!(pkg.stop());
+    }
+
+    #[cfg(feature = "multi-worker")]
+    #[test]
+    fn firmware_test_runs_two_workers_on_shared_state_and_dispatches_commands() {
+        let fw = FirmwareTest::new();
+        let pkg = fw.start_package::<ControlLoopPackage>().expect("start");
+        let mut worker = pkg.worker::<ControlLoopWorker>().expect("control worker");
+        let mut aux_worker = pkg
+            .worker::<super::ControlLoopAuxWorker>()
+            .expect("auxiliary worker");
+
+        let reply = pkg
+            .dispatch_app_data(&encode_setpoint_command(100))
+            .expect("dispatch setpoint");
+        assert_eq!(reply.as_bytes(), Some(&[SETPOINT_COMMAND, 0][..]));
+
+        assert_eq!(worker.step(), Some(Duration::from_millis(33)));
+        assert_eq!(aux_worker.step(), Some(Duration::from_millis(100)));
+        assert_eq!(aux_worker.step(), Some(Duration::from_millis(100)));
+        assert_eq!(pkg.with_state(|state| state.tick_count()), Some(1));
+        assert_eq!(pkg.with_state(|state| state.aux_tick_count()), Some(2));
+
+        let reply = pkg
+            .dispatch_app_data(&encode_status_command())
+            .expect("dispatch status");
         let status = ControlLoopStatus::decode(reply.as_bytes().expect("status reply"))
             .expect("decode status");
         assert_eq!(status.setpoint(), 100);
