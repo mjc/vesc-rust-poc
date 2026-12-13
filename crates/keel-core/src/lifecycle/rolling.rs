@@ -1,6 +1,6 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
 use super::{Decision, Fixture, Frame, Pads, Phase, Ride, Stop};
-use crate::ride::EquilibriumMode;
+use crate::ride::{BoardParams, EquilibriumMode};
 
 /// One acquisition stream, including release and remount after an interruption.
 #[derive(Default)]
@@ -10,21 +10,31 @@ pub struct Rolling {
     pushback: f32,
 }
 
-// Refloat's 200 ERPM heel-lift threshold at 15 pole pairs.
-const HEEL_LIFT: f32 = 200. * core::f32::consts::TAU * crate::ride::RADIUS / (60. * 15.);
-
 impl Rolling {
     /// Create a rolling session with the selected equilibrium torque strategy.
     #[must_use]
     pub fn with_mode(mode: EquilibriumMode) -> Self {
-        Self {
+        Self::with_ride(Ride::new(mode))
+    }
+
+    /// Create a rolling session with a validated board profile.
+    #[must_use]
+    pub fn with_params(params: BoardParams) -> Option<Self> {
+        let controller = Ride::with_params(params)?;
+        Some(Self {
             session: Fixture {
-                controller: Ride::new(mode),
+                controller,
                 ..Fixture::default()
             },
             contact_lost: None,
             pushback: 0.,
-        }
+        })
+    }
+
+    /// Board and rider configuration for this session.
+    #[must_use]
+    pub const fn params(&self) -> BoardParams {
+        self.session.controller.params()
     }
 
     /// Create a rolling session with an explicit `Ride` configuration.
@@ -99,6 +109,7 @@ impl Rolling {
         }
         let s = f.sample;
         let time = f.acquired_us;
+        let params = self.params();
         let phase = &mut self.session.phase;
         if !matches!(phase, Phase::Engaged) {
             if bounds.low >= 0. || bounds.high <= 0. {
@@ -106,7 +117,7 @@ impl Rolling {
             }
             // Clear pads can be observed with the tail resting on the ground.
             // Readiness must survive the rider bringing the deck to level.
-            if (s.speed - s.rate * crate::ride::RADIUS).abs() > 0.1 {
+            if (s.speed - s.rate * params.radius_m).abs() > 0.1 {
                 *phase = Phase::Locked;
                 return Ok(Decision::Waiting);
             }
@@ -149,8 +160,8 @@ impl Rolling {
         if s.pitch.abs() > 0.27 || f.roll.abs() > 60_f32.to_radians() {
             return Err(Stop::Attitude);
         }
-        let rotor_speed = s.speed - crate::ride::RADIUS * s.rate;
-        let slow = rotor_speed.abs() < HEEL_LIFT;
+        let rotor_speed = s.speed - params.radius_m * s.rate;
+        let slow = rotor_speed.abs() < params.heel_lift_mps();
         // Pitch is nose-down positive in Keel. A tail drop while rolling
         // forward has the opposite sign to rotor travel.
         if f.pads == Pads::Released
@@ -178,14 +189,21 @@ impl Rolling {
         };
         let step = 3. * s.dt;
         self.pushback += (target - self.pushback).clamp(-step, step);
-        let assistance = if absent || self.pushback.abs() > f32::EPSILON {
+        let optional_assistance = if absent || self.pushback.abs() > f32::EPSILON {
             0.
         } else {
             margin
         };
         self.session
             .controller
-            .control(s, f.vertical, bounds, assistance, self.pushback)
+            .control(
+                s,
+                f.vertical,
+                bounds,
+                !absent,
+                optional_assistance,
+                self.pushback,
+            )
             .map(Decision::Request)
             .ok_or(Stop::Sensor)
     }

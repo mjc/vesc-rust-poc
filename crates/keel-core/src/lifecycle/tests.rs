@@ -544,10 +544,17 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
 
 #[test]
 fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
-    use crate::ride::EquilibriumMode;
+    use crate::ride::{BoardParams, EquilibriumMode};
 
-    let mut runtime =
-        Rolling::with_ride(Ride::new(EquilibriumMode::Integral).with_posture_gain(15.));
+    let params = BoardParams {
+        mode: EquilibriumMode::Integral,
+        posture_gain_deg_per_grade: 15.,
+        radius_m: 0.15,
+        kt_nm_per_a: 0.72,
+        mass_kg: 95.,
+        ..BoardParams::pint()
+    };
+    let mut runtime = Rolling::with_params(params).unwrap();
     let mut f = frame();
     f.sample.pitch = 0.;
     for k in 0..=130 {
@@ -575,6 +582,7 @@ fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
     assert!(runtime.equilibrium_amps().abs() < f32::EPSILON);
     assert_eq!(runtime.ride().mode(), EquilibriumMode::Integral);
     assert!((runtime.ride().posture_gain() - 15.).abs() < f32::EPSILON);
+    assert_eq!(runtime.params(), params);
 
     // Watchdog expiry after receiving a fresh frame must also preserve configuration.
     f.sample.pitch = 0.;
@@ -584,4 +592,67 @@ fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
     assert_eq!(runtime.expire(f.acquired_us + 5000), Some(Stop::Timing));
     assert_eq!(runtime.ride().mode(), EquilibriumMode::Integral);
     assert!((runtime.ride().posture_gain() - 15.).abs() < f32::EPSILON);
+    assert_eq!(runtime.params(), params);
+}
+
+#[test]
+fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
+    use crate::ride::BoardParams;
+
+    let params = BoardParams {
+        radius_m: 0.15,
+        kt_nm_per_a: 0.72,
+        mass_kg: 95.,
+        posture_gain_deg_per_grade: 20.,
+        ..BoardParams::pint()
+    };
+    let mut runtime = Rolling::with_params(params).unwrap();
+    assert!(
+        (runtime.params().heel_lift_mps() - BoardParams::pint().heel_lift_mps() * 0.15 / 0.1325)
+            .abs()
+            < 1e-6
+    );
+    let mut f = frame();
+    f.sample.pitch = 0.;
+    for k in 0..=130 {
+        f.acquired_us += 2000;
+        f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+        runtime.tick(f, f.acquired_us, 1.);
+    }
+    let climb = params.weight() * 0.05 * params.radius_m / params.kt_nm_per_a;
+    f.sample.speed = 3.;
+    f.sample.iq = climb;
+    for _ in 0..1500 {
+        f.acquired_us += 2000;
+        assert!(matches!(
+            runtime.tick(f, f.acquired_us, 1.),
+            Decision::Request(_)
+        ));
+    }
+    let retained = runtime.equilibrium_amps();
+    assert!(
+        (retained - climb).abs() < 0.1,
+        "climb equilibrium {retained}, expected {climb}"
+    );
+    f.acquired_us += 2000;
+    let Decision::Request(with_pushback) = runtime.tick(f, f.acquired_us, 0.) else {
+        panic!()
+    };
+    assert!(runtime.pushback_deg() > 0.);
+    assert!((runtime.equilibrium_amps() - retained).abs() < 0.01);
+    assert!(runtime.equilibrium_amps() <= 0.70 * 60.);
+    assert!(
+        runtime.attitude_amps() > 0.,
+        "nose-up pushback should add positive nose-down-frame feedback"
+    );
+    let expected_attitude = 20. * runtime.pushback_deg() * (0.6075 / params.kt_nm_per_a);
+    assert!(
+        (runtime.attitude_amps() - expected_attitude).abs() < 1e-5,
+        "optional posture must be shed while pushback is active: {} vs {expected_attitude}",
+        runtime.attitude_amps()
+    );
+    assert!(
+        with_pushback > retained,
+        "pushback must add over retained climb support: {with_pushback} <= {retained}"
+    );
 }

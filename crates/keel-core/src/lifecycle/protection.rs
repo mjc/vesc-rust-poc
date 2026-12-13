@@ -1,6 +1,7 @@
 //! Independent vetoes for a low-speed test fixture. The phase-current
 //! caps must already account for firmware derating and battery authority.
 use super::{Bounds, Protection};
+use crate::ride::BoardParams;
 
 /// Measured interlocks. Never infer traction from speed alone.
 #[derive(Clone, Copy)]
@@ -102,6 +103,18 @@ impl Supply {
     /// speed relative to the stator in rad/s, before deck gyro compensation.
     #[must_use]
     pub fn limit(self, phase: Bounds, volts: f32, rotor: f32) -> Option<Bounds> {
+        self.limit_with_kt(phase, volts, rotor, crate::ride::KT)
+    }
+
+    /// Intersect phase limits with pack power using the configured motor constant.
+    #[must_use]
+    pub fn limit_with_kt(
+        self,
+        phase: Bounds,
+        volts: f32,
+        rotor: f32,
+        kt_nm_per_a: f32,
+    ) -> Option<Bounds> {
         if !(phase.usable()
             && volts > 0.
             && volts.is_finite()
@@ -109,7 +122,9 @@ impl Supply {
             && self.charge_a >= 0.
             && self.resistance_ohm > 0.
             && self.resistance_ohm.is_finite()
-            && rotor.is_finite())
+            && rotor.is_finite()
+            && kt_nm_per_a.is_finite()
+            && kt_nm_per_a > 0.)
         {
             return None;
         }
@@ -119,7 +134,7 @@ impl Supply {
             return None;
         }
         let limit = |amps: f32| {
-            let emf = crate::ride::KT * rotor * amps.signum();
+            let emf = kt_nm_per_a * rotor * amps.signum();
             // No copper-loss credit for charging. This keeps the feasible
             // interval connected to zero across the regen power turning point.
             let mut hi = amps.abs();
@@ -157,13 +172,30 @@ impl Envelope {
     /// suppresses assistance while preserving available feedback current.
     #[must_use]
     pub fn rolling(self, e: Electrical, supply: Supply, wheel: f32) -> (Protection, f32) {
+        self.rolling_with_params(e, supply, wheel, BoardParams::pint())
+    }
+
+    /// Compute rolling authority using a board's wheel and motor parameters.
+    #[must_use]
+    pub fn rolling_with_params(
+        self,
+        e: Electrical,
+        supply: Supply,
+        wheel: f32,
+        params: BoardParams,
+    ) -> (Protection, f32) {
+        let Some(params) = params.validate() else {
+            return (Protection::Blocked, 0.);
+        };
         if !(e.duty.abs() <= 1. && self.max_abs_duty > 0. && self.max_abs_duty <= 1.) {
             return (Protection::Blocked, 0.);
         }
         let Protection::Available(phase) = self.phase_limits(e, wheel) else {
             return (Protection::Blocked, 0.);
         };
-        let Some(bounds) = supply.limit(phase, e.volts, wheel / crate::ride::RADIUS) else {
+        let Some(bounds) =
+            supply.limit_with_kt(phase, e.volts, wheel / params.radius_m, params.kt_nm_per_a)
+        else {
             return (Protection::Blocked, 0.);
         };
         // Fade over the final 10 duty points, 2 V or 5 °C before warning.
