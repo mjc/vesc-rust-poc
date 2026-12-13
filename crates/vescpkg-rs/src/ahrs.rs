@@ -5,10 +5,454 @@
 )]
 
 use crate::{
-    AccelerationG, Angle, AngularVelocity, ImuAcceleration, ImuAngularRate, ImuMagneticField,
-    ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
-    ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio,
+    Acceleration, AccelerationG, Angle, AngularVelocity, ImuAcceleration, ImuAngularRate,
+    ImuMagneticField, ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX,
+    ImuQuaternionY, ImuQuaternionZ, ImuReadSample, MahonyPitchGain, MahonyRollGain, Ratio, Speed,
+    VescSeconds,
 };
+
+const KEEL_GRAVITY: f32 = 9.81;
+
+/// Keel attitude estimator with centripetal and longitudinal acceleration compensation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CentripetalAttitude {
+    quaternion: [f32; 4],
+    initialized: bool,
+    last_speed_mps: f32,
+    kp: f32,
+}
+
+impl Default for CentripetalAttitude {
+    fn default() -> Self {
+        Self {
+            quaternion: [1.0, 0.0, 0.0, 0.0],
+            initialized: false,
+            last_speed_mps: 0.0,
+            kp: 0.3,
+        }
+    }
+}
+
+#[allow(
+    clippy::many_single_char_names,
+    reason = "quaternion components use conventional wxyz notation"
+)]
+fn keel_up(quaternion: [f32; 4]) -> [f32; 3] {
+    let [scalar, body_x, body_y, body_z] = quaternion;
+    [
+        2.0 * (body_x * body_z - scalar * body_y),
+        2.0 * (scalar * body_x + body_y * body_z),
+        scalar * scalar - body_x * body_x - body_y * body_y + body_z * body_z,
+    ]
+}
+fn keel_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn keel_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn keel_normalize(q: [f32; 4]) -> Option<[f32; 4]> {
+    if !q.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let norm = crate::sqrt(q.iter().map(|v| v * v).sum());
+    (norm > 0.5 && norm <= 1.5).then(|| q.map(|v| v / norm))
+}
+
+impl CentripetalAttitude {
+    /// Synchronize from a validated firmware quaternion and current speed.
+    pub fn sync(&mut self, q: [f32; 4], speed_mps: f32) -> bool {
+        let Some(q) = keel_normalize(q) else {
+            return false;
+        };
+        if !speed_mps.is_finite() {
+            return false;
+        }
+        self.quaternion = q;
+        self.last_speed_mps = speed_mps;
+        self.initialized = true;
+        true
+    }
+    /// Synchronize from typed firmware orientation and speed.
+    pub fn sync_orientation(&mut self, orientation: ImuOrientation, speed: Speed) -> bool {
+        let q = orientation.quaternion();
+        self.sync(
+            [
+                q.w().as_f32(),
+                q.x().as_f32(),
+                q.y().as_f32(),
+                q.z().as_f32(),
+            ],
+            speed.as_meters_per_second(),
+        )
+    }
+    /// Whether a valid initial quaternion has been received.
+    #[must_use]
+    pub const fn is_initialized(&self) -> bool {
+        self.initialized
+    }
+    /// Current normalized quaternion.
+    #[must_use]
+    pub const fn quaternion(&self) -> [f32; 4] {
+        self.quaternion
+    }
+    /// Current orientation as a typed firmware quaternion.
+    #[must_use]
+    pub fn orientation(&self) -> ImuOrientation {
+        orientation_from_quaternion(self.quaternion)
+    }
+    /// Configure the proportional correction gain.
+    pub fn set_kp(&mut self, kp: f32) {
+        if kp.is_finite() && kp >= 0.0 {
+            self.kp = kp;
+        }
+    }
+    /// Update from raw gyro (rad/s), acceleration (g), speed (m/s), elapsed seconds, and firmware quaternion.
+    #[allow(
+        clippy::many_single_char_names,
+        clippy::indexing_slicing,
+        reason = "fixed-size quaternion and vector algebra uses bounded component indices"
+    )]
+    pub fn update(
+        &mut self,
+        gyro: [f32; 3],
+        accel_g: [f32; 3],
+        speed_mps: f32,
+        dt: f32,
+        firmware_q: [f32; 4],
+    ) -> bool {
+        if !self.initialized
+            || !gyro.iter().chain(accel_g.iter()).all(|v| v.is_finite())
+            || !speed_mps.is_finite()
+            || !dt.is_finite()
+            || dt <= 0.0
+            || dt > 0.02
+        {
+            return self.sync(firmware_q, speed_mps);
+        }
+        let gyro_norm = crate::sqrt(keel_dot(gyro, gyro));
+        if speed_mps.abs() < 0.2
+            && gyro_norm < 0.2
+            && let Some(target) = keel_normalize(firmware_q)
+        {
+            let blend = (self.kp * dt).clamp(0.0, 1.0);
+            let alignment: f32 = self.quaternion.iter().zip(target).map(|(a, b)| a * b).sum();
+            let target = if alignment < 0.0 {
+                target.map(|v| -v)
+            } else {
+                target
+            };
+            let mixed = core::array::from_fn(|i| {
+                self.quaternion[i] + blend * (target[i] - self.quaternion[i])
+            });
+            let norm = crate::sqrt(mixed.iter().map(|v| v * v).sum());
+            self.quaternion = mixed.map(|v| v / norm);
+            self.last_speed_mps = speed_mps;
+            return true;
+        }
+        let u = keel_up(self.quaternion);
+        let yz = u[1] * u[1] + u[2] * u[2];
+        if yz < 0.01 {
+            return false;
+        }
+        let inv_h = 1.0 / crate::sqrt(yz);
+        let y_h = [0.0, u[2] * inv_h, -u[1] * inv_h];
+        let x_h = keel_cross(y_h, u);
+        let omega_z = keel_dot(gyro, u);
+        let dv_dt = ((speed_mps - self.last_speed_mps) / dt).clamp(-12.0, 12.0);
+        self.last_speed_mps = speed_mps;
+        let mut grav = accel_g;
+        for i in 0..3 {
+            grav[i] -= speed_mps * omega_z / KEEL_GRAVITY * y_h[i] + dv_dt / KEEL_GRAVITY * x_h[i];
+        }
+        let grav_norm = crate::sqrt(keel_dot(grav, grav));
+        let mut rates = gyro;
+        if grav_norm > 0.25 {
+            let err = keel_cross(grav.map(|v| v / grav_norm), u);
+            let conf_mag = (1.0 - 2.0 * (grav_norm - 1.0).abs()).clamp(0.0, 1.0);
+            let conf_roll = (1.0 - (gyro[0].abs() - 0.5).max(0.0) / 1.5).clamp(0.15, 1.0);
+            let gain = self.kp * conf_mag * conf_roll;
+            for i in 0..3 {
+                rates[i] += gain * err[i];
+            }
+        }
+        let [w, x, y, z] = self.quaternion;
+        let [gx, gy, gz] = rates;
+        let next = [
+            w + 0.5 * dt * (-x * gx - y * gy - z * gz),
+            x + 0.5 * dt * (w * gx + y * gz - z * gy),
+            y + 0.5 * dt * (w * gy - x * gz + z * gx),
+            z + 0.5 * dt * (w * gz + x * gy - y * gx),
+        ];
+        let norm = crate::sqrt(next.iter().map(|v| v * v).sum());
+        if !norm.is_finite() || norm <= 0.0 {
+            return false;
+        }
+        self.quaternion = next.map(|v| v / norm);
+        true
+    }
+    /// Integrate one typed IMU sample.
+    pub fn update_sample(
+        &mut self,
+        gyro: ImuAngularRate,
+        acceleration: ImuAcceleration,
+        speed: Speed,
+        dt: VescSeconds,
+        firmware: ImuOrientation,
+    ) -> bool {
+        let gyro = gyro.map_axes(|x, y, z| {
+            [
+                x.angular_velocity().as_radians_per_second(),
+                y.angular_velocity().as_radians_per_second(),
+                z.angular_velocity().as_radians_per_second(),
+            ]
+        });
+        let accel = acceleration.map_axes(|x, y, z| {
+            [
+                x.acceleration().as_g(),
+                y.acceleration().as_g(),
+                z.acceleration().as_g(),
+            ]
+        });
+        let q = firmware.quaternion();
+        self.update(
+            gyro,
+            accel,
+            speed.as_meters_per_second(),
+            dt.as_seconds(),
+            [
+                q.w().as_f32(),
+                q.x().as_f32(),
+                q.y().as_f32(),
+                q.z().as_f32(),
+            ],
+        )
+    }
+    /// Nose-down positive Keel pitch in radians.
+    #[must_use]
+    pub fn pitch_rad(&self) -> f32 {
+        crate::asin(keel_up(self.quaternion)[0].clamp(-1.0, 1.0))
+    }
+    /// Nose-down positive typed pitch angle.
+    #[must_use]
+    pub fn pitch(&self) -> Angle {
+        Angle::from_radians(self.pitch_rad())
+    }
+    /// Right-wing-down positive roll in radians.
+    #[must_use]
+    pub fn roll_rad(&self) -> f32 {
+        let u = keel_up(self.quaternion);
+        crate::atan2(u[1], u[2])
+    }
+    /// Right-wing-down positive typed roll angle.
+    #[must_use]
+    pub fn roll(&self) -> Angle {
+        Angle::from_radians(self.roll_rad())
+    }
+    /// Exact Euler pitch derivative for raw body gyro in rad/s.
+    #[must_use]
+    pub fn pitch_rate_rad_s(&self, gyro: [f32; 3]) -> f32 {
+        let u = keel_up(self.quaternion);
+        let yz = u[1] * u[1] + u[2] * u[2];
+        if yz <= 0.0 {
+            0.0
+        } else {
+            -(gyro[1] * u[2] - gyro[2] * u[1]) / crate::sqrt(yz)
+        }
+    }
+    /// Exact Euler pitch derivative for typed body gyro.
+    #[must_use]
+    pub fn pitch_rate(&self, gyro: ImuAngularRate) -> AngularVelocity {
+        let values = gyro.map_axes(|x, y, z| {
+            [
+                x.angular_velocity().as_radians_per_second(),
+                y.angular_velocity().as_radians_per_second(),
+                z.angular_velocity().as_radians_per_second(),
+            ]
+        });
+        AngularVelocity::from_radians_per_second(self.pitch_rate_rad_s(values))
+    }
+    /// World vertical acceleration with gravity removed, in m/s².
+    #[must_use]
+    pub fn vertical_mps2(&self, accel_g: [f32; 3]) -> f32 {
+        KEEL_GRAVITY * (keel_dot(keel_up(self.quaternion), accel_g) - 1.0)
+    }
+    /// World vertical acceleration with gravity removed.
+    #[must_use]
+    pub fn vertical_acceleration(&self, accel: ImuAcceleration) -> Acceleration {
+        let values = accel.map_axes(|x, y, z| {
+            [
+                x.acceleration().as_g(),
+                y.acceleration().as_g(),
+                z.acceleration().as_g(),
+            ]
+        });
+        Acceleration::from_meters_per_second_squared(self.vertical_mps2(values))
+    }
+    /// Stateless exact vertical acceleration and pitch-rate projection.
+    #[must_use]
+    pub fn project_exact(q: [f32; 4], accel_g: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
+        let u = keel_up(q);
+        let yz = u[1] * u[1] + u[2] * u[2];
+        (
+            KEEL_GRAVITY * (keel_dot(u, accel_g) - 1.0),
+            if yz <= 0.0 {
+                0.0
+            } else {
+                -(gy * u[2] - gz * u[1]) / crate::sqrt(yz)
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod centripetal_tests {
+    use super::CentripetalAttitude;
+
+    fn quat(pitch: f32, roll: f32, yaw: f32) -> [f32; 4] {
+        let (sp, cp) = (pitch * 0.5).sin_cos();
+        let (sr, cr) = (roll * 0.5).sin_cos();
+        let (sy, cy) = (yaw * 0.5).sin_cos();
+        [
+            cr * cp * cy + sr * sp * sy,
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+        ]
+    }
+
+    #[test]
+    fn keel_sign_and_exact_pitch_rate() {
+        let q = quat(-10_f32.to_radians(), 35_f32.to_radians(), 0.2);
+        let mut a = CentripetalAttitude::default();
+        assert!(a.sync(q, 0.0));
+        assert!((a.pitch_rad() - 10_f32.to_radians()).abs() < 1e-4);
+        assert!((a.roll_rad() - 35_f32.to_radians()).abs() < 1e-4);
+        let u = super::keel_up(q);
+        let rate = 20_f32.to_radians();
+        let gyro = [
+            0.4,
+            (1.2 * u[1] - rate * crate::sqrt(u[1] * u[1] + u[2] * u[2])) / u[2],
+            1.2,
+        ];
+        assert!((a.pitch_rate_rad_s(gyro) - rate).abs() < 1e-4);
+    }
+
+    #[test]
+    fn coordinated_turns_compensate_all_eight_directions() {
+        for bank_deg in [-35.0_f32, -25.0, 25.0, 35.0] {
+            for direction in [-1.0_f32, 1.0] {
+                let bank = bank_deg.to_radians();
+                let true_q = quat(0.0, bank, 0.0);
+                let speed = 6.0 * direction;
+                let yaw_rate = 9.81 * bank.tan() / speed;
+                let gyro = [0.0, yaw_rate * bank.sin(), yaw_rate * bank.cos()];
+                let u = super::keel_up(true_q);
+                let left = [0.0, bank.cos(), -bank.sin()];
+                let accel = [
+                    u[0] + speed * yaw_rate / 9.81 * left[0],
+                    u[1] + speed * yaw_rate / 9.81 * left[1],
+                    u[2] + speed * yaw_rate / 9.81 * left[2],
+                ];
+                let mut compensated = CentripetalAttitude::default();
+                let mut plain = CentripetalAttitude::default();
+                assert!(compensated.sync(true_q, speed));
+                assert!(plain.sync(true_q, 0.0));
+                let mut max_pitch = 0.0_f32;
+                let mut max_vertical = 0.0_f32;
+                for _ in 0..1000 {
+                    assert!(compensated.update(gyro, accel, speed, 0.002, true_q));
+                    assert!(plain.update(gyro, accel, 0.0, 0.002, true_q));
+                    max_pitch = max_pitch.max(compensated.pitch_rad().abs());
+                    max_vertical = max_vertical.max(compensated.vertical_mps2(accel).abs());
+                }
+                assert!(
+                    max_pitch < 0.15_f32.to_radians(),
+                    "bank={bank_deg} speed={speed}: {} deg",
+                    max_pitch.to_degrees()
+                );
+                assert!(max_vertical < 0.05, "vertical {max_vertical} m/s2");
+                assert!(
+                    plain.pitch_rad().abs() > 3.0_f32.to_radians(),
+                    "uncompensated pitch {} deg",
+                    plain.pitch_rad().to_degrees()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn longitudinal_acceleration_compensates_pitch() {
+        let mut a = CentripetalAttitude::default();
+        assert!(a.sync([1.0, 0.0, 0.0, 0.0], 0.0));
+        let mut speed = 0.0;
+        for _ in 0..750 {
+            speed += 2.5 * 0.002;
+            assert!(a.update(
+                [0.0; 3],
+                [2.5 / 9.81, 0.0, 1.0],
+                speed,
+                0.002,
+                [1.0, 0.0, 0.0, 0.0]
+            ));
+        }
+        assert!(a.pitch_rad().abs() < 0.2_f32.to_radians());
+    }
+
+    #[test]
+    fn typed_wrappers_sync_update_and_project_units() {
+        use crate::{
+            Acceleration, AccelerationG, AngularVelocity, ImuAcceleration, ImuAccelerationX,
+            ImuAccelerationY, ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch,
+            ImuAngularRateRoll, ImuAngularRateYaw, ImuOrientation, ImuQuaternion, ImuQuaternionW,
+            ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, Speed, VescSeconds,
+        };
+        let identity = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+            ImuQuaternionW::new(1.0),
+            ImuQuaternionX::new(0.0),
+            ImuQuaternionY::new(0.0),
+            ImuQuaternionZ::new(0.0),
+        ));
+        let gyro = ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::from_radians_per_second(0.0)),
+            ImuAngularRatePitch::new(AngularVelocity::from_radians_per_second(0.0)),
+            ImuAngularRateYaw::new(AngularVelocity::from_radians_per_second(0.0)),
+        );
+        let acceleration = ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+        );
+        let mut attitude = CentripetalAttitude::default();
+        assert!(attitude.sync_orientation(identity, Speed::from_meters_per_second(0.0)));
+        assert!(attitude.update_sample(
+            gyro,
+            acceleration,
+            Speed::from_meters_per_second(0.0),
+            VescSeconds::from_seconds(0.002),
+            identity
+        ));
+        assert!(attitude.pitch().as_radians().abs() < f32::EPSILON);
+        assert!(attitude.roll().as_radians().abs() < f32::EPSILON);
+        assert_eq!(
+            attitude.pitch_rate(gyro),
+            AngularVelocity::from_radians_per_second(0.0)
+        );
+        assert!(
+            (attitude
+                .vertical_acceleration(acceleration)
+                .as_meters_per_second_squared())
+            .abs()
+                < 1e-5
+        );
+        assert!(attitude.orientation().quaternion().w().as_f32() > 0.999);
+        let _typed_acceleration: Acceleration = attitude.vertical_acceleration(acceleration);
+    }
+}
 
 fn initial_quaternion(
     acceleration: ImuAcceleration,
