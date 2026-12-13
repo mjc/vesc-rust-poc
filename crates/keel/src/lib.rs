@@ -31,7 +31,6 @@
 extern crate std;
 
 use keel_core::Calibration;
-use vesc_protocol::buffer::{CursorError, LeReader, LeWriter};
 use vescpkg_rs::prelude::*;
 mod preview;
 use preview::{Predict, Preview};
@@ -52,7 +51,11 @@ impl VescPackage for Keel {
     fn start(
         start: PackageStart<'_>,
     ) -> Result<StatefulPackageStart<'_, Session>, PackageStartError> {
-        let mut started = start.install_runtime_state(Session::default())?;
+        let mut started =
+            start.install_runtime_state_in_place(vescpkg_rs::init_in_place!(Session {
+                calibration: None,
+                preview: Preview::default()
+            }))?;
         started.register_app_data::<Diagnostics>()?;
         started.register_imu_read_callback::<Predict>()?;
         Ok(started)
@@ -68,10 +71,26 @@ vescpkg_rs::vesc_package!(
     library
 );
 
-const PREFIX: &[u8; 5] = b"KEEL\x01";
 const STATUS: u8 = 0x80;
 const APPLIED: u8 = 0x81;
 const REJECTED: u8 = 0x82;
+
+#[derive(Clone, Copy, vescpkg_rs::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 1, 0], endian = "le")]
+struct InspectRequest;
+
+#[derive(Clone, Copy, vescpkg_rs::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 1, 1], endian = "le")]
+struct ConfigureRequest {
+    radius: u16,
+    pairs: u16,
+    torque: u16,
+    zero: i16,
+}
+
+#[derive(Clone, Copy, vescpkg_rs::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 1, 2], endian = "le")]
+struct PreviewRequest;
 
 #[derive(Clone, Copy)]
 enum Request {
@@ -81,19 +100,16 @@ enum Request {
 
 impl Request {
     fn parse(bytes: &[u8]) -> Option<Self> {
-        match bytes.strip_prefix(PREFIX)? {
-            [0] => Some(Self::Inspect),
-            [1, payload @ ..] if payload.len() == 8 => {
-                let mut reader = LeReader::new(payload);
-                Some(Self::Configure(Calibration::new(
-                    reader.read_u16().ok()?,
-                    reader.read_u16().ok()?,
-                    reader.read_u16().ok()?,
-                    reader.read_i16().ok()?,
-                )))
-            }
-            _ => None,
+        if InspectRequest::decode(bytes).is_some() {
+            return Some(Self::Inspect);
         }
+        let config = ConfigureRequest::decode(bytes)?;
+        Some(Self::Configure(Calibration::new(
+            config.radius,
+            config.pairs,
+            config.torque,
+            config.zero,
+        )))
     }
 }
 
@@ -118,6 +134,25 @@ struct Sample {
     fault: u8,
     raw: [f32; 3],
     derived: [f32; 3],
+}
+
+#[derive(Clone, Copy, vescpkg_rs::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 1], endian = "le")]
+struct SampleReply {
+    code: u8,
+    state: u8,
+    fault: u8,
+    radius: u16,
+    pairs: u16,
+    torque: u16,
+    zero: i16,
+    ticks: u32,
+    erpm: f32,
+    iq: f32,
+    pitch: f32,
+    speed: f32,
+    force: f32,
+    derived_pitch: f32,
 }
 
 impl Sample {
@@ -177,31 +212,29 @@ impl Sample {
         }
     }
 
-    // All scalars little-endian. Absent calibration is all zeros. State,
-    // never the numerical value, determines which readings are available.
-    fn encode(
-        &self,
-        code: u8,
-        calibration: Option<Calibration>,
-        ticks: u32,
-    ) -> Result<[u8; 44], CursorError> {
-        let mut bytes = [0; 44];
-        let mut writer = LeWriter::new(&mut bytes);
-        writer.write_bytes(PREFIX)?;
-        writer.write_u8(code)?;
-        writer.write_u8(self.state)?;
-        writer.write_u8(self.fault)?;
+    // Absent calibration is all zeros. State determines which readings are available.
+    fn encode(&self, code: u8, calibration: Option<Calibration>, ticks: u32) -> [u8; 44] {
         let (radius, pairs, torque, zero) =
             calibration.map(Calibration::values).unwrap_or_default();
-        writer.write_u16(radius)?;
-        writer.write_u16(pairs)?;
-        writer.write_u16(torque)?;
-        writer.write_i16(zero)?;
-        writer.write_u32(ticks)?;
-        for &value in self.raw.iter().chain(&self.derived) {
-            writer.write_f32(value)?;
+        let [erpm, iq, pitch] = self.raw;
+        let [speed, force, derived_pitch] = self.derived;
+        SampleReply {
+            code,
+            state: self.state,
+            fault: self.fault,
+            radius,
+            pairs,
+            torque,
+            zero,
+            ticks,
+            erpm,
+            iq,
+            pitch,
+            speed,
+            force,
+            derived_pitch,
         }
-        Ok(bytes)
+        .to_wire_bytes()
     }
 }
 
@@ -212,12 +245,10 @@ impl AppDataHandler for Diagnostics {
         packet: AppDataPacket<'_>,
         reply: &mut AppDataReply<'_>,
     ) {
-        if packet.as_bytes() == b"KEEL\x01\x02" {
+        if PreviewRequest::decode(packet.as_bytes()).is_some() {
             let preview = ctx.with_state_mut(|session| session.preview);
             let now = ctx.firmware().clock().now().as_ticks();
-            if let Ok(bytes) = preview.encode(now) {
-                let _ = reply.write(&bytes);
-            }
+            let _ = reply.write(&preview.encode(now));
             return;
         }
         let Some(request) = Request::parse(packet.as_bytes()) else {
@@ -227,9 +258,7 @@ impl AppDataHandler for Diagnostics {
         let firmware = ctx.firmware();
         let sample = Sample::read(firmware.imu(), firmware.telemetry(), settings);
         let ticks = firmware.clock().now().as_ticks();
-        if let Ok(bytes) = sample.encode(code, settings, ticks) {
-            let _ = reply.write(&bytes);
-        }
+        let _ = reply.write(&sample.encode(code, settings, ticks));
     }
 }
 

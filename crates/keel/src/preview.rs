@@ -1,5 +1,5 @@
 //! Near-level, non-actuating prediction from one IMU callback.
-use super::{CursorError, LeWriter, PREFIX, Session};
+use super::Session;
 use vescpkg_rs::{ImuReadHandler, ImuReadSample, StatefulCallbackContext};
 
 #[derive(Clone, Copy, Default)]
@@ -10,21 +10,39 @@ pub(super) struct Preview {
     fields: [f32; 5],
 }
 
+#[derive(Clone, Copy, vescpkg_rs::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 1], endian = "le")]
+struct PreviewReply {
+    code: u8,
+    state: u8,
+    reserved: u8,
+    count: u32,
+    ticks: u32,
+    now: u32,
+    first_move: f32,
+    angle: f32,
+    rate: f32,
+    iq: f32,
+    amps: f32,
+}
+
 impl Preview {
-    pub(super) fn encode(self, now: u32) -> Result<[u8; 40], CursorError> {
-        let mut bytes = [0; 40];
-        let mut writer = LeWriter::new(&mut bytes);
-        writer.write_bytes(PREFIX)?;
-        writer.write_u8(0x83)?;
-        writer.write_u8(self.state)?;
-        writer.write_u8(0)?;
-        writer.write_u32(self.count)?;
-        writer.write_u32(self.ticks)?;
-        writer.write_u32(now)?;
-        for value in self.fields {
-            writer.write_f32(value)?;
+    pub(super) fn encode(self, now: u32) -> [u8; 40] {
+        let [first_move, angle, rate, iq, amps] = self.fields;
+        PreviewReply {
+            code: 0x83,
+            state: self.state,
+            reserved: 0,
+            count: self.count,
+            ticks: self.ticks,
+            now,
+            first_move,
+            angle,
+            rate,
+            iq,
+            amps,
         }
-        Ok(bytes)
+        .to_wire_bytes()
     }
 }
 

@@ -109,7 +109,7 @@ fn every_word_in_each_calibration_slot_is_accepted_or_rejected_atomically() {
             let (code, settings) = session.handle(Request::parse(&bytes).unwrap());
             if allowed.contains(&value) {
                 assert_eq!(code, APPLIED);
-                let reply = Sample::default().encode(code, settings, 0).unwrap();
+                let reply = Sample::default().encode(code, settings, 0);
                 assert_eq!(&reply[8..16], &bytes[6..]);
             } else {
                 assert_eq!(code, REJECTED);
