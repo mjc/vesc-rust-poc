@@ -27,6 +27,7 @@ enum Mode {
     Refloat,
     Keel,
     Predictive,
+    Coupled,
     Impedance(impedance::Law),
     Study(momentum::Policy, momentum::Stress),
 }
@@ -175,7 +176,8 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                 let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
                 self.reference.step(pitch, rate, erpm, DT)
             }
-            Mode::Predictive => {
+            Mode::Predictive | Mode::Coupled => {
+                self.prediction.coupled = matches!(mode, Mode::Coupled);
                 assert_eq!(
                     angle.tick, speed.tick,
                     "predictive fixture requires aligned sensors"

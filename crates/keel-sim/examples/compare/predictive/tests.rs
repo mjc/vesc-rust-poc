@@ -229,6 +229,7 @@ fn analytic_newton_terms_match_independent_cost_differences() {
             rate: -0.7,
             surge: 0.12,
             iq: 2.,
+            residual: 0.,
         }; 4],
         sens: &SENS,
         weights: [2., 6., 14., 70.],
@@ -249,6 +250,119 @@ fn analytic_newton_terms_match_independent_cost_differences() {
         for (j, value) in hessian[i].iter().enumerate() {
             let curvature = (right[j] - left[j]) / (2. * step);
             assert!((value - curvature).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn coupled_prediction_matches_the_upright_mechanical_plant() {
+    use super::{PlantState, StepGains, step_plant};
+    use crate::Loads;
+    let plant = Model::default();
+    for iq in [-40., 0., 40.] {
+        for ankle in [-8., 0., 8.] {
+            let state = State {
+                deck: 0.02,
+                deck_rate: -0.15,
+                ..State::default()
+            };
+            let response = plant
+                .evaluate(
+                    state,
+                    Loads {
+                        ankle,
+                        motor: KT * iq,
+                        force: 0.,
+                    },
+                )
+                .unwrap();
+            let input = PlantState {
+                pitch: state.deck,
+                rate: state.deck_rate,
+                iq,
+                ..PlantState::default()
+            };
+            let next = step_plant(
+                input,
+                iq,
+                -ankle,
+                StepGains {
+                    coupled: true,
+                    ..StepGains::compute()
+                },
+            );
+            assert!(((next.rate - input.rate) / DT - response.deck).abs() < 1e-9);
+            assert!(
+                (next.surge / DT - response.axle).abs() < 1e-9,
+                "predicted {} actual {}",
+                next.surge / DT,
+                response.axle
+            );
+        }
+    }
+}
+
+#[test]
+fn coupled_residual_cancels_steady_rim_and_joint_forces_at_constant_speed() {
+    use super::{COUPLING, RADIUS};
+    for iq in [-15., 15.] {
+        let mut controller = Predictive {
+            coupled: true,
+            ..Predictive::default()
+        };
+        for _ in 0..300 {
+            controller.command(0.02, 0., 7. / RADIUS, iq);
+        }
+        // On a steady climb the deck reaction is exactly opposite
+        // the motor. The observed force also includes the lean moment.
+        let expected = -KT * iq * (1. / RADIUS + COUPLING);
+        assert!((controller.residual - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn both_sensitivity_tables_reproduce_rollout_with_nonzero_force_and_torque() {
+    use super::{BLOCK_TICKS, COUPLED_SENS, PlantState, Problem, SENS, StepGains, step_plant};
+    for (coupled, sens) in [(false, &*SENS), (true, &*COUPLED_SENS)] {
+        let gains = StepGains {
+            coupled,
+            ..StepGains::compute()
+        };
+        let mut actual = PlantState {
+            pitch: 0.04,
+            rate: -0.5,
+            iq: 9.,
+            surge: 0.071,
+            residual: -25.,
+        };
+        let mut free = actual;
+        let mut disturbance = 4.;
+        let moves = [-60., 27., 60., -1.];
+        let mut problem = Problem {
+            sens,
+            free_states: [free; 4],
+            u_prev: 0.,
+            weights: [1.; 4],
+        };
+        for (block, &ticks) in BLOCK_TICKS.iter().enumerate() {
+            for _ in 0..ticks {
+                free = step_plant(free, 0., disturbance, gains);
+                actual = step_plant(actual, moves[block], disturbance, gains);
+                disturbance *= gains.alpha_d_hor;
+            }
+            problem.free_states[block] = free;
+            let predicted = problem.state(block, &moves);
+            for difference in [
+                actual.pitch - predicted.pitch,
+                actual.rate - predicted.rate,
+                actual.iq - predicted.iq,
+                actual.surge - predicted.surge,
+            ] {
+                assert!(
+                    difference.abs() < 1e-12,
+                    "coupled={coupled}, block={block}, error={difference}"
+                );
+            }
         }
     }
 }

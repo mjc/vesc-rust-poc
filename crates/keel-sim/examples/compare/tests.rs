@@ -153,14 +153,21 @@ fn equal_inputs_do_not_require_equal_current_or_pitch() {
 
 #[test]
 fn predictive_replays_only_aligned_delayed_measurements() {
+    for mode in [Mode::Predictive, Mode::Coupled] {
+        check_replay(mode);
+    }
+}
+
+fn check_replay(mode: Mode) {
     let case = Case {
         maneuver: Maneuver::Accelerate,
         rider_rate_gain: 0.05,
         ..Case::default()
     };
     let mut rows = Vec::new();
-    run::<2, 10>(case, Mode::Predictive, |r| rows.push(r));
+    run::<2, 10>(case, mode, |r| rows.push(r));
     let mut replay = predictive::Predictive::default();
+    replay.coupled = matches!(mode, Mode::Coupled);
     let mut motor = Drive::<3>::default();
     let mut peak = 0_f64;
     for (tick, row) in rows.iter().enumerate() {
@@ -189,6 +196,12 @@ fn predictive_replays_only_aligned_delayed_measurements() {
 
 #[test]
 fn predictor_preserves_uniform_motion_and_mirrors_slope_and_rider_inputs() {
+    for mode in [Mode::Predictive, Mode::Coupled] {
+        check_mirrors(mode);
+    }
+}
+
+fn check_mirrors(mode: Mode) {
     use terrain::Terrain;
     for (surface, maneuver) in [
         (Terrain::Level, Maneuver::Coast),
@@ -207,7 +220,7 @@ fn predictor_preserves_uniform_motion_and_mirrors_slope_and_rider_inputs() {
             let mut currents = Vec::new();
             let score = trial_on::<2, 10>(
                 c,
-                Mode::Predictive,
+                mode,
                 riders::Profile::Original,
                 surface.model(c),
                 2500,

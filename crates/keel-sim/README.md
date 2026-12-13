@@ -81,6 +81,14 @@ The controller predicts what the deck and wheel will be doing when the next comm
 
 The prediction uses fixed nominal inertia, ankle compliance and mass. The simulated plant integrates rider motion independently. Estimated torque can include rider input or an external disturbance. The experiment cannot identify which one the rider intended. The solver has a fixed iteration budget and runs on the host.
 
+### How does rider motion change the forecast?
+
+Predictive divides the rim force by a fixed effective mass. Coupled allows the rider to rotate as the axle accelerates. Both use the same measurements, motor model, horizon and objective.
+
+For an upright rider, horizontal momentum gives M a + B p″ = T/r and the rider equation gives B a + C p″ = J. Here M includes wheel inertia, B is rider mass times height, C is rider inertia about the axle, p is rider lean, T is motor torque and J is the ankle moment acting on the rider. Eliminating p″ gives an acceleration of (T/r − BJ/C) / (M − B²/C).
+
+Coupled infers J from measured motor current and the change in deck rate. It filters the force needed to explain the remaining difference from measured acceleration over 25 ms and holds that estimate during each forecast. Grade, rider lean, slip and calibration errors can all affect it. The optimizer recomputes how a candidate current changes acceleration under this model. Compare the two forecasts using `--impedance`, including the runs that exceed the model limits.
+
 ## Can Keel hold an established climb and enter the same grade?
 
 `--climbs` runs the predictive controller alone. The fixture chooses a steady posture for ±5% grades, a speed of ±7 m/s and each simulated mass. At constant speed the wheel supplies torque T = Mgr sin(grade). To balance gravity the rider leans by asin(T/(mgh)), with total mass M, rider mass m, height h and wheel radius r. The active ankle moment equals passive stiffness times the difference between lean and deck pitch, minus T.
@@ -96,7 +104,7 @@ Both rider profiles correct deviations from the prescribed lean. At 1.2 s the ri
 
 ## Can the deck yield on impact and still support a climb?
 
-`--impedance` compares Predictive with the Refloat level profile, Fixed, Rotor and six variations of the deck torque law. Use the Original and Reduced rider results separately. Each runs with paired 4 ms measurements, a 6 ms command delay and a 2 ms motor time constant. Runs last 5 s except for the 12.5 s Probe.
+`--impedance` compares Predictive and Coupled with the Refloat level profile, Fixed, Rotor and six variations of the deck torque law. Use the Original and Reduced rider results separately. Each runs with paired 4 ms measurements, a 6 ms command delay and a 2 ms motor time constant. Runs last 5 s except for the 12.5 s Probe.
 
 | Variation | Change from Fixed (512 Nm/rad and 27.2 Nm s/rad) |
 | --- | --- |

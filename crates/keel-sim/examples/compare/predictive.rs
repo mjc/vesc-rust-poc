@@ -31,6 +31,18 @@ const J_DECK: f64 = 0.5;
 const RADIUS: f64 = 0.1325;
 /// Nominal effective translating mass `M + J_w / r^2` (kg).
 const M_EFF: f64 = 88.4;
+// Eliminate rider angular acceleration between the horizontal momentum
+// and ankle equations about upright. The remaining measured force residual
+// includes rider lean, rolling losses, grade and any parameter error.
+const RIDER_HEIGHT: f64 = 1.;
+const ARM: f64 = 70. * RIDER_HEIGHT;
+const COUPLING: f64 = ARM / (8. + ARM * RIDER_HEIGHT);
+const FREE_MASS: f64 = 85. + 0.06 / (RADIUS * RADIUS) - ARM * COUPLING;
+
+fn coupled_force(motor: f64, joint: f64) -> f64 {
+    motor / RADIUS - COUPLING * joint
+}
+
 /// Nominal passive ankle stiffness coupling rider and deck (Nm/rad).
 const K_ANKLE: f64 = 120.0;
 /// Nominal passive ankle damping coupling rider and deck (Nm*s/rad).
@@ -69,7 +81,7 @@ const TERMINAL_MULT: f64 = 2.5;
 /// Fixed maximum active-set projected Newton iterations per control tick.
 const NEWTON_ITERS: usize = 6;
 
-/// Reduced 4-state prediction vector at a discrete instant.
+/// Four dynamic states and the force held over the prediction horizon.
 #[derive(Clone, Copy, Default)]
 struct PlantState {
     /// Deck pitch angle from horizontal, positive nose-down (rad).
@@ -80,6 +92,8 @@ struct PlantState {
     iq: f64,
     /// Transient axle velocity excursion relative to slow travel baseline (m/s).
     surge: f64,
+    /// Net force omitted by the upright model, held over the horizon (N).
+    residual: f64,
 }
 
 /// Precomputed linear transition factors for one `DT` step.
@@ -93,6 +107,7 @@ struct StepGains {
     alpha_v: f64,
     /// Horizon disturbance decay factor per tick `exp(-dt / tau_dist_horizon)`.
     alpha_d_hor: f64,
+    coupled: bool,
 }
 
 impl StepGains {
@@ -101,6 +116,7 @@ impl StepGains {
         let gain_e = -(-ratio).exp_m1();
         let gain_m = 1.0 - gain_e / ratio;
         Self {
+            coupled: false,
             gain_e,
             gain_m,
             alpha_v: (-DT / TAU_VEL).exp(),
@@ -109,7 +125,7 @@ impl StepGains {
     }
 }
 
-/// Advance the 4-state linear prediction model by one `DT` tick under held `u` and `dist`.
+/// Advance the linear prediction model by one `DT` tick under held `u` and `dist`.
 fn step_plant(s: PlantState, u: f64, dist: f64, g: StepGains) -> PlantState {
     let mean_iq = s.iq + g.gain_m * (u - s.iq);
     let next_iq = s.iq + g.gain_e * (u - s.iq);
@@ -117,19 +133,32 @@ fn step_plant(s: PlantState, u: f64, dist: f64, g: StepGains) -> PlantState {
     let alpha = deck_torque / J_DECK;
     let next_pitch = s.pitch + DT * s.rate + 0.5 * DT * DT * alpha;
     let next_rate = s.rate + DT * alpha;
-    let accel_wheel = KT * mean_iq / (RADIUS * M_EFF);
+    let accel_wheel = if g.coupled {
+        let joint = K_ANKLE * s.pitch + C_ANKLE * s.rate - dist;
+        (coupled_force(KT * mean_iq, joint) + s.residual) / FREE_MASS
+    } else {
+        KT * mean_iq / (RADIUS * M_EFF)
+    };
     let next_surge = g.alpha_v * s.surge + DT * accel_wheel;
     PlantState {
         pitch: next_pitch,
         rate: next_rate,
         iq: next_iq,
         surge: next_surge,
+        residual: s.residual,
     }
 }
 
 // The dynamics and block durations are fixed across all trials.
 static SENS: LazyLock<[[PlantState; BLOCKS]; BLOCKS]> =
     LazyLock::new(|| compute_sensitivities(StepGains::compute()));
+
+static COUPLED_SENS: LazyLock<[[PlantState; BLOCKS]; BLOCKS]> = LazyLock::new(|| {
+    compute_sensitivities(StepGains {
+        coupled: true,
+        ..StepGains::compute()
+    })
+});
 
 /// Precomputed sensitivities `sens[block][ctrl]` = `d(x_{block+1}) / d(u_{ctrl})`.
 fn compute_sensitivities(g: StepGains) -> [[PlantState; BLOCKS]; BLOCKS] {
@@ -212,6 +241,8 @@ fn solve_spd_subset(
 /// Causal host-only nonlinear model predictive balance controller.
 #[derive(Default)]
 pub(super) struct Predictive {
+    pub(super) coupled: bool,
+    residual: f64,
     /// Whether the causal observer has been seeded with its first finite sample.
     initialized: bool,
     /// Previous finite deck pitch rate (rad/s) for angular momentum balance.
@@ -245,7 +276,10 @@ impl Predictive {
             return self.fallback_command();
         }
 
-        let gains = StepGains::compute();
+        let gains = StepGains {
+            coupled: self.coupled,
+            ..StepGains::compute()
+        };
         let vel = RADIUS * (rotor + gyro);
         let clamped_iq = mean_iq.clamp(-I_MAX, I_MAX);
 
@@ -265,6 +299,14 @@ impl Predictive {
             let deck_alpha = (gyro - self.prev_gyro) / DT;
             let raw_dist = J_DECK * deck_alpha + KT * clamped_iq + K_ANKLE * pitch + C_ANKLE * gyro;
             let alpha_d = -(-DT / TAU_DIST).exp_m1();
+            if self.coupled {
+                // Use the interval-mean motor torque and gyro impulse. No
+                // estimated rider posture or true terrain enters this fit.
+                let motor = KT * clamped_iq;
+                let joint = -motor - J_DECK * deck_alpha;
+                let residual = FREE_MASS * (dv_step / DT) - coupled_force(motor, joint);
+                self.residual += alpha_d * (residual - self.residual);
+            }
             self.est_dist = (self.est_dist + alpha_d * (raw_dist - self.est_dist))
                 .clamp(-DIST_LIMIT, DIST_LIMIT);
 
@@ -285,6 +327,7 @@ impl Predictive {
             rate: gyro,
             iq: self.est_iq,
             surge: self.est_surge,
+            residual: self.residual,
         };
         let mut dist_pipe = self.est_dist;
         for &queued in &self.cmd_history[1..] {
@@ -335,7 +378,11 @@ impl Predictive {
             free_states[block] = s;
         }
 
-        let sens = &*SENS;
+        let sens = if gains.coupled {
+            &*COUPLED_SENS
+        } else {
+            &*SENS
+        };
         let weights = [
             f64::from(BLOCK_TICKS[0]),
             f64::from(BLOCK_TICKS[1]),

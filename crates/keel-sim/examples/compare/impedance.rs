@@ -206,6 +206,7 @@ fn sweep<const R: usize>(case: Case) {
     for profile in [Profile::Original, Profile::Reduced] {
         for (name, mode) in [
             ("Predictive", Mode::Predictive),
+            ("Coupled", Mode::Coupled),
             ("Refloat", Mode::Refloat),
             ("Fixed", Mode::Keel),
             ("Yield", Mode::Impedance(Law::Yield)),
