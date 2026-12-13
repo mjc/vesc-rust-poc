@@ -108,7 +108,7 @@ impl Problem<'_> {
     fn cost(&self, moves: &Vector) -> f32 {
         let mut cost = 0.;
         let mut prev = self.issued;
-        for (b, &amps) in moves.iter().enumerate() {
+        for (b, &amps) in (0..4).zip(moves) {
             let e = self.free[b].moved(b, moves);
             let p2 = e.pitch * e.pitch;
             let du = amps - prev;
@@ -120,10 +120,14 @@ impl Problem<'_> {
         }
         cost
     }
+    #[expect(
+        clippy::range_plus_one,
+        reason = "Exclusive loop bounds remove the Cortex-M panic_bounds_check branch in the triangular solve"
+    )]
     fn direction(&self, moves: &Vector, bounds: Bounds) -> Option<Vector> {
         let mut h = [[0.; 4]; 4];
         let mut grad = [0.; 4];
-        for (i, &amps) in moves.iter().enumerate() {
+        for (i, &amps) in (0..4).zip(moves) {
             let prev = if i == 0 { self.issued } else { moves[i - 1] };
             h[i][i] = f32::from(TICKS[i]) + SLEW;
             grad[i] = f32::from(TICKS[i]) * amps + SLEW * (amps - prev);
@@ -133,16 +137,16 @@ impl Problem<'_> {
                 h[i + 1][i] = -SLEW;
             }
         }
-        for (b, &free) in self.free.iter().enumerate() {
+        for (b, &free) in (0..4).zip(self.free) {
             let e = free.moved(b, moves);
             let cubic = P4 * e.pitch * e.pitch;
-            for (i, col) in EFFECT.iter().take(b + 1).enumerate() {
+            for (i, col) in (0..b + 1).zip(&EFFECT) {
                 let a = col[b];
                 grad[i] += WEIGHTS[b]
                     * ((P + cubic) * e.pitch * a.pitch
                         + RATE * e.rate * a.rate
                         + SURGE * e.surge * a.surge);
-                for (j, other) in EFFECT.iter().take(i + 1).enumerate() {
+                for (j, other) in (0..i + 1).zip(&EFFECT) {
                     let c = other[b];
                     h[i][j] += WEIGHTS[b]
                         * ((P + 3. * cubic) * a.pitch * c.pitch
@@ -152,7 +156,7 @@ impl Problem<'_> {
             }
         }
         // Remove coordinates that satisfy the one-sided optimality condition.
-        for (i, &amps) in moves.iter().enumerate() {
+        for (i, &amps) in (0..4).zip(moves) {
             if (amps <= bounds.low && grad[i] >= 0.) || (amps >= bounds.high && grad[i] <= 0.) {
                 grad[i] = 0.;
                 h[i] = [0.; 4];

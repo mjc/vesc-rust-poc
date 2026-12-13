@@ -1,0 +1,30 @@
+[package]
+name = "keel-balance"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Keel low-speed balance and handtest package for PintV."
+publish = false
+
+[package.metadata.vescpkg]
+name = "Keel Balance"
+version = "0.1.0"
+audit-builtins = true
+
+[lints]
+workspace = true
+
+[features]
+test-support = ["vescpkg-rs/test-support"]
+
+[dependencies]
+keel-core = { path = "../keel-core" }
+vesc-protocol = { path = "../vesc-protocol" }
+vescpkg-rs = { path = "../vescpkg-rs" }
+
+[build-dependencies]
+cargo-vescpkg = { path = "../cargo-vescpkg", default-features = false }
+vescpkg-build-support = { path = "../vescpkg-build-support" }
+
+[dev-dependencies]
+vescpkg-rs = { path = "../vescpkg-rs", features = ["test-support"] }

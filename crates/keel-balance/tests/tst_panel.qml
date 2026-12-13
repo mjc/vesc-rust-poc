@@ -1,0 +1,63 @@
+import QtQuick 2.15
+import QtTest 1.2
+import Vedder.vesc.vescinterface 1.0
+
+TestCase {
+    name: "Balance"
+    when: windowShown
+    width: 360
+    height: 740
+    visible: true
+    property var panel
+
+    function init() {
+        VescIf.portConnected = true
+        VescIf.writes = []
+        var component = Qt.createComponent("../package/ui.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        panel = createTemporaryObject(component, this, {width: width, height: height})
+        verify(panel !== null)
+    }
+
+    function respond(mode, stage, tick) {
+        var data = new Uint8Array(56)
+        data.set([75,69,69,76,2,1,mode,stage])
+        var v = new DataView(data.buffer)
+        v.setUint32(8,tick,true)
+        v.setUint32(12,tick,true)
+        v.setFloat32(48,59.8,true)
+        VescIf.customAppDataReceived(data.buffer)
+    }
+
+    function test_select_does_not_claim_engagement() {
+        var hand = findChild(panel,"handtest")
+        verify(!hand.enabled)
+        respond(0,0,321)
+        tryVerify(function(){return hand.enabled && hand.width > 0})
+        waitForRendering(panel)
+        mouseClick(hand)
+        compare(VescIf.writes.length,1)
+        compare(VescIf.writes[0].join(), "75,69,69,76,2,1,65,1,0,0")
+        verify(!hand.enabled)
+        respond(1,2,400)
+        compare(panel.mode,1)
+        verify(!findChild(panel,"balance").enabled)
+        compare(panel.stage,2)
+        respond(1,4,490)
+        respond(0,0,440)
+        compare(panel.stage,4)
+        mouseClick(findChild(panel,"stop"))
+        compare(VescIf.writes[1].join(),"75,69,69,76,2,3")
+    }
+
+    function test_disconnect_and_timeout_inhibit_selection() {
+        respond(0,0,700)
+        tryVerify(function(){return !panel.live},2000)
+        verify(!findChild(panel,"handtest").enabled)
+        respond(0,0,900)
+        VescIf.portConnected = false
+        verify(!panel.live)
+        verify(!findChild(panel,"balance").enabled)
+        compare(VescIf.writes.length,0)
+    }
+}

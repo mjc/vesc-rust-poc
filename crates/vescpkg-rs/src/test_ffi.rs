@@ -269,6 +269,8 @@ static CONFIG_STORE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static INPUT_CURRENT: AtomicU32 = AtomicU32::new(0);
 static INPUT_CURRENT_UNFILTERED: AtomicU32 = AtomicU32::new(0);
 static DUTY_CYCLE: AtomicU32 = AtomicU32::new(0);
+static FOC_IQ_CURRENT: AtomicU32 = AtomicU32::new(2.5_f32.to_bits());
+static RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static FOC_ID_CURRENT: AtomicU32 = AtomicU32::new(0);
 static HAS_FOC_ID_CURRENT: AtomicBool = AtomicBool::new(false);
 static FOC_AUDIO_AVAILABLE: AtomicBool = AtomicBool::new(true);
@@ -560,6 +562,8 @@ fn reset_motor_state() {
     INPUT_CURRENT.store(0.0_f32.to_bits(), Ordering::Relaxed);
     INPUT_CURRENT_UNFILTERED.store(8.0_f32.to_bits(), Ordering::Relaxed);
     DUTY_CYCLE.store(0.0_f32.to_bits(), Ordering::Relaxed);
+    RELEASE_COUNT.store(0, Ordering::Relaxed);
+    FOC_IQ_CURRENT.store(2.5_f32.to_bits(), Ordering::Relaxed);
     FOC_ID_CURRENT.store(0.0_f32.to_bits(), Ordering::Relaxed);
     HAS_FOC_ID_CURRENT.store(false, Ordering::Relaxed);
     FOC_AUDIO_AVAILABLE.store(true, Ordering::Relaxed);
@@ -2219,7 +2223,13 @@ pub unsafe fn mc_get_sampling_frequency_now() -> f32 {
     20_000.0
 }
 
-pub unsafe fn mc_release_motor() {}
+pub unsafe fn mc_release_motor() {
+    RELEASE_COUNT.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn motor_release_count() -> usize {
+    RELEASE_COUNT.load(Ordering::Relaxed)
+}
 
 pub unsafe fn mc_wait_for_motor_release(_timeout: f32) -> bool {
     true
@@ -2401,8 +2411,12 @@ pub unsafe fn foc_get_id() -> Option<f32> {
         .then(|| load(&FOC_ID_CURRENT))
 }
 
+pub(crate) fn set_foc_iq_current(value: crate::QCurrent) {
+    store(&FOC_IQ_CURRENT, value.as_amps());
+}
+
 pub unsafe fn foc_get_iq() -> Option<f32> {
-    Some(2.5)
+    Some(load(&FOC_IQ_CURRENT))
 }
 
 pub unsafe fn foc_get_vd() -> Option<f32> {
