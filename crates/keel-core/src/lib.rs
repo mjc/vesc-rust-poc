@@ -2,6 +2,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod balance;
+
 /// Local first move in amps for a fresh predictive solve about upright.
 /// Pitch and pitch rate are nose-down positive in rad and rad/s. The third
 /// input is measured Iq in amps. No queued command, surge or disturbance
