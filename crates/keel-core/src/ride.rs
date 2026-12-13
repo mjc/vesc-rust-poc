@@ -8,42 +8,152 @@ const MASS: f32 = (150. + 27.) * 0.453_592_37;
 const EFFECTIVE_MASS: f32 = MASS + 0.06 / (RADIUS * RADIUS);
 const WEIGHT: f32 = MASS * 9.81;
 
+/// Strategy used to sustain equilibrium torque on grades and steady loads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EquilibriumMode {
+    /// Physical disturbance observer combining wheel momentum and vertical IMU
+    /// slope-rate prediction, decoupled from deck attitude control.
+    #[default]
+    Physical,
+    /// Conventional pitch-error integral baseline (Refloat `ki=0.005`, `ki_limit=30`).
+    Integral,
+}
+
 /// One continuous engagement. All observations use the nose-down positive frame.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Ride {
+    mode: EquilibriumMode,
     center: Option<f32>,
     rate_limit: f32,
     filtered: f32,
     speed: f32,
     load_n: f32,
+    vertical_bias: f32,
+    integral_a: f32,
+    posture_gain_deg_per_grade: f32,
+    last_equilibrium_a: f32,
+    last_attitude_a: f32,
+}
+
+impl Default for Ride {
+    fn default() -> Self {
+        Self::new(EquilibriumMode::Physical)
+    }
+}
+
+fn smoothstep(x: f32, edge0: f32, edge1: f32) -> f32 {
+    let u = ((x - edge0) / (edge1 - edge0)).clamp(0., 1.);
+    u * u * (3. - 2. * u)
 }
 
 impl Ride {
-    /// Estimate signed longitudinal resistance, including unobserved rider motion.
-    /// While rolling, a change in slope changes vertical velocity before the
-    /// deck has to pitch. At low frequency use wheel impulse instead, so
-    /// accelerometer bias cannot integrate indefinitely.
-    fn terrain(&mut self, s: Observation, vertical: f32) -> f32 {
+    /// Create a fresh controller using the chosen equilibrium torque strategy.
+    #[must_use]
+    pub const fn new(mode: EquilibriumMode) -> Self {
+        Self {
+            mode,
+            center: None,
+            rate_limit: 0.,
+            filtered: 0.,
+            speed: 0.,
+            load_n: 0.,
+            vertical_bias: 0.,
+            integral_a: 0.,
+            posture_gain_deg_per_grade: 0.,
+            last_equilibrium_a: 0.,
+            last_attitude_a: 0.,
+        }
+    }
+
+    /// Configure an independent nose-up posture offset (degrees per 100% grade,
+    /// i.e. per `1.0` of `sin(grade)`). Zero keeps the deck level on steady climbs.
+    #[must_use]
+    pub const fn with_posture_gain(mut self, deg_per_grade: f32) -> Self {
+        self.posture_gain_deg_per_grade = deg_per_grade;
+        self
+    }
+
+    /// Equilibrium torque strategy active on this controller.
+    #[must_use]
+    pub const fn mode(&self) -> EquilibriumMode {
+        self.mode
+    }
+
+    /// Last equilibrium current contribution in amps (physical load estimate or
+    /// accumulated integral current).
+    #[must_use]
+    pub const fn equilibrium_amps(&self) -> f32 {
+        self.last_equilibrium_a
+    }
+
+    /// Last attitude PD feedback demand in amps before equilibrium summation.
+    #[must_use]
+    pub const fn attitude_amps(&self) -> f32 {
+        self.last_attitude_a
+    }
+
+    /// Estimated external longitudinal load normalized by nominal weight (`sin(grade)`).
+    #[must_use]
+    pub const fn estimated_grade(&self) -> f32 {
+        self.load_n / WEIGHT
+    }
+
+    /// Estimate signed external longitudinal resistance (Newtons) and return the
+    /// corresponding equilibrium motor current (amps).
+    ///
+    /// At low frequency, wheel impulse (`KT/r * iq - M_eff * dv/dt`) converges to
+    /// the exact gravity and rolling/drag load at steady speed regardless of rider
+    /// mass error, without winding up during flat-ground acceleration. At higher
+    /// frequency, bias-removed world vertical acceleration predicts slope changes
+    /// (`dF_g/dt = (M*g*a_z - F_g*dv/dt) / v`) before the deck pitches.
+    fn update_physical_equilibrium(
+        &mut self,
+        s: Observation,
+        vertical: f32,
+        bounds: Bounds,
+    ) -> f32 {
         let v = s.speed;
         let dv = (v - self.speed).clamp(-15. * s.dt, 15. * s.dt);
         self.speed = v;
-        // For small slopes a_z = v * slope_rate + slope * dv/dt.
-        // Regularize the reciprocal near rest, where grade is unobservable.
-        let inverse = v / (v * v + 4.);
-        let rolling = v * inverse;
-        let change = (WEIGHT * vertical * s.dt - self.load_n * dv) * inverse;
-        // Matched current and wheel momentum over the same sample interval.
-        let impulse = KT / RADIUS * s.iq * s.dt - EFFECTIVE_MASS * dv;
-        let alpha = relax(s.dt / 0.35);
+
+        // Keep equilibrium estimation strictly off throughout the stationary and
+        // handtest speed envelope (<= 0.75 m/s), reaching full authority by 1.75 m/s.
+        let rolling = smoothstep(v.abs(), 0.75, 1.75);
+
+        // World vertical acceleration on any constant grade at constant speed is zero.
+        // Track out slow DC accelerometer/attitude bias so it cannot bias steady torque.
+        let bias_alpha = relax(s.dt / 3.0);
+        self.vertical_bias =
+            (self.vertical_bias + bias_alpha * (vertical - self.vertical_bias)).clamp(-2.0, 2.0);
+        let az = vertical - self.vertical_bias;
+
+        // Guard against wheelslip / unloaded wheel spin: if wheel acceleration
+        // exceeds physical ground acceleration (~12 m/s^2), freeze both the
+        // kinematic prediction and momentum update instead of corrupting `load_n`.
+        let wheel_accel = (dv / s.dt).abs();
+        let (change, measured_n) = if wheel_accel > 12.0 {
+            (0., self.load_n)
+        } else {
+            let inv_v = if rolling > 0. { rolling / v } else { 0. };
+            let max_change = WEIGHT * 2.0 * s.dt;
+            let change =
+                ((WEIGHT * az * s.dt - self.load_n * dv) * inv_v).clamp(-max_change, max_change);
+            let measured_n = rolling * ((KT / RADIUS) * s.iq - EFFECTIVE_MASS * (dv / s.dt));
+            (change, measured_n)
+        };
         let prediction = self.load_n + change;
-        let limit = WEIGHT * 0.15;
-        self.load_n =
-            (prediction + alpha * (rolling * impulse / s.dt - prediction)).clamp(-limit, limit);
-        // Extrapolate over the motor delay and the feedback filter's lag.
-        // Only a fraction of the equivalent rim torque is used. Rider motion
-        // and drag can produce the same measured load as a grade.
-        let ahead = self.load_n + 0.012 * change / s.dt;
-        0.25 * rolling * ahead.clamp(-limit, limit) * RADIUS / KT
+
+        let obs_alpha = relax(s.dt / 0.30);
+        // Reserve >= 30% of live actuator authority for stabilizing attitude feedback,
+        // and cap estimated load at a 25% equivalent grade.
+        let phys_limit_n = WEIGHT * 0.25;
+        let low_n = (0.70 * bounds.low * KT / RADIUS).max(-phys_limit_n);
+        let high_n = (0.70 * bounds.high * KT / RADIUS).min(phys_limit_n);
+        self.load_n = (prediction + obs_alpha * (measured_n - prediction)).clamp(low_n, high_n);
+
+        // Short kinematic lead over motor + 25 Hz EMA lag on active slope transitions.
+        let lead_n = (0.012 * change / s.dt).clamp(-WEIGHT * 0.05, WEIGHT * 0.05);
+        ((self.load_n + lead_n) * RADIUS / KT).clamp(0.70 * bounds.low, 0.70 * bounds.high)
     }
 
     /// Return a phase-current proposal in amps. Vertical acceleration is in
@@ -69,7 +179,7 @@ impl Ride {
             && vertical.abs() <= 80.
             && bounds.usable())
         {
-            *self = Self::default();
+            *self = Self::new(self.mode).with_posture_gain(self.posture_gain_deg_per_grade);
             return None;
         }
         let pitch = s.pitch.to_degrees();
@@ -82,29 +192,52 @@ impl Ride {
         );
         self.center = Some(center);
         // Refloat's level stiffness and rate damping, with elapsed-time
-        // centering and soft start. The load term has no integral authority.
+        // centering and soft start.
         let rate = (0.6 * s.rate.to_degrees() * SCALE).clamp(-self.rate_limit, self.rate_limit);
         self.rate_limit = (self.rate_limit + 100. * s.dt).min(60.);
-        let feedback = 20. * (pitch - center + pushback_deg) * SCALE + rate;
-        let support = if assistance > 0. {
-            self.terrain(s, vertical)
+
+        let eq_amps = match self.mode {
+            EquilibriumMode::Physical => {
+                if assistance > 0. {
+                    assistance * self.update_physical_equilibrium(s, vertical, bounds)
+                } else {
+                    // Do not replay a load inferred during lost contact or pushback.
+                    self.speed = s.speed;
+                    self.load_n = 0.;
+                    0.
+                }
+            }
+            EquilibriumMode::Integral => {
+                self.speed = s.speed;
+                self.load_n = 0.;
+                if assistance > 0. {
+                    let error_deg = pitch - center + pushback_deg;
+                    let max_i = 30. * SCALE;
+                    let low_i = (0.70 * bounds.low).max(-max_i);
+                    let high_i = (0.70 * bounds.high).min(max_i);
+                    self.integral_a = (self.integral_a + error_deg * 0.005 * 720. * SCALE * s.dt)
+                        .clamp(low_i, high_i);
+                    assistance * self.integral_a
+                } else {
+                    self.integral_a = 0.;
+                    0.
+                }
+            }
+        };
+
+        let posture_deg = if self.mode == EquilibriumMode::Physical && assistance > 0. {
+            self.posture_gain_deg_per_grade * (self.load_n / WEIGHT) * assistance
         } else {
-            // Do not replay a load inferred during lost contact.
-            self.speed = s.speed;
-            self.load_n = 0.;
             0.
         };
+        let attitude = 20. * (pitch - center + pushback_deg + posture_deg) * SCALE + rate;
+        self.last_attitude_a = attitude;
+        self.last_equilibrium_a = eq_amps;
+
         let alpha = relax(core::f32::consts::TAU * 25. * s.dt);
-        self.filtered =
-            bounds.project(self.filtered + alpha * (bounds.project(feedback) - self.filtered));
-        // Preserve stabilizing authority even if the load estimate is wrong.
-        let reserve = 0.5 * self.filtered.abs().min(feedback.abs());
-        let extra = if self.filtered * feedback > 0. && support * feedback > 0. {
-            support.clamp(-reserve, reserve)
-        } else {
-            0.
-        };
-        Some(bounds.project(self.filtered + assistance * extra))
+        let target = bounds.project(attitude + eq_amps);
+        self.filtered = bounds.project(self.filtered + alpha * (target - self.filtered));
+        Some(self.filtered)
     }
 }
 
@@ -133,12 +266,249 @@ mod tests {
             let base = level.update(s, 0., bounds).unwrap();
             let loaded = rise.update(s, 3., bounds).unwrap();
             if speed > 0. {
-                assert!(loaded > base + 0.1 && loaded <= 1.5 * base);
+                // Proactive vertical acceleration support acts even when attitude feedback is modest,
+                // while staying within the reserved actuator headroom.
+                assert!(loaded > base + 0.1 && rise.equilibrium_amps() > 0.1);
+                assert!(rise.equilibrium_amps() <= 0.70 * bounds.high);
             } else {
                 assert_eq!(base.to_bits(), loaded.to_bits());
             }
             assert!(rise.update(s, f32::NAN, bounds).is_none());
             assert!(rise.update(s, 0., bounds).unwrap().abs() < f32::EPSILON);
+            assert!(rise.equilibrium_amps().abs() < f32::EPSILON);
         }
+    }
+
+    #[test]
+    fn physical_equilibrium_holds_steady_climb_with_level_deck_and_releases_at_crest() {
+        let mut ride = Ride::default();
+        let bounds = Bounds::symmetric(60.);
+        let grade = 0.05_f32;
+        let climb_amps = WEIGHT * grade * RADIUS / KT;
+
+        // Climb at steady 3 m/s with a completely level deck (pitch = 0, rate = 0).
+        let mut iq = 0_f32;
+        for _ in 0..1500 {
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed: 3.,
+                iq: climb_amps,
+                dt: 0.002,
+            };
+            iq = ride.update(s, 0., bounds).unwrap();
+        }
+        assert!(
+            (iq - climb_amps).abs() < 0.05,
+            "expected equilibrium {climb_amps} A at level deck, got {iq} A"
+        );
+        assert!((ride.estimated_grade() - grade).abs() < 0.001);
+
+        // Crest onto flat ground: motor torque accelerates wheel forward (dv/dt = F/M_eff),
+        // so wheel impulse immediately drops to zero and equilibrium releases cleanly.
+        let mut speed = 3_f32;
+        for _ in 0..600 {
+            let accel = (KT / RADIUS) * iq / EFFECTIVE_MASS;
+            speed += accel * 0.002;
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed,
+                iq,
+                dt: 0.002,
+            };
+            iq = ride.update(s, 0., bounds).unwrap();
+        }
+        assert!(
+            iq.abs() < 0.25 && ride.equilibrium_amps().abs() < 0.25,
+            "expected equilibrium to release on crest, got iq={iq} eq={}",
+            ride.equilibrium_amps()
+        );
+    }
+
+    #[test]
+    fn vertical_dc_bias_does_not_create_steady_state_equilibrium_offset() {
+        let mut ride = Ride::default();
+        let bounds = Bounds::symmetric(60.);
+        let mut iq = 0_f32;
+        for _ in 0..8000 {
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed: 3.,
+                iq: 0.,
+                dt: 0.002,
+            };
+            iq = ride.update(s, 0.25, bounds).unwrap();
+        }
+        assert!(
+            iq.abs() < 0.05,
+            "DC vertical bias should wash out cleanly, got {iq} A"
+        );
+    }
+
+    #[test]
+    fn independent_posture_gain_shifts_reference_without_fighting_equilibrium() {
+        let mut level = Ride::default();
+        let mut pitched = Ride::default().with_posture_gain(20.0);
+        let bounds = Bounds::symmetric(60.);
+        let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
+        for _ in 0..1500 {
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed: 3.,
+                iq: climb_amps,
+                dt: 0.002,
+            };
+            level.update(s, 0., bounds).unwrap();
+            pitched.update(s, 0., bounds).unwrap();
+        }
+        // On a 5% grade, 20 deg/grade requests 1.0 deg nose-up (-1.0 deg in nose-down positive),
+        // so at pitch = 0 the deck pitches nose-up (lower positive drive current than level).
+        let level_out = level
+            .update(
+                Observation {
+                    pitch: 0.,
+                    rate: 0.,
+                    speed: 3.,
+                    iq: climb_amps,
+                    dt: 0.002,
+                },
+                0.,
+                bounds,
+            )
+            .unwrap();
+        let pitched_at_target = pitched
+            .update(
+                Observation {
+                    pitch: (-1.0_f32).to_radians(),
+                    rate: 0.,
+                    speed: 3.,
+                    iq: climb_amps,
+                    dt: 0.002,
+                },
+                0.,
+                bounds,
+            )
+            .unwrap();
+        // Run a few ticks so the 25 Hz EMA settles to the new pitch reference.
+        let mut settled = pitched_at_target;
+        for _ in 0..40 {
+            settled = pitched
+                .update(
+                    Observation {
+                        pitch: (-1.0_f32).to_radians(),
+                        rate: 0.,
+                        speed: 3.,
+                        iq: climb_amps,
+                        dt: 0.002,
+                    },
+                    0.,
+                    bounds,
+                )
+                .unwrap();
+        }
+        assert!(
+            (settled - level_out).abs() < 0.25,
+            "at its 1 deg nose-up target, pitched equilibrium should match level climb current: {settled} vs {level_out}"
+        );
+    }
+
+    #[test]
+    fn physical_equilibrium_converges_for_mismatched_rider_masses_without_flat_windup() {
+        let bounds = Bounds::symmetric(60.);
+        for true_mass_kg in [55.0_f32, 85.0, 115.0] {
+            let mut ride = Ride::default();
+            let grade = 0.05_f32;
+            let climb_amps = true_mass_kg * 9.81 * grade * RADIUS / KT;
+            let mut iq = 0.0_f32;
+            for _ in 0..2000 {
+                let s = Observation {
+                    pitch: 0.,
+                    rate: 0.,
+                    speed: 3.,
+                    iq: climb_amps,
+                    dt: 0.002,
+                };
+                iq = ride.update(s, 0., bounds).unwrap();
+            }
+            assert!(
+                (iq - climb_amps).abs() < 0.05,
+                "mass={true_mass_kg}: expected {climb_amps} A, got {iq} A"
+            );
+        }
+    }
+
+    #[test]
+    fn integral_baseline_holds_level_climb_but_persists_at_crest_without_pitch_error() {
+        let mut integral = Ride::new(EquilibriumMode::Integral);
+        let bounds = Bounds::symmetric(60.);
+        // Accumulate uphill integral from sustained nose-down pitch error.
+        for _ in 0..1000 {
+            let s = Observation {
+                pitch: 0.02,
+                rate: 0.,
+                speed: 3.,
+                iq: 8.3,
+                dt: 0.002,
+            };
+            integral.update(s, 0., bounds).unwrap();
+        }
+        let held = integral.equilibrium_amps();
+        assert!(held > 5.0, "expected accumulated integral, got {held}");
+        // At a crest with pitch = 0 and accelerating wheel, conventional integral stays stuck.
+        let mut speed = 3.0_f32;
+        for _ in 0..300 {
+            speed += 0.5 * 0.002;
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed,
+                iq: held,
+                dt: 0.002,
+            };
+            integral.update(s, 0., bounds).unwrap();
+        }
+        assert!(
+            (integral.equilibrium_amps() - held).abs() < 1e-4,
+            "conventional integral cannot unwind at zero pitch error"
+        );
+    }
+
+    #[test]
+    fn wheelslip_spike_does_not_drive_equilibrium_negative() {
+        let mut ride = Ride::default();
+        let bounds = Bounds::symmetric(60.);
+        let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
+        for _ in 0..1000 {
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed: 3.,
+                iq: climb_amps,
+                dt: 0.002,
+            };
+            ride.update(s, 0., bounds).unwrap();
+        }
+        let before = ride.equilibrium_amps();
+        // Sudden free-spin wheel slip (+20 m/s^2 for 40 ms)
+        let mut speed = 3.0_f32;
+        for _ in 0..20 {
+            speed += 20.0 * 0.002;
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed,
+                iq: climb_amps,
+                dt: 0.002,
+            };
+            ride.update(s, 0., bounds).unwrap();
+        }
+        assert!(
+            (ride.equilibrium_amps() - before).abs() < 0.5,
+            "wheelslip should freeze momentum update: before={before} after={}",
+            ride.equilibrium_amps()
+        );
     }
 }

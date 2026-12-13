@@ -214,3 +214,66 @@ fn reject_invalid_entry_lengths() {
         assert!(model.evaluate(State::default(), Loads::default()).is_none());
     }
 }
+
+#[test]
+fn crest_transition_returns_smoothly_to_flat_and_obeys_power_balance() {
+    for dir in [-1., 1.] {
+        let end = dir * 7.;
+        let start = dir * 20.;
+        let length = 7.;
+        let grade = dir * 0.05_f64.atan();
+        let m = Model {
+            grade,
+            grade_entry: Some(end),
+            grade_exit: Some((start, length)),
+            ..Model::default()
+        };
+        for (x, expected) in [
+            (0., 0.),
+            (end, grade),
+            (start, grade),
+            (start + dir * length, 0.),
+            (start + dir * 2. * length, 0.),
+        ] {
+            let path = m.path(x);
+            assert!((path.angle - expected).abs() < 1e-12);
+            assert!(path.curvature.abs() < 1e-12);
+        }
+        for tick in 0..=100 {
+            let x = start + dir * length * f64::from(tick) * 0.01;
+            let dx = 1e-5;
+            let before = m.path(x - dx);
+            let after = m.path(x + dx);
+            let here = m.path(x);
+            assert!(
+                ((after.elevation - before.elevation) / (2. * dx) - here.angle.sin()).abs() < 1e-8
+            );
+            assert!(((after.angle - before.angle) / (2. * dx) - here.curvature).abs() < 1e-7);
+        }
+        let s = State {
+            x: start + dir * 0.4 * length,
+            speed: dir * 5.,
+            rider: dir * 0.03,
+            rider_rate: dir * 0.1,
+            ..State::default()
+        };
+        let l = Loads {
+            motor: dir * 4.,
+            ankle: dir * 2.,
+            force: 0.,
+        };
+        let rate = m.derivative(s, l).unwrap();
+        let dt = 1e-6;
+        let power = (m.energy(s.offset(rate, dt)) - m.energy(s.offset(rate, -dt))) / (2. * dt);
+        assert!((power - m.power(s, l)).abs() < 2e-5);
+    }
+    for bad in [(0., 5.), (10., 0.), (10., -1.), (-10., 5.), (5., 5.)] {
+        let model = Model {
+            grade: 0.05,
+            grade_entry: Some(7.),
+            grade_exit: Some(bad),
+            ..Model::default()
+        };
+        assert!(model.evaluate(State::default(), Loads::default()).is_none());
+    }
+}

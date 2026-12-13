@@ -1,5 +1,6 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
 use super::{Decision, Fixture, Frame, Pads, Phase, Ride, Stop};
+use crate::ride::EquilibriumMode;
 
 /// One acquisition stream, including release and remount after an interruption.
 #[derive(Default)]
@@ -13,10 +14,54 @@ pub struct Rolling {
 const HEEL_LIFT: f32 = 200. * core::f32::consts::TAU * crate::ride::RADIUS / (60. * 15.);
 
 impl Rolling {
+    /// Create a rolling session with the selected equilibrium torque strategy.
+    #[must_use]
+    pub fn with_mode(mode: EquilibriumMode) -> Self {
+        Self {
+            session: Fixture {
+                controller: Ride::new(mode),
+                ..Fixture::default()
+            },
+            contact_lost: None,
+            pushback: 0.,
+        }
+    }
+
+    /// Create a rolling session with an explicit `Ride` configuration.
+    #[must_use]
+    pub fn with_ride(ride: Ride) -> Self {
+        Self {
+            session: Fixture {
+                controller: ride,
+                ..Fixture::default()
+            },
+            contact_lost: None,
+            pushback: 0.,
+        }
+    }
+
     /// The signed nose-up offset after rate limiting, in degrees.
     #[must_use]
     pub const fn pushback_deg(&self) -> f32 {
         self.pushback
+    }
+
+    /// Last equilibrium current contribution in amps.
+    #[must_use]
+    pub const fn equilibrium_amps(&self) -> f32 {
+        self.session.controller.equilibrium_amps()
+    }
+
+    /// Last attitude PD demand in amps before equilibrium summation.
+    #[must_use]
+    pub const fn attitude_amps(&self) -> f32 {
+        self.session.controller.attitude_amps()
+    }
+
+    /// Estimated external longitudinal load normalized by nominal weight (`sin(grade)`).
+    #[must_use]
+    pub const fn estimated_grade(&self) -> f32 {
+        self.session.controller.estimated_grade()
     }
 
     /// Consume a paired observation. A stop revokes the proposal and all
@@ -26,7 +71,8 @@ impl Rolling {
         match self.advance(f, now, margin) {
             Ok(result) => result,
             Err(reason) => {
-                *self = Self::default();
+                let mode = self.session.controller.mode();
+                *self = Self::with_mode(mode);
                 Decision::Stopped(reason)
             }
         }
@@ -35,7 +81,8 @@ impl Rolling {
     /// Independent watchdog for a completely silent acquisition stream.
     pub fn expire(&mut self, now: u32) -> Option<Stop> {
         let reason = self.session.expire(now)?;
-        *self = Self::default();
+        let mode = self.session.controller.mode();
+        *self = Self::with_mode(mode);
         Some(reason)
     }
 

@@ -10,6 +10,7 @@ mod rolling;
 mod terrain;
 #[cfg(test)]
 mod tests;
+mod trail_feel;
 use keel_sim::{
     Exit, Loads, Model, State,
     timing::{Delivered, Drive, Sensor},
@@ -536,7 +537,7 @@ fn main() {
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--rolling body|axle flat|rise|dip|climb [--no-vertical|REFLOAT_BINARY] | --runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }

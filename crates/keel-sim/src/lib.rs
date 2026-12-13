@@ -39,6 +39,25 @@ impl Model {
                 curvature: incline * 6. * u * (1. - u) / (end * angle.cos()),
             };
         }
+        if let Some((start, length)) = self.grade_exit {
+            let dir = start.signum();
+            let s = dir * (x - start);
+            if s > 0. {
+                let u = (s / length).clamp(0., 1.);
+                let weight = 1. - u * u * (3. - 2. * u);
+                let angle = (incline * weight).asin();
+                let dw_dx = dir * (-6. * u * (1. - u) / length);
+                let base_elev = self
+                    .grade_entry
+                    .map_or(start * incline, |end| incline * (start - 0.5 * end));
+                let delta_elev = dir * incline * length * (u - u.powi(3) * (1. - 0.5 * u));
+                path = Path {
+                    elevation: base_elev + delta_elev,
+                    angle,
+                    curvature: incline * dw_dx / angle.cos(),
+                };
+            }
+        }
         let Some(f) = self.feature else {
             return path;
         };
@@ -93,6 +112,8 @@ pub struct Model {
     pub grade: f64,
     /// Signed distance from the flat origin to the full grade (m).
     pub grade_entry: Option<f64>,
+    /// Optional crest `(start_m, length_m)` returning smoothly from `grade` to flat.
+    pub grade_exit: Option<(f64, f64)>,
     /// Optional rise or dip superimposed on the grade.
     pub feature: Option<Feature>,
 }
@@ -112,6 +133,7 @@ impl Default for Model {
             damping: 6.0,
             grade: 0.0,
             grade_entry: None,
+            grade_exit: None,
             feature: None,
         }
     }
@@ -181,6 +203,15 @@ impl Model {
             && self
                 .grade_entry
                 .is_none_or(|end| end.is_finite() && end != 0.)
+            && self.grade_exit.is_none_or(|(start, length)| {
+                start.is_finite()
+                    && length.is_finite()
+                    && start != 0.
+                    && length > 0.
+                    && self.grade_entry.is_none_or(|end| {
+                        end.signum() == start.signum() && start.abs() >= end.abs()
+                    })
+            })
             && self.feature.is_none_or(|f| {
                 // Maximum absolute derivative of cos^4(pi x/L).
                 let slope = 0.75 * 3_f64.sqrt() * core::f64::consts::PI * f.height.abs() / f.length;

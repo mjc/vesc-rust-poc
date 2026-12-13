@@ -1,8 +1,10 @@
 //! End-to-end rolling fixture. One mount, launch, road feature, brake and
 //! heel lift. The synthetic rider alone knows the desired speed.
+use super::trail_feel::{Preset as TrailPreset, TrailFeel};
 use keel_core::{
     balance::Observation,
     lifecycle::{Decision, Electrical, Envelope, Frame, Pads, Protection, Rolling, Stop, Supply},
+    ride::EquilibriumMode,
 };
 use keel_sim::{
     Feature, Loads, Model, State,
@@ -17,12 +19,13 @@ enum Trial {
     Axle,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Road {
     Flat,
     Rise,
     Dip,
     Climb,
+    Crest,
 }
 
 impl Road {
@@ -45,8 +48,17 @@ impl Road {
                 m.grade = sign * 0.05_f64.atan();
                 m.grade_entry = Some(sign * 7.);
             }
+            Self::Crest => {
+                m.grade = sign * 0.05_f64.atan();
+                m.grade_entry = Some(sign * 7.);
+                m.grade_exit = Some((sign * 30., 7.));
+            }
         }
         m
+    }
+
+    const fn is_cruise_road(self) -> bool {
+        matches!(self, Self::Climb | Self::Crest)
     }
 }
 
@@ -121,6 +133,81 @@ fn sustained_climb_supplies_the_grade_load_in_both_directions() {
     }
 }
 
+#[test]
+fn trail_feel_mirrors_flat_rise_dip_and_climb() {
+    for road in [Road::Flat, Road::Rise, Road::Dip, Road::Climb] {
+        let mut positive = Controller::TrailFeel(TrailFeel::default());
+        let mut negative = Controller::TrailFeel(TrailFeel::default());
+        let mut pos = Vec::new();
+        let mut neg = Vec::new();
+        let p = run(Trial::Ride, &mut positive, 1.0, road, |row| {
+            pos.push((row.state.deck, row.state.speed, row.iq));
+        });
+        let n = run(Trial::Ride, &mut negative, -1.0, road, |row| {
+            neg.push((row.state.deck, row.state.speed, row.iq));
+        });
+        assert_eq!(p, n, "{road:?}");
+        assert_eq!(pos.len(), neg.len(), "{road:?}");
+        for (p, n) in pos.iter().zip(neg) {
+            assert!((p.0 + n.0).abs() < 1e-10, "{road:?} pitch {p:?} {n:?}");
+            assert!((p.1 + n.1).abs() < 1e-10, "{road:?} speed {p:?} {n:?}");
+            assert!((p.2 + n.2).abs() < 1e-5, "{road:?} current {p:?} {n:?}");
+        }
+    }
+}
+
+#[test]
+fn crest_releases_equilibrium_cleanly_across_physical_integral_and_trail_feel() {
+    for sign in [-1., 1.] {
+        let mut keel_crest_pitch: f64 = 0.;
+        let mut keel_end_eq: f64 = 0.;
+        let res = run(
+            Trial::Ride,
+            &mut Controller::Keel,
+            sign,
+            Road::Crest,
+            |row| {
+                if sign * row.state.x >= 30. {
+                    keel_crest_pitch = keel_crest_pitch.max(row.state.deck.to_degrees().abs());
+                }
+                keel_end_eq = row.integral;
+            },
+        );
+        assert_eq!(res, Ok(Finish::Cruise));
+        assert!(
+            keel_end_eq.abs() < 0.25,
+            "Keel physical equilibrium should release to ~0 A after crest: {keel_end_eq}"
+        );
+
+        let mut int_crest_pitch: f64 = 0.;
+        let res_int = run(
+            Trial::Ride,
+            &mut Controller::Integral,
+            sign,
+            Road::Crest,
+            |row| {
+                if sign * row.state.x >= 30. {
+                    int_crest_pitch = int_crest_pitch.max(row.state.deck.to_degrees().abs());
+                }
+            },
+        );
+        assert_eq!(res_int, Ok(Finish::Cruise));
+        assert!(
+            keel_crest_pitch < int_crest_pitch,
+            "expected physical equilibrium to pitch less over the crest than integral baseline: keel={keel_crest_pitch} integral={int_crest_pitch}"
+        );
+
+        let res_tf = run(
+            Trial::Ride,
+            &mut Controller::TrailFeel(TrailFeel::new(TrailPreset::Trail)),
+            sign,
+            Road::Crest,
+            |_| {},
+        );
+        assert_eq!(res_tf, Ok(Finish::Cruise));
+    }
+}
+
 struct Row {
     tick: u32,
     state: State,
@@ -137,7 +224,9 @@ struct Row {
 enum Controller {
     Keel,
     WithoutVertical,
+    Integral,
     Refloat(Oracle),
+    TrailFeel(TrailFeel),
 }
 
 pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
@@ -154,8 +243,9 @@ pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
         "rise" => Road::Rise,
         "dip" => Road::Dip,
         "climb" => Road::Climb,
+        "crest" => Road::Crest,
         _ => {
-            eprintln!("expected flat, rise, dip or climb");
+            eprintln!("expected flat, rise, dip, climb or crest");
             std::process::exit(2)
         }
     };
@@ -163,6 +253,9 @@ pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
     let mut controller = match source {
         None => Controller::Keel,
         Some("--no-vertical") => Controller::WithoutVertical,
+        Some("--integral") => Controller::Integral,
+        Some("--trail-feel") => Controller::TrailFeel(TrailFeel::new(TrailPreset::Trail)),
+        Some("--trail-feel-default") => Controller::TrailFeel(TrailFeel::new(TrailPreset::Default)),
         Some(binary) => Controller::Refloat(Oracle::new(binary)),
     };
     println!(
@@ -258,6 +351,47 @@ fn capture(m: Model, s: State, loads: Loads, tick: u32, pads: Pads) -> (Frame, f
     (frame, margin, electrical)
 }
 
+fn dispatch_controller(
+    controller: &mut Controller,
+    session: &Rolling,
+    frame: Frame,
+    electrical: Electrical,
+    previous_delayed_speed: &mut Option<f64>,
+    keel_request: f32,
+) -> (f64, [f64; 3]) {
+    match controller {
+        Controller::Refloat(c) => {
+            let [amps, atr, torque, integral] = c.current(frame.sample, electrical);
+            (amps, [atr, torque, integral])
+        }
+        Controller::TrailFeel(c) => {
+            let delayed_speed = f64::from(frame.sample.speed);
+            let measured_accel =
+                previous_delayed_speed.map_or(0.0, |prev| (delayed_speed - prev) / DT);
+            *previous_delayed_speed = Some(delayed_speed);
+            let amps = c.step(
+                f64::from(frame.sample.pitch),
+                f64::from(frame.sample.rate),
+                delayed_speed,
+                f64::from(frame.sample.iq),
+                measured_accel,
+            );
+            (
+                amps,
+                [c.theta_load_deg(), c.feedforward_a(), c.integral_a()],
+            )
+        }
+        Controller::Keel | Controller::WithoutVertical | Controller::Integral => (
+            f64::from(keel_request),
+            [
+                f64::from(session.estimated_grade()) * 100.0,
+                f64::from(session.attitude_amps()),
+                f64::from(session.equilibrium_amps()),
+            ],
+        ),
+    }
+}
+
 fn run(
     trial: Trial,
     controller: &mut Controller,
@@ -266,26 +400,34 @@ fn run(
     mut emit: impl FnMut(Row),
 ) -> Result<Finish, String> {
     let model = road.model(sign);
-    let mut session = Rolling::default();
+    let mut session = match controller {
+        Controller::Integral => Rolling::with_mode(EquilibriumMode::Integral),
+        _ => Rolling::default(),
+    };
 
     let mut sensors = Sensor::<_, 2>::default();
     let mut rider = Sensor::<_, 20>::default();
     let mut motor = Drive::<3>::default();
     let mut state = State::default();
+    let mut previous_delayed_speed: Option<f64> = None;
     let mut loads = Loads::default();
     let mut lifting = false;
-    let climb = road == Road::Climb;
-    let ticks = if climb { 10_000 } else { 7_500 };
+    let cruise = road.is_cruise_road();
+    let ticks = match road {
+        Road::Crest => 12_500,
+        Road::Climb => 10_000,
+        _ => 7_500,
+    };
     for tick in 0..ticks {
         let t = f64::from(tick) * DT;
         let body = rider
             .sample(tick, Some(state))
             .map(|r| r.value)
             .unwrap_or_default();
-        // Keep asking for 3 m/s throughout the uphill cruise.
-        let cue = if climb { t.min(7.) } else { t };
+        // Keep asking for 3 m/s throughout the uphill/crest cruise.
+        let cue = if cruise { t.min(7.) } else { t };
         loads.ankle = ankle(trial, model, body, cue, sign);
-        lifting |= !climb && t > 11.5 && body.speed.abs() < 0.1;
+        lifting |= !cruise && t > 11.5 && body.speed.abs() < 0.1;
         let pads = if tick < 80 {
             Pads::Released
         } else if lifting || (4.4..4.9).contains(&t) {
@@ -298,7 +440,6 @@ fn run(
             continue;
         };
         let (frame, margin, electrical) = arrived.value;
-        let mut modifiers = [0.; 3];
         // Withhold the vertical channel only from the controller. Keep the
         // physical road, telemetry and wheel-momentum correction intact.
         let input = if matches!(controller, Controller::WithoutVertical) {
@@ -309,20 +450,19 @@ fn run(
         } else {
             frame
         };
-        let request = match session.tick(input, tick * 2000, margin) {
+        let (request, modifiers) = match session.tick(input, tick * 2000, margin) {
             // The same contact lifecycle and instantaneous actuator limits apply
             // to both. Each controller receives only its own delayed measurements.
-            Decision::Request(a) => {
-                if let Controller::Refloat(c) = controller {
-                    let [amps, atr, torque, integral] = c.current(frame.sample, electrical);
-                    modifiers = [atr, torque, integral];
-                    amps
-                } else {
-                    f64::from(a)
-                }
-            }
+            Decision::Request(a) => dispatch_controller(
+                controller,
+                &session,
+                frame,
+                electrical,
+                &mut previous_delayed_speed,
+                a,
+            ),
             Decision::Stopped(Stop::Contact) if lifting => return Ok(Finish::HeelLift),
-            other if t < 0.4 && !matches!(other, Decision::Stopped(_)) => 0.,
+            other if t < 0.4 && !matches!(other, Decision::Stopped(_)) => (0., [0.; 3]),
             other => return Err(format!("{other:?} at {t}s {state:?}")),
         };
         let Protection::Available(limits) = instant.0.protection else {
@@ -349,7 +489,7 @@ fn run(
         }
         state = model.step(state, loads, DT).unwrap();
     }
-    if climb {
+    if cruise {
         Ok(Finish::Cruise)
     } else {
         Err(format!("no dismount: {state:?}"))
