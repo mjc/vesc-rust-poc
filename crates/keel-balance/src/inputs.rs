@@ -2,7 +2,7 @@ use super::{
     Firmware, Frame, HANDTEST_AMPS, Observation, Pads, Protection, Reading, Sample, Session,
     StatefulCallbackContext, now,
 };
-use keel_core::lifecycle::{Electrical, Envelope};
+use keel_core::lifecycle::{Electrical, Envelope, IMU_PERIOD};
 use vescpkg_rs::{AnalogPin, ImuReadHandler, ImuReadSample};
 
 fn pads(adc: [f32; 2]) -> Pads {
@@ -108,7 +108,7 @@ impl Reading {
             && s.rate.abs() <= 3.
             && f.roll.is_finite()
             && s.iq.abs() <= 9.
-            && (0.0005..=0.003).contains(&s.dt))
+            && IMU_PERIOD.contains(&s.dt))
         {
             return Some(6);
         }

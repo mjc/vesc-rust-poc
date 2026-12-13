@@ -86,6 +86,9 @@ enum Phase {
 const MAX_AGE_US: u32 = 4000;
 const MAX_GAP_US: u32 = 3000;
 
+/// Firmware IMU period bounds in seconds for the bench controller.
+pub const IMU_PERIOD: core::ops::RangeInclusive<f32> = 0.0005..=0.003;
+
 /// One session of the near-stationary rig. Drop on unload.
 #[derive(Default)]
 pub struct Bench {
@@ -113,15 +116,17 @@ impl Bench {
         let s = f.sample;
         if now.wrapping_sub(time) > MAX_AGE_US
             || self.expire(now).is_some()
-            || !(0.0005..=0.004).contains(&s.dt)
+            || !IMU_PERIOD.contains(&s.dt)
         {
             return Err(Stop::Timing);
         }
-        if let Some(last) = self.last_acquired {
-            let elapsed = u16::try_from(time.wrapping_sub(last)).map_err(|_| Stop::Timing)?;
-            if !(500..=4000).contains(&elapsed) || (s.dt * 1e6 - f32::from(elapsed)).abs() > 250. {
-                return Err(Stop::Timing);
-            }
+        // Firmware measures dt before attitude processing. Callback timestamps
+        // include variable dispatch latency. Bound each interval independently
+        // and leave the firmware dt intact for the controller.
+        if let Some(last) = self.last_acquired
+            && !(500..=MAX_GAP_US).contains(&time.wrapping_sub(last))
+        {
+            return Err(Stop::Timing);
         }
         self.last_acquired = Some(time);
         self.last_arrival = Some(now);

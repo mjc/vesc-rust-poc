@@ -41,7 +41,8 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
         match expected {
             1 => rig.input.acquired_us = rig.input.acquired_us.wrapping_add(1100),
             3 => rig.session.count += 1,
-            _ => rig.input.sample.dt = 0.0016,
+            // Move the next callback to 400 us after the last one.
+            _ => rig.input.acquired_us = rig.input.acquired_us.wrapping_sub(1600),
         }
         rig.run(1, Pads::Released);
         assert_eq!(rig.session.stage, 5);
@@ -55,7 +56,6 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
             .packet(b"KEEL\x02\x05", time, &rig.motor)
             .unwrap();
         assert_eq!(report[7], expected);
-        rig.input.sample.dt = 0.002;
         rig.run(3, Pads::Released);
         rig.arm();
         let report = rig
@@ -69,6 +69,39 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
         assert_eq!(&report[6..8], &[1, 0]);
         assert_eq!(rig.motor.calls.get(), 0);
     }
+}
+
+#[test]
+fn callback_jitter_is_reported_without_interrupting_the_handtest() {
+    let mut rig = Rig::default();
+    rig.arm();
+    rig.run(60, Pads::Released);
+    rig.input.sample.dt = 0.001_688;
+    rig.run(1, Pads::Released);
+    assert_eq!(rig.session.stage, 2);
+    assert_eq!(rig.motor.calls.get(), 0);
+    rig.input.sample.dt = 0.002;
+    rig.run(75, Pads::Both);
+    assert_eq!(rig.motor.calls.get(), 0);
+    rig.run(5, Pads::Both);
+    let before = rig.motor.calls.get();
+    assert!(before > 0);
+    rig.input.sample.dt = 0.0016;
+    rig.run(1, Pads::Both);
+    assert_eq!(rig.motor.calls.get(), before + 1);
+    let report = rig
+        .session
+        .packet(
+            b"KEEL\x02\x05",
+            rig.input.acquired_us.wrapping_add(500),
+            &rig.motor,
+        )
+        .unwrap();
+    assert_eq!(&report[6..8], &[1, 0]);
+    assert_eq!(u32::from_le_bytes(report[20..24].try_into().unwrap()), 2);
+    rig.run(1, Pads::One);
+    assert_eq!(rig.motor.releases.get(), 1);
+    assert!(!rig.session.armed);
 }
 
 #[test]

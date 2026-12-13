@@ -39,6 +39,8 @@ impl Timing {
     pub fn acquire(&mut self, last: u32, frame: &Frame) {
         let gap = frame.acquired_us.wrapping_sub(last);
         let period = frame.sample.dt * 1e6;
+        // This includes dispatch jitter and 100 us timestamp quantization.
+        // Keep the 250 us threshold as a diagnostic, never a stop condition.
         let error = (period - f32::from(u16::try_from(gap).unwrap_or(u16::MAX))).abs();
         self.max_callback_gap = self.max_callback_gap.max(gap);
         self.min_callback_gap = Some(self.min_callback_gap.unwrap_or(gap).min(gap));

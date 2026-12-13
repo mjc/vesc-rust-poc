@@ -219,3 +219,71 @@ fn acquisition_age_and_callback_expiry_use_separate_clocks() {
         Decision::Stopped(Stop::Timing)
     );
 }
+
+#[test]
+fn pintv_callback_jitter_preserves_the_solver_input() {
+    let (mut jittered, mut f) = engaged();
+    let (mut aligned, mut reference) = engaged();
+    // IMU periods and callback gaps from the end of handtest 4. The
+    // fifth pair is a synthetic catch-up to avoid clock drift on repeats.
+    let intervals = [
+        (1718_u16, 1700_u32),
+        (1826, 1800),
+        (1847, 1900),
+        (1688, 2000),
+        (2121, 1800),
+    ];
+    let mut issued = 0.;
+    for (period, gap) in intervals.into_iter().cycle().take(160) {
+        f.acquired_us = f.acquired_us.wrapping_add(gap);
+        reference.acquired_us = reference.acquired_us.wrapping_add(u32::from(period));
+        f.sample.dt = f32::from(period) / 1e6;
+        reference.sample.dt = f.sample.dt;
+        let actual = jittered.tick(f, f.acquired_us, issued);
+        assert_eq!(
+            actual,
+            aligned.tick(reference, reference.acquired_us, issued)
+        );
+        let Decision::Request(amps) = actual else {
+            panic!("unexpected {actual:?}")
+        };
+        issued = amps;
+    }
+}
+
+#[test]
+fn individual_sensor_callback_and_worker_deadlines_remain_mandatory() {
+    for (dt, gap, wait) in [
+        (f32::NAN, 2000, 0),
+        (0.000_499, 2000, 0),
+        (0.003_001, 2000, 0),
+        (0.002, 499, 0),
+        (0.002, 3001, 0),
+        (0.002, 2000, 1001),
+    ] {
+        let (mut bench, mut f) = engaged();
+        f.acquired_us = f.acquired_us.wrapping_add(gap);
+        f.sample.dt = dt;
+        assert_eq!(
+            bench.tick(f, f.acquired_us.wrapping_add(wait), 1.),
+            Decision::Stopped(Stop::Timing)
+        );
+        f.sample.dt = 0.002;
+        assert_eq!(run(&mut bench, &mut f, 110), Decision::Waiting);
+    }
+}
+
+#[test]
+fn delayed_worker_on_previous_tick_cannot_mask_a_callback_gap() {
+    let (mut bench, mut f) = engaged();
+    f.acquired_us = f.acquired_us.wrapping_add(2000);
+    let arrival = f.acquired_us.wrapping_add(500);
+    assert!(matches!(bench.tick(f, arrival, 0.), Decision::Request(_)));
+    // The worker sees only 2501 us between jobs. The package missed its
+    // independent 3000 us acquisition deadline.
+    f.acquired_us = f.acquired_us.wrapping_add(3001);
+    assert_eq!(
+        bench.tick(f, f.acquired_us, 0.),
+        Decision::Stopped(Stop::Timing)
+    );
+}
