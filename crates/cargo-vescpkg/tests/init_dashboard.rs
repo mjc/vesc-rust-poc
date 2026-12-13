@@ -51,6 +51,15 @@ fn dashboard_template_runs_preview_simulation_messages_and_arm_package_build() {
         ])
         .env("CARGO_TARGET_DIR", &target));
     assert!(preview.contains("field\terpm_alert\tERPM threshold"));
+    assert!(preview.contains("field\tlow_battery_cutoff\tLow battery cutoff"));
+    let cutoff = preview
+        .lines()
+        .find(|line| line.starts_with("field\tlow_battery_cutoff\t"))
+        .expect("low battery cutoff metadata");
+    let cutoff: Vec<_> = cutoff.split('\t').collect();
+    assert_eq!(cutoff[11], "V");
+    assert_eq!(cutoff[14], "0.5");
+    assert_eq!(cutoff[15], "1");
     assert!(preview.contains("--xml--\n"));
     assert!(preview.contains("<ConfigParams>"));
 
@@ -70,6 +79,18 @@ fn dashboard_template_runs_preview_simulation_messages_and_arm_package_build() {
             .unwrap()
             .contains("Save settings")
     );
+    run(Command::new(cli)
+        .current_dir(&project)
+        .args([
+            "vescpkg",
+            "preview",
+            "--manifest-path",
+            "Cargo.toml",
+            "--qml-output",
+            "package/ui.qml",
+            "--overwrite",
+        ])
+        .env("CARGO_TARGET_DIR", &target));
 
     let report = run(Command::new(cli)
         .current_dir(&project)
@@ -86,11 +107,51 @@ fn dashboard_template_runs_preview_simulation_messages_and_arm_package_build() {
         .env("CARGO_TARGET_DIR", &target));
     let report: serde_json::Value = serde_json::from_str(&report).expect("simulation JSON");
     assert_eq!(report["same"], true);
-    assert_eq!(
-        report["current"][0]["telemetry"].as_array().unwrap().len(),
-        2
-    );
+    assert!(report["current"][0]["telemetry"].as_array().unwrap().len() >= 2);
+    assert_eq!(report["current"][0]["telemetry"][0]["name"], "motor.erpm");
     assert_eq!(report["current"][0]["events"][0]["code"], 1);
+
+    let thermal_report_path = temp.path().join("thermal-throttle.html");
+    let thermal_report = run(Command::new(cli)
+        .current_dir(&project)
+        .args([
+            "vescpkg",
+            "simulate",
+            "--scenario",
+            "thermal-throttle",
+            "--samples",
+            "2",
+            "--html",
+        ])
+        .arg(&thermal_report_path)
+        .env("CARGO_TARGET_DIR", &target));
+    let thermal_report: serde_json::Value =
+        serde_json::from_str(&thermal_report).expect("thermal simulation JSON");
+    assert_eq!(thermal_report.as_array().unwrap().len(), 2);
+    assert!(
+        thermal_report[0]["telemetry"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "motor.mosfet_temp_c")
+    );
+    assert!(
+        std::fs::read_to_string(thermal_report_path)
+            .unwrap()
+            .contains("<canvas")
+    );
+
+    run(Command::new(cli)
+        .current_dir(&project)
+        .args([
+            "vescpkg",
+            "check",
+            "--manifest-path",
+            "Cargo.toml",
+            "--skip-host-tests",
+            "--size",
+        ])
+        .env("CARGO_TARGET_DIR", &target));
 
     let archive_path = run(Command::new(cli)
         .current_dir(temp.path())

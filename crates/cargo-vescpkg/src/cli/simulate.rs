@@ -8,6 +8,21 @@ use serde_json::{Value, json};
 use super::SimulateArgs;
 
 pub(super) fn run(args: SimulateArgs) -> ExitCode {
+    if args.list_scenarios {
+        for (name, description) in [
+            ("hill-climb", "Uphill load with falling speed and voltage"),
+            ("low-battery", "Steadily falling battery voltage"),
+            ("missing-sensors", "Unavailable sensor readings"),
+            (
+                "thermal-throttle",
+                "Sustained climb with rising motor temperatures",
+            ),
+            ("regen-braking", "Downhill regenerative braking"),
+        ] {
+            println!("{name}\t{description}");
+        }
+        return ExitCode::SUCCESS;
+    }
     match run_checked(&args) {
         Ok(report) => {
             println!("{report}");
@@ -142,7 +157,15 @@ fn parse_snapshots(output: &[u8]) -> Result<Value, String> {
                         "app simulator {field} records must contain an integer code/key and finite value"
                     ));
                 }
+                if record.get("name").is_some_and(|name| !name.is_string()) {
+                    return Err(format!(
+                        "app simulator {field} record names must be strings"
+                    ));
+                }
             }
+        }
+        if sample.get("delta_ms").is_some_and(|delta| !delta.is_u64()) {
+            return Err("app simulator delta_ms must be an unsigned integer".to_owned());
         }
     }
     Ok(value)
@@ -189,11 +212,7 @@ fn report_html(report: &Value) -> String {
         .unwrap_or_else(|_| "null".to_owned())
         .replace('<', "\\u003c");
     format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ride simulation</title><style>
-body{{margin:0;background:#f2f5f7;color:#17242c;font:15px/1.5 system-ui,sans-serif}}main{{max-width:1100px;margin:2.5rem auto;padding:0 1.25rem}}h1{{font-size:1.8rem;margin:0}}p{{color:#52636d;margin:.4rem 0 1.25rem}}.panel{{background:#fff;border:1px solid #d9e1e5;border-radius:12px;padding:1rem;margin:1rem 0}}canvas{{width:100%;height:280px}}table{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}}th,td{{padding:.6rem .7rem;text-align:left;border-bottom:1px solid #e8edef}}th{{color:#52636d;font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}}.legend{{display:flex;gap:1rem;color:#52636d}}.dot{{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;background:#00796f;margin-right:.35rem}}.baseline{{background:#df8e32}}@media(max-width:600px){{main{{margin:1.25rem auto}}th,td{{padding:.45rem .3rem}}}}
-</style><main><h1>Ride simulation</h1><p id="summary"></p><section class="panel"><div class="legend"><span><i class="dot"></i>Current</span><span id="baseline-label"><i class="dot baseline"></i>Comparison</span></div><canvas id="plot" aria-label="Telemetry value by recorded time"></canvas></section><section class="panel"><table><thead><tr><th>Time (ms)</th><th>ERPM</th><th>Voltage (V)</th><th>Current telemetry</th><th>Comparison telemetry</th></tr></thead><tbody id="rows"></tbody></table></section></main><script>
-const report={data};const current=Array.isArray(report)?report:report.current;const baseline=Array.isArray(report)?[]:report.baseline;document.querySelector('#baseline-label').hidden=!baseline.length;document.querySelector('#summary').textContent=Array.isArray(report)?`${{current.length}} recorded samples`:`${{report.same?'No output differences':'Output differences'}} across ${{current.length}} timestamped samples; ${{report.differences.length}} samples differ.`;const value=s=>s.telemetry?.[0]?.value??null;const canvas=document.querySelector('#plot'),ctx=canvas.getContext('2d');function draw(){{const ratio=devicePixelRatio||1;canvas.width=canvas.clientWidth*ratio;canvas.height=canvas.clientHeight*ratio;ctx.scale(ratio,ratio);const w=canvas.clientWidth,h=canvas.clientHeight,pad=28,series=[current.map(value),baseline.map(value)].filter(a=>a.length);const vals=series.flat().filter(Number.isFinite);if(!vals.length){{ctx.fillStyle='#52636d';ctx.fillText('No telemetry recorded',pad,32);return}}const min=Math.min(...vals),max=Math.max(...vals),span=max-min||1;ctx.strokeStyle='#d9e1e5';ctx.beginPath();ctx.moveTo(pad,pad);ctx.lineTo(pad,h-pad);ctx.lineTo(w-pad,h-pad);ctx.stroke();for(const [si,rows] of [current,baseline].entries()){{if(!rows.length)continue;ctx.strokeStyle=si?'#df8e32':'#00796f';ctx.lineWidth=2;ctx.beginPath();rows.forEach((row,i)=>{{const v=value(row);if(!Number.isFinite(v))return;const x=pad+(w-2*pad)*i/Math.max(rows.length-1,1),y=h-pad-(h-2*pad)*(v-min)/span;i?ctx.lineTo(x,y):ctx.moveTo(x,y)}});ctx.stroke()}}}}draw();addEventListener('resize',draw);document.querySelector('#rows').innerHTML=current.map((s,i)=>`<tr><td>${{s.timestamp_ms}}</td><td>${{s.inputs.erpm??'—'}}</td><td>${{s.inputs.input_voltage??'—'}}</td><td>${{JSON.stringify(s.telemetry??[])}}</td><td>${{JSON.stringify(baseline[i]?.telemetry??[])}}</td></tr>`).join('');
-</script></html>"#
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ride simulation</title><style>body{{margin:0;background:#f2f5f7;color:#17242c;font:15px/1.5 system-ui,sans-serif}}main{{max-width:1100px;margin:2.5rem auto;padding:0 1.25rem}}.panel{{background:#fff;border:1px solid #d9e1e5;border-radius:12px;padding:1rem;margin:1rem 0}}canvas{{width:100%;height:280px}}table{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}}th,td{{padding:.6rem;text-align:left;border-bottom:1px solid #e8edef}}.legend{{display:flex;gap:.8rem;flex-wrap:wrap}}.legend button{{border:0;background:none;cursor:pointer;font:inherit}}.dot{{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;margin-right:.35rem}}@media(max-width:600px){{main{{margin:1rem auto}}}}</style><main><h1>Ride simulation</h1><p id="summary"></p><section class="panel"><div class="legend" id="legend"></div><canvas id="plot" aria-label="Telemetry value by recorded time"></canvas></section><section class="panel"><table><thead><tr><th>Time (ms)</th><th>ERPM</th><th>Voltage (V)</th><th>Events and telemetry</th></tr></thead><tbody id="rows"></tbody></table></section></main><script>const report={data},current=Array.isArray(report)?report:report.current,baseline=Array.isArray(report)?[]:report.baseline;document.querySelector('#summary').textContent=Array.isArray(report)?`${{current.length}} recorded samples`:`${{report.same?'No output differences':'Output differences'}} across ${{current.length}} samples; ${{report.differences.length}} differ.`;const colors=['#00796f','#df8e32','#5967c7','#ca4b62','#548b36','#9654a6','#247eae'];const seriesMap=new Map();function addSeries(rows,prefix){{for(const sample of rows||[])for(const t of sample.telemetry||[]){{const name=t.name||('key '+t.key),id=prefix+name;if(!seriesMap.has(id))seriesMap.set(id,{{name:prefix?name+' (baseline)':name,color:colors[seriesMap.size%colors.length],points:[],baseline:!!prefix}});seriesMap.get(id).points.push({{time:sample.timestamp_ms,value:t.value}})}}}}addSeries(current,'');addSeries(baseline,'baseline:');const series=[...seriesMap.values()];const enabled=new Set(series);document.querySelector('#legend').innerHTML=series.map((s,i)=>`<button data-i="${{i}}"><i class="dot" style="background:${{s.color}}"></i>${{s.name}}</button>`).join('');document.querySelector('#legend').addEventListener('click',e=>{{const i=Number(e.target.closest('button')?.dataset.i);if(!Number.isInteger(i))return;enabled.has(series[i])?enabled.delete(series[i]):enabled.add(series[i]);draw()}});const canvas=document.querySelector('#plot'),ctx=canvas.getContext('2d');function draw(){{const r=devicePixelRatio||1;canvas.width=canvas.clientWidth*r;canvas.height=canvas.clientHeight*r;ctx.setTransform(r,0,0,r,0,0);const w=canvas.clientWidth,h=canvas.clientHeight,p=28,all=[...enabled].flatMap(s=>s.points),vals=all.map(p=>p.value).filter(Number.isFinite);if(!vals.length){{ctx.fillStyle='#52636d';ctx.fillText('No telemetry recorded',p,32);return}}const min=Math.min(...vals),max=Math.max(...vals),span=max-min||1,times=all.map(p=>p.time),t0=Math.min(...times),ts=Math.max(1,Math.max(...times)-t0);ctx.strokeStyle='#d9e1e5';ctx.beginPath();ctx.moveTo(p,p);ctx.lineTo(p,h-p);ctx.lineTo(w-p,h-p);ctx.stroke();for(const s of enabled){{ctx.strokeStyle=s.color;ctx.setLineDash(s.baseline?[5,4]:[]);ctx.lineWidth=2;ctx.beginPath();s.points.forEach((v,i)=>{{const x=p+(w-2*p)*(v.time-t0)/ts,y=h-p-(h-2*p)*(v.value-min)/span;i?ctx.lineTo(x,y):ctx.moveTo(x,y)}});ctx.stroke()}}ctx.setLineDash([]);for(const sample of current)if((sample.events||[]).length){{const x=p+(w-2*p)*(sample.timestamp_ms-t0)/ts;ctx.fillStyle='#bf3948';ctx.fillRect(x-2,p,4,7)}}}}draw();addEventListener('resize',draw);document.querySelector('#rows').innerHTML=current.map((s,i)=>{{const records=[...(s.events||[]).map(e=>`${{e.name||('event '+e.code)}}: ${{e.value}}`),...(s.telemetry||[]).map(t=>`${{t.name||('key '+t.key)}}: ${{t.value}}`)];const baselineText=(baseline[i]?.telemetry||[]).map(t=>`${{t.name||('key '+t.key)}}: ${{t.value}}`).join(', ');return `<tr><td>${{s.timestamp_ms}}</td><td>${{s.inputs.erpm??'—'}}</td><td>${{s.inputs.input_voltage??'—'}}</td><td>${{records.join('; ')}}${{baselineText?' | baseline: '+baselineText:''}}</td></tr>`}}).join('');</script></html>"#
     )
 }
 
@@ -226,5 +245,20 @@ mod tests {
     fn rejects_plain_or_non_numeric_app_output() {
         assert!(parse_snapshots(b"ERPM: above\n").is_err());
         assert!(parse_snapshots(br#"[{"timestamp_ms":0,"inputs":{"erpm":"<script>","input_voltage":null,"pitch_radians":null},"events":[],"telemetry":[]}]"#).is_err());
+    }
+
+    #[test]
+    fn parses_named_records_delta_and_renders_multiple_series_with_baseline() {
+        let samples = br#"[{"timestamp_ms":0,"delta_ms":0,"inputs":{"erpm":1,"input_voltage":50,"pitch_radians":0},"events":[{"code":7,"name":"thermal warning","value":1}],"telemetry":[{"key":1,"name":"motor.erpm","value":2500},{"key":2,"name":"battery.voltage","value":50}]}]"#;
+        let parsed = parse_snapshots(samples).expect("named simulator output parses");
+        assert_eq!(parsed[0]["events"][0]["name"], "thermal warning");
+        let html = report_html(&comparison_report(parsed.clone(), parsed));
+        assert!(html.contains("motor.erpm"));
+        assert!(html.contains("battery.voltage"));
+        assert!(html.contains("thermal warning"));
+        assert!(html.contains("baseline:"));
+        assert!(html.contains("<canvas"));
+        assert!(parse_snapshots(br#"[{"timestamp_ms":0,"delta_ms":-1,"inputs":{"erpm":null,"input_voltage":null,"pitch_radians":null},"events":[],"telemetry":[]}]"#).is_err());
+        assert!(parse_snapshots(br#"[{"timestamp_ms":0,"inputs":{"erpm":null,"input_voltage":null,"pitch_radians":null},"events":[{"code":1,"name":3,"value":0}],"telemetry":[]}]"#).is_err());
     }
 }

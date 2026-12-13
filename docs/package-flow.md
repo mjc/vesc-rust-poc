@@ -29,6 +29,12 @@ Before making the archive, run `cargo vescpkg doctor` to check the build
 tools. Run `cargo vescpkg build` to compile and package the app. The command
 prints the archive path and does not install it.
 
+Use `cargo vescpkg check --size` to include a native size report with package
+checks. `cargo vescpkg preview --overwrite` regenerates existing settings
+preview files, and `cargo vescpkg simulate --list-scenarios` lists the
+available host inputs, including `thermal-throttle` and `regen-braking`.
+Simulation can write a multi-series HTML report with `--html`.
+
 ## Simulate a stateful app
 
 From the SDK repository root, create a monitor that compares motor

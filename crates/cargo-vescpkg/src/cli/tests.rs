@@ -73,6 +73,7 @@ fn parse_args_builds_check_options_with_defaults_and_overrides() {
             profile: "release".to_owned(),
             features: None,
             skip_host_tests: false,
+            size: false,
         }
     );
 
@@ -86,6 +87,7 @@ fn parse_args_builds_check_options_with_defaults_and_overrides() {
         "--features",
         "alpha,beta",
         "--skip-host-tests",
+        "--size",
     ])
     .expect("parse configured check") else {
         panic!("expected check command");
@@ -94,6 +96,7 @@ fn parse_args_builds_check_options_with_defaults_and_overrides() {
     assert_eq!(args.manifest_path, Some(PathBuf::from("demo/Cargo.toml")));
     assert_eq!(args.features.as_deref(), Some("alpha,beta"));
     assert!(args.skip_host_tests);
+    assert!(args.size);
 }
 
 #[test]
@@ -105,6 +108,7 @@ fn check_host_test_command_forwards_manifest_package_and_features() {
         profile: "release".to_owned(),
         features: Some("alpha,beta".to_owned()),
         skip_host_tests: false,
+        size: false,
     };
     let command = super::check::host_test_command(Path::new("/workspace"), &args, "demo");
     let arguments: Vec<_> = command
@@ -125,6 +129,35 @@ fn check_host_test_command_forwards_manifest_package_and_features() {
         ]
     );
     assert_eq!(command.get_current_dir(), Some(Path::new("/workspace")));
+}
+
+#[test]
+fn parse_args_supports_wave_four_cli_flags() {
+    let Command::Preview(long) =
+        parse_args(["cargo-vescpkg", "preview", "--overwrite"]).expect("preview overwrite parses")
+    else {
+        panic!("expected Preview");
+    };
+    assert!(long.overwrite);
+    let Command::Preview(short) =
+        parse_args(["cargo-vescpkg", "preview", "-f"]).expect("preview -f parses")
+    else {
+        panic!("expected Preview");
+    };
+    assert!(short.overwrite);
+
+    let Command::Simulate(args) = parse_args(["cargo-vescpkg", "simulate", "--list-scenarios"])
+        .expect("simulate list scenarios parses")
+    else {
+        panic!("expected Simulate");
+    };
+    assert!(args.list_scenarios);
+    let Command::Check(args) =
+        parse_args(["cargo-vescpkg", "check", "--size"]).expect("check size parses")
+    else {
+        panic!("expected Check");
+    };
+    assert!(args.size);
 }
 
 #[test]

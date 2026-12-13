@@ -50,8 +50,8 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `check` | host only | Run host tests, build the selected ARM target, and audit its ELF |
 | `init` | host only | Create a standalone Rust package for STM32 in a new or empty directory |
 | `upgrade` | host only | Update the generated Git SDK pins in the current manifest, or use `--revision` to choose a pin explicitly |
-| `simulate` | host only | Run `--scenario hill-climb`, `low-battery`, or `missing-sensors`, or replay CSV (`timestamp_ms,erpm,input_voltage,pitch_radians`); `--samples`/`--interval-ms` set sample count and pace, `--compare` runs a second package, and `--html` saves a report |
-| `preview` | host only; runs package code | Run the opted-in package executable to generate a VESC QML settings panel and interactive HTML preview; `--qml-output package/ui.qml` writes the panel to the package asset path for the next build |
+| `simulate` | host only | Run one of five built-in scenarios or replay CSV (`timestamp_ms,erpm,input_voltage,pitch_radians`); `--samples`/`--interval-ms` set sample count and pace, `--compare` runs a second package, and `--html` saves a multi-series HTML report |
+| `preview` | host only; runs package code | Run the opted-in package executable to generate a VESC QML settings panel and interactive HTML preview; `--qml-output package/ui.qml` writes the panel to the package asset path for the next build; `--overwrite`/`-f` replaces existing output files |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
@@ -133,6 +133,7 @@ building a `.vescpkg` archive:
 cargo vescpkg check
 cargo vescpkg check -p vesc-example-loopback --features telemetry
 cargo vescpkg check --manifest-path path/to/Cargo.toml --skip-host-tests
+cargo vescpkg check --size
 ```
 
 `-p, --package` selects a workspace member; a sole package is discovered
@@ -141,6 +142,9 @@ defaults to `thumbv7em-none-eabihf`, `--profile` defaults to `release`, and
 `--features` forwards the feature list to both Cargo steps. Use
 `--skip-host-tests` to run only the ARM build and ELF audit. Missing ARM target
 or linker tools are reported with a pointer to `cargo vescpkg setup`.
+
+Pass `--size` to include the native ELF and archive size report after a
+successful check.
 
 Run `cargo vescpkg upgrade` in a generated project to update its SDK Git pins
 to the revision used by the installed `cargo-vescpkg`. The command updates
@@ -152,6 +156,23 @@ The default Git revision also needs libclang for firmware builds. Use the
 development environment or point `LIBCLANG_PATH` at the directory containing
 the shared library. With `--sdk-path` pointing to this checkout, the SDK
 ships the bindings and only the SDK maintenance tests require libclang.
+
+## Preview settings
+
+Mark a derived settings type with `#[vesc(preview = true)]`, then run
+`cargo vescpkg preview` to execute the package's host binary and generate a QML
+panel plus interactive HTML preview. Use `--qml-output` and `--html-output` to
+choose output paths. Existing files are preserved by default; pass `--overwrite`
+or `-f` to replace them.
+
+## Simulate a package
+
+`cargo vescpkg simulate --list-scenarios` lists the built-in scenarios:
+`hill-climb`, `low-battery`, `missing-sensors`, `thermal-throttle`, and
+`regen-braking`. `--scenario` runs one, while `--replay` accepts recorded CSV
+samples. Use `--compare <manifest>` to run a second package against the same
+inputs. `--html <path>` writes a standalone report with separate series for
+package telemetry and comparison outputs.
 
 ## Host-only build
 

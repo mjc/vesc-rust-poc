@@ -98,6 +98,10 @@ fn monitor_template_simulates_read_only_motor_samples() {
     assert_eq!(simulation["current"][1]["timestamp_ms"], 17);
     assert_eq!(simulation["current"][2]["timestamp_ms"], 34);
     assert_eq!(simulation["current"][0]["telemetry"][0]["key"], 1);
+    assert_eq!(
+        simulation["current"][0]["telemetry"][0]["name"],
+        "motor.erpm"
+    );
     assert!(
         std::fs::read_to_string(report_path)
             .unwrap()

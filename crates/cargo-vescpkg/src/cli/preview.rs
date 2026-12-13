@@ -25,6 +25,8 @@ struct Field {
     unit: String,
     scale: String,
     visible_if: String,
+    step: String,
+    decimals: String,
     choices: Vec<(String, String)>,
 }
 
@@ -74,9 +76,20 @@ fn generate(args: PreviewArgs) -> Result<(PathBuf, PathBuf), String> {
         return Err("the opted-in config has no fields to preview".to_owned());
     }
     let qml = qml(&fields, &xml)?;
-    write_new(&args.qml_output, qml.as_bytes())?;
-    if let Err(error) = write_new(&args.html_output, html(&fields).as_bytes()) {
-        let _ = std::fs::remove_file(&args.qml_output);
+    if args.overwrite {
+        write_overwrite(&args.qml_output, qml.as_bytes())?;
+    } else {
+        write_new(&args.qml_output, qml.as_bytes())?;
+    }
+    let html_result = if args.overwrite {
+        write_overwrite(&args.html_output, html(&fields).as_bytes())
+    } else {
+        write_new(&args.html_output, html(&fields).as_bytes())
+    };
+    if let Err(error) = html_result {
+        if !args.overwrite {
+            let _ = std::fs::remove_file(&args.qml_output);
+        }
         return Err(error);
     }
     Ok((args.qml_output, args.html_output))
@@ -96,7 +109,7 @@ fn parse_metadata(output: &[u8]) -> Result<(Vec<Field>, String), String> {
             .map(unescape_tsv)
             .collect::<Result<Vec<_>, _>>()?;
         match cells.first().map(String::as_str) {
-            Some("field") if cells.len() == 14 => {
+            Some("field") if cells.len() == 14 || cells.len() == 16 => {
                 let field = Field {
                     name: cells[1].clone(),
                     label: cells[2].clone(),
@@ -111,6 +124,8 @@ fn parse_metadata(output: &[u8]) -> Result<(Vec<Field>, String), String> {
                     unit: cells[11].clone(),
                     scale: cells[12].clone(),
                     visible_if: cells[13].clone(),
+                    step: cells.get(14).cloned().unwrap_or_default(),
+                    decimals: cells.get(15).cloned().unwrap_or_default(),
                     choices: Vec::new(),
                 };
                 field_indices.insert(field.name.clone(), fields.len());
@@ -194,9 +209,11 @@ fn qml(fields: &[Field], xml: &str) -> Result<String, String> {
                     let min = if field.min.is_empty() { "-2147483648" } else { &field.min };
                     let max = if field.max.is_empty() { "2147483647" } else { &field.max };
                     if field.kind == "float" {
-                        output.push_str(&format!("                    TextField {{\n                        Layout.fillWidth: true\n                        text: String(root.readValue({ident}, \"float\"))\n                        validator: DoubleValidator {{\n                            bottom: {min}\n                            top: {max}\n                        }}\n                        onEditingFinished: root.writeValue({ident}, \"float\", Number(text))\n                    }}\n"));
+                        let decimals = if field.decimals.is_empty() { String::new() } else { format!("                            decimals: {}\n", field.decimals) };
+                        output.push_str(&format!("                    TextField {{\n                        Layout.fillWidth: true\n                        text: String(root.readValue({ident}, \"float\"))\n                        validator: DoubleValidator {{\n                            bottom: {min}\n                            top: {max}\n{decimals}                        }}\n                        onEditingFinished: root.writeValue({ident}, \"float\", Number(text))\n                    }}\n"));
                     } else {
-                        output.push_str(&format!("                    SpinBox {{ Layout.fillWidth: true; from: {}; to: {}; value: root.readValue({ident}, {}); editable: true; onValueModified: root.writeValue({ident}, {}, value) }}\n", min, max, qstr(&field.kind), qstr(&field.kind)));
+                        let step = field.step.parse::<u64>().ok().filter(|step| *step > 0).map(|step| format!(" stepSize: {step};")).unwrap_or_default();
+                        output.push_str(&format!("                    SpinBox {{ Layout.fillWidth: true; from: {}; to: {};{} value: root.readValue({ident}, {}); editable: true; onValueModified: root.writeValue({ident}, {}, value) }}\n", min, max, step, qstr(&field.kind), qstr(&field.kind)));
                     }
                     if !suffix.is_empty() {
                         output.push_str(&format!("                    Label {{ text: {} }}\n", qstr(suffix.trim_start())));
@@ -292,14 +309,14 @@ fn html(fields: &[Field]) -> String {
         "group":field.group,"subgroup":field.subgroup,"description":field.description,
         "tooltip":field.tooltip,"kind":field.kind,"default":field.default,
         "min":field.min,"max":field.max,"unit":field.unit,"scale":field.scale,
-        "visible_if":field.visible_if,
+        "visible_if":field.visible_if,"step":field.step,"decimals":field.decimals,
         "choices":field.choices.iter().map(|(value,label)|json!({"value":value,"label":label})).collect::<Vec<_>>()
     })).collect::<Vec<_>>();
     let payload = serde_json::to_string(&data)
         .unwrap_or_else(|_| "[]".to_owned())
         .replace('<', "\\u003c");
     format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Settings preview</title><style>body{{font:16px/1.5 system-ui,sans-serif;background:#f1f4f5;color:#18272f;margin:0}}main{{max-width:760px;margin:2rem auto;padding:1rem}}h1{{font-size:1.7rem}}section{{background:white;border:1px solid #d5dde2;border-radius:10px;padding:1rem;margin:.8rem 0}}label{{display:block;font-weight:600}}input,select{{font:inherit;padding:.55rem;border:1px solid #aab7be;border-radius:6px;max-width:100%}}.field{{padding:.75rem 0;border-bottom:1px solid #e6ebed}}.help{{color:#52636d;margin:.25rem 0}}small{{color:#52636d}}</style><main><h1>Settings preview</h1><p>Interactive desktop preview of the generated settings form. Use the QML panel in VESC Tool to edit package settings.</p><div id="settings"></div></main><script>const fields={payload},root=document.querySelector('#settings');for(const group of [...new Set(fields.map(f=>f.group))]){{const section=document.createElement('section');const heading=document.createElement('h2');heading.textContent=group||'Settings';section.append(heading);for(const field of fields.filter(f=>f.group===group)){{const row=document.createElement('div');row.className='field';row.dataset.name=field.name;const label=document.createElement('label');label.textContent=field.label;const help=document.createElement('p');help.className='help';help.textContent=field.description||field.tooltip;row.append(label);if(field.kind==='bool'){{const input=document.createElement('input');input.type='checkbox';input.checked=field.default==='true';row.append(input)}}else if(field.kind==='enum'){{const select=document.createElement('select');for(const choice of field.choices){{const option=document.createElement('option');option.value=choice.value;option.textContent=choice.label;option.selected=choice.value===field.default;select.append(option)}}row.append(select)}}else{{const input=document.createElement('input');input.type='number';input.value=field.default;input.min=field.min;input.max=field.max;input.step=field.kind==='float'?'any':'1';row.append(input)}}if(field.unit){{const unit=document.createElement('small');unit.textContent=' '+field.unit;row.append(unit)}}if(help.textContent)row.append(help);section.append(row)}}root.append(section)}}function value(name){{const field=fields.find(item=>item.name===name),row=root.querySelector('[data-name=\"'+name+'\"]'),control=row?.querySelector('input,select');if(!field||!control)return null;return field.kind==='bool'?control.checked:Number(control.value)}}function updateVisibility(){{for(const field of fields){{if(!field.visible_if)continue;const m=field.visible_if.match(/^\\s*([A-Za-z_]\\w*)\\s*(==|!=)?\\s*(true|false|-?(?:\\d+(?:\\.\\d*)?|\\.\\d+))?\\s*$/);if(!m)continue;const actual=value(m[1]),expected=m[3]===undefined?true:(m[3]==='true'?true:m[3]==='false'?false:Number(m[3]));const shown=m[2]==='!='?actual!==expected:actual===expected;root.querySelector('[data-name=\"'+field.name+'\"]')?.toggleAttribute('hidden',!shown)}}}}for(const control of root.querySelectorAll('input,select')){{control.addEventListener('input',updateVisibility);control.addEventListener('change',updateVisibility)}}updateVisibility();</script></html>"#
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Settings preview</title><style>body{{font:16px/1.5 system-ui,sans-serif;background:#f1f4f5;color:#18272f;margin:0}}main{{max-width:760px;margin:2rem auto;padding:1rem}}h1{{font-size:1.7rem}}section{{background:white;border:1px solid #d5dde2;border-radius:10px;padding:1rem;margin:.8rem 0}}label{{display:block;font-weight:600}}input,select,button{{font:inherit;padding:.55rem;border:1px solid #aab7be;border-radius:6px;max-width:100%}}button{{cursor:pointer;background:white}}.field{{padding:.75rem 0;border-bottom:1px solid #e6ebed}}.help{{color:#52636d;margin:.25rem 0}}small{{color:#52636d}}pre{{overflow:auto;background:#f6f8f9;padding:1rem;border-radius:6px}}</style><main><h1>Settings preview</h1><p>Interactive desktop preview of the generated settings form. Use the QML panel in VESC Tool to edit package settings.</p><button id="reset" type="button">Reset defaults</button><div id="settings"></div><section><h2>Current values</h2><pre id="json"></pre></section></main><script>const fields={payload},root=document.querySelector('#settings');for(const group of [...new Set(fields.map(f=>f.group))]){{const section=document.createElement('section');const heading=document.createElement('h2');heading.textContent=group||'Settings';section.append(heading);for(const field of fields.filter(f=>f.group===group)){{const row=document.createElement('div');row.className='field';row.dataset.name=field.name;const label=document.createElement('label');label.textContent=field.label;const help=document.createElement('p');help.className='help';help.textContent=field.description||field.tooltip;row.append(label);if(field.kind==='bool'){{const input=document.createElement('input');input.type='checkbox';input.checked=field.default==='true';row.append(input)}}else if(field.kind==='enum'){{const select=document.createElement('select');for(const choice of field.choices){{const option=document.createElement('option');option.value=choice.value;option.textContent=choice.label;option.selected=choice.value===field.default;select.append(option)}}row.append(select)}}else{{const input=document.createElement('input');input.type='number';input.value=field.default;input.min=field.min;input.max=field.max;input.step=field.step|| (field.kind==='float'?'any':'1');row.append(input)}}if(field.unit){{const unit=document.createElement('small');unit.textContent=' '+field.unit;row.append(unit)}}if(help.textContent)row.append(help);section.append(row)}}root.append(section)}}function value(field){{const control=root.querySelector('[data-name="'+field.name+'"] input,[data-name="'+field.name+'"] select');if(!control)return null;return field.kind==='bool'?control.checked:field.kind==='enum'?control.value:control.value===''?null:Number(control.value)}}function update(){{const values=Object.fromEntries(fields.map(f=>[f.name,value(f)]));document.querySelector('#json').textContent=JSON.stringify(values,null,2);for(const field of fields){{if(!field.visible_if)continue;const m=field.visible_if.match(/^\s*([A-Za-z_]\w*)\s*(==|!=)?\s*(true|false|-?(?:\d+(?:\.\d*)?|\.\d+))?\s*$/);if(!m)continue;const actual=values[m[1]],expected=m[3]===undefined?true:(m[3]==='true'?true:m[3]==='false'?false:Number(m[3]));root.querySelector('[data-name="'+field.name+'"]')?.toggleAttribute('hidden',m[2]==='!='?actual===expected:actual!==expected)}}}}for(const control of root.querySelectorAll('input,select')){{control.addEventListener('input',update);control.addEventListener('change',update)}}document.querySelector('#reset').addEventListener('click',()=>{{for(const field of fields){{const control=root.querySelector('[data-name="'+field.name+'"] input,[data-name="'+field.name+'"] select');if(!control)continue;if(field.kind==='bool')control.checked=field.default==='true';else control.value=field.default}}update()}});update();</script></html>"#
     )
 }
 
@@ -337,9 +354,58 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn write_overwrite(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    std::fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{html, parse_metadata, qml};
+    use super::{html, parse_metadata, qml, write_new, write_overwrite};
+
+    #[test]
+    fn parses_wave_three_step_and_decimals_columns() {
+        let output =
+            b"field\tgain\tGain\tDrive\t\t\t\tfloat\t1.25\t0\t3\t\t1\t\t0.25\t2\n--xml--\n<cfg/>";
+        let fields = parse_metadata(output).expect("metadata parses").0;
+        assert_eq!(fields[0].step, "0.25");
+        assert_eq!(fields[0].decimals, "2");
+        let generated = qml(&fields, "<cfg/>").expect("QML generated");
+        assert!(generated.contains("decimals: 2"));
+    }
+
+    #[test]
+    fn emits_qml_spinbox_step_size_and_legacy_empty_metadata() {
+        let output =
+            b"field\tcount\tCount\tDrive\t\t\t\tunsigned\t2\t0\t20\t\t1\t\t3\t\n--xml--\n<cfg/>";
+        let fields = parse_metadata(output).expect("metadata parses").0;
+        assert_eq!(fields[0].step, "3");
+        assert!(
+            qml(&fields, "<cfg/>")
+                .expect("QML generated")
+                .contains("stepSize: 3")
+        );
+        let legacy =
+            b"field\tcount\tCount\tDrive\t\t\t\tunsigned\t2\t0\t20\t\t1\t\n--xml--\n<cfg/>";
+        let field = &parse_metadata(legacy).expect("legacy metadata parses").0[0];
+        assert!(field.step.is_empty() && field.decimals.is_empty());
+    }
+
+    #[test]
+    fn overwrite_writer_replaces_existing_output_while_new_writer_refuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("preview.qml");
+        std::fs::write(&path, b"old").expect("seed output");
+        assert!(write_new(&path, b"new").is_err());
+        write_overwrite(&path, b"new").expect("overwrite output");
+        assert_eq!(std::fs::read(path).expect("read output"), b"new");
+    }
 
     #[test]
     fn metadata_escapes_round_trip_for_labels_and_descriptions() {
@@ -365,6 +431,9 @@ mod tests {
         assert!(generated.contains("SpinBox {"));
         assert!(generated.contains("root.readValue(\"mode\", \"enum\") == 1"));
         assert!(html(&fields).contains("Interactive desktop preview"));
+        let generated_html = html(&fields);
+        assert!(generated_html.contains("Reset defaults"));
+        assert!(generated_html.contains("#json"));
         if let Ok(path) = std::env::var("VESC_PREVIEW_FIXTURE") {
             std::fs::write(path, generated).expect("write qml formatter fixture");
         }

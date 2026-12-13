@@ -83,10 +83,22 @@ already imported Lisp file.
 For schemas derived with `VescConfig`, add `#[vesc(preview = true)]` to opt in
 to `cargo vescpkg preview`. The command runs the package's host executable to
 read its generated settings metadata, then writes a QML panel and interactive
-HTML preview. Use `--qml-output package/ui.qml` to place the panel where the
-next build will package it. Output paths are created without replacing existing
-files. The generated panel reads and writes custom config index 0 through
-`ConfigParams`; review and customize the QML before shipping it.
+HTML preview. Physical-unit config fields include `Voltage` (V), `Current`
+(A), `Speed` (m/s), `Temperature` (C), `Angle` (rad), `Distance` (m),
+`Power` (W), `Energy` (Wh), `Charge` (Ah), and `Rpm` (RPM); these units are
+inferred unless the field declares a `unit`. A struct-level
+`#[vesc(check = path::to::validator)]` calls a validator that receives
+`&Self` and returns `Result<(), ConfigError>` to check relationships between
+fields. Numeric `step` and `decimals` metadata appear in `ConfigField` and
+flow to QML `SpinBox.stepSize` or `DoubleValidator.decimals`, and HTML
+`input.step`. The preview includes reset-to-default controls and a live JSON
+preview.
+
+Use `--qml-output package/ui.qml` to place the panel where the next build will
+package it. Output paths are created without replacing existing files; pass
+`--overwrite` or `-f` to replace them. The generated panel reads and writes
+custom config index 0 through `ConfigParams`; review and customize the QML
+before shipping it.
 
 Create `package/ui.qml` with the imports and root item required by the intended
 host. A minimal source is:

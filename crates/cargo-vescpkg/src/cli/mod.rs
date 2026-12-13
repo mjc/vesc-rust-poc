@@ -132,6 +132,9 @@ struct CheckArgs {
     /// Skip host cargo test and run only the ARM build and ELF audit.
     #[arg(long)]
     skip_host_tests: bool,
+    /// Print ELF flash/RAM section sizes and top symbols after the audit.
+    #[arg(long)]
+    size: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -191,6 +194,9 @@ struct SimulateArgs {
     /// Write a standalone HTML report.
     #[arg(long, value_name = "HTML")]
     html: Option<PathBuf>,
+    /// List built-in simulation scenarios without running the app.
+    #[arg(long)]
+    list_scenarios: bool,
     /// Sample count for a generated scenario.
     #[arg(long, default_value_t = 100, conflicts_with = "replay")]
     samples: usize,
@@ -223,6 +229,9 @@ struct PreviewArgs {
     /// Write an interactive desktop HTML preview.
     #[arg(long, default_value = "settings-preview.html")]
     html_output: PathBuf,
+    /// Overwrite existing QML and HTML output files.
+    #[arg(short = 'f', long)]
+    overwrite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]

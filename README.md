@@ -38,6 +38,7 @@ $ cargo run -- ping
 pong
 $ cargo test
 $ cargo vescpkg check
+$ cargo vescpkg check --size
 ```
 
 Open `src/app.rs` and change the reply from `pong` to something else. Run
@@ -104,8 +105,9 @@ $ cargo vescpkg init my-dashboard --template dashboard
 $ cd my-dashboard
 $ cargo test
 $ cargo vescpkg check
-$ cargo vescpkg preview --qml-output package/ui.qml
+$ cargo vescpkg preview --qml-output package/ui.qml --overwrite
 $ cargo vescpkg simulate --scenario hill-climb --samples 40
+$ cargo vescpkg simulate --list-scenarios
 $ cargo vescpkg build
 ```
 
@@ -115,7 +117,10 @@ settings changes in RAM and does not write NVM automatically.
 `AppContext` groups readings through `motor()`, `battery()`, `imu()`,
 `controller()`, and `control_inputs()`. `AppReadings` carries supported
 telemetry, controller snapshots, sensor readings, and energy counters; its
-clock exposes elapsed time and update `delta`. `publish_named` and
+clock exposes elapsed time and update `delta`. `vescpkg_rs::control` provides
+no-allocation filters, limiters, hysteresis, debounce, and PID utilities.
+`VescConfig` supports physical-unit fields and struct-level
+`#[vesc(check = "...")]` cross-field validation. `publish_named` and
 `notify_named` add stable output names. `AppSimulator` provides typed
 `step_readings`, `step_with_readings`, `with_settings`, and
 `send_message::<Req, Resp>` helpers. `MessageRouter` chains typed handlers,

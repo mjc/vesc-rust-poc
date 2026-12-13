@@ -64,6 +64,15 @@ explicitly supply ADC and BMS data.
 
 ## Run deterministic simulation and replay
 
+`vescpkg_rs::control` (also exported through `prelude`) provides `no_std`,
+zero-allocation, `#![forbid(unsafe_code)]` utilities: `LowPassFilter` with
+`from_time_constant`, `from_cutoff_hz`, and `update(sample, dt)`;
+`SlewRateLimiter::new` and `asymmetric`; `HysteresisThreshold::new(clear_below,
+trigger_above)`; `DebounceTimer::new(required)`; and `PidController` configured
+by `PidConfig`, with bounded anti-windup and derivative on measurement.
+Invalid configurations return `ControlConfigError`. Use `ctx.clock().delta`
+as `dt` for time-based updates.
+
 The simulator runs callbacks synchronously, without sleeping or requiring
 firmware. Use `advance_ms` to follow the app's `UPDATE_INTERVAL_MS` schedule;
 every completed interval runs one callback. `step_readings(timestamp_ms,
@@ -97,13 +106,17 @@ outputs seen at each callback, up to `SIMULATOR_SNAPSHOT_CAPACITY`. Check
 `dropped_snapshots()` when running a schedule longer than that bound. The
 public `CsvRideReplay` parser accepts a header containing
 `timestamp_ms,erpm,input_voltage,pitch_radians`; optional input columns can be
-left blank. Timestamps must be increasing, values finite or empty, and sample
+left blank. Optional `motor_current`, `battery_current`, `duty_cycle`,
+`mosfet_temp_c`, `motor_temp_c`, `battery_level`, `imu_roll_rad`,
+`imu_yaw_rad`, `gyro_roll_rps`, `gyro_pitch_rps`, and `gyro_yaw_rps` populate
+the corresponding `ctx.motor()`, `ctx.battery()`, and `ctx.imu()` readings.
+Timestamps must be increasing, values finite or empty, and sample
 gaps at most 60 seconds. The parser rejects malformed rows and more than
 100,000 samples instead of silently truncating a ride.
 
-Scenarios are built in with `SimulationScenario::hill_climb(300, 20)`,
-`SimulationScenario::low_battery(300, 20)`, and
-`SimulationScenario::missing_sensors(100, 20)`. The arguments are sample count
+Built-in scenarios are `hill-climb`, `low-battery`, `missing-sensors`,
+`thermal-throttle`, and `regen-braking`; list them with
+`cargo vescpkg simulate --list-scenarios`. The arguments are sample count
 and interval in milliseconds. `ScenarioBuilder` can define custom
 frames and simulated controller, sensor, or storage failures. Failures are
 available to app code through `AppContext::failure()` and are also retained in
@@ -262,9 +275,17 @@ configuration. `step_readings`, `step_with_readings`, and
 wire-array setup. `configure` remains useful when a test needs to change
 settings after construction.
 
-For numeric `VescConfig` fields, `step` sets the QML control increment and
-`decimals` sets the displayed fractional precision. Both are optional and
-validated by the derive:
+`VescConfig` fields can use physical-unit types `Voltage` (V), `Current` (A),
+`Speed` (m/s), `Temperature` (C), `Angle` (rad), `Distance` (m), `Power` (W),
+`Energy` (Wh), `Charge` (Ah), and `Rpm` (RPM). The derive infers the unit
+label unless `unit` is supplied explicitly. Field-level `min`/`max` bounds
+validate each value. Add `#[vesc(check = path::to::validator)]` to the struct
+for cross-field validation. The validator receives `&Self` and returns
+`Result<(), ConfigError>`; it can reject related field values.
+
+For numeric fields, `step` sets the generated QML control increment and
+`decimals` sets its displayed fractional precision. These settings are exposed
+in `ConfigField` metadata and validated by the derive:
 
 ```rust
 #[derive(vescpkg_rs::VescConfig)]

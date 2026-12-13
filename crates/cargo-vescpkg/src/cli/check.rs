@@ -12,6 +12,15 @@ pub(super) fn run(args: &CheckArgs) -> ExitCode {
             println!("ARM target/profile: {}/{}", args.target, args.profile);
             println!("ELF: {}", report.elf.display());
             println!("ELF audit: passed");
+            if args.size {
+                match print_size_report(&report.elf) {
+                    Ok(()) => {}
+                    Err(error) => {
+                        eprintln!("ELF size report failed: {error}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -19,6 +28,39 @@ pub(super) fn run(args: &CheckArgs) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn print_size_report(path: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("cannot read audited ELF {}: {error}", path.display()))?;
+    let inventory = crate::elf_audit::inspect_elf_sizes(&bytes)?;
+    let mut flash = 0u64;
+    let mut ram = 0u64;
+    println!("ELF section sizes:");
+    for name in [".text", ".rodata", ".data", ".bss"] {
+        let size = inventory
+            .alloc_sections
+            .iter()
+            .filter(|section| section.name == name)
+            .map(|section| section.size as u64)
+            .sum::<u64>();
+        println!("  {name}: {size} bytes");
+        if matches!(name, ".text" | ".rodata" | ".data") {
+            flash += size;
+        }
+        if matches!(name, ".data" | ".bss") {
+            ram += size;
+        }
+    }
+    println!("  total flash: {flash} bytes");
+    println!("  total RAM: {ram} bytes");
+    let mut symbols = inventory.symbols;
+    symbols.sort_by_key(|symbol| std::cmp::Reverse(symbol.size));
+    println!("Top loaded symbols:");
+    for symbol in symbols.iter().take(5) {
+        println!("  {:>7} bytes  {}", symbol.size, symbol.demangled_name);
+    }
+    Ok(())
 }
 
 #[derive(Debug)]

@@ -1,4 +1,4 @@
-use vescpkg_rs::{AppContext, AppDataReply, AppInputs, AppTelemetry};
+use vescpkg_rs::{AppContext, AppDataReply, AppInputs};
 
 #[derive(vescpkg_rs::VescConfig)]
 #[vesc(preview = true)]
@@ -48,10 +48,7 @@ impl vescpkg_rs::VescApp for Monitor {
         let inputs = context.inputs();
         self.update(inputs);
         if let Some(erpm) = inputs.erpm {
-            context.outputs().record_telemetry(AppTelemetry {
-                key: 1,
-                value: erpm,
-            });
+            context.outputs().publish_named(1, "motor.erpm", erpm);
         }
     }
 
