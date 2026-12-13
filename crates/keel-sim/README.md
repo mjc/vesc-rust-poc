@@ -94,7 +94,9 @@ Predictive divides the rim force by a fixed effective mass. Coupled allows the r
 
 For an upright rider, horizontal momentum gives M a + B p″ = T/r and the rider equation gives B a + C p″ = J. Here M includes wheel inertia, B is rider mass times height, C is rider inertia about the axle, p is rider lean, T is motor torque and J is the ankle moment acting on the rider. Eliminating p″ gives an acceleration of (T/r − BJ/C) / (M − B²/C).
 
-Coupled infers J from measured motor current and the change in deck rate. It filters the force needed to explain the remaining difference from measured acceleration over 25 ms. The estimate decays with that same time constant over the forecast. Holding the estimate fixed caused a 1° tilted deck with the wheel blocked to demand the full 60 A in simulation. Grade, rider lean, slip and calibration errors can all affect it. The optimizer recomputes how a candidate current changes acceleration under this model. Compare the two forecasts using `--impedance`, including the runs that exceed the model limits.
+Coupled infers J from measured motor current and the change in deck rate. It filters the force needed to explain the remaining difference from measured acceleration over 25 ms. The estimate decays with that same time constant over the forecast. Grade, rider lean, slip and calibration errors can all affect it. The optimizer recomputes how a candidate current changes acceleration under this model. Compare the two forecasts using `--impedance`, including the runs that exceed the model limits.
+
+A separate diagnostic feeds each controller a constant 1° pitch, zero gyro rate and zero wheel speed for ten seconds. Only delayed motor current changes. With no simulated rider or mechanics, this test isolates whether a controller amplifies its own current estimate. An early Coupled forecast held the inferred force constant across the horizon and reached the 60 A limit. Refloat accumulates integral torque under persistent error, so the test checks its configured steady value. These results never enter the ride comparison.
 
 ## Can Keel hold an established climb and enter the same grade?
 

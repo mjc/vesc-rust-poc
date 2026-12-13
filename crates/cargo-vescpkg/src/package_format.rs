@@ -1,8 +1,11 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io;
+#[cfg(any(feature = "cli", test))]
+use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(any(feature = "cli", test))]
 use flate2::{Compression, write::ZlibEncoder};
 use pulldown_cmark::{Event, Options, Parser, html};
 
@@ -34,12 +37,14 @@ pub struct VescPackageInput<'a> {
 }
 
 /// Compression strategy used for Qt `qCompress`-framed VESC payloads.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum PackageCompression {
     /// High-effort Zopfli zlib compression for minimum archive and upload sizes.
     #[default]
     Zopfli,
     /// Fast zlib level-9 compression via `flate2` for rapid development iteration.
+    #[cfg(any(feature = "cli", test))]
     Fast,
 }
 
@@ -53,6 +58,7 @@ pub struct VescPackageBuildOptions {
 }
 
 /// Summary of packing a `.vescpkg` archive from a `pkgdesc.qml` descriptor.
+#[cfg(any(feature = "cli", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackedDescriptorReport {
     /// Display name read from `pkgName`.
@@ -116,6 +122,7 @@ pub fn pack_vesc_package_from_descriptor(
 }
 
 /// Packs and validates a `.vescpkg` archive with explicit build options.
+#[cfg(any(feature = "cli", test))]
 pub fn pack_vesc_package_from_descriptor_with_options(
     descriptor_path: &Path,
     output_override: Option<&Path>,
@@ -190,12 +197,14 @@ pub fn pack_vesc_package_from_descriptor_with_options(
     })
 }
 
+#[cfg(any(feature = "cli", test))]
 fn parent_directory(path: &Path) -> &Path {
     path.parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
 }
 
+#[cfg(any(feature = "cli", test))]
 fn resolve_output_path(path: &Path) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Ok(resolved) => Ok(resolved),
@@ -214,6 +223,7 @@ fn resolve_output_path(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+#[cfg(any(feature = "cli", test))]
 fn write_package(destination: &Path, consumed: &[PathBuf], bytes: &[u8]) -> io::Result<()> {
     let existing = match fs::metadata(destination) {
         Ok(metadata) if metadata.is_file() => Some(same_file::Handle::from_path(destination)?),
@@ -253,6 +263,7 @@ fn write_package(destination: &Path, consumed: &[PathBuf], bytes: &[u8]) -> io::
     Ok(())
 }
 
+#[cfg(any(feature = "cli", test))]
 fn build_vesc_package_with_import_roots(
     input: &VescPackageInput<'_>,
     pkg_root: &Path,
@@ -550,6 +561,7 @@ pub(crate) fn q_compress(data: &[u8], compression: PackageCompression) -> io::Re
         PackageCompression::Zopfli => {
             zopfli::compress(zopfli_options(), zopfli::Format::Zlib, data, &mut output)?;
         }
+        #[cfg(any(feature = "cli", test))]
         PackageCompression::Fast => {
             let mut encoder = ZlibEncoder::new(output, Compression::best());
             encoder.write_all(data)?;
@@ -641,7 +653,7 @@ fn pack_lisp_imports_with_options(
     Ok(packed)
 }
 
-/// Strips `;` comments and redundant whitespace outside string and LispBM character literals.
+/// Strips `;` comments and redundant whitespace outside string and `LispBM` character literals.
 pub(crate) fn compact_lisp_source(source: &str) -> String {
     let mut compacted = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
@@ -743,6 +755,7 @@ fn append_null_terminated_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
+#[cfg(any(feature = "cli", test))]
 fn resolve_package_import(lisp_dir: &Path, pkg_root: &Path, path: &str) -> io::Result<PathBuf> {
     let local = join_relative(lisp_dir, path, "Lisp import")?;
     let resolved = match local.canonicalize() {
@@ -809,6 +822,7 @@ fn join_relative(root: &Path, value: &str, label: &str) -> io::Result<PathBuf> {
     Ok(root.join(path))
 }
 
+#[cfg(any(feature = "cli", test))]
 fn check_package_root(root: &Path, path: &Path, label: &str) -> io::Result<()> {
     if !path.starts_with(root) {
         return Err(io::Error::new(

@@ -52,6 +52,9 @@ The command performs the ARM build and final link, checks the resulting image, c
 | `crates/cargo-vescpkg` | Host-side `cargo vescpkg` build, install, deploy, erase, and probe commands |
 | `crates/vesc-protocol` | Shared `no_std` framing, buffer, and smoke-test wire codecs used by host tools and package code |
 | `crates/float-out-boy-protocol` | Shared `no_std` wire and companion-EEPROM codecs for Float Out Boy |
+| [`crates/keel`](crates/keel/README.md) | Sensor-only VESC package built by `cargo build --release`. It cannot balance a board. |
+| `crates/keel-core` | Keel calibration and direct-drive sensor conversions |
+| [`crates/keel-sim`](crates/keel-sim/README.md) | Host simulations of rider, wheel and deck motion |
 | `crates/xtask` | Workspace check, ARM/ELF audit, packaging, and deploy task runner |
 | `examples` | Buildable packages that exercise the SDK and packaging flow |
 

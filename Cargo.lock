@@ -698,6 +698,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel"
+version = "0.1.0"
+dependencies = [
+ "cargo-vescpkg",
+ "keel-core",
+ "vesc-protocol",
+ "vescpkg-build-support",
+ "vescpkg-rs",
+]
+
+[[package]]
 name = "keel-core"
 version = "0.1.0"
 
@@ -1452,16 +1463,6 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "pin-init",
- "vesc-protocol",
- "vescpkg-build-support",
- "vescpkg-rs",
-]
-
-[[package]]
-name = "vesc-example-keel"
-version = "0.1.0"
-dependencies = [
- "keel-core",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",

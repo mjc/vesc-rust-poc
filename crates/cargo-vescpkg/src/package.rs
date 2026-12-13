@@ -33,6 +33,20 @@ pub struct QmlAppUi {
     pub(crate) mode: QmlAppUiMode,
 }
 
+impl QmlAppUi {
+    /// Embedded QML App UI source text.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Whether the embedded QML App UI runs fullscreen.
+    #[must_use]
+    pub const fn is_fullscreen(&self) -> bool {
+        self.mode.is_fullscreen()
+    }
+}
+
 /// A decoded VESC package ready for installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
@@ -111,10 +125,14 @@ impl PackageDecoder {
     }
 }
 
+/// Errors encountered while reading or validating a `.vescpkg` archive.
 #[derive(Debug)]
 pub enum PackageError {
+    /// Underlying filesystem error.
     Io(io::Error),
+    /// Compressed archive framing or field parsing error.
     Wire(WireError),
+    /// Decoded package failed installability validation.
     InvalidPackage(&'static str),
 }
 

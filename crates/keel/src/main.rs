@@ -29,7 +29,7 @@
 )]
 
 #[cfg(target_arch = "arm")]
-use vesc_example_keel as _;
+use keel as _;
 
 #[cfg(not(target_arch = "arm"))]
 fn main() {}

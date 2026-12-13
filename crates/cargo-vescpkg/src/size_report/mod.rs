@@ -9,16 +9,15 @@ use crate::package_format::PackageCompression;
 
 mod archive;
 mod call_graph;
-mod digest;
 mod render;
 mod symbols;
 #[cfg(test)]
 mod tests;
 
+pub use crate::digest::sha256_hex;
 #[cfg(test)]
 pub use archive::inspect_vescpkg_bytes;
 pub use archive::{PackageSizeSummary, inspect_vescpkg_path};
-pub use digest::sha256_hex;
 pub use render::{format_text_report, report_to_json};
 pub(crate) use symbols::is_double_soft_float_symbol;
 

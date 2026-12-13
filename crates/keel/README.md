@@ -4,13 +4,16 @@ Keel 0.1 reads a direct-drive board on demand. **It has no balance controller. D
 
 ## Build and test
 
-Run from the workspace root. The UI tests need Qt Quick Controls and Qt Test. They load the package QML with a test double for the device connection.
+Run `cargo build --release` from the workspace root or from `crates/keel`. To build Keel alone from the root, run `cargo build --release -p keel`. The release build compiles the ARM payload, audits it and writes the installable archive to `vescpkg/Keel-0.1.0/Keel-0.1.0.vescpkg` under Cargo's target directory. The host executable is empty.
+
+The project environment supplies the ARM toolchain and may override the target directory. From the workspace root, the following commands print the archive location and run the package checks. The UI tests need Qt Quick Controls and Qt Test, with `qmltestrunner` on the path.
 
 ```sh
-cargo test -p keel-core -p vesc-example-keel
-cargo run -p cargo-vescpkg -- build -p vesc-example-keel
-cargo run -p cargo-vescpkg -- size-report -p vesc-example-keel
-QT_QUICK_CONTROLS_STYLE=Basic qmltestrunner -platform offscreen -import examples/keel/tests/imports -input examples/keel/tests
+cargo build --release
+cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"] + "/vescpkg/Keel-0.1.0/Keel-0.1.0.vescpkg")'
+cargo test -p keel-core -p keel
+cargo run -p cargo-vescpkg -- size-report -p keel
+QT_QUICK_CONTROLS_STYLE=Basic qmltestrunner -platform offscreen -import crates/keel/tests/imports -input crates/keel/tests
 ```
 
 ## App data, version 1

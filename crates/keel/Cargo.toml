@@ -1,5 +1,5 @@
 [package]
-name = "vesc-example-keel"
+name = "keel"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
@@ -18,12 +18,13 @@ workspace = true
 test-support = ["vescpkg-rs/test-support"]
 
 [dependencies]
-keel-core = { path = "../../crates/keel-core" }
-vesc-protocol = { path = "../../crates/vesc-protocol" }
-vescpkg-rs = { path = "../../crates/vescpkg-rs" }
+keel-core = { path = "../keel-core" }
+vesc-protocol = { path = "../vesc-protocol" }
+vescpkg-rs = { path = "../vescpkg-rs" }
 
 [build-dependencies]
-vescpkg-build-support = { path = "../../crates/vescpkg-build-support" }
+cargo-vescpkg = { path = "../cargo-vescpkg", default-features = false }
+vescpkg-build-support = { path = "../vescpkg-build-support" }
 
 [dev-dependencies]
-vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["test-support"] }
+vescpkg-rs = { path = "../vescpkg-rs", features = ["test-support"] }

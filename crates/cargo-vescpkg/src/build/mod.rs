@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -6,6 +7,7 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 use crate::elf_audit::inspect_elf_stack_audit;
+use crate::package::Package;
 use crate::package_format::{
     PackageCompression, VescPackageBuildOptions, VescPackageInput, build_vesc_package_with_options,
     descriptor_bool_property, descriptor_string_property,
@@ -22,7 +24,8 @@ const DEFAULT_LOADER: &str = concat!(
     "(print \"vesc-rust-load-v7\")\n",
     "(print (load-native-lib package-lib))\n",
 );
-const VESC_TARGET: &str = "thumbv7em-none-eabihf";
+pub(crate) const VESC_TARGET: &str = "thumbv7em-none-eabihf";
+pub(crate) const VESCPKG_IN_BUILD_SCRIPT_ENV: &str = "VESCPKG_IN_BUILD_SCRIPT";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuildOptions {
@@ -78,20 +81,48 @@ struct CargoArtifacts {
 
 const BUILD_STAMP_FILENAME: &str = ".vescpkg-build-stamp.json";
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BuildTargetDirs {
+    pub(crate) nested_cargo_target_dir: Option<PathBuf>,
+    pub(crate) artifact_target_dir: Option<PathBuf>,
+}
+
+#[cfg(feature = "cli")]
 pub(crate) fn build_package(root: &Path, options: &BuildOptions) -> Result<PathBuf, BuildError> {
     build_package_artifacts(root, options)?
         .vescpkg_path
         .ok_or_else(|| BuildError("package build did not produce a .vescpkg artifact".to_owned()))
 }
 
+#[cfg(feature = "cli")]
 fn build_package_artifacts(
     root: &Path,
     options: &BuildOptions,
 ) -> Result<PackageArtifactPaths, BuildError> {
     validate_target(&options.target)?;
     let metadata = cargo_metadata(root, options)?;
-    let package = select_package(&metadata, &options.package)?;
-    let artifacts = cargo_build(root, options, &package)?;
+    build_package_artifacts_with_metadata_and_dirs(
+        root,
+        options,
+        &metadata,
+        &BuildTargetDirs::default(),
+    )
+}
+
+pub(crate) fn build_package_artifacts_with_metadata_and_dirs(
+    root: &Path,
+    options: &BuildOptions,
+    metadata: &Value,
+    dirs: &BuildTargetDirs,
+) -> Result<PackageArtifactPaths, BuildError> {
+    validate_target(&options.target)?;
+    let package = select_package(metadata, &options.package)?;
+    let artifacts = cargo_build(
+        root,
+        options,
+        &package,
+        dirs.nested_cargo_target_dir.as_deref(),
+    )?;
     crate::elf_audit::audit_elf_path(
         &artifacts.elf,
         crate::elf_audit::AuditOptions {
@@ -102,7 +133,11 @@ fn build_package_artifacts(
     )?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
-    let artifact_root = metadata_target_dir(&metadata)?.join("vescpkg");
+    let target_root = match &dirs.artifact_target_dir {
+        Some(path) => path.clone(),
+        None => metadata_target_dir(metadata)?,
+    };
+    let artifact_root = target_root.join("vescpkg");
     let output_dir = artifact_root.join(&artifact_name);
     if output_dir.parent() != Some(artifact_root.as_path()) {
         return Err(BuildError(
@@ -110,20 +145,33 @@ fn build_package_artifacts(
         ));
     }
 
-    if output_dir.exists() {
-        fs::remove_dir_all(&output_dir)?;
-    }
-    fs::create_dir_all(output_dir.join("src"))?;
-    let flat_bin_path = output_dir.join("src/package_lib.bin");
-    write_flattened_elf(&artifacts.elf, &flat_bin_path)?;
+    fs::create_dir_all(&artifact_root)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".vescpkg-stage-")
+        .tempdir_in(&artifact_root)?;
+    fs::create_dir_all(staging.path().join("src"))?;
+    let staged_flat_bin = staging.path().join("src/package_lib.bin");
+    write_flattened_elf(&artifacts.elf, &staged_flat_bin)?;
     let generated = artifacts.out_dir.as_ref().map(|path| path.join("vescpkg"));
     if let Some(generated) = generated.as_ref() {
-        stage_generated_assets(generated, &output_dir)?;
+        stage_generated_assets(generated, staging.path())?;
     }
-    let bytes = build_package_bytes(&package, &artifact_name, &output_dir, options.compression)?;
-    let output = output_dir.join(format!("{artifact_name}.vescpkg"));
-    fs::write(&output, bytes)?;
-    write_build_stamp(&output_dir, &package.name, options, &artifacts.elf)?;
+    let bytes = build_package_bytes(
+        &package,
+        &artifact_name,
+        staging.path(),
+        options.compression,
+    )?;
+    Package::from_bytes(&bytes)
+        .map_err(|error| BuildError(format!("generated package failed validation: {error}")))?;
+    let archive_name = format!("{artifact_name}.vescpkg");
+    fs::write(staging.path().join(&archive_name), bytes)?;
+    write_build_stamp(staging.path(), &package.name, options, &artifacts.elf)?;
+
+    sync_staged_directory(staging, &output_dir, &artifact_root)?;
+
+    let flat_bin_path = output_dir.join("src/package_lib.bin");
+    let output = output_dir.join(archive_name);
 
     Ok(PackageArtifactPaths {
         package_name: package.name,
@@ -132,6 +180,79 @@ fn build_package_artifacts(
         flat_bin_path: Some(flat_bin_path),
         vescpkg_path: Some(output),
     })
+}
+
+fn sync_staged_directory(
+    staging: tempfile::TempDir,
+    output_dir: &Path,
+    artifact_root: &Path,
+) -> Result<(), BuildError> {
+    if output_dir.is_dir() && directories_match_bytes(staging.path(), output_dir)? {
+        return Ok(());
+    }
+    let staged_path = staging.keep();
+    if output_dir.exists() {
+        let backup = tempfile::Builder::new()
+            .prefix(".vescpkg-old-")
+            .tempdir_in(artifact_root)?;
+        let backup_dir = backup.path().join("old");
+        if let Err(error) = fs::rename(output_dir, &backup_dir) {
+            let _ = fs::remove_dir_all(&staged_path);
+            return Err(BuildError::from(error));
+        }
+        if let Err(error) = fs::rename(&staged_path, output_dir) {
+            let _ = fs::rename(&backup_dir, output_dir);
+            let _ = fs::remove_dir_all(&staged_path);
+            return Err(BuildError::from(error));
+        }
+    } else if let Err(error) = fs::rename(&staged_path, output_dir) {
+        let _ = fs::remove_dir_all(&staged_path);
+        return Err(BuildError::from(error));
+    }
+    Ok(())
+}
+
+fn directories_match_bytes(left: &Path, right: &Path) -> Result<bool, std::io::Error> {
+    let left_entries = collect_relative_entries(left, left)?;
+    let right_entries = collect_relative_entries(right, right)?;
+    if left_entries != right_entries {
+        return Ok(false);
+    }
+    for (relative, is_dir) in left_entries {
+        if !is_dir && fs::read(left.join(&relative))? != fs::read(right.join(&relative))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn collect_relative_entries(
+    root: &Path,
+    dir: &Path,
+) -> Result<Vec<(PathBuf, bool)>, std::io::Error> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .map_err(std::io::Error::other)?
+            .to_path_buf();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            entries.push((relative, true));
+            entries.extend(collect_relative_entries(root, &path)?);
+        } else if file_type.is_file() {
+            entries.push((relative, false));
+        } else {
+            return Err(std::io::Error::other(format!(
+                "staged entry `{}` is not a regular file or directory",
+                path.display()
+            )));
+        }
+    }
+    entries.sort();
+    Ok(entries)
 }
 
 fn build_package_bytes(
@@ -323,12 +444,34 @@ fn cargo_rendered_diagnostics(stdout: &[u8]) -> String {
         .collect()
 }
 
+fn cargo_program() -> OsString {
+    std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
+}
+
+#[cfg(feature = "cli")]
 fn cargo_metadata(root: &Path, options: &BuildOptions) -> Result<Value, BuildError> {
-    let mut command = Command::new("cargo");
-    command
-        .current_dir(root)
-        .args(["metadata", "--no-deps", "--format-version", "1"]);
-    if let Some(path) = &options.manifest_path {
+    run_cargo_metadata(root, options.manifest_path.as_deref(), true)
+}
+
+pub(crate) fn cargo_metadata_with_deps(
+    root: &Path,
+    manifest_path: Option<&Path>,
+) -> Result<Value, BuildError> {
+    run_cargo_metadata(root, manifest_path, false)
+}
+
+fn run_cargo_metadata(
+    root: &Path,
+    manifest_path: Option<&Path>,
+    no_deps: bool,
+) -> Result<Value, BuildError> {
+    let mut command = Command::new(cargo_program());
+    command.current_dir(root).arg("metadata");
+    if no_deps {
+        command.arg("--no-deps");
+    }
+    command.args(["--format-version", "1"]);
+    if let Some(path) = manifest_path {
         command.args([
             "--manifest-path",
             path.to_str()
@@ -422,6 +565,7 @@ fn select_package(metadata: &Value, requested: &str) -> Result<PackageMetadata, 
     })
 }
 
+#[cfg(feature = "cli")]
 pub(crate) fn audit_built_package_elf(
     root: &Path,
     package_name: &str,
@@ -448,10 +592,20 @@ pub(crate) fn audit_built_package_elf(
         other => other,
     };
     let elf_name = match package.payload_kind {
-        PayloadKind::Binary => package.target_name,
+        PayloadKind::Binary => package.target_name.clone(),
         PayloadKind::Staticlib => format!("lib{}.elf", package.target_name.replace('-', "_")),
     };
-    let elf_path = target_dir.join(target).join(profile_dir).join(elf_name);
+    let relative_elf = Path::new(target).join(profile_dir).join(elf_name);
+    let package_slug = package_slug(&package.display_name);
+    let artifact_name = format!("{package_slug}-{}", package.version);
+    let output_dir = target_dir.join("vescpkg").join(&artifact_name);
+    let elf_path = package_elf_path(
+        &target_dir,
+        &relative_elf,
+        &output_dir,
+        &package.name,
+        &options,
+    );
     let check_builtins = audit_builtins.unwrap_or(package.audit_builtins);
     crate::elf_audit::audit_elf_path(
         &elf_path,
@@ -466,6 +620,7 @@ pub(crate) fn audit_built_package_elf(
 
 /// Cargo-produced ELF, flat native payload, and `.vescpkg` paths for one package.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(crate) struct PackageArtifactPaths {
     pub(crate) package_name: String,
     pub(crate) display_name: String,
@@ -499,7 +654,7 @@ fn write_build_stamp(
         "target": options.target,
         "profile": options.profile,
         "features": normalized_features(options.features.as_deref()),
-        "elf_sha256": crate::size_report::sha256_hex(&elf_bytes),
+        "elf_sha256": crate::digest::sha256_hex(&elf_bytes),
     });
     let encoded = serde_json::to_vec_pretty(&stamp)
         .map_err(|error| BuildError(format!("failed to serialize build stamp: {error}")))?;
@@ -507,6 +662,22 @@ fn write_build_stamp(
     Ok(())
 }
 
+#[cfg(any(feature = "cli", test))]
+fn stamp_matches_options(stamp: &Value, package_name: &str, options: &BuildOptions) -> bool {
+    let expected_features = normalized_features(options.features.as_deref());
+    let stamp_features = stamp["features"].as_array().and_then(|items| {
+        items
+            .iter()
+            .map(|item| item.as_str().map(ToOwned::to_owned))
+            .collect::<Option<Vec<String>>>()
+    });
+    stamp["package_name"].as_str() == Some(package_name)
+        && stamp["target"].as_str() == Some(options.target.as_str())
+        && stamp["profile"].as_str() == Some(options.profile.as_str())
+        && stamp_features.as_deref() == Some(expected_features.as_slice())
+}
+
+#[cfg(any(feature = "cli", test))]
 fn staged_artifacts_match_stamp(
     output_dir: &Path,
     package_name: &str,
@@ -522,21 +693,33 @@ fn staged_artifacts_match_stamp(
     let Ok(elf_bytes) = fs::read(elf_path) else {
         return false;
     };
-    let elf_sha256 = crate::size_report::sha256_hex(&elf_bytes);
-    let expected_features = normalized_features(options.features.as_deref());
-    let stamp_features = stamp["features"].as_array().and_then(|items| {
-        items
-            .iter()
-            .map(|item| item.as_str().map(ToOwned::to_owned))
-            .collect::<Option<Vec<String>>>()
-    });
-    stamp["package_name"].as_str() == Some(package_name)
-        && stamp["target"].as_str() == Some(options.target.as_str())
-        && stamp["profile"].as_str() == Some(options.profile.as_str())
-        && stamp_features.as_deref() == Some(expected_features.as_slice())
+    let elf_sha256 = crate::digest::sha256_hex(&elf_bytes);
+    stamp_matches_options(&stamp, package_name, options)
         && stamp["elf_sha256"].as_str() == Some(elf_sha256.as_str())
 }
 
+#[cfg(any(feature = "cli", test))]
+fn package_elf_path(
+    target_dir: &Path,
+    relative_elf: &Path,
+    output_dir: &Path,
+    package_name: &str,
+    options: &BuildOptions,
+) -> PathBuf {
+    // A direct build can leave an unrelated ELF in Cargo's ordinary target
+    // directory. Prefer the nested build only when its digest and options
+    // match the archive. Never read a file path supplied by the stamp.
+    let nested = target_dir
+        .join(crate::build_script::NESTED_TARGET_DIR_NAME)
+        .join(relative_elf);
+    if staged_artifacts_match_stamp(output_dir, package_name, options, &nested) {
+        nested
+    } else {
+        target_dir.join(relative_elf)
+    }
+}
+
+#[cfg(feature = "cli")]
 pub(crate) fn resolve_package_artifacts(
     root: &Path,
     options: &BuildOptions,
@@ -558,10 +741,7 @@ pub(crate) fn resolve_package_artifacts(
         PayloadKind::Binary => package.target_name.clone(),
         PayloadKind::Staticlib => format!("lib{}.elf", package.target_name.replace('-', "_")),
     };
-    let elf_path = target_dir
-        .join(&options.target)
-        .join(profile_dir)
-        .join(elf_name);
+    let relative_elf = Path::new(&options.target).join(profile_dir).join(elf_name);
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
     let artifact_root = target_dir.join("vescpkg");
@@ -571,6 +751,13 @@ pub(crate) fn resolve_package_artifacts(
             "package artifact escaped its output root".to_owned(),
         ));
     }
+    let elf_path = package_elf_path(
+        &target_dir,
+        &relative_elf,
+        &output_dir,
+        &package.name,
+        options,
+    );
     let staged_matches =
         staged_artifacts_match_stamp(&output_dir, &package.name, options, &elf_path);
     let flat_bin_path = staged_matches.then(|| output_dir.join("src/package_lib.bin"));
@@ -595,8 +782,10 @@ fn cargo_build(
     root: &Path,
     options: &BuildOptions,
     package: &PackageMetadata,
+    nested_cargo_target_dir: Option<&Path>,
 ) -> Result<CargoArtifacts, BuildError> {
-    let mut command = cargo_build_command(root, options, package)?;
+    let mut command =
+        cargo_build_command_with_target_dir(root, options, package, nested_cargo_target_dir)?;
     let output = command_output(&mut command)?;
     let (payload, out_dir) = output
         .stdout
@@ -620,12 +809,22 @@ fn cargo_build(
     Ok(CargoArtifacts { elf, out_dir })
 }
 
+#[cfg(test)]
 fn cargo_build_command(
     root: &Path,
     options: &BuildOptions,
     package: &PackageMetadata,
 ) -> Result<Command, BuildError> {
-    let mut command = Command::new("cargo");
+    cargo_build_command_with_target_dir(root, options, package, None)
+}
+
+fn cargo_build_command_with_target_dir(
+    root: &Path,
+    options: &BuildOptions,
+    package: &PackageMetadata,
+    nested_cargo_target_dir: Option<&Path>,
+) -> Result<Command, BuildError> {
+    let mut command = Command::new(cargo_program());
     command.current_dir(root).args([
         "rustc",
         "--message-format=json-render-diagnostics",
@@ -651,6 +850,14 @@ fn cargo_build_command(
         command.args(["--features", features]);
     }
     command.args(["--", "-C", "relocation-model=pic"]);
+    if let Some(target_dir) = nested_cargo_target_dir {
+        command
+            .env("CARGO_TARGET_DIR", target_dir)
+            .env(VESCPKG_IN_BUILD_SCRIPT_ENV, "1")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_MAKEFLAGS");
+    }
     Ok(command)
 }
 

@@ -5,30 +5,65 @@ edition = "2024"
 rust-version.workspace = true
 description = "Unofficial Cargo subcommand for building, installing, and debugging Rust VESC package artifacts."
 
+[[bin]]
+name = "cargo-vescpkg"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "hil_loopback"
+required-features = ["hil"]
+
+[[test]]
+name = "relocation_contract"
+required-features = ["cli"]
+
+[[test]]
+name = "keel_release_build"
+required-features = ["cli"]
+
 [features]
-hil = []
+default = ["cli"]
+cli = [
+    "dep:btleplug",
+    "dep:clap",
+    "dep:float-out-boy-protocol",
+    "dep:futures-util",
+    "dep:indicatif",
+    "dep:libc",
+    "dep:same-file",
+    "dep:serialport",
+    "dep:tokio",
+    "dep:uuid",
+    "dep:vesc-protocol",
+    "dep:vescpkg-rs-units",
+]
+hil = ["cli"]
 
 [lints]
 workspace = true
 
 [dependencies]
-btleplug = "0.13.5"
-clap = { version = "4.6", features = ["derive"] }
-float-out-boy-protocol = { path = "../float-out-boy-protocol", features = ["fmt"] }
+btleplug = { version = "0.13.5", optional = true }
+clap = { version = "4.6", features = ["derive"], optional = true }
+float-out-boy-protocol = { path = "../float-out-boy-protocol", features = ["fmt"], optional = true }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-futures-util = "0.3"
-indicatif = "0.18"
+futures-util = { version = "0.3", optional = true }
+indicatif = { version = "0.18", optional = true }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-same-file = "1"
+same-file = { version = "1", optional = true }
 serde_json = "1"
-serialport = { version = "4.8", default-features = false }
+serialport = { version = "4.8", default-features = false, optional = true }
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
-vesc-protocol = { path = "../vesc-protocol", features = ["fmt", "ble-loopback", "audio-smoke", "control-loop"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
+vesc-protocol = { path = "../vesc-protocol", features = ["fmt", "ble-loopback", "audio-smoke", "control-loop"], optional = true }
 vescpkg-build-support = { path = "../vescpkg-build-support" }
-vescpkg-rs-units = { path = "../vescpkg-rs-units", features = ["fmt"] }
-uuid = "1"
+vescpkg-rs-units = { path = "../vescpkg-rs-units", features = ["fmt"], optional = true }
+uuid = { version = "1", optional = true }
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+same-file = "1"
