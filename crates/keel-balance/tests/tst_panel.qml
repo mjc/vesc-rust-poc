@@ -19,14 +19,31 @@ TestCase {
         verify(panel !== null)
     }
 
-    function respond(mode, stage, tick) {
-        var data = new Uint8Array(56)
+    function respond(mode, stage, tick, age = 500) {
+        var data = new Uint8Array(64)
         data.set([75,69,69,76,2,1,mode,stage])
         var v = new DataView(data.buffer)
         v.setUint32(8,tick,true)
         v.setUint32(12,tick,true)
+        v.setFloat32(32,0.5,true)
         v.setFloat32(48,59.8,true)
+        v.setFloat32(56,-1.25,true)
+        v.setUint32(60,(tick-age)>>>0,true)
         VescIf.customAppDataReceived(data.buffer)
+        return data.buffer
+    }
+
+    function test_paired_angles_and_age() {
+        var reply = respond(0,0,321)
+        compare(findChild(panel,"pitch").text,"0.50°")
+        compare(findChild(panel,"roll").text,"-1.25°")
+        compare(panel.sampleAgeUs,500)
+        verify(panel.selectable)
+        respond(0,0,5000,3100)
+        verify(!panel.selectable)
+        panel.clear()
+        VescIf.customAppDataReceived(reply.slice(0,56))
+        verify(!panel.live)
     }
 
     function test_select_does_not_claim_engagement() {

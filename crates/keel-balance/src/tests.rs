@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn status_pairs_both_angles_with_acquisition_across_clock_wrap() {
+    let mut rig = Rig::default();
+    rig.input.acquired_us = u32::MAX - 2200;
+    for (pitch, roll) in [(-0.01_f32, 0.04_f32), (0.012, -0.04)] {
+        rig.input.sample.pitch = pitch;
+        rig.input.roll = roll;
+        rig.run(1, Pads::Released);
+        let acquired = rig.input.acquired_us;
+        let reply = acquired.wrapping_add(500);
+        let packet = rig
+            .session
+            .packet(b"KEEL\x02\x00", reply, &rig.motor)
+            .unwrap();
+        let bytes = packet.as_slice();
+        assert_eq!(bytes.len(), 64);
+        let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        assert_eq!(word(8), reply);
+        assert_eq!(word(32), (-pitch).to_degrees().to_bits());
+        assert_eq!(word(56), roll.to_degrees().to_bits());
+        assert_eq!(word(60), acquired);
+        assert_eq!(rig.motor.calls.get(), 0);
+    }
+}
+
+#[test]
 fn no_motion_on_startup_or_held_contact() {
     let mut rig = Rig::default();
     rig.run(300, Pads::Both);

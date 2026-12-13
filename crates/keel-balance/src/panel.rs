@@ -33,7 +33,7 @@ impl Session {
         data: &[u8],
         time: u32,
         motor: &impl Output,
-    ) -> Option<[u8; 56]> {
+    ) -> Option<[u8; 64]> {
         self.watchdog(time, motor);
         let action = data.strip_prefix(b"KEEL\x02")?;
         let mut accepted = true;
@@ -61,8 +61,8 @@ impl Session {
         self.encode(time, accepted).ok()
     }
 
-    fn encode(&self, time: u32, accepted: bool) -> Result<[u8; 56], CursorError> {
-        let mut bytes = [0; 56];
+    fn encode(&self, time: u32, accepted: bool) -> Result<[u8; 64], CursorError> {
+        let mut bytes = [0; 64];
         let mut w = LeWriter::new(&mut bytes);
         w.write_bytes(b"KEEL\x02")?;
         w.write_u8(u8::from(accepted))?;
@@ -85,9 +85,12 @@ impl Session {
             self.issued,
             r.volts,
             self.predicted,
+            r.frame.roll.to_degrees(),
         ] {
             w.write_f32(value)?;
         }
+        // Keep the acquisition clock distinct from the reply challenge at byte 8.
+        w.write_u32(r.frame.acquired_us)?;
         Ok(bytes)
     }
 }

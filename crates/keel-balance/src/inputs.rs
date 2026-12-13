@@ -31,6 +31,8 @@ impl Reading {
     fn read(fw: Firmware, imu: ImuReadSample) -> Self {
         let acquired_us = now(fw);
         let attitude = fw.imu();
+        let pitch = -attitude.pitch().as_radians();
+        let roll = attitude.roll().as_radians();
         let motor = fw.telemetry();
         let gpio = fw.gpio();
         let adc = [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| {
@@ -41,7 +43,7 @@ impl Reading {
         });
         let erpm = motor.electrical_speed().rpm().as_revolutions_per_minute();
         let sample = Observation {
-            pitch: -attitude.pitch().as_radians(),
+            pitch,
             rate: -imu.angular_rate().pitch().as_radians_per_second(),
             speed: motor.vehicle_speed().speed().as_meters_per_second(),
             iq: motor
@@ -86,7 +88,7 @@ impl Reading {
         Self {
             frame: Frame {
                 sample,
-                roll: attitude.roll().as_radians(),
+                roll,
                 acquired_us,
                 pads: pads(adc),
                 protection: limits.check(electrical, sample.speed),

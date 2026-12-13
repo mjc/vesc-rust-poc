@@ -13,13 +13,16 @@ Rectangle {
     property int mode: 0
     property int stage: 0
     property double tick: 0
+    property double sampleUs: 0
+    readonly property double sampleAgeUs: (tick - sampleUs) >>> 0
     property double count: 0
     property var values: []
     property string notice: ""
     readonly property color ink: "#f1f5ed"
     readonly property color mint: "#7be5bf"
     readonly property color amber: "#ffd08a"
-    readonly property bool selectable: live && !pending && mode === 0 && values[0] <= 0.6 && values[1] <= 0.6
+    readonly property bool selectable: live && !pending && mode === 0 && sampleAgeUs <= 3000 &&
+        values[0] <= 0.6 && values[1] <= 0.6
     readonly property var states: ["Disarmed","Waiting for level and clear pads","Ready for both pads",
         "Checking contact","Balancing","Timing fault","Check sensors","Electrical or motion limit",
         "Footpad released","Tilt limit","Speed limit","Output fault","Session ended"]
@@ -30,6 +33,7 @@ Rectangle {
         pending = false
         values = []
         tick = 0
+        sampleUs = 0
         count = 0
         notice = ""
         expiry.stop()
@@ -48,7 +52,7 @@ Rectangle {
         commands.sendCustomAppData(data.buffer)
     }
     function receive(data) {
-        if (!connected || data.byteLength !== 56)
+        if (!connected || data.byteLength !== 64)
             return
         var v = new DataView(data)
         if (v.getUint32(0) !== 0x4b45454c || v.getUint8(4) !== 2 ||
@@ -58,7 +62,7 @@ Rectangle {
         if (live && ((next - tick) >>> 0) >= 0x80000000)
             return
         var readings = []
-        for (var i=24; i<56; i+=4) {
+        for (var i=24; i<60; i+=4) {
             var value = v.getFloat32(i,true)
             if (!isFinite(value))
                 return
@@ -68,10 +72,13 @@ Rectangle {
         if (samples === 0 || (live && samples === count))
             return
         tick = next
+        sampleUs = v.getUint32(60,true)
         count = samples
         mode = v.getUint8(6)
         stage = v.getUint8(7)
-        values = readings
+        // Display roll beside pitch. Omit the solver preview from the command readout.
+        values = [readings[0], readings[1], readings[2], readings[8],
+                  readings[3], readings[4], readings[5], readings[6]]
         if (pending)
             notice = v.getUint8(5) ? "" : "Board declined the change. Check both pads, motion and limits."
         pending = false
@@ -140,17 +147,25 @@ Rectangle {
                     color: root.amber; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Repeater {
-                    model: ["ADC 1", "ADC 2", "Pitch", "Wheel", "Measured Iq", "Command", "Battery"]
+                    model: ["ADC 1", "ADC 2", "Pitch", "Roll", "Wheel", "Measured Iq", "Command", "Battery"]
                     RowLayout {
                         Layout.fillWidth: true
                         Text { text: modelData; color: root.ink; font.pixelSize: 16; Layout.fillWidth: true }
                         Text {
-                            text: root.live ? root.values[index].toFixed(index === 3 ? 0 : 2) +
-                                [" V"," V","°"," ERPM"," A"," A"," V"][index] : "—"
+                            objectName: modelData.toLowerCase()
+                            text: root.live ? root.values[index].toFixed(index === 4 ? 0 : 2) +
+                                [" V"," V","°","°"," ERPM"," A"," A"," V"][index] : "—"
                             color: index < 2 && root.live && root.values[index] >= 1.5 ? root.mint : root.ink
                             font.pixelSize: 16; font.bold: true
                         }
                     }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: root.live ? "Sample at " + (root.sampleUs / 1000000).toFixed(4) +
+                        " s on board clock  ·  " + (root.sampleAgeUs / 1000).toFixed(1) + " ms before reply" : ""
+                    color: root.sampleAgeUs <= 3000 ? root.ink : root.amber
+                    font.pixelSize: 13; wrapMode: Text.Wrap
                 }
                 Button {
                     objectName: "handtest"; text: "Select handtest  ·  2 A"
