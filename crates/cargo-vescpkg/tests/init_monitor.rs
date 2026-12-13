@@ -44,15 +44,41 @@ fn monitor_template_simulates_read_only_motor_samples() {
             .current_dir(&project)
             .args(["run", "--offline", "--quiet", "--", "1200", "0", "900"])
             .env("CARGO_TARGET_DIR", &target)),
-        "Motor status: moving\nMotor status: stopped\nMotor status: moving\n"
+        "ERPM magnitude: above threshold\nERPM magnitude: at or below threshold\nERPM magnitude: above threshold\n"
     );
     assert_eq!(
         run(Command::new(env!("CARGO"))
             .current_dir(&project)
             .args(["run", "--offline", "--quiet", "--", "0", "0", "0"])
             .env("CARGO_TARGET_DIR", &target)),
-        "Motor status: stopped\nMotor status: stopped\nMotor status: stopped\n"
+        "ERPM magnitude: at or below threshold\nERPM magnitude: at or below threshold\nERPM magnitude: at or below threshold\n"
     );
+    assert_eq!(
+        run(Command::new(env!("CARGO"))
+            .current_dir(&project)
+            .args([
+                "run",
+                "--offline",
+                "--quiet",
+                "--",
+                "--threshold",
+                "1000",
+                "900",
+                "-1000",
+                "1200"
+            ])
+            .env("CARGO_TARGET_DIR", &target)),
+        "ERPM magnitude: at or below threshold\nERPM magnitude: at or below threshold\nERPM magnitude: above threshold\n"
+    );
+
+    let rejected = Command::new(env!("CARGO"))
+        .current_dir(&project)
+        .args(["run", "--offline", "--quiet", "--", "--threshold", "60001"])
+        .env("CARGO_TARGET_DIR", &target)
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("invalid value for threshold"));
 
     let invalid = Command::new(env!("CARGO"))
         .current_dir(&project)
@@ -77,7 +103,12 @@ fn monitor_template_simulates_read_only_motor_samples() {
     let package = cargo_vescpkg::package_install::read_package_from_path(&archive).unwrap();
     assert_eq!(package.name, "my monitor");
     let native = std::fs::read(archive.with_file_name("src").join("package_lib.bin")).unwrap();
-    assert!(!native.is_empty());
+    let xml = monitor_xml(&native).expect("packaged VESC settings descriptor");
+    assert!(xml.contains("<longName>ERPM threshold</longName>"));
+    assert!(xml.contains("<maxInt>60000</maxInt>"));
+    assert!(xml.contains("<suffix>ERPM</suffix>"));
+    assert!(xml.contains("<param>threshold</param>"));
+    assert!(xml.contains("<ser>threshold</ser>"));
     assert!(
         package
             .lisp_data
@@ -93,6 +124,26 @@ fn monitor_template_simulates_read_only_motor_samples() {
     {
         exercise_static_replies(cli, &project, &target);
     }
+}
+
+// Decode the length-prefixed zlib data from the actual STM32 image.
+fn monitor_xml(native: &[u8]) -> Option<String> {
+    use std::io::Read;
+    native.windows(6).enumerate().find_map(|(offset, header)| {
+        if header[4] != 0x78 {
+            return None;
+        }
+        let len = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
+        if !(1..=64 * 1024).contains(&len) {
+            return None;
+        }
+        let mut xml = String::new();
+        flate2::read::ZlibDecoder::new(&native[offset + 4..])
+            .take(len as u64 + 1)
+            .read_to_string(&mut xml)
+            .ok()?;
+        (xml.len() == len && xml.contains("<ConfigParams>")).then_some(xml)
+    })
 }
 
 // A normal match over static replies can become a table of pointers. Keep
@@ -122,6 +173,11 @@ impl VescApp for Monitor {
     }
 }
 "#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/firmware.rs"),
+        "vescpkg_rs::vesc_app!(Package, state = crate::app::Monitor, library);",
     )
     .unwrap();
     let path = run(Command::new(cli)

@@ -12,7 +12,7 @@ version = "0.1.0"
 audit-builtins = true
 
 [{{dependencies}}]
-vescpkg-rs = { {{sdk}} }
+vescpkg-rs = { {{sdk}}{{sdk_features}} }
 
 [build-dependencies]
 vescpkg-build-support = { {{support}} }

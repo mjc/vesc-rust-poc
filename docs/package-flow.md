@@ -30,22 +30,25 @@ prints the archive path and does not install it.
 
 ## Simulate a stateful app
 
-From the SDK repository root, create a monitor that reports the latest
-motor speed as `moving`, `stopped` or `unknown`.
+From the SDK repository root, create a monitor that compares motor
+electrical speed with a configurable threshold.
 
 ```console
 $ cargo vescpkg init my-monitor --template monitor --sdk-path .
 $ cd my-monitor
 $ cargo run -- -30 0 NaN
-Motor status: moving
-Motor status: stopped
-Motor status: unknown
+ERPM magnitude: above threshold
+ERPM magnitude: at or below threshold
+ERPM magnitude: unknown
 $ cargo test
 ```
 
 Each number supplies one speed in electrical revolutions per minute.
 A negative value represents reverse motion. `NaN` simulates a missing
-reading. The example treats speeds from −1 to 1 ERPM as stopped.
+reading. The monitor compares the absolute value with a default threshold
+of 1 ERPM. A reading below the threshold can still mean the wheel is turning.
+To work out wheel RPM, divide ERPM by the motor pole-pair count and then
+by the number of motor revolutions per wheel revolution.
 
 Edit the `VescApp` implementation in `src/app.rs`. The SDK calls `start`
 once to create the app, `update` to deliver readings, `on_message` for
@@ -62,7 +65,7 @@ app.set_inputs(AppInputs { erpm: Some(1200.0), ..Default::default() });
 app.advance_ms(99);
 assert_eq!(app.message(b"status"), Some(&b"unknown"[..]));
 app.advance_ms(1);
-assert_eq!(app.message(b"status"), Some(&b"moving"[..]));
+assert_eq!(app.message(b"status"), Some(&b"above threshold"[..]));
 ```
 
 For one update per sample, call `app.step(inputs)`. You can also supply
@@ -76,6 +79,77 @@ On hardware the SDK waits `UPDATE_INTERVAL_MS` before each update, then
 reads the sensors and runs your code. Keep handlers short because messages
 and updates share exclusive access to your app. Use `cargo vescpkg build`
 to compile and audit the same app for STM32.
+
+## Define settings in Rust
+
+From the generated monitor, run `cargo run -- --threshold 1000 900 -1000 1200`.
+Only the last sample exceeds the threshold. Try `--threshold 60001` to see
+the validation error.
+
+The monitor enables the SDK's `config-derive` feature. Its `src/app.rs`
+declares the threshold once.
+
+```rust
+#[derive(vescpkg_rs::VescConfig)]
+pub struct Preferences {
+    #[vesc(default = 1, min = 0, max = 60000, label = "ERPM threshold", unit = "ERPM")]
+    pub threshold: u16,
+}
+```
+
+The derive supplies `Default`, checks inclusive bounds and generates the
+compressed XML and binary format a VESC client uses. Numeric fields can be
+`u8`, `u16`, `i32` or `f32`. A `bool` only needs a default, such as
+`#[vesc(default = true)]`. Labels and units are optional. The controller
+packet has room for 510 bytes including the four-byte signature. Changing
+the name, type or order of fields can invalidate saved records.
+
+The app holds `settings: vescpkg_rs::Settings<Preferences>`. Initialize it
+with `Default::default()` and read `self.settings.threshold` in `update`.
+The adapter in `src/firmware.rs` connects that field to the controller
+callbacks and simulator.
+
+```rust
+vescpkg_rs::vesc_app!(
+    Package,
+    state = crate::app::Monitor,
+    config = (settings, crate::app::Preferences),
+    library
+);
+```
+
+In a test, change the threshold with `configure`. A rejected update leaves the
+previous settings active. To simulate a restart, save the record and load it
+into a fresh simulator.
+
+```rust
+use vescpkg_rs::{AppSimulator, Settings};
+
+let mut app = AppSimulator::<Monitor>::new();
+let mut preferences = Preferences::default();
+preferences.threshold = 1000;
+app.configure(preferences).unwrap();
+let mut record = [0; Settings::<Preferences>::STORAGE_LEN];
+app.settings().save_into(&mut record).unwrap();
+
+let mut restarted = AppSimulator::<Monitor>::new();
+restarted.settings_mut().load_from(&record).unwrap();
+assert_eq!(restarted.settings().threshold, 1000);
+```
+
+### Choose when to save on hardware
+
+The monitor keeps changes in RAM. If your package owns a range in firmware
+NVM, reserve `Settings::<Preferences>::STORAGE_LEN` bytes there. Implement
+`VescApp::load_settings` to call `self.settings.load_at(nvm, offset)` before
+callbacks start. If the read fails or the record has a bad checksum, the
+existing values stay in place.
+
+The optional `VescApp::save_settings` hook runs after callbacks and workers
+drain, including during startup rollback. Call `self.settings.save_at(nvm,
+offset)` only for an intentional save when your application knows writing is
+safe. A failed write can invalidate the previous record. The SDK never picks
+an address or starts a write for you.
 
 ## Add firmware features
 

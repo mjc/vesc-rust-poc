@@ -51,16 +51,17 @@ from the repository root.
 
 ## Simulate a controller
 
-To try a stateful app, generate the monitor from this checkout. It reads
-motor speed and answers a `status` message after each sample.
+Generate the monitor from this checkout to compare electrical RPM with a
+configurable threshold. The [settings guide](docs/package-flow.md#define-settings-in-rust)
+shows how to change the threshold and save a configuration.
 
 ```console
 $ cargo vescpkg init my-monitor --template monitor --sdk-path .
 $ cd my-monitor
 $ cargo run -- 1200 0 900
-Motor status: moving
-Motor status: stopped
-Motor status: moving
+ERPM magnitude: above threshold
+ERPM magnitude: at or below threshold
+ERPM magnitude: above threshold
 $ cargo test
 $ cargo vescpkg build
 ```
@@ -85,6 +86,7 @@ The workspace shortcut is `cargo xtask package-only`.
 | Path | Purpose |
 | --- | --- |
 | `crates/vescpkg-rs` | Target-side `no_std` SDK with lifecycle, firmware, GPIO, LispBM extension, app-data, allocation, and typed helper APIs |
+| `crates/vescpkg-config-derive` | Generates VESC configuration XML, defaults, validation and codecs at compile time |
 | `crates/vescpkg-rs-sys` | Raw `no_std` bindings to the VESC native-package firmware ABI |
 | `crates/vescpkg-rs-units` | Reusable `no_std` physical-unit newtypes |
 | `crates/vescpkg-build-support` | Shared Cargo build-script support for package assets and ARM linking |

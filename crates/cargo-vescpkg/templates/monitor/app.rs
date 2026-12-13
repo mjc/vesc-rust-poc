@@ -1,15 +1,28 @@
 use vescpkg_rs::{AppDataReply, AppInputs};
 
-/// Tracks the latest motor speed sample.
+#[derive(vescpkg_rs::VescConfig)]
+pub struct Preferences {
+    #[vesc(
+        default = 1,
+        min = 0,
+        max = 60000,
+        label = "ERPM threshold",
+        unit = "ERPM"
+    )]
+    pub threshold: u16,
+}
+
+/// Reports whether the latest motor speed is above the configured threshold.
 pub struct Monitor {
-    status: MotorStatus,
+    pub(crate) settings: vescpkg_rs::Settings<Preferences>,
+    status: ThresholdStatus,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MotorStatus {
+enum ThresholdStatus {
     Unknown,
-    Stopped,
-    Moving,
+    AtOrBelow,
+    Above,
 }
 
 impl vescpkg_rs::VescApp for Monitor {
@@ -17,24 +30,25 @@ impl vescpkg_rs::VescApp for Monitor {
 
     fn start() -> Self {
         Self {
-            status: MotorStatus::Unknown,
+            settings: Default::default(),
+            status: ThresholdStatus::Unknown,
         }
     }
 
     fn update(&mut self, inputs: AppInputs) {
         self.status = match inputs.erpm {
-            Some(erpm) if erpm.abs() > 1.0 => MotorStatus::Moving,
-            Some(_) => MotorStatus::Stopped,
-            None => MotorStatus::Unknown,
+            Some(erpm) if erpm.abs() > f32::from(self.settings.threshold) => ThresholdStatus::Above,
+            Some(_) => ThresholdStatus::AtOrBelow,
+            None => ThresholdStatus::Unknown,
         };
     }
 
     fn on_message(&mut self, message: &[u8], reply: &mut AppDataReply<'_>) {
         if message == b"status" {
             let _ = match self.status {
-                MotorStatus::Unknown => reply.write(b"unknown"),
-                MotorStatus::Stopped => reply.write(b"stopped"),
-                MotorStatus::Moving => reply.write(b"moving"),
+                ThresholdStatus::Unknown => reply.write(b"unknown"),
+                ThresholdStatus::AtOrBelow => reply.write(b"at or below threshold"),
+                ThresholdStatus::Above => reply.write(b"above threshold"),
             };
         }
     }
@@ -42,24 +56,27 @@ impl vescpkg_rs::VescApp for Monitor {
 
 #[cfg(test)]
 mod tests {
-    use super::Monitor;
+    use super::{Monitor, Preferences};
     use vescpkg_rs::{AppInputs, AppSimulator};
 
     #[test]
-    fn reports_latest_sample_including_negative_and_missing_erpm() {
+    fn compares_the_absolute_sample_with_the_configured_threshold() {
         let mut app = AppSimulator::<Monitor>::new();
-        assert_eq!(app.message(b"status"), Some(&b"unknown"[..]));
-        app.step(AppInputs {
-            erpm: Some(-900.0),
-            ..Default::default()
-        });
-        assert_eq!(app.message(b"status"), Some(&b"moving"[..]));
-        app.step(AppInputs {
-            erpm: Some(0.0),
-            ..Default::default()
-        });
-        assert_eq!(app.message(b"status"), Some(&b"stopped"[..]));
-        app.step(AppInputs::default());
-        assert_eq!(app.message(b"status"), Some(&b"unknown"[..]));
+        let mut preferences = Preferences::default();
+        preferences.threshold = 1000;
+        app.configure(preferences).unwrap();
+        for (erpm, expected) in [
+            (Some(900.0), "at or below threshold"),
+            (Some(-1000.0), "at or below threshold"),
+            (Some(1200.0), "above threshold"),
+            (Some(-1200.0), "above threshold"),
+            (None, "unknown"),
+        ] {
+            app.step(AppInputs {
+                erpm,
+                ..Default::default()
+            });
+            assert_eq!(app.message(b"status"), Some(expected.as_bytes()));
+        }
     }
 }

@@ -1,23 +1,34 @@
 # {{display_name}}
 
-Try the monitor with three simulated motor speeds.
+The monitor compares the magnitude of each electrical speed sample with a
+threshold. It never commands the motor. The default threshold is 1 ERPM.
 
 ```console
-$ cargo run -- 1200 0 900
-Motor status: moving
-Motor status: stopped
-Motor status: moving
+$ cargo run -- 1200 0 NaN
+ERPM magnitude: above threshold
+ERPM magnitude: at or below threshold
+ERPM magnitude: unknown
 ```
 
-Each number is one sample in electrical revolutions per minute (ERPM).
-The app reports movement above 1 ERPM in either direction. It reports
-`unknown` until a reading arrives and whenever a reading is unavailable.
-Try `cargo run -- -30 0 NaN` to exercise reverse motion and missing data.
+Use `--threshold` to try another value. A negative sample indicates reverse
+rotation. A sample exactly on the threshold falls in the lower group.
 
-Edit `update` in `src/app.rs` to change the threshold. Run `cargo test` to
-check the results. On the controller the SDK samples every 100 milliseconds
-plus processing time. Send the app-data message `status` to read the latest
-result. The monitor never commands the motor.
+```console
+$ cargo run -- --threshold 1000 900 -1000 1200
+ERPM magnitude: at or below threshold
+ERPM magnitude: at or below threshold
+ERPM magnitude: above threshold
+```
 
-Run `cargo vescpkg doctor` to check the tools, then `cargo vescpkg build`
-to create the STM32 package. The command prints the archive path.
+ERPM measures electrical revolutions per minute. The comparison tells you
+nothing about whether the vehicle has stopped. Converting to road speed
+requires the motor pole-pair count, drive ratio and wheel diameter.
+
+Edit `Preferences` in `src/app.rs` to change the default, limits, label or
+unit. The SDK generates the controller settings and checks each update.
+The monitor keeps changes in memory until the package restarts. Send the
+app-data message `status` to read the result of the latest comparison.
+
+Run `cargo test` to check the behavior. Run `cargo vescpkg doctor` to check
+the tools, then `cargo vescpkg build` to create the STM32 package. The
+command prints the archive path.

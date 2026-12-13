@@ -41,6 +41,7 @@ pub(super) fn run_init(args: InitArgs) -> ExitCode {
 
 struct ProjectSource {
     dependencies: &'static str,
+    sdk_features: &'static str,
     main: &'static str,
     app: &'static str,
     firmware: &'static str,
@@ -52,6 +53,7 @@ impl InitTemplate {
         match self {
             Self::Starter => ProjectSource {
                 dependencies: "target.thumbv7em-none-eabihf.dependencies",
+                sdk_features: "",
                 main: include_str!("../../templates/src/main.rs"),
                 app: include_str!("../../templates/src/app.rs"),
                 firmware: if local {
@@ -64,9 +66,10 @@ impl InitTemplate {
             },
             Self::Monitor => ProjectSource {
                 dependencies: "dependencies",
+                sdk_features: ", features = [\"config-derive\"]",
                 main: include_str!("../../templates/monitor/main.rs"),
                 app: include_str!("../../templates/monitor/app.rs"),
-                firmware: "vescpkg_rs::vesc_app!(Package, state = crate::app::Monitor, library);\n",
+                firmware: include_str!("../../templates/monitor/firmware.rs"),
                 readme: include_str!("../../templates/monitor/README.md.in"),
             },
         }
@@ -132,6 +135,7 @@ fn initialize(
         .replace("{{crate_name}}", &crate_name)
         .replace("{{display_name}}", &display_name)
         .replace("{{dependencies}}", source.dependencies)
+        .replace("{{sdk_features}}", source.sdk_features)
         .replace("{{sdk}}", &sdk)
         .replace("{{support}}", &support);
     let files = [
