@@ -1,5 +1,10 @@
 //! Fixed 2 ms model grid. The four moves last 4, 12, 28 and 56 ms.
 //! Compute each move's effect on the block endpoints at compile time.
+#![expect(
+    clippy::indexing_slicing,
+    reason = "fixed 4-element horizon solver is statically bounded and verified panic-free by ARM elf-audit"
+)]
+
 use super::{Bounds, Observation};
 
 type Vector = [f32; 4];

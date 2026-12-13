@@ -63,13 +63,13 @@ impl HapticFeedback {
             WarningKind::OneSided => (1_000, 4),
             WarningKind::Current => (1_000, 2),
         };
-        HapticPulsePattern::repeating(
-            HapticBeatDuration::from_ticks(ticks).unwrap_or_else(|| {
-                // All pattern durations above are nonzero constants.
-                unreachable!()
-            }),
-            NonZeroU32::new(beats).unwrap_or_else(|| unreachable!()),
-        )
+        match (
+            HapticBeatDuration::from_ticks(ticks),
+            NonZeroU32::new(beats),
+        ) {
+            (Some(duration), Some(beats)) => HapticPulsePattern::repeating(duration, beats),
+            _ => HapticPulsePattern::Continuous,
+        }
     }
 
     pub(crate) fn select_warning_full(

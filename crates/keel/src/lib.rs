@@ -1,6 +1,18 @@
 //! Low-speed Keel Balance qualification package. Never arm on load.
 #![no_std]
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+    )
+)]
 
 extern crate alloc;
 
@@ -22,6 +34,24 @@ mod tests;
 mod timing;
 mod trace;
 mod wire;
+
+#[inline]
+pub(crate) fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+#[inline]
+pub(crate) fn copy_bytes(dst: &mut [u8], offset: usize, src: &[u8]) {
+    for (out, &byte) in dst.iter_mut().skip(offset).zip(src) {
+        *out = byte;
+    }
+}
 
 // Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
 const HANDTEST_AMPS: f32 = Handtest::CURRENT_LIMIT;
@@ -651,13 +681,13 @@ impl Worker {
         })?;
         let volts = reading.map_or(0.0, |r| r.volts);
         let voltage_fraction = if max_v > min_v {
-            ((volts - min_v) / (max_v - min_v)).clamp(0.0, 1.0)
+            crate::clamp_f32((volts - min_v) / (max_v - min_v), 0.0, 1.0)
         } else {
             0.0
         };
         let soc = fw.telemetry().battery_level().as_fraction();
         let target_battery = if soc.is_finite() {
-            soc.clamp(0.0, 1.0)
+            crate::clamp_f32(soc, 0.0, 1.0)
         } else {
             voltage_fraction
         };

@@ -76,7 +76,7 @@ impl Session {
             [11, eq, ..] => {
                 let accepted = (!self.armed
                     || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3))
-                    && self.decode_config(*eq, &action[2..]);
+                    && self.decode_config(*eq, action.get(2..).unwrap_or_default());
                 return Some(self.encode_config(11, accepted));
             }
             [12] => return Some(self.encode_diagnostics(time)),
@@ -192,7 +192,12 @@ impl Session {
         .to_wire_bytes()
     }
     fn decode_config(&mut self, eq: u8, p: &[u8]) -> bool {
-        if p.len() != 49 || eq > 1 || p[0] != 0 || p[47..].iter().any(|v| *v != 0) {
+        if p.len() != 49
+            || eq > 1
+            || p.first() != Some(&0)
+            || p.get(47..)
+                .is_none_or(|reserved| reserved.iter().any(|v| *v != 0))
+        {
             return false;
         }
         let Some(payload) = ConfigWritePayload::decode(p) else {

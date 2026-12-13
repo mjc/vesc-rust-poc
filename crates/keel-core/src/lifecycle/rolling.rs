@@ -285,7 +285,7 @@ impl Rolling {
                 0.
             };
         let step = 3. * s.dt;
-        self.pushback += (target - self.pushback).clamp(-step, step);
+        self.pushback += crate::clamp_f32(target - self.pushback, -step, step);
         let optional_assistance = if absent
             || self.pushback.abs() > f32::EPSILON
             || self.one_sided
@@ -297,7 +297,7 @@ impl Rolling {
         };
         let mut control_sample = s;
         if self.timing_glitches > 0 {
-            control_sample.dt = control_sample.dt.clamp(0.0005, 0.003);
+            control_sample.dt = crate::clamp_f32(control_sample.dt, 0.0005, 0.003);
         }
         let output = self
             .session
@@ -313,7 +313,7 @@ impl Rolling {
             )
             .ok_or(Stop::Sensor)?;
         if self.timing_glitches > 0 {
-            return Ok(Decision::Request(output.clamp(-2.0, 2.0)));
+            return Ok(Decision::Request(crate::clamp_f32(output, -2.0, 2.0)));
         }
         Ok(Decision::Request(output))
     }

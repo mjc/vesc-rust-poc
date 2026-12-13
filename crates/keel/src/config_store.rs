@@ -47,13 +47,13 @@ pub(crate) struct KeelConfigSchema {
 
 pub(crate) fn encode_image(config: super::Config, resistance_ohm: f32) -> [u8; IMAGE_LEN] {
     let mut image = [0; IMAGE_LEN];
-    image[..4].copy_from_slice(b"KL02");
+    crate::copy_bytes(&mut image, 0, b"KL02");
     image[4] = 1;
     image[5] = match config.board.mode {
         EquilibriumMode::Physical => 0,
         EquilibriumMode::Integral => 1,
     };
-    image[6..8].copy_from_slice(&config.board.pole_pairs.to_le_bytes());
+    crate::copy_bytes(&mut image, 6, &config.board.pole_pairs.to_le_bytes());
     let values = [
         config.board.radius_m,
         config.board.kt_nm_per_a,
@@ -70,10 +70,10 @@ pub(crate) fn encode_image(config: super::Config, resistance_ohm: f32) -> [u8; I
     ];
     for (index, value) in values.into_iter().enumerate() {
         let offset = 8 + index * 4;
-        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        crate::copy_bytes(&mut image, offset, &value.to_le_bytes());
     }
     let crc = crc32(&image[..60]);
-    image[60..64].copy_from_slice(&crc.to_le_bytes());
+    crate::copy_bytes(&mut image, 60, &crc.to_le_bytes());
     image
 }
 
@@ -291,16 +291,13 @@ fn valid(value: f32, min: f32, max: f32) -> bool {
 
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = !0_u32;
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
+    for &byte in bytes {
         crc ^= u32::from(byte);
         let mut bit = 0;
         while bit < 8 {
             crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
             bit += 1;
         }
-        index += 1;
     }
     !crc
 }

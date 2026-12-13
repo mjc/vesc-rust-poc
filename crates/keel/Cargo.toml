@@ -10,6 +10,7 @@ publish = false
 name = "Keel"
 version = "0.1.0"
 audit-builtins = true
+deny-panic = true
 
 [lints]
 workspace = true
@@ -20,11 +21,11 @@ test-support = ["vescpkg-rs/test-support"]
 [dependencies]
 keel-core = { path = "../keel-core" }
 vesc-protocol = { path = "../vesc-protocol" }
-vescpkg-rs = { path = "../vescpkg-rs", features = ["global-allocator", "in-place-init", "macros", "math"] }
+vescpkg-rs = { path = "../vescpkg-rs", default-features = false, features = ["global-allocator", "in-place-init", "macros", "math", "panic-never"] }
 
 [build-dependencies]
 cargo-vescpkg = { path = "../cargo-vescpkg", default-features = false }
 vescpkg-build-support = { path = "../vescpkg-build-support" }
 
 [dev-dependencies]
-vescpkg-rs = { path = "../vescpkg-rs", features = ["in-place-init", "macros", "math", "test-support"] }
+vescpkg-rs = { path = "../vescpkg-rs", default-features = false, features = ["global-allocator", "in-place-init", "macros", "math", "panic-never", "test-support"] }

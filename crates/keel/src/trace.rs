@@ -28,7 +28,7 @@ impl FixedRecordStorage for Storage {
                 .checked_add(row.len())
                 .and_then(|end| bytes.get_mut(offset..end))
                 .is_some_and(|target| {
-                    target.copy_from_slice(row);
+                    crate::copy_bytes(target, 0, row);
                     true
                 }),
             Self::Recorder(buffer) => buffer.write(offset, row),
@@ -41,7 +41,7 @@ impl FixedRecordStorage for Storage {
                 .checked_add(row.len())
                 .and_then(|end| bytes.get(offset..end))
                 .is_some_and(|source| {
-                    row.copy_from_slice(source);
+                    crate::copy_bytes(row, 0, source);
                     true
                 }),
             Self::Recorder(buffer) => buffer.read(offset, row),
@@ -162,8 +162,8 @@ impl Trace {
             [8, a, b, c, d] if self.frozen && u32::from_le_bytes([a, b, c, d]) == self.id => {
                 self.reset();
                 let mut ack = [0; 64];
-                ack[..6].copy_from_slice(b"KEEL\x02\x08");
-                ack[8..12].copy_from_slice(&self.id.to_le_bytes());
+                crate::copy_bytes(&mut ack, 0, b"KEEL\x02\x08");
+                crate::copy_bytes(&mut ack, 8, &self.id.to_le_bytes());
                 return Some(ack);
             }
             _ => return None,
@@ -177,7 +177,7 @@ impl Trace {
                     return None;
                 }
                 let start = (i - usize::from(index)) * ROW_BYTES;
-                rows[start..start + ROW_BYTES].copy_from_slice(&row);
+                crate::copy_bytes(&mut rows, start, &row);
             }
         }
         let reply = TraceSummaryReply {

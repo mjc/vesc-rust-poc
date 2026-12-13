@@ -50,7 +50,7 @@ impl Bounds {
         (-60. ..=0.).contains(&self.low) && (0. ..=60.).contains(&self.high) && self.low < self.high
     }
     pub(crate) fn project(self, x: f32) -> f32 {
-        x.clamp(self.low, self.high)
+        crate::clamp_f32(x, self.low, self.high)
     }
 }
 
@@ -88,7 +88,7 @@ impl Controller {
             *self = Self::default();
             return None;
         }
-        let iq = s.iq.clamp(-60., 60.);
+        let iq = crate::clamp_f32(s.iq, -60., 60.);
         // Keep this fixed delay in registers. A slice rotation links memmove on ARM.
         let [delivered, next, second, third, fourth] = self.pending;
         self.pending = [next, second, third, fourth, issued];
@@ -96,17 +96,21 @@ impl Controller {
             let ratio = s.dt / 0.002;
             let fraction = relax(ratio);
             let mean = self.current + (1. - fraction / ratio) * (delivered - self.current);
-            self.current =
-                (self.current + fraction * (delivered - self.current) + 0.65 * (iq - mean))
-                    .clamp(-60., 60.);
+            self.current = crate::clamp_f32(
+                self.current + fraction * (delivered - self.current) + 0.65 * (iq - mean),
+                -60.,
+                60.,
+            );
             let max_step = 25. * s.dt;
             self.surge = (1. - relax(s.dt / 0.5)) * self.surge
-                + (s.speed - last.speed).clamp(-max_step, max_step);
+                + crate::clamp_f32(s.speed - last.speed, -max_step, max_step);
             let torque =
                 0.5 * (s.rate - last.rate) / s.dt + 0.62775 * iq + 120. * s.pitch + 6. * s.rate;
-            self.disturbance = (self.disturbance
-                + relax(s.dt / 0.025) * (torque - self.disturbance))
-                .clamp(-80., 80.);
+            self.disturbance = crate::clamp_f32(
+                self.disturbance + relax(s.dt / 0.025) * (torque - self.disturbance),
+                -80.,
+                80.,
+            );
         } else {
             self.current = iq;
         }

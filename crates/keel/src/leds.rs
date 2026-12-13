@@ -36,7 +36,7 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
     }
 
     let fraction = if snapshot.battery_fraction.is_finite() {
-        snapshot.battery_fraction.clamp(0.0, 1.0)
+        crate::clamp_f32(snapshot.battery_fraction, 0.0, 1.0)
     } else {
         0.0
     };

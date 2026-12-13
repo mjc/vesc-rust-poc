@@ -118,7 +118,7 @@ impl Default for Ride {
 }
 
 fn smoothstep(x: f32, edge0: f32, edge1: f32) -> f32 {
-    let u = ((x - edge0) / (edge1 - edge0)).clamp(0., 1.);
+    let u = crate::clamp_f32((x - edge0) / (edge1 - edge0), 0., 1.);
     u * u * (3. - 2. * u)
 }
 
@@ -254,7 +254,7 @@ impl Ride {
         let params = self.params;
         let weight = params.weight();
         let v = s.speed;
-        let dv = (v - self.speed).clamp(-15. * s.dt, 15. * s.dt);
+        let dv = crate::clamp_f32(v - self.speed, -15. * s.dt, 15. * s.dt);
         self.speed = v;
 
         // Keep equilibrium estimation strictly off throughout the stationary and
@@ -281,9 +281,11 @@ impl Ride {
             && roll_rate <= 0.3
         {
             let bias_alpha = relax(s.dt / 3.0);
-            self.vertical_bias = (self.vertical_bias
-                + bias_alpha * (vertical - self.vertical_bias))
-                .clamp(-2.0, 2.0);
+            self.vertical_bias = crate::clamp_f32(
+                self.vertical_bias + bias_alpha * (vertical - self.vertical_bias),
+                -2.0,
+                2.0,
+            );
         }
         let az = vertical - self.vertical_bias;
 
@@ -295,9 +297,11 @@ impl Ride {
         } else {
             let inv_v = if rolling > 0. { rolling / v } else { 0. };
             let max_change = weight * 2.0 * s.dt;
-            let change = ((weight * az * s.dt - self.load_n * dv) * inv_v)
-                .clamp(-max_change, max_change)
-                * vertical_conf
+            let change = crate::clamp_f32(
+                (weight * az * s.dt - self.load_n * dv) * inv_v,
+                -max_change,
+                max_change,
+            ) * vertical_conf
                 * bank_stable;
             let measured_n = rolling
                 * ((params.kt_nm_per_a / params.radius_m) * s.iq
@@ -315,16 +319,23 @@ impl Ride {
         let phys_limit_n = weight * 0.25;
         let low_n = (0.70 * bounds.low * params.kt_nm_per_a / params.radius_m).max(-phys_limit_n);
         let high_n = (0.70 * bounds.high * params.kt_nm_per_a / params.radius_m).min(phys_limit_n);
-        self.load_n = (prediction + obs_alpha * (measured_n - prediction)).clamp(low_n, high_n);
+        self.load_n = crate::clamp_f32(
+            prediction + obs_alpha * (measured_n - prediction),
+            low_n,
+            high_n,
+        );
 
         // Short kinematic lead over motor + 25 Hz EMA lag on active slope transitions.
         let lead_n = if lead_enabled {
-            (0.012 * change / s.dt).clamp(-weight * 0.05, weight * 0.05) * vertical_conf
+            crate::clamp_f32(0.012 * change / s.dt, -weight * 0.05, weight * 0.05) * vertical_conf
         } else {
             0.
         };
-        let eq = (self.load_n * params.radius_m / params.kt_nm_per_a)
-            .clamp(0.70 * bounds.low, 0.70 * bounds.high);
+        let eq = crate::clamp_f32(
+            self.load_n * params.radius_m / params.kt_nm_per_a,
+            0.70 * bounds.low,
+            0.70 * bounds.high,
+        );
         let lead = if in_slip {
             0.
         } else {
@@ -373,7 +384,11 @@ impl Ride {
         self.center = Some(center);
         // Refloat's level stiffness and rate damping, with elapsed-time
         // centering and soft start.
-        let rate = (0.6 * s.rate.to_degrees() * scale).clamp(-self.rate_limit, self.rate_limit);
+        let rate = crate::clamp_f32(
+            0.6 * s.rate.to_degrees() * scale,
+            -self.rate_limit,
+            self.rate_limit,
+        );
         self.rate_limit = (self.rate_limit + 100. * s.dt).min(60.);
 
         let eq_amps = match self.mode {
@@ -386,8 +401,8 @@ impl Ride {
                         assistance > 0.,
                         roll,
                     );
-                    let opt = assistance.clamp(0., 1.);
-                    (eq + opt * lead).clamp(0.70 * bounds.low, 0.70 * bounds.high)
+                    let opt = crate::clamp_f32(assistance, 0., 1.);
+                    crate::clamp_f32(eq + opt * lead, 0.70 * bounds.low, 0.70 * bounds.high)
                 } else {
                     // Never replay a load after footpad contact is lost.
                     self.speed = s.speed;
@@ -403,13 +418,19 @@ impl Ride {
                     let max_i = 30. * scale;
                     let low_i = (0.70 * bounds.low).max(-max_i);
                     let high_i = (0.70 * bounds.high).min(max_i);
-                    self.integral_a = (self.integral_a + error_deg * 0.005 * 720. * scale * s.dt)
-                        .clamp(low_i, high_i);
+                    self.integral_a = crate::clamp_f32(
+                        self.integral_a + error_deg * 0.005 * 720. * scale * s.dt,
+                        low_i,
+                        high_i,
+                    );
                     assistance * self.integral_a
                 } else {
                     if contact_active {
-                        self.integral_a =
-                            self.integral_a.clamp(0.70 * bounds.low, 0.70 * bounds.high);
+                        self.integral_a = crate::clamp_f32(
+                            self.integral_a,
+                            0.70 * bounds.low,
+                            0.70 * bounds.high,
+                        );
                     } else {
                         self.integral_a = 0.;
                     }
@@ -419,7 +440,9 @@ impl Ride {
         };
 
         let posture_deg = if self.mode == EquilibriumMode::Physical {
-            self.posture_gain_deg_per_grade * self.estimated_load_ratio() * assistance.clamp(0., 1.)
+            self.posture_gain_deg_per_grade
+                * self.estimated_load_ratio()
+                * crate::clamp_f32(assistance, 0., 1.)
         } else {
             0.
         };

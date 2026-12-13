@@ -55,7 +55,7 @@ fn project(q: [f32; 4], acc: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
 
 fn ride_duty_limit(configured: f32) -> f32 {
     if configured.is_finite() && configured > 0.0 {
-        configured.clamp(0.50, 0.95)
+        crate::clamp_f32(configured, 0.50, 0.95)
     } else {
         0.95
     }

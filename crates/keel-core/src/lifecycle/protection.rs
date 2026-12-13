@@ -224,7 +224,7 @@ impl Envelope {
         let duty = (warn_abs_duty - e.duty.abs()) / 0.10;
         let voltage = ((e.volts - self.min_v).min(self.max_v - e.volts) - 1.) / 2.;
         let thermal = ((self.max_motor_c - e.motor_c).min(self.max_fet_c - e.fet_c) - 2.) / 5.;
-        let margin = duty.min(voltage).min(thermal).clamp(0., 1.);
+        let margin = crate::clamp_f32(duty.min(voltage).min(thermal), 0., 1.);
         (Protection::Available(bounds), margin)
     }
 }
