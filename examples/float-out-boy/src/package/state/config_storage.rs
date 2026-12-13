@@ -124,7 +124,9 @@ pub(super) fn float_out_boy_eeprom_image(
     config: &FloatOutBoyConfigImage,
 ) -> [u8; FLOAT_OUT_BOY_EEPROM_LEN] {
     let mut bytes = [0; FLOAT_OUT_BOY_EEPROM_LEN];
-    bytes[..FLOAT_OUT_BOY_CONFIG_LEN].copy_from_slice(config.as_bytes());
+    for (dst, src) in bytes.iter_mut().zip(config.as_bytes()) {
+        *dst = *src;
+    }
     bytes
 }
 

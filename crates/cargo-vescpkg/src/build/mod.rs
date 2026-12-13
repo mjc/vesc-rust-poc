@@ -61,6 +61,7 @@ struct PackageMetadata {
     payload_kind: PayloadKind,
     qml_fullscreen: bool,
     audit_builtins: bool,
+    deny_panic: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,7 @@ fn build_package_artifacts(
         crate::elf_audit::AuditOptions {
             audit_builtins: package.audit_builtins,
             strict_writable_and_got: package.audit_builtins,
+            deny_panic: package.deny_panic,
         },
     )?;
     let package_slug = package_slug(&package.display_name);
@@ -414,6 +416,9 @@ fn select_package(metadata: &Value, requested: &str) -> Result<PackageMetadata, 
         audit_builtins: package["metadata"]["vescpkg"]["audit-builtins"]
             .as_bool()
             .unwrap_or(false),
+        deny_panic: package["metadata"]["vescpkg"]["deny-panic"]
+            .as_bool()
+            .unwrap_or(false),
     })
 }
 
@@ -423,6 +428,7 @@ pub(crate) fn audit_built_package_elf(
     target: &str,
     profile: &str,
     audit_builtins: Option<bool>,
+    deny_panic: bool,
 ) -> Result<PathBuf, BuildError> {
     validate_target(target)?;
     let options = BuildOptions {
@@ -452,6 +458,7 @@ pub(crate) fn audit_built_package_elf(
         crate::elf_audit::AuditOptions {
             audit_builtins: check_builtins,
             strict_writable_and_got: package.audit_builtins,
+            deny_panic: deny_panic || package.deny_panic,
         },
     )?;
     Ok(elf_path)

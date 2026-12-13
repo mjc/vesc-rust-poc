@@ -176,6 +176,7 @@ struct ParsedReloc {
 pub(crate) struct AuditOptions {
     pub(crate) audit_builtins: bool,
     pub(crate) strict_writable_and_got: bool,
+    pub(crate) deny_panic: bool,
 }
 
 /// Audit the ARM ELF flat-image file at `path` (loader layout, sections, relocations, `.got`, optional builtins, and stack call chains).
@@ -197,6 +198,9 @@ pub(crate) fn audit_elf_bytes(bytes: &[u8], options: AuditOptions) -> Result<(),
     let allow_got = validate_relocations_and_got(&sections, options.strict_writable_and_got)?;
     validate_sections(&sections, allow_got, options.strict_writable_and_got)?;
     validate_loader_entrypoints(&sections)?;
+    if options.deny_panic {
+        symbols::validate_no_panic_symbols(&sections)?;
+    }
     if options.audit_builtins {
         validate_builtin_symbols(&sections)?;
     }

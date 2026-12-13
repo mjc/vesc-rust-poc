@@ -398,7 +398,9 @@ impl<'effects> Eeprom<'effects> {
                 let source = word_bytes
                     .get(..bytes.len())
                     .ok_or(EepromError::AddressOverflow)?;
-                bytes.copy_from_slice(source);
+                for (dst, src) in bytes.iter_mut().zip(source) {
+                    *dst = *src;
+                }
                 Ok(())
             })
     }
@@ -475,7 +477,9 @@ impl<'effects> Eeprom<'effects> {
                 let word_bytes = word
                     .get_mut(..bytes.len())
                     .ok_or(EepromError::AddressOverflow)?;
-                word_bytes.copy_from_slice(bytes);
+                for (dst, src) in word_bytes.iter_mut().zip(bytes) {
+                    *dst = *src;
+                }
                 self.write(offset, EepromWord::from_le_bytes(word))
             })
     }
@@ -526,10 +530,12 @@ impl<'effects> Eeprom<'effects> {
         prefix: &[u8],
     ) -> Result<(), EepromError> {
         let mut image = [0; N];
-        image
+        let destination = image
             .get_mut(..prefix.len())
-            .ok_or(EepromError::ImageTooLong)?
-            .copy_from_slice(prefix);
+            .ok_or(EepromError::ImageTooLong)?;
+        for (dst, src) in destination.iter_mut().zip(prefix) {
+            *dst = *src;
+        }
         self.write_signature_committed_image(&image)
     }
 

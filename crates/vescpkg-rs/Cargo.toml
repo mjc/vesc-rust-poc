@@ -30,6 +30,7 @@ in-place-init = ["dep:pin-init"]
 macros = ["dep:vescpkg-derive"]
 math = ["dep:libm"]
 panic-halt = []
+panic-never = []
 test-support = []
 
 [dev-dependencies]

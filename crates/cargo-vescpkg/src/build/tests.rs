@@ -121,6 +121,23 @@ fn selects_any_single_binary_package_from_cargo_metadata() {
     assert_eq!(package.target_name, "minimal-package");
     assert_eq!(package.display_name, "Minimal package");
     assert_eq!(package.payload_kind, PayloadKind::Binary);
+    assert!(!package.deny_panic);
+}
+
+#[test]
+fn parses_deny_panic_package_metadata() {
+    let metadata = json!({
+        "packages": [{
+            "name": "minimal-package",
+            "id": "path+file:///tmp/minimal-package#0.1.0",
+            "version": "0.1.0",
+            "targets": [{"name": "minimal-package", "kind": ["bin"]}],
+            "metadata": {"vescpkg": {"deny-panic": true}}
+        }]
+    });
+
+    let package = select_package(&metadata, "minimal-package").expect("package metadata");
+    assert!(package.deny_panic);
 }
 
 #[test]
@@ -179,6 +196,7 @@ fn builds_and_decodes_a_fullscreen_qml_package() {
         payload_kind: PayloadKind::Binary,
         qml_fullscreen: true,
         audit_builtins: false,
+        deny_panic: false,
     };
 
     let bytes = build_package_bytes(
@@ -230,6 +248,7 @@ fn archive_embeds_a_descriptor_matching_its_staged_files() {
         payload_kind: PayloadKind::Binary,
         qml_fullscreen: false,
         audit_builtins: false,
+        deny_panic: false,
     };
 
     let bytes = build_package_bytes(
@@ -284,6 +303,7 @@ fn rejects_descriptor_paths_that_do_not_match_the_staged_artifact() {
         payload_kind: PayloadKind::Binary,
         qml_fullscreen: false,
         audit_builtins: false,
+        deny_panic: false,
     };
 
     let error = build_package_bytes(
@@ -312,6 +332,7 @@ fn staticlib_build_uses_cargo_rustc_without_overriding_configured_flags() {
         payload_kind: PayloadKind::Staticlib,
         qml_fullscreen: false,
         audit_builtins: false,
+        deny_panic: false,
     };
     let options = BuildOptions {
         package: "fixture".to_owned(),
@@ -354,6 +375,7 @@ fn binary_build_uses_pic_for_the_selected_cargo_target() {
         payload_kind: PayloadKind::Binary,
         qml_fullscreen: false,
         audit_builtins: false,
+        deny_panic: false,
     };
     let options = BuildOptions {
         package: "fixture".to_owned(),
@@ -412,6 +434,7 @@ fn selects_only_matching_build_artifacts() {
         payload_kind: PayloadKind::Binary,
         qml_fullscreen: false,
         audit_builtins: false,
+        deny_panic: false,
     };
     let artifact = json!({
         "reason": "compiler-artifact",
@@ -453,6 +476,7 @@ fn selects_staticlib_archive_from_build_artifacts() {
         payload_kind: PayloadKind::Staticlib,
         qml_fullscreen: false,
         audit_builtins: false,
+        deny_panic: false,
     };
     let artifact = json!({
         "reason": "compiler-artifact",

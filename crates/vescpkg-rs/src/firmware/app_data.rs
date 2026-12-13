@@ -186,7 +186,9 @@ impl<'a> PacketWriter<'a> {
         };
         let count = values.len().min(tail.len());
         if let (Some(dst), Some(src)) = (tail.get_mut(..count), values.get(..count)) {
-            dst.copy_from_slice(src);
+            for (dst, src) in dst.iter_mut().zip(src) {
+                *dst = *src;
+            }
         }
         self.len = self.len.saturating_add(count);
         if count < values.len() {
@@ -254,7 +256,9 @@ impl AppDataReply<'_> {
             return Err(AppDataReplyError::PayloadTooLarge);
         };
         let len = u16::try_from(bytes.len()).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
-        destination.copy_from_slice(bytes);
+        for (dst, src) in destination.iter_mut().zip(bytes) {
+            *dst = *src;
+        }
         self.buffer.len = Some(len);
         Ok(())
     }
@@ -461,7 +465,9 @@ pub(crate) fn invoke_stateful_app_data_handler_with_reply<T: AppDataHandler>(
     let reply_len = buffer.as_bytes().map(|bytes| {
         let copied = bytes.len().min(reply_out.len());
         if let (Some(dst), Some(src)) = (reply_out.get_mut(..copied), bytes.get(..copied)) {
-            dst.copy_from_slice(src);
+            for (dst, src) in dst.iter_mut().zip(src) {
+                *dst = *src;
+            }
         }
         bytes.len()
     });

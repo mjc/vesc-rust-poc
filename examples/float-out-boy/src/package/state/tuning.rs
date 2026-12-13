@@ -533,13 +533,17 @@ impl FullResRule {
     fn apply(self, config: &mut FloatOutBoyConfigEditor<'_>, raw: [u8; 2]) {
         match self {
             Self::I16 { field, min, max } => {
-                let _ = config.set_raw_i16(field, i16::from_be_bytes(raw).clamp(min, max));
+                let value = i16::from_be_bytes(raw).min(max).max(min);
+                let _ = config.set_raw_i16(field, value);
             }
             Self::U16 { field, min, max } => {
-                let _ = config.set_raw_u16(field, u16::from_be_bytes(raw).clamp(min, max));
+                let value = u16::from_be_bytes(raw).min(max).max(min);
+                let _ = config.set_raw_u16(field, value);
             }
             Self::U8FromU16 { field, min, max } => {
-                let clamped = u16::from_be_bytes(raw).clamp(u16::from(min), u16::from(max));
+                let clamped = u16::from_be_bytes(raw)
+                    .min(u16::from(max))
+                    .max(u16::from(min));
                 if let Ok(byte) = u8::try_from(clamped) {
                     let _ = config.set_raw_u8(field, byte);
                 }

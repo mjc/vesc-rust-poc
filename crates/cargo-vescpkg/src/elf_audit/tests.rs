@@ -12,6 +12,7 @@ fn audit_elf_bytes(bytes: &[u8], audit_builtins: bool) -> Result<(), String> {
         AuditOptions {
             audit_builtins,
             strict_writable_and_got: audit_builtins,
+            deny_panic: false,
         },
     )
 }
@@ -345,6 +346,53 @@ fn accepts_clean_arm_elf_with_panic_fmt_and_safe_helpers() {
 }
 
 #[test]
+fn deny_panic_rejects_panic_symbols_and_accepts_clean_elf() {
+    for forbidden in [
+        "_RNvNtC4core9panicking9panic_fmt",
+        "_ZN4core5slice22copy_from_slice_impl17len_mismatch_failE",
+        "__vescpkg_panic_is_forbidden",
+    ] {
+        let elf = build_arm_elf(
+            2,
+            40,
+            &valid_sections(),
+            &[
+                ("prog_ptr", 0, 1, 1),
+                ("init", 5, 2, 2),
+                (forbidden, 8, 3, 2),
+            ],
+        );
+        let error = super::audit_elf_bytes(
+            &elf,
+            AuditOptions {
+                audit_builtins: false,
+                strict_writable_and_got: false,
+                deny_panic: true,
+            },
+        )
+        .expect_err("panic symbol must be rejected");
+        assert!(error.contains("panic symbols are forbidden"), "{error}");
+        assert!(error.contains(forbidden), "{error}");
+    }
+
+    let clean = build_arm_elf(
+        2,
+        40,
+        &valid_sections(),
+        &[("prog_ptr", 0, 1, 1), ("init", 5, 2, 2)],
+    );
+    super::audit_elf_bytes(
+        &clean,
+        AuditOptions {
+            audit_builtins: false,
+            strict_writable_and_got: false,
+            deny_panic: true,
+        },
+    )
+    .expect("clean ARM ELF without panic symbols should pass");
+}
+
+#[test]
 fn validates_loader_entrypoints_sections_and_relocation_rules() {
     let mut ok_sections = valid_sections().to_vec();
     let debug_rel = encode_rel(&[(0, 1, R_ARM_ABS32)]);
@@ -463,6 +511,7 @@ fn rejects_thumb_got_and_preserves_non_alloc_writable_metadata() {
         AuditOptions {
             audit_builtins: false,
             strict_writable_and_got: false,
+            deny_panic: false,
         },
     )
     .expect("non-allocated writable metadata stays valid in ordinary mode");
@@ -472,6 +521,7 @@ fn rejects_thumb_got_and_preserves_non_alloc_writable_metadata() {
             AuditOptions {
                 audit_builtins: false,
                 strict_writable_and_got: true,
+                deny_panic: false,
             },
         )
         .is_err()
@@ -511,6 +561,7 @@ fn rejects_thumb_got_and_preserves_non_alloc_writable_metadata() {
         AuditOptions {
             audit_builtins: false,
             strict_writable_and_got: false,
+            deny_panic: false,
         },
     )
     .expect_err("thumb GOT reloc");
@@ -579,6 +630,7 @@ fn validates_marked_got_via_section_and_alias_and_rejects_in_strict_mode() {
             AuditOptions {
                 audit_builtins: false,
                 strict_writable_and_got: true,
+                deny_panic: false,
             },
         )
         .is_err()

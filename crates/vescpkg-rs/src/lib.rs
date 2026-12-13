@@ -46,6 +46,20 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     }
 }
 
+#[cfg(all(target_arch = "arm", feature = "panic-halt", feature = "panic-never"))]
+compile_error!("features `panic-halt` and `panic-never` cannot be enabled together on ARM");
+
+#[cfg(all(target_arch = "arm", feature = "panic-never"))]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    unsafe extern "C" {
+        fn __vescpkg_panic_is_forbidden() -> !;
+    }
+    // SAFETY: never called at runtime; this undefined symbol makes the ARM
+    // linker fail if any panic branch survives optimization.
+    unsafe { __vescpkg_panic_is_forbidden() }
+}
+
 #[cfg(all(target_arch = "arm", feature = "global-allocator"))]
 #[global_allocator]
 static VESC_GLOBAL_ALLOCATOR: VescAllocator = VescAllocator;

@@ -503,6 +503,7 @@ fn run_fob_elf_audit(root: &Path, rest: &[String]) -> Result<(), String> {
                     "cargo-vescpkg",
                     "--",
                     "elf-audit",
+                    "--deny-panic",
                     "-p",
                     "vesc-example-float-out-boy",
                 ],
@@ -513,7 +514,15 @@ fn run_fob_elf_audit(root: &Path, rest: &[String]) -> Result<(), String> {
             let elf_arg = format!("--elf={}", resolved.display());
             cargo_status(
                 root,
-                &["run", "-p", "cargo-vescpkg", "--", "elf-audit", &elf_arg],
+                &[
+                    "run",
+                    "-p",
+                    "cargo-vescpkg",
+                    "--",
+                    "elf-audit",
+                    "--deny-panic",
+                    &elf_arg,
+                ],
             )
         }
         _ => Err("usage: cargo xtask fob-elf-audit [ELF_PATH]".to_owned()),

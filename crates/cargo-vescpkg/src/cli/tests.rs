@@ -80,6 +80,7 @@ fn parse_args_supports_elf_audit_options() {
         "-p",
         "vesc-example-float-out-boy",
         "--no-builtins",
+        "--deny-panic",
     ])
     .expect("parse elf-audit command");
 
@@ -88,6 +89,7 @@ fn parse_args_supports_elf_audit_options() {
     };
     assert_eq!(args.package, "vesc-example-float-out-boy");
     assert!(args.no_builtins);
+    assert!(args.deny_panic);
     assert!(args.elf.is_none());
 }
 

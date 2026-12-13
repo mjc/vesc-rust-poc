@@ -113,7 +113,9 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
         let Some(dst) = self.0.get_mut(offset..end) else {
             return false;
         };
-        dst.copy_from_slice(bytes);
+        for (dst, src) in dst.iter_mut().zip(bytes) {
+            *dst = *src;
+        }
         true
     }
 

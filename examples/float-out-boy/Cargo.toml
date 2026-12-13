@@ -11,6 +11,7 @@ publish = false
 name = "Float Out Boy"
 version = "0.1.0"
 audit-builtins = true
+deny-panic = true
 
 [lints]
 workspace = true
@@ -22,10 +23,10 @@ test-support = ["vescpkg-rs/test-support"]
 bitflags = { version = "2.13.2", default-features = false }
 pin-init = "0.2.0"
 vesc-protocol = { path = "../../crates/vesc-protocol" }
-vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["global-allocator", "in-place-init", "macros", "math"] }
+vescpkg-rs = { path = "../../crates/vescpkg-rs", default-features = false, features = ["global-allocator", "in-place-init", "math", "macros", "panic-never"] }
 
 [build-dependencies]
 vescpkg-build-support = { path = "../../crates/vescpkg-build-support" }
 
 [dev-dependencies]
-vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["global-allocator", "in-place-init", "macros", "math", "test-support"] }
+vescpkg-rs = { path = "../../crates/vescpkg-rs", default-features = false, features = ["global-allocator", "in-place-init", "math", "macros", "panic-never", "test-support"] }

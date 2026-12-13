@@ -63,6 +63,40 @@ pub(super) fn validate_builtin_symbols(sections: &[ElfSection<'_>]) -> Result<()
     }
 }
 
+pub(super) fn validate_no_panic_symbols(sections: &[ElfSection<'_>]) -> Result<(), String> {
+    let mut forbidden = Vec::new();
+    for section in sections {
+        if section.sh_type != SHT_SYMTAB {
+            continue;
+        }
+        for sym in symtab_entries(sections, section)? {
+            if !sym.name.is_empty() && is_panic_symbol(sym.name) {
+                forbidden.push(sym.name.to_owned());
+            }
+        }
+    }
+    forbidden.sort();
+    forbidden.dedup();
+    if forbidden.is_empty() {
+        return Ok(());
+    }
+    let mut message = String::from("panic symbols are forbidden:");
+    for symbol in forbidden {
+        let _ = write!(message, " {symbol}");
+    }
+    Err(message)
+}
+
+fn is_panic_symbol(symbol: &str) -> bool {
+    let raw = strip_compiler_suffixes(symbol);
+    let demangled = demangle_rust_symbol(raw);
+    let name = demangled.as_deref().unwrap_or(raw);
+    name.contains("panic")
+        || name.contains("unwind")
+        || name.contains("len_mismatch_fail")
+        || name == "__vescpkg_panic_is_forbidden"
+}
+
 fn strip_compiler_suffixes(mut symbol: &str) -> &str {
     loop {
         if let Some((stem, suffix)) = symbol.rsplit_once(".llvm.")

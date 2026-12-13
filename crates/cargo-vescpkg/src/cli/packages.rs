@@ -83,6 +83,7 @@ pub(super) fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
             elf_audit::AuditOptions {
                 audit_builtins: !args.no_builtins,
                 strict_writable_and_got: true,
+                deny_panic: args.deny_panic,
             },
         )
         .map(|()| path.clone())
@@ -94,6 +95,7 @@ pub(super) fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
                 &args.target,
                 &args.profile,
                 args.no_builtins.then_some(false),
+                args.deny_panic,
             ),
             Err(error) => Err(build::BuildError::from(error)),
         }

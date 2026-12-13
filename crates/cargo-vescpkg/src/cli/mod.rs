@@ -320,6 +320,8 @@ struct ElfAuditArgs {
     profile: String,
     #[arg(long)]
     no_builtins: bool,
+    #[arg(long)]
+    deny_panic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
