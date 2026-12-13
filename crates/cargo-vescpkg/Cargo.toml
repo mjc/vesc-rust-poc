@@ -22,6 +22,11 @@ required-features = ["cli"]
 name = "keel_release_build"
 required-features = ["cli"]
 
+[[example]]
+name = "keel_trace"
+required-features = ["cli"]
+test = true
+
 [features]
 default = ["cli"]
 cli = [
