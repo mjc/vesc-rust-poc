@@ -902,6 +902,11 @@ fn float_slot(value: LbmValue) -> Option<usize> {
     (slot < LBM_FLOAT_SLOTS).then_some(slot)
 }
 
+fn encode_lbm_float_slot(slot: usize) -> LbmValue {
+    let slot = u32::from(u8::try_from(slot).unwrap_or_default());
+    LbmValue((slot << LBM_FLOAT_SLOT_SHIFT) | LBM_FLOAT_VALUE)
+}
+
 pub unsafe fn lbm_dec_as_u32(value: LbmValue) -> u32 {
     decode_lbm_integer(value).cast_unsigned()
 }
@@ -931,12 +936,19 @@ pub unsafe fn lbm_enc_i(value: i32) -> LbmValue {
 }
 
 pub unsafe fn lbm_enc_float(value: f32) -> LbmValue {
-    let slot = LBM_FLOAT_NEXT.fetch_add(1, Ordering::Relaxed) % LBM_FLOAT_SLOTS;
-    if let Some(bits) = LBM_FLOAT_TABLE.get(slot) {
-        bits.store(value.to_bits(), Ordering::Relaxed);
+    let bits = value.to_bits();
+    let populated_slots = LBM_FLOAT_NEXT.load(Ordering::Relaxed).min(LBM_FLOAT_SLOTS);
+    for (slot, stored_bits) in LBM_FLOAT_TABLE.iter().enumerate().take(populated_slots) {
+        if stored_bits.load(Ordering::Relaxed) == bits {
+            return encode_lbm_float_slot(slot);
+        }
     }
-    let slot = u32::from(u8::try_from(slot).unwrap_or_default());
-    LbmValue((slot << LBM_FLOAT_SLOT_SHIFT) | LBM_FLOAT_VALUE)
+
+    let slot = LBM_FLOAT_NEXT.fetch_add(1, Ordering::Relaxed) % LBM_FLOAT_SLOTS;
+    if let Some(stored_bits) = LBM_FLOAT_TABLE.get(slot) {
+        stored_bits.store(bits, Ordering::Relaxed);
+    }
+    encode_lbm_float_slot(slot)
 }
 
 pub unsafe fn lbm_dec_char(value: LbmValue) -> u8 {
