@@ -26,6 +26,12 @@ mod strict_configs {
 
     /// Total Refloat custom-config image size.
     pub const REFLOAT_LEN: usize = 282;
+    /// Positive constant scale for compile-time validation tests.
+    pub const TEN: f32 = 10.0;
+
+    /// Custom scaled float newtype that does not implement `CustomConfigScaledValue`.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Level(pub f32);
 
     /// Infallible one-byte enum compatible with `CustomConfigEnumField`.
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -221,11 +227,49 @@ mod strict_configs {
         )]
         pub strict_mode: StrictMode,
     }
+
+    /// Signature-less config exercising offset 0, `offset = Self::START`, positive constant
+    /// `scale = TEN`, and raw `f32` `scale + read + write` on a custom `Level(f32)` type.
+    #[derive(Debug, Clone, Copy, PartialEq, VescConfig)]
+    pub struct SymbolicAndCustomScaledConfig {
+        /// Explicit field at byte offset 0 in a signature-less layout.
+        #[vesc_config(offset = 0)]
+        pub header_byte: u8,
+        /// Scaled `Angle` placed at `Self::START` with constant `scale = TEN`.
+        #[vesc_config(offset = Self::START, scale = TEN)]
+        pub angle: Angle,
+        /// Custom `Level(f32)` using raw `i16` `scale + read + write` without `CustomConfigScaledValue`.
+        #[vesc_config(scale = 10.0, read = Level, write = |v: Level| v.0)]
+        pub level: Level,
+        /// Plain `f32` scaled by constant `TEN` placed implicitly after `level`.
+        #[vesc_config(scale = TEN)]
+        pub raw_level: f32,
+    }
+
+    impl SymbolicAndCustomScaledConfig {
+        /// Symbolic byte offset referenced via `offset = Self::START`.
+        pub const START: usize = 4;
+    }
+
+    /// Config exercising out-of-order explicit offsets (`a` at 8, `b` at 7) followed by implicit `c`
+    /// placed at the high-water mark (offset 10) without overlapping `a`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, VescConfig)]
+    pub struct OutOfOrderExplicitThenImplicit {
+        /// Explicit `u16` at bytes `8..10`.
+        #[vesc_config(offset = 8)]
+        pub a: u16,
+        /// Earlier explicit `u8` at byte `7`.
+        #[vesc_config(offset = 7)]
+        pub b: u8,
+        /// Implicit `u8` placed at byte `10`.
+        pub c: u8,
+    }
 }
 
 use strict_configs::{
-    ParkingBrakeMode, REFLOAT_LEN, RefloatMappedFields, RefloatMappedView, RefloatSampleConfig,
-    RefloatSampleImage, RefloatSampleView, SequentialConfig, SignaturelessCustomConfig, StrictMode,
+    Level, OutOfOrderExplicitThenImplicit, ParkingBrakeMode, REFLOAT_LEN, RefloatMappedFields,
+    RefloatMappedView, RefloatSampleConfig, RefloatSampleImage, RefloatSampleView,
+    SequentialConfig, SignaturelessCustomConfig, StrictMode, SymbolicAndCustomScaledConfig,
 };
 use vescpkg_rs::{
     Angle, AngularVelocity, CustomConfigImage, ElectricalSpeed, Frequency, MotorCurrent, Ratio,
@@ -470,4 +514,71 @@ fn signatureless_config_with_bidirectional_read_write_and_sample_rate() {
         None
     );
     assert_eq!(SignaturelessCustomConfig::from_serialized(&bad), None);
+}
+
+#[test]
+fn symbolic_self_start_const_scale_custom_level_and_offset_zero() {
+    assert_eq!(SymbolicAndCustomScaledConfig::CONFIG_LEN, 10);
+    assert_eq!(SymbolicAndCustomScaledConfig::LEVEL_FIELD_OFFSET, 6);
+    assert_eq!(SymbolicAndCustomScaledConfig::RAW_LEVEL_FIELD_OFFSET, 8);
+
+    let cfg = SymbolicAndCustomScaledConfig {
+        header_byte: 0x42,
+        angle: Angle::from_degrees(-12.5),
+        level: Level(34.5),
+        raw_level: -7.2,
+    };
+
+    let mut image = cfg.to_image().expect("to_image");
+    assert_eq!(image.as_bytes()[0], 0x42);
+    assert_eq!(&image.as_bytes()[4..6], &(-125_i16).to_be_bytes());
+    assert_eq!(&image.as_bytes()[6..8], &345_i16.to_be_bytes());
+    assert_eq!(&image.as_bytes()[8..10], &(-72_i16).to_be_bytes());
+
+    let view = SymbolicAndCustomScaledConfig::view(&image);
+    assert_eq!(view.header_byte(), 0x42);
+    assert!((view.angle().as_degrees() - (-12.5)).abs() < 1e-4);
+    assert!((view.level().0 - 34.5).abs() < 1e-4);
+    assert!((view.raw_level() - (-7.2)).abs() < 1e-4);
+
+    let decoded =
+        SymbolicAndCustomScaledConfig::from_serialized(image.as_bytes()).expect("from_serialized");
+    assert_eq!(decoded.header_byte, 0x42);
+    assert!((decoded.angle.as_degrees() - (-12.5)).abs() < 1e-4);
+    assert!((decoded.level.0 - 34.5).abs() < 1e-4);
+    assert!((decoded.raw_level - (-7.2)).abs() < 1e-4);
+
+    {
+        let mut editor = SymbolicAndCustomScaledConfig::edit(&mut image);
+        assert!(editor.set_header_byte(0x99));
+        assert!(editor.set_level(Level(-18.3)));
+    }
+    let updated = SymbolicAndCustomScaledConfig::view(&image);
+    assert_eq!(updated.header_byte(), 0x99);
+    assert!((updated.level().0 - (-18.3)).abs() < 1e-4);
+}
+
+#[test]
+fn out_of_order_explicit_offsets_advance_implicit_cursor_without_overlap() {
+    assert_eq!(OutOfOrderExplicitThenImplicit::CONFIG_LEN, 11);
+
+    let cfg = OutOfOrderExplicitThenImplicit {
+        a: 0x1234,
+        b: 0xab,
+        c: 0x56,
+    };
+
+    let image = cfg.to_image().expect("to_image");
+    assert_eq!(image.as_bytes()[7], 0xab);
+    assert_eq!(&image.as_bytes()[8..10], &0x1234_u16.to_be_bytes());
+    assert_eq!(image.as_bytes()[10], 0x56);
+
+    let view = OutOfOrderExplicitThenImplicit::view(&image);
+    assert_eq!(view.a(), 0x1234);
+    assert_eq!(view.b(), 0xab);
+    assert_eq!(view.c(), 0x56);
+
+    let decoded =
+        OutOfOrderExplicitThenImplicit::from_serialized(image.as_bytes()).expect("from_serialized");
+    assert_eq!(decoded, cfg);
 }

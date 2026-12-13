@@ -289,12 +289,45 @@ fn float_out_boy_main_thread_drives_typed_ppm_beeper_levels_like_float_out_boy_l
     let mut worker = pkg
         .worker::<super::FloatOutBoyMainWorker>()
         .expect("main worker");
+    let mut config = default_float_out_boy_config_bytes();
+    config[248] = 1;
+    pkg.with_state_mut(|state| assert!(state.store_serialized_config(&config)))
+        .expect("package state");
+    // Consume the configure beep queued by the config update before testing
+    // the explicitly requested three short beeps.
+    for _ in 0..64 {
+        pkg.with_state_mut(|state| {
+            let _ = state.tick_beeper();
+        })
+        .expect("package state");
+    }
     pkg.with_state_mut(|state| state.alert_beeper(FloatOutBoyBeeperAlert::Short(3)))
         .expect("package state");
-    for _ in 1..=42 {
+    let mut changes = std::vec::Vec::new();
+    for tick in 1..=182 {
+        fw.clear_digital_writes();
         fw.advance_us(2_000);
         assert!(worker.step().is_some());
+        if let Some((DigitalPin::PPM, level)) = fw.last_digital_write()
+            && changes
+                .last()
+                .is_none_or(|(_, previous)| *previous != level)
+        {
+            changes.push((tick, level));
+        }
     }
+    assert_eq!(
+        changes,
+        [
+            (1, DigitalOutputLevel::Low),
+            (27, DigitalOutputLevel::High),
+            (53, DigitalOutputLevel::Low),
+            (79, DigitalOutputLevel::High),
+            (105, DigitalOutputLevel::Low),
+            (131, DigitalOutputLevel::High),
+            (157, DigitalOutputLevel::Low),
+        ]
+    );
     pkg.with_state(|state| assert!(state.startup_configured()))
         .expect("package state");
 }

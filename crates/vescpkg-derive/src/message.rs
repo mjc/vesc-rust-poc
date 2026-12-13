@@ -4,8 +4,9 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Expr, Field, Fields, Ident, Path, Result, Token, Type};
 
 use crate::common::{
-    Endian, WirePrim, default_crate_path, literal_usize, parse_byte_array_expr,
-    parse_byte_array_len, parse_f32_expr, parse_wire_prim_after_eq,
+    Endian, ParsedF32, WirePrim, default_crate_path, literal_usize, offset_const_assert,
+    parse_byte_array_expr, parse_byte_array_len, parse_f32_expr, parse_wire_prim_after_eq,
+    scale_const_assert,
 };
 
 struct ContainerAttrs {
@@ -73,8 +74,8 @@ impl ContainerAttrs {
 
 struct FieldAttrs {
     wire: Option<WirePrim>,
-    scale: Option<TokenStream>,
-    offset: Option<TokenStream>,
+    scale: Option<ParsedF32>,
+    offset: Option<ParsedF32>,
     encode: Option<Expr>,
     decode: Option<Expr>,
     try_decode: Option<Expr>,
@@ -160,8 +161,8 @@ enum FieldPlan<'a> {
     },
     ScaledFloat {
         wire: WirePrim,
-        scale: TokenStream,
-        offset: Option<TokenStream>,
+        scale: ParsedF32,
+        offset: Option<ParsedF32>,
         is_plain_f32: bool,
         encode: Option<Expr>,
         decode: Option<Expr>,
@@ -231,9 +232,16 @@ fn plan_field(field: &Field) -> Result<FieldPlan<'_>> {
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new(
+            input.generics.span(),
+            "`VescMessage` does not support generic structs",
+        ));
+    }
+
     let container = ContainerAttrs::parse(&input.attrs)?;
     let struct_name = &input.ident;
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let (_, _, where_clause) = input.generics.split_for_impl();
 
     let (compiled_fields, is_unit) = match &input.data {
         Data::Struct(data) => match &data.fields {
@@ -310,6 +318,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let mut encode_stmts = Vec::new();
     let mut decode_stmts = Vec::new();
     let mut field_inits = Vec::new();
+    let mut const_asserts = Vec::new();
 
     if !container.prefix.is_empty() {
         let prefix_len = container.prefix.len();
@@ -397,6 +406,13 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 decode,
                 try_decode,
             } => {
+                if let Some(assert_ts) = scale_const_assert(scale) {
+                    const_asserts.push(assert_ts);
+                }
+                if let Some(assert_ts) = offset.as_ref().and_then(offset_const_assert) {
+                    const_asserts.push(assert_ts);
+                }
+                let scale_tokens = &scale.tokens;
                 let width = wire.byte_len();
                 let wire_ty = wire.rust_type();
                 let float_in = if let Some(enc_fn) = encode {
@@ -407,9 +423,10 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     quote!(<#field_ty as #crate_path::CustomConfigScaledValue>::encode_scaled(self.#field_ident))
                 };
                 let scaled_f32 = if let Some(off) = offset {
-                    quote!((#float_in) * (#scale) + (#off))
+                    let off_tokens = &off.tokens;
+                    quote!((#float_in) * (#scale_tokens) + (#off_tokens))
                 } else {
-                    quote!((#float_in) * (#scale))
+                    quote!((#float_in) * (#scale_tokens))
                 };
                 let wire_int = wire.f32_to_scaled_int(crate_path, &scaled_f32);
                 let to_bytes = wire.to_bytes_expr(&wire_int, endian);
@@ -417,9 +434,10 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 let raw_int = wire.decode_bytes_expr(&head_ident, endian);
                 let raw_f32 = wire.scaled_int_to_f32(crate_path, &quote!(__vesc_raw));
                 let unscaled_f32 = if let Some(off) = offset {
-                    quote!(((#raw_f32) - (#off)) / (#scale))
+                    let off_tokens = &off.tokens;
+                    quote!(((#raw_f32) - (#off_tokens)) / (#scale_tokens))
                 } else {
-                    quote!((#raw_f32) / (#scale))
+                    quote!((#raw_f32) / (#scale_tokens))
                 };
                 let decoded_val = if let Some(dec_fn) = decode {
                     quote!((#dec_fn)(__vesc_f32))
@@ -475,8 +493,28 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         quote!(#[#attr_ident(#dead_ident, #reason_ident = "derived wire codec methods may only be partially used")])
     };
 
+    let (validate_const, validate_eval) = if const_asserts.is_empty() {
+        (quote!(), quote!())
+    } else {
+        let validate_ident = Ident::new("__VESCPKG_VALIDATE", Span::mixed_site());
+        (
+            quote! {
+                const #validate_ident: () = {
+                    #(#const_asserts)*
+                };
+            },
+            quote! {
+                const _: () = #struct_name::#validate_ident;
+            },
+        )
+    };
+
     Ok(quote! {
-        impl #impl_generics #struct_name #ty_generics #where_clause {
+        #validate_eval
+
+        impl #struct_name #where_clause {
+            #validate_const
+
             /// Fixed encoded wire length in bytes.
             #allow_dead_code_attr
             pub const WIRE_LEN: usize = #wire_len_expr;
@@ -513,4 +551,35 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::DeriveInput;
+
+    use super::expand;
+
+    #[test]
+    fn rejects_generic_structs() {
+        for src in [
+            "struct GenericType<T> { x: u8, _p: T }",
+            "struct GenericLifetime<'a> { x: &'a u8 }",
+            "struct GenericConst<const N: usize> { buf: [u8; N] }",
+        ] {
+            let input: DeriveInput = syn::parse_str(src).expect("parse input");
+            let err = expand(&input).expect_err("generic struct must fail");
+            assert!(err.to_string().contains("generic"));
+        }
+    }
+
+    #[test]
+    fn emits_const_assert_for_non_literal_scale_expr() {
+        let input: DeriveInput = syn::parse_str(
+            "struct ConstScale { #[vesc_message(scale = ZERO, wire = i16)] val: f32 }",
+        )
+        .expect("parse input");
+        let expanded = expand(&input).expect("expand").to_string();
+        assert!(expanded.contains("is_finite"));
+        assert!(expanded.contains("scale must be finite and positive"));
+    }
 }

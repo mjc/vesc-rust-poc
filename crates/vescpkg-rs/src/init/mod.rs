@@ -899,6 +899,8 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
         unsafe {
             bindings.register_custom_config_callbacks(callbacks.0, callbacks.1, callbacks.2);
         }
+        #[cfg(all(feature = "test-support", not(test)))]
+        crate::test_ffi::register_custom_config_len(LEN);
         if recorder.record_custom_config() {
             Ok(())
         } else {

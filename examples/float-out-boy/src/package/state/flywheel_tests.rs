@@ -1044,6 +1044,7 @@ fn flywheel_stop_and_failed_recalibration_while_running_return_to_ready_normal()
 
 #[test]
 fn headlights_konami_only_toggles_in_ready_state() {
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(
         crate::package::test_support::sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Running,

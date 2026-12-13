@@ -287,6 +287,7 @@ impl<T> DeferredPersistence<T> {
     }
 
     /// Begin an EEPROM read when neither a read nor write is active.
+    #[must_use]
     pub fn begin_read(&mut self) -> bool {
         if self.is_busy() {
             return false;

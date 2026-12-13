@@ -26,6 +26,8 @@ mod strict_messages {
     pub const CMD_ID: u8 = 24;
     /// Fixed array size for const-expression array tests.
     pub const TAG_LEN: usize = 4;
+    /// Positive constant scale for compile-time validation tests.
+    pub const TEN: f32 = 10.0;
 
     /// Wire enum for testing `#[vesc_message(wire = u8)]`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,11 +200,24 @@ mod strict_messages {
         #[vesc_message(scale = 10.0, wire = u32)]
         pub val_u32: f32,
     }
+
+    /// Message exercising a finite negative float offset and a positive constant `scale = TEN`.
+    #[derive(Debug, Clone, Copy, PartialEq, VescMessage)]
+    #[vesc_message(id = 12)]
+    pub struct ConstScaleAndNegativeOffset {
+        /// Scaled signed value with a constant scale and finite negative offset.
+        #[vesc_message(scale = TEN, offset = -12.5, wire = i16)]
+        pub bias_value: f32,
+        /// Scaled unsigned value with a constant scale.
+        #[vesc_message(scale = TEN, wire = u16)]
+        pub positive_value: f32,
+    }
 }
 
 use strict_messages::{
-    AllPrimitivesMessage, BoundedChannel, CMD_ID, CustomCodecAndSaturation, EmptyNamedCommand,
-    LittleEndianHeader, Mode, PKG_ID, PingCommand, TelemetryFrame, encode_small,
+    AllPrimitivesMessage, BoundedChannel, CMD_ID, ConstScaleAndNegativeOffset,
+    CustomCodecAndSaturation, EmptyNamedCommand, LittleEndianHeader, Mode, PKG_ID, PingCommand,
+    TelemetryFrame, encode_small,
 };
 use vescpkg_rs::{Angle, Ratio, Voltage};
 
@@ -407,4 +422,34 @@ fn scaled_saturation_nan_ties_and_oversized_encode_buffer() {
         u32::from_be_bytes([wire[11], wire[12], wire[13], wire[14]]),
         2
     );
+}
+
+#[test]
+fn const_scale_and_finite_negative_offset_round_trip() {
+    assert_eq!(ConstScaleAndNegativeOffset::WIRE_LEN, 1 + 2 + 2);
+
+    let msg = ConstScaleAndNegativeOffset {
+        bias_value: 3.25,
+        positive_value: 4.5,
+    };
+    let wire = msg.to_wire_bytes();
+    assert_eq!(wire[0], 12);
+    // 3.25 * 10.0 + (-12.5) = 20.0
+    assert_eq!(&wire[1..3], &20_i16.to_be_bytes());
+    assert_eq!(&wire[3..5], &45_u16.to_be_bytes());
+
+    let decoded = ConstScaleAndNegativeOffset::decode(&wire).expect("decode const scale");
+    assert!((decoded.bias_value - 3.25).abs() < 1e-4);
+    assert!((decoded.positive_value - 4.5).abs() < 1e-4);
+
+    // Negative input with negative offset: -2.0 * 10.0 + (-12.5) = -32.5 -> rounds to -33.
+    let neg = ConstScaleAndNegativeOffset {
+        bias_value: -2.0,
+        positive_value: 0.1,
+    };
+    let neg_wire = neg.to_wire_bytes();
+    assert_eq!(&neg_wire[1..3], &(-33_i16).to_be_bytes());
+    let neg_decoded = ConstScaleAndNegativeOffset::decode(&neg_wire).expect("decode neg");
+    assert!((neg_decoded.bias_value - (-2.05)).abs() < 1e-4);
+    assert!((neg_decoded.positive_value - 0.1).abs() < 1e-4);
 }

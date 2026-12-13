@@ -277,6 +277,8 @@ mod sealed {
         pub(super) stack_size: ThreadWorkingAreaSize,
         pub(super) name: ThreadName,
         pub(super) argument: ThreadArgument,
+        #[cfg(all(feature = "test-support", not(test)))]
+        pub(super) type_id: Option<core::any::TypeId>,
         _state: PhantomData<fn(&mut S)>,
     }
 
@@ -300,8 +302,16 @@ mod sealed {
                 stack_size,
                 name,
                 argument,
+                #[cfg(all(feature = "test-support", not(test)))]
+                type_id: None,
                 _state: PhantomData,
             }
+        }
+
+        #[cfg(all(feature = "test-support", not(test)))]
+        pub(super) fn with_type_id<T: 'static>(mut self) -> Self {
+            self.type_id = Some(core::any::TypeId::of::<T>());
+            self
         }
     }
 
@@ -327,7 +337,7 @@ pub trait ThreadSpecGroup<S: 'static>: sealed::SealedGroup<S> {}
 impl<S: 'static, T, const WORKING_AREA_BYTES: usize> sealed::SealedSpec<S>
     for TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatefulThread>
 where
-    T: FirmwareThread<State = S>,
+    T: FirmwareThread<State = S> + 'static,
 {
     fn emit_stack_audit_record() {
         let _ = ValidWorkingArea::<WORKING_AREA_BYTES>::SIZE;
@@ -339,26 +349,34 @@ where
     }
 
     fn into_raw(self) -> RawThreadSpec<S> {
-        RawThreadSpec::from_entry(
+        let raw = RawThreadSpec::from_entry(
             firmware_thread_entry::<T>,
             ValidWorkingArea::<WORKING_AREA_BYTES>::SIZE,
             self.name,
             ThreadArgument::PackageState,
-        )
+        );
+        #[cfg(all(feature = "test-support", not(test)))]
+        {
+            raw.with_type_id::<T>()
+        }
+        #[cfg(not(all(feature = "test-support", not(test))))]
+        {
+            raw
+        }
     }
 }
 
 impl<S: 'static, T, const WORKING_AREA_BYTES: usize> SpawnThreadSpec<S>
     for TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatefulThread>
 where
-    T: FirmwareThread<State = S>,
+    T: FirmwareThread<State = S> + 'static,
 {
 }
 
 impl<S: 'static, T, const WORKING_AREA_BYTES: usize> sealed::SealedSpec<S>
     for TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatelessThread>
 where
-    T: StatelessFirmwareThread,
+    T: StatelessFirmwareThread + 'static,
 {
     fn emit_stack_audit_record() {
         let _ = ValidWorkingArea::<WORKING_AREA_BYTES>::SIZE;
@@ -370,19 +388,27 @@ where
     }
 
     fn into_raw(self) -> RawThreadSpec<S> {
-        RawThreadSpec::from_entry(
+        let raw = RawThreadSpec::from_entry(
             stateless_firmware_thread_entry::<T>,
             ValidWorkingArea::<WORKING_AREA_BYTES>::SIZE,
             self.name,
             ThreadArgument::GpioLeases,
-        )
+        );
+        #[cfg(all(feature = "test-support", not(test)))]
+        {
+            raw.with_type_id::<T>()
+        }
+        #[cfg(not(all(feature = "test-support", not(test))))]
+        {
+            raw
+        }
     }
 }
 
 impl<S: 'static, T, const WORKING_AREA_BYTES: usize> SpawnThreadSpec<S>
     for TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatelessThread>
 where
-    T: StatelessFirmwareThread,
+    T: StatelessFirmwareThread + 'static,
 {
 }
 
@@ -401,7 +427,7 @@ impl<S: 'static> SpawnThreadSpec<S> for RawThreadSpec<S> {}
 impl<S: 'static, T, const WORKING_AREA_BYTES: usize> sealed::SealedGroup<S>
     for TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatefulThread>
 where
-    T: FirmwareThread<State = S>,
+    T: FirmwareThread<State = S> + 'static,
 {
     fn emit_stack_audit_records() {
         <Self as sealed::SealedSpec<S>>::emit_stack_audit_record();
@@ -415,14 +441,14 @@ where
 impl<S: 'static, T, const WORKING_AREA_BYTES: usize> ThreadSpecGroup<S>
     for TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatefulThread>
 where
-    T: FirmwareThread<State = S>,
+    T: FirmwareThread<State = S> + 'static,
 {
 }
 
 impl<S: 'static, T, const WORKING_AREA_BYTES: usize> sealed::SealedGroup<S>
     for TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatelessThread>
 where
-    T: StatelessFirmwareThread,
+    T: StatelessFirmwareThread + 'static,
 {
     fn emit_stack_audit_records() {
         <Self as sealed::SealedSpec<S>>::emit_stack_audit_record();
@@ -436,7 +462,7 @@ where
 impl<S: 'static, T, const WORKING_AREA_BYTES: usize> ThreadSpecGroup<S>
     for TypedThreadSpec<S, T, WORKING_AREA_BYTES, StatelessThread>
 where
-    T: StatelessFirmwareThread,
+    T: StatelessFirmwareThread + 'static,
 {
 }
 
@@ -852,6 +878,10 @@ impl<B: ThreadBindings> ThreadApi<B> {
             let Some(handle) = (unsafe { ThreadHandle::from_firmware(thread) }) else {
                 return false;
             };
+            #[cfg(all(feature = "test-support", not(test)))]
+            if let Some(type_id) = spec.type_id {
+                crate::test_ffi::record_spawned_thread_type(type_id);
+            }
             *slot = Some(handle);
             true
         });

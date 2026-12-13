@@ -5,13 +5,13 @@ use core::time::Duration;
 
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
-    AppDataHandler, AppDataPacket, AppDataReply, ConfigBytes, ConfigXml, DigitalOutputLevel,
-    DigitalPin, ExtensionDescriptor, ImuAcceleration, ImuAccelerationX, ImuAccelerationY,
-    ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw,
-    ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ, ImuReadHandler,
-    ImuReadSample, LispArgs, LispValue, PackageStart, PackageStartError, StatefulCallbackContext,
-    StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart, ThreadContext,
-    VescPackage, VescSeconds, Worker,
+    AngularVelocity, AppDataHandler, AppDataPacket, AppDataReply, ConfigBytes, ConfigXml,
+    DigitalOutputLevel, DigitalPin, ExtensionDescriptor, ImuAcceleration, ImuAccelerationX,
+    ImuAccelerationY, ImuAccelerationZ, ImuAngularRate, ImuAngularRatePitch, ImuAngularRateRoll,
+    ImuAngularRateYaw, ImuMagneticField, ImuMagneticFieldX, ImuMagneticFieldY, ImuMagneticFieldZ,
+    ImuReadHandler, ImuReadSample, LispArgs, LispValue, PackageStart, PackageStartError,
+    StatefulCallbackContext, StatefulCustomConfigCallback, StatefulLbmExtension,
+    StatefulPackageStart, ThreadContext, VescPackage, VescSeconds, Worker,
 };
 
 #[test]
@@ -107,6 +107,8 @@ fn unregistered_callbacks_and_worker_are_absent() {
 struct CallbackState {
     calls: u32,
     config: [u8; 2],
+    config_set_calls: u32,
+    gyro: [f32; 3],
 }
 struct CallbackPackage;
 struct App;
@@ -146,8 +148,16 @@ impl AppDataHandler for App {
 }
 impl ImuReadHandler for Imu {
     type State = CallbackState;
-    fn read(ctx: &mut StatefulCallbackContext<'_, Self::State>, _sample: ImuReadSample) {
-        ctx.with_state_mut(|state| state.calls = state.calls.wrapping_add(1));
+    fn read(ctx: &mut StatefulCallbackContext<'_, Self::State>, sample: ImuReadSample) {
+        let rate = sample.angular_rate();
+        ctx.with_state_mut(|state| {
+            state.calls = state.calls.wrapping_add(1);
+            state.gyro = [
+                rate.roll().as_radians_per_second(),
+                rate.pitch().as_radians_per_second(),
+                rate.yaw().as_radians_per_second(),
+            ];
+        });
     }
 }
 impl StatefulCustomConfigCallback<2> for Config {
@@ -164,7 +174,10 @@ impl StatefulCustomConfigCallback<2> for Config {
         config: ConfigBytes<'_, 2>,
     ) -> Result<(), Self::Error> {
         let bytes = *config.as_bytes();
-        ctx.with_state_mut(|state| state.config = bytes);
+        ctx.with_state_mut(|state| {
+            state.config = bytes;
+            state.config_set_calls = state.config_set_calls.wrapping_add(1);
+        });
         Ok(())
     }
     fn config_xml() -> ConfigXml<'static> {
@@ -183,8 +196,27 @@ fn registered_callbacks_run_through_c_abi_and_stop_clears_registration() {
         .expect("app-data registration");
     assert_eq!(reply.as_bytes(), Some(&[9, 8][..]));
     assert!(pkg.dispatch_imu_read(sample()));
+    let rate = sample().angular_rate();
+    let received = pkg
+        .with_state(|state| state.gyro)
+        .expect("IMU handler state");
+    let expected = [
+        rate.roll().as_radians_per_second(),
+        rate.pitch().as_radians_per_second(),
+        rate.yaw().as_radians_per_second(),
+    ];
+    for (actual, expected) in received.into_iter().zip(expected) {
+        assert!((actual - expected).abs() < f32::EPSILON);
+    }
     assert_eq!(pkg.dispatch_custom_config_get(false, &mut [0; 2]), Some(2));
     assert_eq!(pkg.dispatch_custom_config_set(&[3, 4]), Some(true));
+    let before = pkg.with_state(|state| (state.config, state.config_set_calls));
+    assert_eq!(pkg.dispatch_custom_config_set(&[3]), None);
+    assert_eq!(pkg.dispatch_custom_config_set(&[3, 4, 5]), None);
+    assert_eq!(
+        pkg.with_state(|state| (state.config, state.config_set_calls)),
+        before
+    );
     assert_eq!(pkg.with_state(|state| state.calls), Some(2));
     assert!(pkg.stop());
 
@@ -275,9 +307,9 @@ fn sample() -> ImuReadSample {
             ImuAccelerationZ::from_g(3.0),
         ),
         ImuAngularRate::from_axes(
-            ImuAngularRateRoll::from_degrees_per_second(4.0),
-            ImuAngularRatePitch::from_degrees_per_second(5.0),
-            ImuAngularRateYaw::from_degrees_per_second(6.0),
+            ImuAngularRateRoll::new(AngularVelocity::from_radians_per_second(0.4)),
+            ImuAngularRatePitch::new(AngularVelocity::from_radians_per_second(-0.5)),
+            ImuAngularRateYaw::new(AngularVelocity::from_radians_per_second(0.6)),
         ),
         ImuMagneticField::from_axes(
             ImuMagneticFieldX::from_microteslas(7.0),

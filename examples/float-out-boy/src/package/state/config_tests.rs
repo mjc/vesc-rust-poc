@@ -1069,16 +1069,19 @@ fn lock_restores_persisted_config_then_disables_and_saves() {
         FloatOutBoyPackageState::from_persisted_config(FloatOutBoyAllDataPayloads::default());
     assert!(restarted.serialized_config.metadata().disabled());
 
+    let writes_after_lock = firmware.eeprom_write_count();
     assert!(handle_config_command(
         &firmware,
         &mut state,
         FloatOutBoyAppDataCommand::Lock,
-        &[1],
+        &[0],
     ));
+    assert!(firmware.eeprom_write_count() > writes_after_lock);
+    assert!(!state.serialized_config.metadata().disabled());
     assert!(!state.config_eeprom_operation_in_progress());
     let reloaded =
         FloatOutBoyPackageState::from_persisted_config(FloatOutBoyAllDataPayloads::default());
-    assert!(reloaded.serialized_config.metadata().disabled());
+    assert!(!reloaded.serialized_config.metadata().disabled());
 }
 
 #[test]

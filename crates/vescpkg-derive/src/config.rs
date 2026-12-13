@@ -4,8 +4,9 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Expr, Field, Fields, Ident, Path, Result, Token, Type};
 
 use crate::common::{
-    WirePrim, default_crate_path, is_wire_byte_type, literal_usize, parse_byte_array_expr,
-    parse_byte_array_len, parse_f32_expr, parse_wire_prim_after_eq, upper_field_const_ident,
+    ParsedF32, WirePrim, default_crate_path, is_wire_byte_type, literal_usize,
+    parse_byte_array_expr, parse_byte_array_len, parse_f32_expr, parse_wire_prim_after_eq,
+    scale_const_assert, upper_field_const_ident,
 };
 
 struct ConfigContainerAttrs {
@@ -94,7 +95,7 @@ enum SpecialKind {
 struct ConfigFieldAttrs {
     offset: Option<Expr>,
     const_name: Option<Ident>,
-    scale: Option<TokenStream>,
+    scale: Option<ParsedF32>,
     raw_ty: Option<Type>,
     wire: Option<WirePrim>,
     special: Option<SpecialKind>,
@@ -227,28 +228,38 @@ impl FieldWidth<'_> {
     }
 }
 
-enum OffsetExpr {
-    Const(usize),
-    Expr(TokenStream),
-}
-
-impl OffsetExpr {
-    fn tokens(&self) -> TokenStream {
-        match self {
-            Self::Const(n) => quote!(#n),
-            Self::Expr(ts) => ts.clone(),
-        }
+fn check_reserved_field_name(ident: &Ident, has_image: bool) -> Result<()> {
+    let raw = ident.to_string();
+    let name = raw.strip_prefix("r#").unwrap_or(&raw);
+    let always_reserved = matches!(
+        name,
+        "new"
+            | "image"
+            | "as_bytes"
+            | "as_bytes_mut"
+            | "editor"
+            | "view"
+            | "edit"
+            | "edit_bytes"
+            | "decode_from_image"
+            | "encode_to_image"
+            | "from_serialized"
+            | "from_raw_bytes"
+            | "to_image"
+            | "encode"
+            | "copy_from_raw_bytes"
+            | "write_payload_bytes"
+    );
+    let image_reserved = has_image && matches!(name, "from_image" | "inner" | "inner_mut");
+    if always_reserved || image_reserved {
+        return Err(syn::Error::new(
+            ident.span(),
+            format!(
+                "vesc_config field name `{name}` collides with a reserved generated method name"
+            ),
+        ));
     }
-
-    fn add_width(&self, width: &FieldWidth<'_>) -> Self {
-        if let (Self::Const(off), Some(w)) = (self, width.as_usize()) {
-            Self::Const(off.saturating_add(w))
-        } else {
-            let off_ts = self.tokens();
-            let w_ts = width.tokens();
-            Self::Expr(quote!(usize::saturating_add(#off_ts, #w_ts)))
-        }
-    }
+    Ok(())
 }
 
 enum ConfigFieldPlan<'a> {
@@ -278,14 +289,14 @@ enum ConfigFieldPlan<'a> {
     },
     ScaledDescriptor {
         raw_ty: Type,
-        scale: TokenStream,
+        scale: ParsedF32,
         read: Option<Expr>,
         try_read: Option<Expr>,
         write: Option<Expr>,
     },
     ScaledRaw {
         wire: WirePrim,
-        scale: TokenStream,
+        scale: ParsedF32,
         is_plain_f32: bool,
         read: Option<Expr>,
         try_read: Option<Expr>,
@@ -367,8 +378,51 @@ struct CompiledConfigField<'a> {
     ident: &'a Ident,
     ty: &'a Type,
     const_name: Ident,
-    offset: OffsetExpr,
+    off_const: Ident,
+    width_const: Ident,
+    end_const: Ident,
+    cursor_const: Ident,
+    off_init: TokenStream,
+    cursor_init: TokenStream,
     plan: ConfigFieldPlan<'a>,
+}
+
+fn plan_scaled_field(
+    field: &Field,
+    attrs: &ConfigFieldAttrs,
+    scale: ParsedF32,
+) -> Result<ConfigFieldPlan<'static>> {
+    let wire = attrs.wire.unwrap_or(WirePrim::I16);
+    if !wire.is_scaled_int() {
+        return Err(syn::Error::new(
+            field.span(),
+            "`scale` requires an integer `wire` type (`u8`, `i8`, `u16`, `i16`, `u32`, or `i32`)",
+        ));
+    }
+    let ty = &field.ty;
+    let is_plain_f32 = WirePrim::from_type(ty) == Some(WirePrim::F32);
+    let has_custom_codec =
+        attrs.read.is_some() || attrs.try_read.is_some() || attrs.write.is_some();
+    let use_scaled_descriptor =
+        attrs.wire.is_none() && !is_plain_f32 && (attrs.raw_ty.is_some() || !has_custom_codec);
+    if use_scaled_descriptor {
+        Ok(ConfigFieldPlan::ScaledDescriptor {
+            raw_ty: attrs.raw_ty.clone().unwrap_or_else(|| ty.clone()),
+            scale,
+            read: attrs.read.clone(),
+            try_read: attrs.try_read.clone(),
+            write: attrs.write.clone(),
+        })
+    } else {
+        Ok(ConfigFieldPlan::ScaledRaw {
+            wire,
+            scale,
+            is_plain_f32,
+            read: attrs.read.clone(),
+            try_read: attrs.try_read.clone(),
+            write: attrs.write.clone(),
+        })
+    }
 }
 
 fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan<'_>)> {
@@ -400,32 +454,7 @@ fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan
             },
         }
     } else if let Some(scale) = attrs.scale.clone() {
-        let wire = attrs.wire.unwrap_or(WirePrim::I16);
-        if !wire.is_scaled_int() {
-            return Err(syn::Error::new(
-                field.span(),
-                "`scale` requires an integer `wire` type (`u8`, `i8`, `u16`, `i16`, `u32`, or `i32`)",
-            ));
-        }
-        let is_plain_f32 = WirePrim::from_type(ty) == Some(WirePrim::F32);
-        if wire == WirePrim::I16 && !is_plain_f32 && attrs.wire.is_none() {
-            ConfigFieldPlan::ScaledDescriptor {
-                raw_ty: attrs.raw_ty.clone().unwrap_or_else(|| ty.clone()),
-                scale,
-                read: attrs.read.clone(),
-                try_read: attrs.try_read.clone(),
-                write: attrs.write.clone(),
-            }
-        } else {
-            ConfigFieldPlan::ScaledRaw {
-                wire,
-                scale,
-                is_plain_f32,
-                read: attrs.read.clone(),
-                try_read: attrs.try_read.clone(),
-                write: attrs.write.clone(),
-            }
-        }
+        plan_scaled_field(field, &attrs, scale)?
     } else if let Some(wire) = attrs.wire {
         ConfigFieldPlan::WireConvert {
             wire,
@@ -477,7 +506,8 @@ fn descriptor_type_and_init(
     field: &CompiledConfigField<'_>,
     crate_path: &Path,
 ) -> Option<(TokenStream, TokenStream)> {
-    let off = field.offset.tokens();
+    let off_const = &field.off_const;
+    let off = quote!(Self::#off_const);
     match &field.plan {
         ConfigFieldPlan::Flag
         | ConfigFieldPlan::WireConvert {
@@ -519,10 +549,13 @@ fn descriptor_type_and_init(
                 quote!(#desc::__from_generated::<{ Self::CONFIG_LEN }>(#off)),
             ))
         }
-        ConfigFieldPlan::ScaledDescriptor { raw_ty, scale, .. } => Some((
-            quote!(#crate_path::CustomConfigScaledField<#raw_ty>),
-            quote!(#crate_path::CustomConfigScaledField::<#raw_ty>::__from_generated::<{ Self::CONFIG_LEN }>(#off, #scale)),
-        )),
+        ConfigFieldPlan::ScaledDescriptor { raw_ty, scale, .. } => {
+            let scale_tokens = &scale.tokens;
+            Some((
+                quote!(#crate_path::CustomConfigScaledField<#raw_ty>),
+                quote!(#crate_path::CustomConfigScaledField::<#raw_ty>::__from_generated::<{ Self::CONFIG_LEN }>(#off, #scale_tokens)),
+            ))
+        }
         _ => None,
     }
 }
@@ -673,6 +706,7 @@ fn gen_descriptor_view_getter(
 
 fn gen_scaled_raw_view_getter(
     field: &CompiledConfigField<'_>,
+    struct_name: &Ident,
     crate_path: &Path,
     allow_dead_code: &TokenStream,
     doc: &str,
@@ -690,7 +724,9 @@ fn gen_scaled_raw_view_getter(
     };
     let ident = field.ident;
     let ty = field.ty;
-    let off = field.offset.tokens();
+    let off_const = &field.off_const;
+    let off = quote!(#struct_name::#off_const);
+    let scale_tokens = &scale.tokens;
     let raw_opt = read_prim_be_from_image(*wire, crate_path, &quote!(self.0), &off);
     let raw_f32 = wire.scaled_int_to_f32(crate_path, &quote!(__vesc_raw));
     let (ret_ty, body) = if let Some(read_fn) = read {
@@ -698,7 +734,7 @@ fn gen_scaled_raw_view_getter(
             quote!(#ty),
             quote! {
                 let __vesc_raw = (#raw_opt).unwrap_or_default();
-                (#read_fn)((#raw_f32) / (#scale))
+                (#read_fn)((#raw_f32) / (#scale_tokens))
             },
         )
     } else if let Some(try_fn) = try_read {
@@ -706,7 +742,7 @@ fn gen_scaled_raw_view_getter(
             quote!(::core::option::Option<#ty>),
             quote! {
                 let __vesc_raw = (#raw_opt)?;
-                #crate_path::__wire_support::into_option((#try_fn)((#raw_f32) / (#scale)))
+                #crate_path::__wire_support::into_option((#try_fn)((#raw_f32) / (#scale_tokens)))
             },
         )
     } else if *is_plain_f32 {
@@ -714,7 +750,7 @@ fn gen_scaled_raw_view_getter(
             quote!(#ty),
             quote! {
                 let __vesc_raw = (#raw_opt).unwrap_or_default();
-                (#raw_f32) / (#scale)
+                (#raw_f32) / (#scale_tokens)
             },
         )
     } else {
@@ -722,7 +758,7 @@ fn gen_scaled_raw_view_getter(
             quote!(::core::option::Option<#ty>),
             quote! {
                 let __vesc_raw = (#raw_opt)?;
-                <#ty as #crate_path::CustomConfigScaledValue>::decode_scaled((#raw_f32) / (#scale))
+                <#ty as #crate_path::CustomConfigScaledValue>::decode_scaled((#raw_f32) / (#scale_tokens))
             },
         )
     };
@@ -738,6 +774,7 @@ fn gen_scaled_raw_view_getter(
 
 fn gen_wire_convert_view_getter(
     field: &CompiledConfigField<'_>,
+    struct_name: &Ident,
     crate_path: &Path,
     allow_dead_code: &TokenStream,
     doc: &str,
@@ -753,7 +790,8 @@ fn gen_wire_convert_view_getter(
     };
     let ident = field.ident;
     let ty = field.ty;
-    let off = field.offset.tokens();
+    let off_const = &field.off_const;
+    let off = quote!(#struct_name::#off_const);
     let raw_opt = read_prim_be_from_image(*wire, crate_path, &quote!(self.0), &off);
     let wire_ty = wire.rust_type();
     let (ret_ty, body) = if let Some(read_fn) = read {
@@ -839,12 +877,14 @@ fn gen_image_getter(
 
 fn gen_view_getter(
     field: &CompiledConfigField<'_>,
+    struct_name: &Ident,
     crate_path: &Path,
     allow_dead_code: &TokenStream,
 ) -> TokenStream {
     let ident = field.ident;
     let ty = field.ty;
-    let off = field.offset.tokens();
+    let off_const = &field.off_const;
+    let off = quote!(#struct_name::#off_const);
     let doc = format!("Read the `{ident}` config field directly from the image.");
 
     match &field.plan {
@@ -878,7 +918,7 @@ fn gen_view_getter(
             false,
         ),
         ConfigFieldPlan::ScaledRaw { .. } => {
-            gen_scaled_raw_view_getter(field, crate_path, allow_dead_code, &doc)
+            gen_scaled_raw_view_getter(field, struct_name, crate_path, allow_dead_code, &doc)
         }
         ConfigFieldPlan::DirectPrim(prim) => {
             let raw_opt = read_prim_be_from_image(*prim, crate_path, &quote!(self.0), &off);
@@ -901,7 +941,7 @@ fn gen_view_getter(
             }
         },
         ConfigFieldPlan::WireConvert { .. } => {
-            gen_wire_convert_view_getter(field, crate_path, allow_dead_code, &doc)
+            gen_wire_convert_view_getter(field, struct_name, crate_path, allow_dead_code, &doc)
         }
     }
 }
@@ -943,7 +983,8 @@ fn gen_decode_field_stmt(
     crate_path: &Path,
 ) -> TokenStream {
     let ty = field.ty;
-    let off = field.offset.tokens();
+    let off_const = &field.off_const;
+    let off = quote!(Self::#off_const);
 
     match &field.plan {
         ConfigFieldPlan::Flag => {
@@ -981,16 +1022,17 @@ fn gen_decode_field_stmt(
             try_read,
             ..
         } => {
+            let scale_tokens = &scale.tokens;
             let raw_opt = read_prim_be_from_image(*wire, crate_path, &quote!(__vesc_image), &off);
             let raw_f32 = wire.scaled_int_to_f32(crate_path, &quote!(__vesc_raw));
             let val_expr = if let Some(read_fn) = read {
-                quote!((#read_fn)((#raw_f32) / (#scale)))
+                quote!((#read_fn)((#raw_f32) / (#scale_tokens)))
             } else if let Some(try_fn) = try_read {
-                quote!(#crate_path::__wire_support::into_option((#try_fn)((#raw_f32) / (#scale)))?)
+                quote!(#crate_path::__wire_support::into_option((#try_fn)((#raw_f32) / (#scale_tokens)))?)
             } else if *is_plain_f32 {
-                quote!((#raw_f32) / (#scale))
+                quote!((#raw_f32) / (#scale_tokens))
             } else {
-                quote!(<#ty as #crate_path::CustomConfigScaledValue>::decode_scaled((#raw_f32) / (#scale))?)
+                quote!(<#ty as #crate_path::CustomConfigScaledValue>::decode_scaled((#raw_f32) / (#scale_tokens))?)
             };
             quote! {
                 let __vesc_raw = (#raw_opt)?;
@@ -1043,14 +1085,14 @@ fn gen_editor_setter(
     let setter_ident = format_ident!("set_{ident}");
     let ty = field.ty;
     let const_name = &field.const_name;
-    let off = field.offset.tokens();
+    let off_const = &field.off_const;
+    let off = quote!(#struct_name::#off_const);
     let len_ts = quote!(#struct_name::CONFIG_LEN);
+    let editor = quote!(&mut self.0);
     let doc = format!("Write the `{ident}` config field into the image.");
 
     let body = match &field.plan {
-        ConfigFieldPlan::Flag => quote! {
-            self.0.set(#struct_name::#const_name, value)
-        },
+        ConfigFieldPlan::Flag => quote!(self.0.set(#struct_name::#const_name, value)),
         ConfigFieldPlan::WireByte { is_u8, write, .. } => {
             if let Some(write_fn) = write {
                 quote!(self.0.set(#struct_name::#const_name, (#write_fn)(value)))
@@ -1063,18 +1105,16 @@ fn gen_editor_setter(
         ConfigFieldPlan::WireU16 { write, .. }
         | ConfigFieldPlan::UnsignedU16Descriptor { write, .. }
         | ConfigFieldPlan::ScaledDescriptor { write, .. } => {
-            if let Some(write_fn) = write {
-                quote!(self.0.set(#struct_name::#const_name, (#write_fn)(value)))
-            } else {
-                quote!(self.0.set(#struct_name::#const_name, value))
-            }
+            let val = write
+                .as_ref()
+                .map_or_else(|| quote!(value), |f| quote!((#f)(value)));
+            quote!(self.0.set(#struct_name::#const_name, #val))
         }
         ConfigFieldPlan::EnumByte { write, .. } => {
-            if let Some(write_fn) = write {
-                quote!(#struct_name::#const_name.write(&mut self.0, (#write_fn)(value)).is_some())
-            } else {
-                quote!(#struct_name::#const_name.write(&mut self.0, value).is_some())
-            }
+            let val = write
+                .as_ref()
+                .map_or_else(|| quote!(value), |f| quote!((#f)(value)));
+            quote!(#struct_name::#const_name.write(&mut self.0, #val).is_some())
         }
         ConfigFieldPlan::ScaledRaw {
             wire,
@@ -1083,6 +1123,7 @@ fn gen_editor_setter(
             write,
             ..
         } => {
+            let scale_tokens = &scale.tokens;
             let float_val = if let Some(write_fn) = write {
                 quote!((#write_fn)(value))
             } else if *is_plain_f32 {
@@ -1090,42 +1131,23 @@ fn gen_editor_setter(
             } else {
                 quote!(<#ty as #crate_path::CustomConfigScaledValue>::encode_scaled(value))
             };
-            let scaled_int = wire.f32_to_scaled_int(crate_path, &quote!((#float_val) * (#scale)));
-            write_prim_be_to_editor(
-                *wire,
-                crate_path,
-                &quote!(&mut self.0),
-                &len_ts,
-                &off,
-                &scaled_int,
-            )
+            let scaled_int =
+                wire.f32_to_scaled_int(crate_path, &quote!((#float_val) * (#scale_tokens)));
+            write_prim_be_to_editor(*wire, crate_path, &editor, &len_ts, &off, &scaled_int)
         }
-        ConfigFieldPlan::DirectPrim(prim) => write_prim_be_to_editor(
-            *prim,
-            crate_path,
-            &quote!(&mut self.0),
-            &len_ts,
-            &off,
-            &quote!(value),
-        ),
+        ConfigFieldPlan::DirectPrim(prim) => {
+            write_prim_be_to_editor(*prim, crate_path, &editor, &len_ts, &off, &quote!(value))
+        }
         ConfigFieldPlan::ByteArray(_) => quote! {
             #crate_path::__wire_support::write_config_bytes(&mut self.0, #off, &value)
         },
         ConfigFieldPlan::WireConvert { wire, write, .. } => {
             let wire_ty = wire.rust_type();
-            let raw_val = if let Some(write_fn) = write {
-                quote!((#write_fn)(value))
-            } else {
-                quote!(<#wire_ty as ::core::convert::From<_>>::from(value))
-            };
-            write_prim_be_to_editor(
-                *wire,
-                crate_path,
-                &quote!(&mut self.0),
-                &len_ts,
-                &off,
-                &raw_val,
-            )
+            let raw_val = write.as_ref().map_or_else(
+                || quote!(<#wire_ty as ::core::convert::From<_>>::from(value)),
+                |write_fn| quote!((#write_fn)(value)),
+            );
+            write_prim_be_to_editor(*wire, crate_path, &editor, &len_ts, &off, &raw_val)
         }
     };
 
@@ -1176,28 +1198,83 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
 
-    let mut cursor = OffsetExpr::Const(if container.signature.is_some() { 4 } else { 0 });
-    let mut compiled_fields = Vec::with_capacity(named_fields.len());
+    let start_offset: usize = if container.signature.is_some() { 4 } else { 0 };
+    let mut host_cursor: Option<usize> = Some(start_offset);
+    let mut literal_ranges: Vec<(&Ident, usize, usize)> = Vec::new();
+    let mut compiled_fields: Vec<CompiledConfigField<'_>> = Vec::with_capacity(named_fields.len());
 
-    for field in named_fields {
+    for (idx, field) in named_fields.iter().enumerate() {
         let Some(ident) = field.ident.as_ref() else {
             unreachable!("named fields always have an ident");
         };
+        check_reserved_field_name(ident, container.image.is_some())?;
         let (attrs, plan) = plan_config_field(field)?;
         let width = plan.width();
-        let offset = if let Some(explicit) = attrs.offset {
+
+        let off_const = Ident::new(&format!("__VESCPKG_OFF_{idx}"), Span::mixed_site());
+        let width_const = Ident::new(&format!("__VESCPKG_WIDTH_{idx}"), Span::mixed_site());
+        let end_const = Ident::new(&format!("__VESCPKG_END_{idx}"), Span::mixed_site());
+        let cursor_const = Ident::new(&format!("__VESCPKG_CURSOR_{idx}"), Span::mixed_site());
+
+        let prev_cursor_ts = if let Some(prev) = compiled_fields.last() {
+            let prev_cursor = &prev.cursor_const;
+            quote!(Self::#prev_cursor)
+        } else {
+            quote!(#start_offset)
+        };
+
+        let (off_init, literal_offset) = if let Some(explicit) = attrs.offset {
             if let Some(n) = literal_usize(&explicit) {
-                OffsetExpr::Const(n)
+                (quote!(#n), Some(n))
             } else {
-                OffsetExpr::Expr(quote!(#explicit))
+                (quote!(#explicit), None)
             }
         } else {
-            match &cursor {
-                OffsetExpr::Const(n) => OffsetExpr::Const(*n),
-                OffsetExpr::Expr(ts) => OffsetExpr::Expr(ts.clone()),
+            (prev_cursor_ts.clone(), host_cursor)
+        };
+
+        let literal_width = width.as_usize();
+        let literal_end = match (literal_offset, literal_width) {
+            (Some(start), Some(w)) => {
+                let end = start.checked_add(w).ok_or_else(|| {
+                    syn::Error::new(
+                        ident.span(),
+                        format!("vesc_config field `{ident}` offset + width overflows usize"),
+                    )
+                })?;
+                if w > 0 {
+                    for &(prev_ident, prev_start, prev_end) in &literal_ranges {
+                        if start < prev_end && prev_start < end {
+                            return Err(syn::Error::new(
+                                ident.span(),
+                                format!(
+                                    "vesc_config field `{ident}` (bytes {start}..{end}) overlaps field `{prev_ident}` (bytes {prev_start}..{prev_end})"
+                                ),
+                            ));
+                        }
+                    }
+                    literal_ranges.push((ident, start, end));
+                }
+                Some(end)
+            }
+            _ => None,
+        };
+
+        let cursor_init = if let (Some(prev_c), Some(end)) = (host_cursor, literal_end) {
+            let next_c = prev_c.max(end);
+            host_cursor = Some(next_c);
+            quote!(#next_c)
+        } else {
+            host_cursor = None;
+            quote! {
+                if #prev_cursor_ts > Self::#end_const {
+                    #prev_cursor_ts
+                } else {
+                    Self::#end_const
+                }
             }
         };
-        cursor = offset.add_width(&width);
+
         let const_name = attrs
             .const_name
             .unwrap_or_else(|| upper_field_const_ident(ident));
@@ -1205,40 +1282,23 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             ident,
             ty: &field.ty,
             const_name,
-            offset,
+            off_const,
+            width_const,
+            end_const,
+            cursor_const,
+            off_init,
+            cursor_init,
             plan,
         });
     }
 
     let config_len_expr = if let Some(explicit_len) = &container.len {
         quote!(#explicit_len)
+    } else if let Some(last) = compiled_fields.last() {
+        let last_cursor = &last.cursor_const;
+        quote!(Self::#last_cursor)
     } else {
-        let mut const_max: usize = if container.signature.is_some() { 4 } else { 0 };
-        let mut dynamic_ends: Vec<TokenStream> = Vec::new();
-        for field in &compiled_fields {
-            let end = field.offset.add_width(&field.plan.width());
-            match end {
-                OffsetExpr::Const(n) => {
-                    if n > const_max {
-                        const_max = n;
-                    }
-                }
-                OffsetExpr::Expr(ts) => dynamic_ends.push(ts),
-            }
-        }
-        if dynamic_ends.is_empty() {
-            quote!(#const_max)
-        } else {
-            let mut expr = quote!(#const_max);
-            for end_ts in dynamic_ends {
-                expr = quote!({
-                    let __vesc_a: usize = #expr;
-                    let __vesc_b: usize = #end_ts;
-                    if __vesc_a > __vesc_b { __vesc_a } else { __vesc_b }
-                });
-            }
-            expr
-        }
+        quote!(#start_offset)
     };
 
     let allow_dead_code = {
@@ -1259,6 +1319,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         quote!(#[#allow_ident(#clippy_ident::#lint_ident, #reason_ident = "config images are borrowed by reference to avoid copying the byte buffer")])
     };
 
+    let mut layout_consts = Vec::new();
     let mut struct_consts = Vec::new();
     let mut view_consts = Vec::new();
     let mut bounds_asserts = Vec::new();
@@ -1270,21 +1331,63 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let mut encode_calls = Vec::new();
 
     let all_writable = compiled_fields.iter().all(|field| field.plan.is_writable());
+    let max_runtime_offset = usize::from(u16::MAX);
 
     for (idx, field) in compiled_fields.iter().enumerate() {
         let field_ident = field.ident;
         let const_name = &field.const_name;
-        let off = field.offset.tokens();
+        let off_const = &field.off_const;
+        let width_const = &field.width_const;
+        let end_const = &field.end_const;
+        let cursor_const = &field.cursor_const;
+        let off_init = &field.off_init;
+        let cursor_init = &field.cursor_init;
         let width_ts = field.plan.width().tokens();
         let local_ident = Ident::new(&format!("__vesc_cfg_field_{idx}"), Span::mixed_site());
 
+        layout_consts.push(quote! {
+            #allow_dead_code
+            const #off_const: usize = #off_init;
+            #allow_dead_code
+            const #width_const: usize = #width_ts;
+            #allow_dead_code
+            const #end_const: usize = Self::#off_const.saturating_add(Self::#width_const);
+            #allow_dead_code
+            const #cursor_const: usize = #cursor_init;
+        });
+
         bounds_asserts.push(quote! {
-            const _: () = assert!(
-                (#width_ts) <= #struct_name::CONFIG_LEN
-                    && (#off) <= #struct_name::CONFIG_LEN.saturating_sub(#width_ts),
+            assert!(
+                Self::#width_const <= Self::CONFIG_LEN
+                    && Self::#off_const <= Self::CONFIG_LEN.saturating_sub(Self::#width_const),
                 "vesc_config field offset + width exceeds CONFIG_LEN"
             );
+            assert!(
+                Self::#off_const < #max_runtime_offset
+                    && Self::#width_const <= #max_runtime_offset
+                    && Self::#off_const <= #max_runtime_offset.saturating_sub(Self::#width_const),
+                "vesc_config field offset/width exceeds runtime u16::MAX offset range"
+            );
         });
+
+        if container.signature.is_some() {
+            bounds_asserts.push(quote! {
+                assert!(
+                    Self::#width_const == 0 || Self::#off_const >= 4,
+                    "vesc_config field overlaps reserved 4-byte signature at bytes 0..4"
+                );
+            });
+        }
+
+        match &field.plan {
+            ConfigFieldPlan::ScaledDescriptor { scale, .. }
+            | ConfigFieldPlan::ScaledRaw { scale, .. } => {
+                if let Some(assert_ts) = scale_const_assert(scale) {
+                    bounds_asserts.push(assert_ts);
+                }
+            }
+            _ => {}
+        }
 
         if let Some((desc_ty, desc_init)) = descriptor_type_and_init(field, crate_path) {
             let doc = format!("Field descriptor for `{field_ident}`.");
@@ -1304,7 +1407,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             struct_consts.push(quote! {
                 #[doc = #doc]
                 #allow_dead_code
-                pub const #offset_const: usize = #off;
+                pub const #offset_const: usize = Self::#off_const;
             });
             view_consts.push(quote! {
                 #[doc = #doc]
@@ -1313,7 +1416,12 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             });
         }
 
-        view_getters.push(gen_view_getter(field, crate_path, &allow_dead_code));
+        view_getters.push(gen_view_getter(
+            field,
+            struct_name,
+            crate_path,
+            &allow_dead_code,
+        ));
         if container.image.is_some() {
             image_getters.push(gen_image_getter(
                 field,
@@ -1343,8 +1451,8 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
 
     let signature_bounds_assert = container.signature.as_ref().map(|_| {
         quote! {
-            const _: () = assert!(
-                #struct_name::CONFIG_LEN >= 4,
+            assert!(
+                Self::CONFIG_LEN >= 4,
                 "vesc_config with `signature` requires CONFIG_LEN >= 4"
             );
         }
@@ -1522,9 +1630,10 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     });
 
+    let validate_ident = Ident::new("__VESCPKG_VALIDATE", Span::mixed_site());
+
     Ok(quote! {
-        #signature_bounds_assert
-        #(#bounds_asserts)*
+        const _: () = #struct_name::#validate_ident;
 
         #image_tokens
 
@@ -1602,6 +1711,13 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
 
         impl #struct_name {
+            #(#layout_consts)*
+
+            const #validate_ident: () = {
+                #signature_bounds_assert
+                #(#bounds_asserts)*
+            };
+
             /// Serialized custom-config image length in bytes.
             #allow_dead_code
             pub const CONFIG_LEN: usize = #config_len_expr;
@@ -1654,4 +1770,89 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             #encode_methods
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::DeriveInput;
+
+    use super::expand;
+
+    #[test]
+    fn rejects_overlapping_literal_fields() {
+        let input: DeriveInput = syn::parse_str(
+            "struct Overlap { #[vesc_config(offset = 8)] a: u16, #[vesc_config(offset = 9)] b: u8 }",
+        )
+        .expect("parse input");
+        let err = expand(&input).expect_err("overlap must fail");
+        assert!(err.to_string().contains("overlaps field `a`"));
+    }
+
+    #[test]
+    fn allows_disjoint_out_of_order_explicit_and_advances_cursor() {
+        let input: DeriveInput = syn::parse_str(
+            "struct Disjoint { #[vesc_config(offset = 8)] a: u16, #[vesc_config(offset = 7)] b: u8, c: u8 }",
+        )
+        .expect("parse input");
+        let expanded = expand(&input)
+            .expect("disjoint layout must expand")
+            .to_string();
+        assert!(expanded.contains("__VESCPKG_OFF_2 : usize = Self :: __VESCPKG_CURSOR_1"));
+        assert!(expanded.contains("__VESCPKG_CURSOR_1 : usize = 10usize"));
+    }
+
+    #[test]
+    fn rejects_reserved_field_names() {
+        for field in [
+            "image",
+            "as_bytes",
+            "as_bytes_mut",
+            "editor",
+            "view",
+            "edit",
+            "edit_bytes",
+            "decode_from_image",
+            "encode_to_image",
+            "from_serialized",
+            "from_raw_bytes",
+            "to_image",
+            "encode",
+            "copy_from_raw_bytes",
+            "write_payload_bytes",
+            "new",
+        ] {
+            let src = format!("struct Bad {{ {field}: u8 }}");
+            let input: DeriveInput = syn::parse_str(&src).expect("parse input");
+            let err = expand(&input).expect_err("reserved field name must fail");
+            assert!(err.to_string().contains("reserved generated method name"));
+        }
+
+        let image_src = "
+            #[vesc_config(image = BadImage)]
+            struct BadWithImage { inner: u8 }
+        ";
+        let input: DeriveInput = syn::parse_str(image_src).expect("parse input");
+        let err = expand(&input).expect_err("image-reserved field name must fail");
+        assert!(err.to_string().contains("reserved generated method name"));
+    }
+
+    #[test]
+    fn emits_signature_u16_max_and_const_scale_assertions_inside_impl() {
+        let input: DeriveInput = syn::parse_str(
+            "
+            #[vesc_config(signature = [1, 2, 3, 4])]
+            struct Checked {
+                #[vesc_config(offset = Self::START, scale = ZERO)]
+                val: f32,
+            }
+            ",
+        )
+        .expect("parse input");
+        let expanded = expand(&input).expect("expand").to_string();
+        assert!(expanded.contains("overlaps reserved 4-byte signature"));
+        assert!(expanded.contains("exceeds runtime u16::MAX offset range"));
+        assert!(expanded.contains("65535usize"));
+        assert!(expanded.contains("scale must be finite and positive"));
+        assert!(expanded.contains("__VESCPKG_OFF_0 : usize = Self :: START"));
+    }
 }

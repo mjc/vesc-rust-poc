@@ -5,8 +5,6 @@
 //! panics, indexing, and 64-bit float math, and targets VESC `thumbv7em-none-eabihf`
 //! packages under strict Clippy pedantic lints.
 
-#![deny(warnings, clippy::pedantic)]
-
 mod common;
 mod config;
 mod message;

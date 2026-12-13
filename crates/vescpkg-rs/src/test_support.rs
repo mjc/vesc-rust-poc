@@ -237,6 +237,8 @@ impl<P: crate::VescPackage> TestPackage<P> {
         >,
     ) -> Result<Self, crate::PackageStartError> {
         let lock = PackageSlotGuard::acquire();
+        #[cfg(all(feature = "test-support", not(test)))]
+        crate::test_ffi::clear_spawned_threads();
         let mut info = crate::LoaderInfo::new();
         let started = start(crate::PackageStart::from_info(&mut info))?;
         if !started.finish_start(true) {
@@ -353,9 +355,9 @@ impl<P: crate::VescPackage> TestPackage<P> {
         let mag = sample.magnetic_field();
         let mut accel = [accel.x().as_g(), accel.y().as_g(), accel.z().as_g()];
         let mut gyro = [
-            gyro.roll().as_degrees_per_second(),
-            gyro.pitch().as_degrees_per_second(),
-            gyro.yaw().as_degrees_per_second(),
+            gyro.roll().as_radians_per_second(),
+            gyro.pitch().as_radians_per_second(),
+            gyro.yaw().as_radians_per_second(),
         ];
         let mut mag = [
             mag.x().as_microteslas(),
@@ -373,10 +375,19 @@ impl<P: crate::VescPackage> TestPackage<P> {
     /// Dispatch through the registered custom-config getter.
     #[cfg(all(feature = "test-support", not(test)))]
     pub fn dispatch_custom_config_get(&self, is_default: bool, out: &mut [u8]) -> Option<usize> {
-        crate::test_ffi::has_registered_custom_config().then_some(())?;
-        let mut bytes = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
+        if !crate::test_ffi::has_registered_custom_config() {
+            return None;
+        }
+        let registered_len = crate::test_ffi::registered_custom_config_len();
+        if registered_len == 0 || registered_len > crate::MAX_APP_DATA_PAYLOAD_LEN {
+            return None;
+        }
+        let mut bytes = crate::rust_alloc::vec![0_u8; registered_len];
         let len =
             crate::test_ffi::invoke_registered_custom_config_get(bytes.as_mut_ptr(), is_default)?;
+        if len != registered_len {
+            return None;
+        }
         let copy_len = len.min(out.len());
         out.get_mut(..copy_len)?
             .copy_from_slice(bytes.get(..copy_len)?);
@@ -387,12 +398,11 @@ impl<P: crate::VescPackage> TestPackage<P> {
     #[cfg(all(feature = "test-support", not(test)))]
     #[must_use]
     pub fn dispatch_custom_config_set(&self, bytes: &[u8]) -> Option<bool> {
-        crate::test_ffi::has_registered_custom_config().then_some(())?;
-        if bytes.len() > crate::MAX_APP_DATA_PAYLOAD_LEN {
+        let registered_len = crate::test_ffi::registered_custom_config_len();
+        if registered_len == 0 || bytes.len() != registered_len {
             return None;
         }
-        let mut copy = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
-        copy.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        let mut copy = crate::rust_alloc::vec::Vec::from(bytes);
         crate::test_ffi::invoke_registered_custom_config_set(copy.as_mut_ptr())
     }
 
@@ -426,11 +436,11 @@ impl<P: crate::VescPackage> TestPackage<P> {
     #[must_use]
     pub fn worker<W>(&self) -> Option<TestWorker<'_, W>>
     where
-        W: crate::Worker<State = P::State>,
+        W: crate::Worker<State = P::State> + 'static,
     {
-        let entry =
-            crate::thread::firmware_thread_entry::<crate::WorkerThread<W>> as *const () as usize;
-        if !crate::test_ffi::was_thread_entry_spawned(entry) {
+        if !crate::test_ffi::claim_spawned_thread_type(core::any::TypeId::of::<
+            crate::WorkerThread<W>,
+        >()) {
             return None;
         }
         let mut ctx = crate::ThreadContext::from_installed_state()?;
@@ -445,7 +455,10 @@ impl<P: crate::VescPackage> TestPackage<P> {
     /// Explicitly stop the package and return whether its stop hook ran.
     #[must_use]
     pub fn stop(mut self) -> bool {
-        self.info.stop_for_test()
+        let stopped = self.info.stop_for_test();
+        #[cfg(all(feature = "test-support", not(test)))]
+        crate::test_ffi::clear_spawned_threads();
+        stopped
     }
 }
 
@@ -486,6 +499,8 @@ impl<W: crate::Worker> TestWorker<'_, W> {
 impl<P: crate::VescPackage> Drop for TestPackage<P> {
     fn drop(&mut self) {
         let _ = self.info.stop_for_test();
+        #[cfg(all(feature = "test-support", not(test)))]
+        crate::test_ffi::clear_spawned_threads();
     }
 }
 

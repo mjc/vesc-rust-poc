@@ -295,6 +295,7 @@ fn ext_bms_returns_nil_when_bms_integration_is_disabled() {
 
 #[test]
 fn ext_bms_returns_true_when_bms_integration_is_enabled() {
+    let _firmware = FirmwareTest::new();
     let mut state = enabled_state();
 
     let value = ExtBms::call(&mut state, LispArgs::empty());
@@ -304,6 +305,7 @@ fn ext_bms_returns_true_when_bms_integration_is_enabled() {
 
 #[test]
 fn ext_bms_complete_sample_replaces_every_field_atomically() {
+    let _firmware = FirmwareTest::new();
     let mut state = enabled_state();
     let values = encoded_sample();
 
@@ -315,6 +317,7 @@ fn ext_bms_complete_sample_replaces_every_field_atomically() {
 
 #[test]
 fn ext_bms_short_calls_do_not_partially_replace_the_sample() {
+    let _firmware = FirmwareTest::new();
     let values = encoded_sample();
     for len in 0..6 {
         let mut state = enabled_state();
@@ -329,6 +332,7 @@ fn ext_bms_short_calls_do_not_partially_replace_the_sample() {
 
 #[test]
 fn ext_bms_ignores_extra_arguments_like_refloat() {
+    let _firmware = FirmwareTest::new();
     let mut state = enabled_state();
     let sample_values = encoded_sample();
     let mut values = [LispValue::nil(); 7];
@@ -375,6 +379,7 @@ fn bms_sample_accepts_finite_numeric_extremes() {
 
 #[test]
 fn ext_bms_invalid_type_leaves_the_sample_unchanged() {
+    let _firmware = FirmwareTest::new();
     let mut state = enabled_state();
     let before = state.bms_sample_for_test();
     let mut values = encoded_sample();
@@ -434,6 +439,7 @@ fn registered_ext_bms_dispatches_through_float_out_boy_package() {
 
 #[test]
 fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
+    let _firmware = FirmwareTest::new();
     let mut state = enabled_state();
     let values = encoded_sample();
     assert_eq!(
@@ -469,6 +475,7 @@ fn ext_bms_disable_and_reenable_preserve_the_last_sample_like_refloat() {
 
 #[test]
 fn runtime_bms_connection_fault_uses_float_out_boy_startup_timer_boundary() {
+    let _firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     let mut config = FLOAT_OUT_BOY_DEFAULT_CONFIG;
     config[271] = 1;
@@ -490,6 +497,7 @@ fn runtime_bms_connection_fault_uses_float_out_boy_startup_timer_boundary() {
 
 #[test]
 fn runtime_bms_sample_age_includes_time_since_last_push() {
+    let _firmware = FirmwareTest::new();
     let mut state = enabled_state();
     let fresh = BmsSample::new(
         Voltage::from_volts(3.9),

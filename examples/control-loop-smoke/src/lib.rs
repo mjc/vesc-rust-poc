@@ -432,6 +432,7 @@ mod tests {
         let wire = status.to_wire_bytes();
         let expected = vesc_protocol::control_loop::ControlLoopStatus::new(-100, 50, -150, 42);
         assert_eq!(wire, expected.encode());
+        assert_eq!(ControlLoopStatus::decode(&expected.encode()), Some(status));
         let decoded_proto =
             vesc_protocol::control_loop::ControlLoopStatus::decode(&wire).expect("protocol decode");
         assert_eq!(decoded_proto, expected);

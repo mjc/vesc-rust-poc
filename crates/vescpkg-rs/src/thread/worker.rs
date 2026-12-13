@@ -22,7 +22,8 @@ pub trait Worker: Sized {
     }
 
     /// Execute one bounded worker iteration and return the delay before the
-    /// next iteration, or `None` to terminate the worker loop.
+    /// next iteration, or `None` to terminate the worker loop. A non-`None`
+    /// delay sleeps for at least one firmware tick (100 µs).
     fn step(&mut self, ctx: &mut ThreadContext<Self::State>) -> Option<Duration>;
 }
 
@@ -52,7 +53,7 @@ impl<W: Worker> FirmwareThread for WorkerThread<W> {
                 }
             }
             match worker.step(ctx) {
-                Some(sleep) => next_sleep = sleep,
+                Some(sleep) => next_sleep = sleep.max(Duration::from_micros(100)),
                 None => break,
             }
         }

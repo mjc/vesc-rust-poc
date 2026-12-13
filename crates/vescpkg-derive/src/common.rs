@@ -190,7 +190,44 @@ pub(crate) fn default_crate_path() -> Path {
     syn::parse_quote!(::vescpkg_rs)
 }
 
-pub(crate) fn parse_f32_expr(input: ParseStream<'_>, positive_only: bool) -> Result<TokenStream> {
+#[derive(Clone)]
+pub(crate) struct ParsedF32 {
+    pub(crate) tokens: TokenStream,
+    pub(crate) needs_const_check: bool,
+}
+
+pub(crate) fn scale_const_assert(scale: &ParsedF32) -> Option<TokenStream> {
+    if !scale.needs_const_check {
+        return None;
+    }
+    let scale_tokens = &scale.tokens;
+    let scale_const = Ident::new("__VESCPKG_SCALE", Span::mixed_site());
+    Some(quote! {
+        {
+            const #scale_const: f32 = #scale_tokens;
+            assert!(
+                #scale_const.is_finite() && #scale_const > 0.0_f32,
+                "scale must be finite and positive"
+            );
+        }
+    })
+}
+
+pub(crate) fn offset_const_assert(offset: &ParsedF32) -> Option<TokenStream> {
+    if !offset.needs_const_check {
+        return None;
+    }
+    let offset_tokens = &offset.tokens;
+    let offset_const = Ident::new("__VESCPKG_OFFSET", Span::mixed_site());
+    Some(quote! {
+        {
+            const #offset_const: f32 = #offset_tokens;
+            assert!(#offset_const.is_finite(), "offset must be finite");
+        }
+    })
+}
+
+pub(crate) fn parse_f32_expr(input: ParseStream<'_>, positive_only: bool) -> Result<ParsedF32> {
     let expr: Expr = input.parse()?;
     let span = expr.span();
     match &expr {
@@ -200,13 +237,18 @@ pub(crate) fn parse_f32_expr(input: ParseStream<'_>, positive_only: bool) -> Res
         }) => {
             let value: f32 = lit.base10_parse()?;
             if !value.is_finite() || (positive_only && value <= 0.0) {
-                return Err(syn::Error::new(
-                    span,
-                    "scale must be a finite positive f32 literal",
-                ));
+                let msg = if positive_only {
+                    "scale must be a finite positive f32 literal"
+                } else {
+                    "offset must be a finite f32 literal"
+                };
+                return Err(syn::Error::new(span, msg));
             }
             let typed = Literal::f32_suffixed(value);
-            Ok(quote!(#typed))
+            Ok(ParsedF32 {
+                tokens: quote!(#typed),
+                needs_const_check: false,
+            })
         }
         Expr::Lit(ExprLit {
             lit: Lit::Int(lit), ..
@@ -218,34 +260,53 @@ pub(crate) fn parse_f32_expr(input: ParseStream<'_>, positive_only: bool) -> Res
             #[allow(clippy::cast_precision_loss)]
             let value = value_u64 as f32;
             let typed = Literal::f32_suffixed(value);
-            Ok(quote!(#typed))
+            Ok(ParsedF32 {
+                tokens: quote!(#typed),
+                needs_const_check: false,
+            })
         }
-        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => {
-            if positive_only {
-                return Err(syn::Error::new(span, "scale must be positive"));
-            }
-            match unary.expr.as_ref() {
-                Expr::Lit(ExprLit {
-                    lit: Lit::Float(lit),
-                    ..
-                }) => {
-                    let value: f32 = -lit.base10_parse::<f32>()?;
-                    let typed = Literal::f32_suffixed(value);
-                    Ok(quote!(#typed))
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => match unary.expr.as_ref() {
+            Expr::Lit(ExprLit {
+                lit: Lit::Float(lit),
+                ..
+            }) => {
+                if positive_only {
+                    return Err(syn::Error::new(span, "scale must be positive"));
                 }
-                Expr::Lit(ExprLit {
-                    lit: Lit::Int(lit), ..
-                }) => {
-                    let value_u64: u64 = lit.base10_parse()?;
-                    #[allow(clippy::cast_precision_loss)]
-                    let value = -(value_u64 as f32);
-                    let typed = Literal::f32_suffixed(value);
-                    Ok(quote!(#typed))
+                let value: f32 = lit.base10_parse()?;
+                if !value.is_finite() {
+                    return Err(syn::Error::new(span, "offset must be a finite f32 literal"));
                 }
-                _ => Ok(quote!(#expr)),
+                let typed = Literal::f32_suffixed(-value);
+                Ok(ParsedF32 {
+                    tokens: quote!(#typed),
+                    needs_const_check: false,
+                })
             }
-        }
-        _ => Ok(quote!(#expr)),
+            Expr::Lit(ExprLit {
+                lit: Lit::Int(lit), ..
+            }) => {
+                if positive_only {
+                    return Err(syn::Error::new(span, "scale must be positive"));
+                }
+                let value_u64: u64 = lit.base10_parse()?;
+                #[allow(clippy::cast_precision_loss)]
+                let value = -(value_u64 as f32);
+                let typed = Literal::f32_suffixed(value);
+                Ok(ParsedF32 {
+                    tokens: quote!(#typed),
+                    needs_const_check: false,
+                })
+            }
+            _ => Ok(ParsedF32 {
+                tokens: quote!(#expr),
+                needs_const_check: true,
+            }),
+        },
+        _ => Ok(ParsedF32 {
+            tokens: quote!(#expr),
+            needs_const_check: true,
+        }),
     }
 }
 
@@ -282,5 +343,45 @@ pub(crate) fn literal_usize(expr: &Expr) -> Option<usize> {
         lit.base10_parse::<usize>().ok()
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::parse::Parser;
+
+    use super::parse_f32_expr;
+
+    #[test]
+    fn overflowing_negative_offset_returns_error_instead_of_panicking() {
+        let res =
+            (|input: syn::parse::ParseStream<'_>| parse_f32_expr(input, false)).parse_str("-1e100");
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn finite_negative_offset_and_const_scale_parse_as_expected() {
+        let neg = (|input: syn::parse::ParseStream<'_>| parse_f32_expr(input, false))
+            .parse_str("-12.5")
+            .expect("finite negative offset");
+        assert!(!neg.needs_const_check);
+        assert_eq!(neg.tokens.to_string().replace(' ', ""), "-12.5f32");
+
+        let const_scale = (|input: syn::parse::ParseStream<'_>| parse_f32_expr(input, true))
+            .parse_str("TEN")
+            .expect("const scale expression");
+        assert!(const_scale.needs_const_check);
+        assert_eq!(const_scale.tokens.to_string(), "TEN");
+
+        assert!(
+            (|input: syn::parse::ParseStream<'_>| parse_f32_expr(input, true))
+                .parse_str("0.0")
+                .is_err()
+        );
+        assert!(
+            (|input: syn::parse::ParseStream<'_>| parse_f32_expr(input, true))
+                .parse_str("-5.0")
+                .is_err()
+        );
     }
 }

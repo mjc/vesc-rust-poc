@@ -411,10 +411,23 @@ static REGISTERED_IMU_READ: AtomicUsize = AtomicUsize::new(0);
 static REGISTERED_CUSTOM_GET: AtomicUsize = AtomicUsize::new(0);
 static REGISTERED_CUSTOM_SET: AtomicUsize = AtomicUsize::new(0);
 static REGISTERED_CUSTOM_XML: AtomicUsize = AtomicUsize::new(0);
-const SPAWNED_ENTRY_CAPACITY: usize = 8;
-static SPAWNED_ENTRIES: [AtomicUsize; SPAWNED_ENTRY_CAPACITY] =
-    [const { AtomicUsize::new(0) }; SPAWNED_ENTRY_CAPACITY];
-static SPAWNED_ENTRY_COUNT: AtomicUsize = AtomicUsize::new(0);
+static SPAWNED_TYPE_LOCK: AtomicBool = AtomicBool::new(false);
+struct SpawnedTypesSync(
+    core::cell::UnsafeCell<[Option<(core::any::TypeId, bool)>; crate::thread::MAX_PACKAGE_THREADS]>,
+);
+// SAFETY: all access to the array is guarded by SPAWNED_TYPE_LOCK.
+unsafe impl Sync for SpawnedTypesSync {}
+static SPAWNED_TYPES: SpawnedTypesSync = SpawnedTypesSync(core::cell::UnsafeCell::new(
+    [None; crate::thread::MAX_PACKAGE_THREADS],
+));
+static REGISTERED_CUSTOM_LEN: AtomicUsize = AtomicUsize::new(0);
+struct SpawnedTypeGuard;
+
+impl Drop for SpawnedTypeGuard {
+    fn drop(&mut self) {
+        SPAWNED_TYPE_LOCK.store(false, Ordering::Release);
+    }
+}
 static LAST_APP_DATA_REPLY: [AtomicU8; crate::MAX_APP_DATA_PAYLOAD_LEN] =
     [const { AtomicU8::new(0) }; crate::MAX_APP_DATA_PAYLOAD_LEN];
 static LAST_APP_DATA_REPLY_LEN: AtomicUsize = AtomicUsize::new(0);
@@ -1180,23 +1193,58 @@ fn reset_registrations() {
     REGISTERED_CUSTOM_GET.store(0, Ordering::Relaxed);
     REGISTERED_CUSTOM_SET.store(0, Ordering::Relaxed);
     REGISTERED_CUSTOM_XML.store(0, Ordering::Relaxed);
-    SPAWNED_ENTRY_COUNT.store(0, Ordering::Relaxed);
-    for entry in &SPAWNED_ENTRIES {
-        entry.store(0, Ordering::Relaxed);
-    }
+    REGISTERED_CUSTOM_LEN.store(0, Ordering::Relaxed);
+    clear_spawned_threads();
     clear_captured_app_data_reply();
     clear_registered_extensions();
 }
 
-pub(crate) fn was_thread_entry_spawned(entry: usize) -> bool {
-    let count = SPAWNED_ENTRY_COUNT
-        .load(Ordering::Acquire)
-        .min(SPAWNED_ENTRY_CAPACITY);
-    SPAWNED_ENTRIES.get(..count).is_some_and(|entries| {
-        entries
-            .iter()
-            .any(|registered| registered.load(Ordering::Relaxed) == entry)
+fn with_spawned_types<R>(
+    f: impl FnOnce(&mut [Option<(core::any::TypeId, bool)>; crate::thread::MAX_PACKAGE_THREADS]) -> R,
+) -> R {
+    while SPAWNED_TYPE_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        spin_loop();
+    }
+    let _guard = SpawnedTypeGuard;
+    // SAFETY: the spinlock grants exclusive access to the fixed array.
+    f(unsafe { &mut *SPAWNED_TYPES.0.get() })
+}
+
+pub(crate) fn record_spawned_thread_type(id: core::any::TypeId) {
+    with_spawned_types(|entries| {
+        if let Some(slot) = entries.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((id, false));
+        }
+    });
+}
+
+pub(crate) fn claim_spawned_thread_type(id: core::any::TypeId) -> bool {
+    with_spawned_types(|entries| {
+        let Some((_, claimed)) = entries
+            .iter_mut()
+            .flatten()
+            .find(|(entry_id, claimed)| *entry_id == id && !*claimed)
+        else {
+            return false;
+        };
+        *claimed = true;
+        true
     })
+}
+
+pub(crate) fn clear_spawned_threads() {
+    with_spawned_types(|entries| entries.fill(None));
+}
+
+pub(crate) fn register_custom_config_len(len: usize) {
+    REGISTERED_CUSTOM_LEN.store(len, Ordering::Release);
+}
+
+pub(crate) fn registered_custom_config_len() -> usize {
+    REGISTERED_CUSTOM_LEN.load(Ordering::Acquire)
 }
 
 pub(crate) fn has_registered_app_data() -> bool {
@@ -2918,15 +2966,11 @@ pub unsafe fn ahrs_get_yaw(attitude: *const AttitudeInfo) -> f32 {
 }
 
 pub unsafe fn spawn(
-    entry: unsafe extern "C" fn(*mut c_void),
+    _entry: unsafe extern "C" fn(*mut c_void),
     stack_bytes: usize,
     _name: *const c_char,
     _arg: *mut c_void,
 ) -> *mut c_void {
-    let entry_index = SPAWNED_ENTRY_COUNT.fetch_add(1, Ordering::AcqRel);
-    if let Some(slot) = SPAWNED_ENTRIES.get(entry_index) {
-        slot.store(entry as usize, Ordering::Release);
-    }
     let call = THREAD_SPAWN_COUNT.fetch_add(1, Ordering::Relaxed);
     let index = call.min(1);
     let Some((stack, result)) = THREAD_SPAWN_STACKS
@@ -2972,15 +3016,15 @@ pub unsafe fn lbm_add_extension(
     handler: vescpkg_rs_sys::ExtensionHandler,
 ) -> bool {
     if name.is_null() {
-        return true;
+        return false;
     }
     // SAFETY: the registration API receives a NUL-terminated static extension name.
     let Ok(name) = (unsafe { CStr::from_ptr(name) }).to_str() else {
-        return true;
+        return false;
     };
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.len() > REGISTERED_EXTENSION_NAME_CAPACITY {
-        return true;
+        return false;
     }
 
     let _guard = ExtensionRegistryGuard::acquire();
@@ -3006,7 +3050,33 @@ pub unsafe fn lbm_add_extension(
         entry.handler.store(handler as usize, Ordering::Relaxed);
         entry.len.store(bytes.len(), Ordering::Relaxed);
     }
-    true
+    slot.is_some()
+}
+
+#[cfg(test)]
+mod extension_registration_tests {
+    use super::*;
+
+    unsafe extern "C" fn handler(_args: *mut u32, _count: u32) -> u32 {
+        0
+    }
+
+    #[test]
+    fn extension_registry_reports_capacity_and_allows_replacement() {
+        clear_registered_extensions();
+        for index in 0..REGISTERED_EXTENSION_CAPACITY {
+            let name = [b'e', b'0' + index as u8, 0];
+            // SAFETY: each name is NUL-terminated and the handler has the ABI type.
+            assert!(unsafe { lbm_add_extension(name.as_ptr().cast(), handler) });
+        }
+        // Replacing an existing name succeeds with every slot occupied.
+        // SAFETY: this name is NUL-terminated and the handler has the ABI type.
+        assert!(unsafe { lbm_add_extension(c"e0".as_ptr(), handler) });
+        // A seventeenth distinct name cannot be stored.
+        // SAFETY: the name is NUL-terminated and the handler has the ABI type.
+        assert!(!unsafe { lbm_add_extension(c"overflow".as_ptr(), handler) });
+        clear_registered_extensions();
+    }
 }
 
 pub unsafe fn set_app_data_handler(handler: Option<vescpkg_rs_sys::AppDataHandler>) -> bool {
@@ -3022,6 +3092,7 @@ pub unsafe fn conf_custom_add_config(
     set_cfg: vescpkg_rs_sys::raw::CustomConfigSet,
     get_cfg_xml: vescpkg_rs_sys::raw::CustomConfigXml,
 ) {
+    REGISTERED_CUSTOM_LEN.store(0, Ordering::Release);
     REGISTERED_CUSTOM_GET.store(get_cfg as usize, Ordering::Release);
     REGISTERED_CUSTOM_SET.store(set_cfg as usize, Ordering::Release);
     REGISTERED_CUSTOM_XML.store(get_cfg_xml as usize, Ordering::Release);
@@ -3031,6 +3102,7 @@ pub unsafe fn conf_custom_clear_configs() {
     REGISTERED_CUSTOM_GET.store(0, Ordering::Release);
     REGISTERED_CUSTOM_SET.store(0, Ordering::Release);
     REGISTERED_CUSTOM_XML.store(0, Ordering::Release);
+    REGISTERED_CUSTOM_LEN.store(0, Ordering::Release);
 }
 
 pub unsafe fn get_arg(_prog_addr: u32) -> *mut *mut c_void {
