@@ -250,7 +250,7 @@ fn validate_config(mut config: super::Config, resistance_ohm: f32) -> Option<(su
     if !valid(config.drive_a, 1.0, 200.0)
         || !valid(config.brake_a, 1.0, 200.0)
         || !valid(config.discharge_a, 1.0, 200.0)
-        || !valid(config.charge_a, 1.0, 200.0)
+        || !valid(config.charge_a, 0.0, 200.0)
         || !valid(config.min_v, 1.0, 150.0)
         || !valid(config.max_v, 1.0, 150.0)
         || config.min_v >= config.max_v
@@ -595,6 +595,25 @@ mod tests {
         let mut foreign = image;
         foreign[..4].copy_from_slice(b"FOB1");
         assert!(decode_image(&foreign).is_none());
+    }
+
+    #[test]
+    fn keel_image_round_trips_zero_and_vesc_charge_limits() {
+        for charge_a in [0.0, 40.0] {
+            let config = super::super::Config {
+                charge_a,
+                ..super::super::Config::default()
+            };
+            let image = encode_image(config, 0.05);
+            let (decoded, _) = decode_image(&image)
+                .expect("every runtime-accepted charge limit must survive a restart");
+            assert_eq!(decoded.charge_a.to_bits(), charge_a.to_bits());
+
+            let fw = FirmwareTest::new();
+            assert!(persist(*fw.firmware(), fw.effects(), config, 0.05));
+            let (restored, _) = load_or_calibrate(*fw.firmware(), fw.effects());
+            assert_eq!(restored.charge_a.to_bits(), charge_a.to_bits());
+        }
     }
 
     #[test]

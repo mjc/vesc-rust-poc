@@ -227,6 +227,8 @@ impl Session {
             payload.max_v,
         ];
         let [drive, brake, discharge, charge, min_v, max_v] = vals;
+        let charge_is_panel_value = (0.0..=30.0).contains(&charge);
+        let charge_preserves_existing_value = charge.to_bits() == self.config.charge_a.to_bits();
         let valid = b.validate().is_some()
             && drive.is_finite()
             && (1. ..=60.).contains(&drive)
@@ -235,7 +237,7 @@ impl Session {
             && discharge.is_finite()
             && (1. ..=60.).contains(&discharge)
             && charge.is_finite()
-            && (0. ..=30.).contains(&charge)
+            && (charge_is_panel_value || charge_preserves_existing_value)
             && min_v.is_finite()
             && (20. ..=80.).contains(&min_v)
             && max_v.is_finite()

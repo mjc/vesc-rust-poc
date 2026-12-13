@@ -1136,6 +1136,32 @@ fn config_read_write_is_atomic_and_ram_only() {
 }
 
 #[test]
+fn app_data_config_edit_preserves_a_vesc_charge_limit_above_panel_range() {
+    let mut rig = Rig::default();
+    rig.session.config.charge_a = 40.0;
+    let mut request = [0; 56];
+    request[..6].copy_from_slice(b"KEEL\x02\x0b");
+    for (index, value) in [
+        0.1325_f32, 0.62775, 80.28585, 0.06, 0.0, 55.0, 35.0, 40.0, 40.0, 45.0, 66.0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        request[8 + index * 4..12 + index * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    request[52..54].copy_from_slice(&15_u16.to_le_bytes());
+
+    let reply = rig
+        .session
+        .packet(&request, rig.input.acquired_us, &rig.motor)
+        .unwrap();
+
+    assert_eq!(reply[6], 1);
+    assert_eq!(rig.session.config.discharge_a.to_bits(), 40.0_f32.to_bits());
+    assert_eq!(rig.session.config.charge_a.to_bits(), 40.0_f32.to_bits());
+}
+
+#[test]
 fn ride_stays_engaged_through_cruise_carving_and_slow_heel_lift() {
     let mut rig = Rig::default();
     rig.arm_ride();
