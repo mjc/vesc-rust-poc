@@ -108,6 +108,7 @@ pub struct Ride {
     posture_gain_deg_per_grade: f32,
     last_equilibrium_a: f32,
     last_attitude_a: f32,
+    last_roll: Option<f32>,
 }
 
 impl Default for Ride {
@@ -141,6 +142,7 @@ impl Ride {
             posture_gain_deg_per_grade: 0.,
             last_equilibrium_a: 0.,
             last_attitude_a: 0.,
+            last_roll: None,
         }
     }
 
@@ -247,6 +249,7 @@ impl Ride {
         vertical: f32,
         bounds: Bounds,
         lead_enabled: bool,
+        roll: f32,
     ) -> (f32, f32) {
         let params = self.params;
         let weight = params.weight();
@@ -261,11 +264,22 @@ impl Ride {
         // World vertical acceleration on any constant grade at constant speed is zero.
         // Track out slow DC accelerometer/attitude bias so it cannot bias steady torque.
         let wheel_accel = (dv / s.dt).abs();
+        let roll_rate = self
+            .last_roll
+            .map_or(0.0, |prev| ((roll - prev) / s.dt).abs());
+        self.last_roll = Some(roll);
+        let vertical_conf = 1.0 - smoothstep(roll.abs(), 10_f32.to_radians(), 25_f32.to_radians());
+        let bank_stable = 1.0 - smoothstep(roll_rate, 0.25, 0.60);
         if wheel_accel > 12.0 {
             self.slip_reacquire_s = 0.05;
         }
         let in_slip = self.slip_active();
-        if !in_slip && wheel_accel <= 4.0 && vertical.abs() <= 4.0 {
+        if !in_slip
+            && wheel_accel <= 4.0
+            && vertical.abs() <= 4.0
+            && roll.abs() <= 10_f32.to_radians()
+            && roll_rate <= 0.3
+        {
             let bias_alpha = relax(s.dt / 3.0);
             self.vertical_bias = (self.vertical_bias
                 + bias_alpha * (vertical - self.vertical_bias))
@@ -281,8 +295,10 @@ impl Ride {
         } else {
             let inv_v = if rolling > 0. { rolling / v } else { 0. };
             let max_change = weight * 2.0 * s.dt;
-            let change =
-                ((weight * az * s.dt - self.load_n * dv) * inv_v).clamp(-max_change, max_change);
+            let change = ((weight * az * s.dt - self.load_n * dv) * inv_v)
+                .clamp(-max_change, max_change)
+                * vertical_conf
+                * bank_stable;
             let measured_n = rolling
                 * ((params.kt_nm_per_a / params.radius_m) * s.iq
                     - params.effective_mass() * (dv / s.dt));
@@ -293,7 +309,7 @@ impl Ride {
         }
         let prediction = self.load_n + change;
 
-        let obs_alpha = relax(s.dt / 0.30);
+        let obs_alpha = relax(s.dt / 0.30) * bank_stable;
         // Reserve >= 30% of live actuator authority for stabilizing attitude feedback,
         // and cap estimated load at a 25% equivalent grade.
         let phys_limit_n = weight * 0.25;
@@ -303,7 +319,7 @@ impl Ride {
 
         // Short kinematic lead over motor + 25 Hz EMA lag on active slope transitions.
         let lead_n = if lead_enabled {
-            (0.012 * change / s.dt).clamp(-weight * 0.05, weight * 0.05)
+            (0.012 * change / s.dt).clamp(-weight * 0.05, weight * 0.05) * vertical_conf
         } else {
             0.
         };
@@ -320,9 +336,10 @@ impl Ride {
     /// Return a phase-current proposal in amps. Vertical acceleration is in
     /// world m/s², gravity removed. Invalid samples discard the entire history.
     pub fn update(&mut self, s: Observation, vertical: f32, bounds: Bounds) -> Option<f32> {
-        self.control(s, vertical, bounds, true, 1., 0.)
+        self.control(s, vertical, bounds, true, 1., 0., 0.)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn control(
         &mut self,
         s: Observation,
@@ -331,6 +348,7 @@ impl Ride {
         contact_active: bool,
         assistance: f32,
         pushback_deg: f32,
+        roll: f32,
     ) -> Option<f32> {
         let scale = 0.6075 / self.params.kt_nm_per_a;
         if !(crate::lifecycle::IMU_PERIOD.contains(&s.dt)
@@ -361,8 +379,13 @@ impl Ride {
         let eq_amps = match self.mode {
             EquilibriumMode::Physical => {
                 if contact_active {
-                    let (eq, lead) =
-                        self.update_physical_equilibrium(s, vertical, bounds, assistance > 0.);
+                    let (eq, lead) = self.update_physical_equilibrium(
+                        s,
+                        vertical,
+                        bounds,
+                        assistance > 0.,
+                        roll,
+                    );
                     let opt = assistance.clamp(0., 1.);
                     (eq + opt * lead).clamp(0.70 * bounds.low, 0.70 * bounds.high)
                 } else {
@@ -814,7 +837,8 @@ mod tests {
             let levels = [1., 0.75, 0.5, 0.25, 0.1, 0.01, 0., 0.01, 0.5, 1.];
             let mut previous: Option<f32> = None;
             for assistance in levels {
-                ride.control(s, 0., bounds, true, assistance, 0.).unwrap();
+                ride.control(s, 0., bounds, true, assistance, 0., 0.)
+                    .unwrap();
                 let equilibrium = ride.equilibrium_amps();
                 if let Some(before) = previous {
                     assert!(
@@ -857,5 +881,76 @@ mod tests {
             );
         }
         assert!(!ride.slip_active());
+    }
+
+    #[test]
+    fn sustained_carve_gates_vertical_prediction_and_prevents_bias_rebound() {
+        let mut ride = Ride::default();
+        let bounds = Bounds::symmetric(60.);
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed: 3.,
+            iq: 0.,
+            dt: 0.002,
+        };
+        for i in 0..1000 {
+            let roll = 25_f32.to_radians();
+            ride.control(s, 0.4, bounds, true, 1., 0., roll).unwrap();
+            if i > 10 {
+                assert!(ride.equilibrium_amps().abs() < 0.3);
+            }
+        }
+        for i in 0..1000 {
+            let roll = (25.0 * (1.0 - (i as f32 / 999.0))).to_radians();
+            ride.control(s, 0.0, bounds, true, 1., 0., roll).unwrap();
+        }
+        assert!(
+            ride.equilibrium_amps().abs() < 0.3,
+            "{} A",
+            ride.equilibrium_amps()
+        );
+        assert!(
+            ride.vertical_bias.abs() < 0.01,
+            "bias {}",
+            ride.vertical_bias
+        );
+    }
+
+    #[test]
+    fn rapid_bank_transition_suppresses_crown_radius_dv_spike_while_steady_bank_learns_drag() {
+        let mut ride = Ride::default();
+        let bounds = Bounds::symmetric(60.);
+        let mut s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed: 3.,
+            iq: 0.,
+            dt: 0.002,
+        };
+        for _ in 0..100 {
+            ride.control(s, 0., bounds, true, 1., 0., 0.).unwrap();
+        }
+        for i in 0..250 {
+            s.speed += 0.4 / 250.0;
+            let roll = (30.0 * (i as f32 + 1.0) / 250.0).to_radians();
+            ride.control(s, 0., bounds, true, 1., 0., roll).unwrap();
+        }
+        assert!(
+            ride.equilibrium_amps().abs() < 1.5,
+            "transition {} A",
+            ride.equilibrium_amps()
+        );
+        // A persistent 2.5 A resisting scrub force is visible to the settled observer.
+        s.iq = 2.5;
+        for _ in 0..1200 {
+            ride.control(s, 0., bounds, true, 1., 0., 30_f32.to_radians())
+                .unwrap();
+        }
+        assert!(
+            (ride.equilibrium_amps() - 2.5).abs() < 0.15,
+            "steady {} A",
+            ride.equilibrium_amps()
+        );
     }
 }

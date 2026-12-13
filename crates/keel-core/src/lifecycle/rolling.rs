@@ -309,6 +309,7 @@ impl Rolling {
                 !absent,
                 optional_assistance,
                 self.pushback,
+                f.roll,
             )
             .ok_or(Stop::Sensor)?;
         if self.timing_glitches > 0 {
