@@ -184,6 +184,8 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
     let saved = saved_reply.as_bytes().expect("status bytes");
     assert_eq!(saved[7], ConfigPersistenceStatus::Saved as u8);
     assert_eq!(u32::from_le_bytes(saved[8..12].try_into().unwrap()), 2);
+    assert_eq!(saved[12], 1);
+    assert_eq!(u32::from_le_bytes(saved[13..17].try_into().unwrap()), 2);
 
     let (persisted, _, restored) =
         fw.with_effects(|effects| config_store::load_or_calibrate(*fw.firmware(), effects));
@@ -1270,6 +1272,13 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
         session.config_persistence_status(),
         ConfigPersistenceStatus::Pending
     );
+    let reply = session
+        .packet(b"KEEL\x02\x0d", 0, &Recorder::default())
+        .expect("persistence status reply");
+    assert_eq!(reply[7], ConfigPersistenceStatus::Pending as u8);
+    assert_eq!(u32::from_le_bytes(reply[8..12].try_into().unwrap()), 1);
+    assert_eq!(reply[12], 1);
+    assert_eq!(u32::from_le_bytes(reply[13..17].try_into().unwrap()), 0);
 }
 
 #[test]

@@ -90,8 +90,12 @@ pub struct PersistenceReply {
     pub status: u8,
     /// Session-local configuration revision.
     pub generation: u32,
+    /// Whether `saved_generation` identifies a revision known to be in EEPROM.
+    pub has_saved_generation: bool,
+    /// Latest Keel config revision known to be stored in EEPROM.
+    pub saved_generation: u32,
     /// Reserved zero bytes.
-    pub reserved: [u8; 52],
+    pub reserved: [u8; 47],
 }
 
 /// Configuration write body following its equilibrium byte.

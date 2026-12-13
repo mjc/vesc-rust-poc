@@ -42,6 +42,7 @@ struct Status {
     fault_events: u32,
     persistence: super::ConfigPersistenceStatus,
     config_revision: u32,
+    saved_config_revision: Option<u32>,
     max_work_us: u32,
 }
 
@@ -77,6 +78,7 @@ impl StatefulTerminalHandler for KeelTerminal {
                     fault_events: s.fault_events,
                     persistence: s.config_persistence_status(),
                     config_revision: s.config_revision,
+                    saved_config_revision: s.saved_config_revision,
                     max_work_us: s.max_work_us,
                 });
                 let fw = ctx.firmware();
@@ -199,6 +201,12 @@ fn format_status_line<const N: usize>(
     }
     log.write_bytes(b" config_revision=");
     log.write_u32(s.config_revision);
+    log.write_bytes(b" saved_revision=");
+    if let Some(revision) = s.saved_config_revision {
+        log.write_u32(revision);
+    } else {
+        log.write_bytes(b"unknown");
+    }
     log.write_bytes(b" max_work_us=");
     log.write_u32(s.max_work_us);
 }
@@ -252,12 +260,13 @@ mod tests {
                 fault_events: 9,
                 persistence: ConfigPersistenceStatus::Saved,
                 config_revision: 0,
+                saved_config_revision: Some(0),
                 max_work_us: 1200,
             },
             None,
             None,
         );
-        assert_eq!(log.as_bytes(), b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 max_work_us=1200");
+        assert_eq!(log.as_bytes(), b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 saved_revision=0 max_work_us=1200");
     }
 
     #[test]
@@ -276,6 +285,7 @@ mod tests {
                 fault_events: 0,
                 persistence: ConfigPersistenceStatus::Pending,
                 config_revision: 0,
+                saved_config_revision: None,
                 max_work_us: 0,
             },
             Some("OVER_VOLTAGE"),

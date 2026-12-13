@@ -213,7 +213,7 @@ fn decode_config(bytes: &[u8], opcode: u8) -> Result<(bool, Config), String> {
     ))
 }
 
-fn decode_config_persistence(bytes: &[u8]) -> Result<(&'static str, u32), String> {
+fn decode_config_persistence(bytes: &[u8]) -> Result<(&'static str, u32, Option<u32>), String> {
     valid_header(bytes, 13, 64)?;
     if bytes[6] > 1 {
         return Err("invalid Keel persistence reply".to_owned());
@@ -230,18 +230,29 @@ fn decode_config_persistence(bytes: &[u8]) -> Result<(&'static str, u32), String
         5 => "unsaved",
         _ => return Err("invalid Keel persistence state".to_owned()),
     };
-    if bytes[12..].iter().any(|value| *value != 0) {
+    if bytes[12] > 1 || bytes[17..].iter().any(|value| *value != 0) {
         return Err("invalid Keel persistence reserved bytes".to_owned());
     }
-    Ok((state, u32_at(bytes, 8)))
+    let has_saved_revision = bytes[12] != 0;
+    let saved_revision = u32_at(bytes, 13);
+    if !has_saved_revision && saved_revision != 0 {
+        return Err("invalid Keel saved revision".to_owned());
+    }
+    Ok((
+        state,
+        u32_at(bytes, 8),
+        has_saved_revision.then_some(saved_revision),
+    ))
 }
 
-fn config_persistence_readback(response: Result<Vec<u8>, String>) -> (&'static str, Option<u32>) {
+fn config_persistence_readback(
+    response: Result<Vec<u8>, String>,
+) -> (&'static str, Option<u32>, Option<u32>) {
     response
         .ok()
         .and_then(|reply| decode_config_persistence(&reply).ok())
-        .map_or(("unknown", None), |(status, revision)| {
-            (status, Some(revision))
+        .map_or(("unknown", None, None), |(status, active, saved)| {
+            (status, Some(active), saved)
         })
 }
 
@@ -359,15 +370,16 @@ pub(super) fn run_config(command: KeelConfigArgs) -> ExitCode {
         // The durability query was added after the original Keel v2 protocol.
         // Keep config read/write useful with older installed packages, while
         // reporting durability as unknown if that additive query is unavailable.
-        let (persistence, generation) =
+        let (persistence, generation, saved_generation) =
             config_persistence_readback(exchange(link, b"KEEL\x02\x0d"));
         println!(
-            "Keel config: eq_mode={} values={:?} pole_pairs={} persistence={} generation={}",
+            "Keel config: eq_mode={} values={:?} pole_pairs={} persistence={} generation={} saved_generation={}",
             config.eq_mode,
             config.values,
             config.pole_pairs,
             persistence,
-            generation.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
+            generation.map_or_else(|| "unknown".to_owned(), |value| value.to_string()),
+            saved_generation.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
         );
         Ok(())
     }) {
@@ -528,9 +540,11 @@ mod tests {
         response[6] = 1;
         response[7] = 3;
         response[8..12].copy_from_slice(&17_u32.to_le_bytes());
+        response[12] = 1;
+        response[13..17].copy_from_slice(&16_u32.to_le_bytes());
         assert_eq!(
             decode_config_persistence(&response),
-            Ok(("writing-with-pending", 17))
+            Ok(("writing-with-pending", 17, Some(16)))
         );
 
         response[7] = 9;
@@ -543,7 +557,7 @@ mod tests {
             Err("Keel did not answer the persistence query".to_owned());
         let readback = config_persistence_readback(unsupported_reply);
 
-        assert_eq!(readback, ("unknown", None));
+        assert_eq!(readback, ("unknown", None, None));
     }
     #[test]
     fn trace_row_uses_signed_high_range_scales() {
@@ -688,6 +702,8 @@ mod tests {
                     response[6] = 1;
                     response[7] = 0;
                     response[8..12].copy_from_slice(&1_u32.to_le_bytes());
+                    response[12] = 1;
+                    response[13..17].copy_from_slice(&1_u32.to_le_bytes());
                     Ok(response)
                 }
                 Some(b"KEEL\x02\x0a") => {

@@ -200,7 +200,9 @@ impl Session {
             accepted,
             status: self.config_persistence_status() as u8,
             generation: self.config_revision,
-            reserved: [0; 52],
+            has_saved_generation: self.saved_config_revision.is_some(),
+            saved_generation: self.saved_config_revision.unwrap_or_default(),
+            reserved: [0; 47],
         }
         .to_wire_bytes()
     }
