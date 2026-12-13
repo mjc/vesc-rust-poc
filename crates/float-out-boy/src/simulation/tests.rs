@@ -1,5 +1,10 @@
 use super::*;
-use vescpkg_rs::{AppInputs, AppSimulator, CsvRideReplay, SimulatedFailure, SimulationScenario};
+use vescpkg_rs::{
+    AppEvent, AppInputs, AppReadings, AppSimulator, CsvRideReplay, ImuAngularRate,
+    ImuAngularRatePitch, ImuAngularRateRoll, ImuAngularRateYaw, ImuOrientation, ImuQuaternion,
+    ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, SimulatedFailure,
+    SimulationScenario,
+};
 
 #[test]
 fn built_in_scenario_runs_production_balance_step_and_records_requests() {
@@ -17,6 +22,15 @@ fn built_in_scenario_runs_production_balance_step_and_records_requests() {
         assert_eq!(snapshot.outputs.telemetry()[0].key, OUTPUT_CURRENT_TARGET);
         assert_eq!(snapshot.outputs.telemetry()[1].key, OUTPUT_CURRENT_FILTERED);
         assert_eq!(snapshot.outputs.telemetry()[2].key, OUTPUT_INTEGRAL_TORQUE);
+        assert_eq!(snapshot.outputs.telemetry_name(0), Some("target_current_a"));
+        assert_eq!(
+            snapshot.outputs.telemetry_name(1),
+            Some("filtered_current_a")
+        );
+        assert_eq!(
+            snapshot.outputs.telemetry_name(2),
+            Some("integral_torque_nm")
+        );
         assert!(
             snapshot
                 .outputs
@@ -101,6 +115,10 @@ fn missing_pitch_records_sensor_error_without_advancing_control_state() {
             value: 0.0
         }]
     );
+    assert_eq!(
+        simulator.snapshots()[1].outputs.event_name(0),
+        Some("sample_missing")
+    );
     assert!(simulator.snapshots()[1].outputs.telemetry().is_empty());
     assert_eq!(simulator.snapshots()[0].outputs.telemetry().len(), 3);
     assert_eq!(simulator.snapshots()[2].outputs.telemetry().len(), 3);
@@ -128,4 +146,125 @@ fn injected_controller_failure_is_visible_in_host_events() {
             value: 1.0,
         }]
     );
+    assert_eq!(
+        simulator.snapshots()[0].outputs.event_name(0),
+        Some("simulated_failure")
+    );
+}
+
+#[test]
+fn gyro_and_finite_difference_pitch_rate_change_damped_balance_output() {
+    let mut config = FloatOutBoyConfigImage::defaults();
+    assert!(config.write_payload_bytes(FloatOutBoyConfigImage::OFFSET_KP2, &20_u16.to_be_bytes()));
+    let mut still = AppSimulator::<FloatOutBoySimulatorApp>::with_settings(config).unwrap();
+    let mut rotating = AppSimulator::<FloatOutBoySimulatorApp>::with_settings(config).unwrap();
+    let readings = |rate: f32| AppReadings {
+        electrical_speed: Some(vescpkg_rs::ElectricalSpeed::from_revolutions_per_minute(
+            2_500.0,
+        )),
+        imu_orientation: Some(ImuOrientation::from_quaternion(
+            ImuQuaternion::from_components(
+                ImuQuaternionW::new((0.005_f32 / 2.0).cos()),
+                ImuQuaternionX::new(0.0),
+                ImuQuaternionY::new((0.005_f32 / 2.0).sin()),
+                ImuQuaternionZ::new(0.0),
+            ),
+        )),
+        imu_gyro: Some(ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(rate)),
+            ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        )),
+        ..AppReadings::default()
+    };
+    still.step_readings(2, readings(0.0));
+    rotating.step_readings(2, readings(2.0));
+    assert_f32_eq!(
+        still
+            .state()
+            .previous_input
+            .unwrap()
+            .pitch_rate
+            .as_radians_per_second(),
+        0.0
+    );
+    assert_f32_eq!(
+        rotating
+            .state()
+            .previous_input
+            .unwrap()
+            .pitch_rate
+            .as_radians_per_second(),
+        2.0_f32.to_radians()
+    );
+
+    let mut derived = AppSimulator::<FloatOutBoySimulatorApp>::with_settings(config).unwrap();
+    derived.step_at(
+        2,
+        AppInputs {
+            erpm: Some(2_500.0),
+            pitch_radians: Some(0.0),
+            ..AppInputs::default()
+        },
+    );
+    assert_f32_eq!(
+        derived
+            .state()
+            .previous_input
+            .unwrap()
+            .pitch_rate
+            .as_radians_per_second(),
+        0.0
+    );
+    derived.step_at(
+        102,
+        AppInputs {
+            erpm: Some(2_500.0),
+            pitch_radians: Some(0.04),
+            ..AppInputs::default()
+        },
+    );
+    assert_f32_eq!(
+        derived
+            .state()
+            .previous_input
+            .unwrap()
+            .pitch_rate
+            .as_radians_per_second(),
+        0.4
+    );
+}
+
+#[test]
+fn configure_updates_the_balance_loop_settings_live() {
+    let config = FloatOutBoyConfigImage::defaults();
+    let mut simulator = AppSimulator::<FloatOutBoySimulatorApp>::with_settings(config).unwrap();
+    let input = AppInputs {
+        erpm: Some(2_500.0),
+        pitch_radians: Some(0.04),
+        ..AppInputs::default()
+    };
+    simulator.step_at(2, input);
+    let before = simulator
+        .outputs()
+        .find_telemetry(OUTPUT_CURRENT_TARGET)
+        .unwrap();
+
+    let mut changed = FloatOutBoyConfigImage::defaults();
+    let kp = changed.balance().kp().effective_amps_per_degree();
+    let kp_offset = FloatOutBoyConfigImage::OFFSET_KP;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the generated config field stores a bounded nonnegative scaled gain"
+    )]
+    let replacement = (kp * 0.5 * 10.0).round() as u16;
+    assert!(changed.write_payload_bytes(kp_offset, &replacement.to_be_bytes()));
+    simulator.configure(changed).unwrap();
+    simulator.step_at(102, input);
+    let after = simulator
+        .outputs()
+        .find_telemetry(OUTPUT_CURRENT_TARGET)
+        .unwrap();
+    assert_f32_ne!(before, after);
 }

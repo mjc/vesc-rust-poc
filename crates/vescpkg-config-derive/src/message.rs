@@ -12,6 +12,92 @@ struct Scalar {
     width: usize,
     min: Option<TokenStream>,
     max: Option<TokenStream>,
+    choice: bool,
+    unit: Option<(String, String, String, String)>,
+}
+
+fn message_bounds(field: &syn::Field) -> Result<(bool, Option<TokenStream>, Option<TokenStream>)> {
+    let (mut choice, mut min, mut max) = (false, None, None);
+    for attr in &field.attrs {
+        if attr.path().is_ident("vesc_message") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("choice") {
+                    choice = true;
+                    return Ok(());
+                }
+                let destination = if meta.path.is_ident("min") {
+                    &mut min
+                } else if meta.path.is_ident("max") {
+                    &mut max
+                } else {
+                    return Err(meta.error("expected choice, min or max"));
+                };
+                if destination
+                    .replace(meta.value()?.parse::<syn::Expr>()?.into_token_stream())
+                    .is_some()
+                {
+                    return Err(meta.error("duplicate message bound"));
+                }
+                Ok(())
+            })?;
+        }
+    }
+    Ok((choice, min, max))
+}
+
+fn unit_mapping(type_name: &str) -> Option<(String, String, String, String)> {
+    let (name, getter, constructor, unit) = match type_name {
+        "Speed" => (
+            "Speed",
+            "as_meters_per_second",
+            "from_meters_per_second",
+            "m/s",
+        ),
+        "Voltage" => ("Voltage", "as_volts", "from_volts", "V"),
+        "Current" => ("Current", "as_amps", "from_amps", "A"),
+        "Temperature" => (
+            "Temperature",
+            "as_degrees_celsius",
+            "from_degrees_celsius",
+            "C",
+        ),
+        "Angle" => ("Angle", "as_radians", "from_radians", "rad"),
+        "Distance" => ("Distance", "as_meters", "from_meters", "m"),
+        "Power" => ("Power", "as_watts", "from_watts", "W"),
+        "Energy" => ("Energy", "as_watt_hours", "from_watt_hours", "Wh"),
+        "Charge" => ("Charge", "as_amp_hours", "from_amp_hours", "Ah"),
+        "Rpm" => (
+            "Rpm",
+            "as_revolutions_per_minute",
+            "from_revolutions_per_minute",
+            "rpm",
+        ),
+        _ => return None,
+    };
+    Some((name.into(), getter.into(), constructor.into(), unit.into()))
+}
+
+fn scalar_wire(
+    field: &syn::Field,
+    type_name: &str,
+    choice: bool,
+    unit: Option<&(String, String, String, String)>,
+) -> Result<(String, usize)> {
+    if choice {
+        return Ok(("choice".to_owned(), 1));
+    }
+    if unit.is_some() {
+        return Ok(("f32".to_owned(), 4));
+    }
+    match type_name {
+        "bool" | "u8" | "i8" => Ok((type_name.to_owned(), 1)),
+        "u16" | "i16" => Ok((type_name.to_owned(), 2)),
+        "u32" | "i32" | "f32" => Ok((type_name.to_owned(), 4)),
+        _ => Err(Error::new_spanned(
+            &field.ty,
+            "VescMessage supports bool, u8/i8, u16/i16, and u32/i32/f32 fields",
+        )),
+    }
 }
 
 fn scalar(field: &syn::Field) -> Result<Scalar> {
@@ -31,39 +117,16 @@ fn scalar(field: &syn::Field) -> Result<Scalar> {
             "unsupported message field type",
         ));
     };
-    let (wire, width) = match segment.ident.to_string().as_str() {
-        "bool" | "u8" | "i8" => (segment.ident.to_string(), 1),
-        "u16" | "i16" => (segment.ident.to_string(), 2),
-        "u32" | "i32" | "f32" => (segment.ident.to_string(), 4),
-        _ => {
-            return Err(Error::new_spanned(
-                &field.ty,
-                "VescMessage supports bool, u8/i8, u16/i16, and u32/i32/f32 fields",
-            ));
-        }
-    };
-    let (mut min, mut max) = (None, None);
-    for attr in &field.attrs {
-        if !attr.path().is_ident("vesc_message") {
-            continue;
-        }
-        attr.parse_nested_meta(|meta| {
-            let destination = if meta.path.is_ident("min") {
-                &mut min
-            } else if meta.path.is_ident("max") {
-                &mut max
-            } else {
-                return Err(meta.error("expected min or max"));
-            };
-            if destination
-                .replace(meta.value()?.parse::<syn::Expr>()?.into_token_stream())
-                .is_some()
-            {
-                return Err(meta.error("duplicate message bound"));
-            }
-            Ok(())
-        })?;
+    let (choice, min, max) = message_bounds(field)?;
+    if choice && (min.is_some() || max.is_some()) {
+        return Err(Error::new_spanned(
+            field,
+            "#[vesc_message(choice)] does not support min or max",
+        ));
     }
+    let type_name = segment.ident.to_string();
+    let unit = unit_mapping(&type_name);
+    let (wire, width) = scalar_wire(field, &type_name, choice, unit.as_ref())?;
     Ok(Scalar {
         ident,
         ty: field.ty.clone(),
@@ -71,6 +134,8 @@ fn scalar(field: &syn::Field) -> Result<Scalar> {
         width,
         min,
         max,
+        choice,
+        unit,
     })
 }
 
@@ -120,21 +185,33 @@ fn layout(fields: &[Scalar], start: usize) -> Vec<(Scalar, usize)> {
 fn validation(field: &Scalar, value: &TokenStream) -> TokenStream {
     let ident = &field.ident;
     let mut checks = TokenStream::new();
+    let scalar_value = field.unit.as_ref().map_or_else(
+        || value.clone(),
+        |(_, getter, _, _)| {
+            let getter = Ident::new(getter, ident.span());
+            quote!(#value.#getter())
+        },
+    );
     if let Some(min) = &field.min {
-        checks.extend(quote!(if #value < #min { return Err(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident))); }));
+        checks.extend(quote!(if #scalar_value < #min { return Err(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident))); }));
     }
     if let Some(max) = &field.max {
-        checks.extend(quote!(if #value > #max { return Err(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident))); }));
+        checks.extend(quote!(if #scalar_value > #max { return Err(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident))); }));
     }
     if field.wire == "f32" {
-        checks.extend(quote!(if !#value.is_finite() { return Err(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident))); }));
+        checks.extend(quote!(if !(#scalar_value).is_finite() { return Err(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident))); }));
     }
     checks
 }
 
 fn encode_field(field: &Scalar, offset: usize, value: &TokenStream) -> TokenStream {
     let end = offset + field.width;
-    if field.wire == "bool" {
+    if field.choice {
+        quote! { output[#offset] = ::vescpkg_rs::VescChoice::to_u8(#value); }
+    } else if let Some((_, getter, _, _)) = &field.unit {
+        let getter = Ident::new(getter, field.ident.span());
+        quote! { output.get_mut(#offset..#end).ok_or(::vescpkg_rs::MessageError::LengthMismatch)?.copy_from_slice(&(#value.#getter()).to_be_bytes()); }
+    } else if field.wire == "bool" {
         quote! { *output.get_mut(#offset).ok_or(::vescpkg_rs::MessageError::LengthMismatch)? = u8::from(#value); }
     } else {
         quote! {
@@ -153,7 +230,15 @@ fn decode_field(field: &Scalar, offset: usize) -> TokenStream {
 
 fn decode_value(field: &Scalar, offset: usize) -> TokenStream {
     let end = offset + field.width;
-    if field.wire == "bool" {
+    let ident = &field.ident;
+    let ty = &field.ty;
+    if field.choice {
+        let ty = &field.ty;
+        quote! { <#ty as ::vescpkg_rs::VescChoice>::from_u8(*input.get(#offset).ok_or(::vescpkg_rs::MessageError::LengthMismatch)?).ok_or(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident)))? }
+    } else if let Some((_, _, constructor, _)) = &field.unit {
+        let constructor = Ident::new(constructor, field.ident.span());
+        quote! { #ty::#constructor(<f32>::from_be_bytes(input.get(#offset..#end).ok_or(::vescpkg_rs::MessageError::LengthMismatch)?.try_into().map_err(|_| ::vescpkg_rs::MessageError::LengthMismatch)?)) }
+    } else if field.wire == "bool" {
         let ident = &field.ident;
         quote! { match *input.get(#offset).ok_or(::vescpkg_rs::MessageError::LengthMismatch)? { 0 => false, 1 => true, _ => return Err(::vescpkg_rs::MessageError::InvalidValue(stringify!(#ident))) } }
     } else if field.width == 1 {
@@ -194,7 +279,10 @@ fn struct_expand(input: &DeriveInput, id: u16, fields: &[Scalar]) -> TokenStream
         .iter()
         .map(|(field, offset)| {
             let name = field.ident.to_string();
-            let wire = &field.wire;
+            let wire = field
+                .unit
+                .as_ref()
+                .map_or(field.wire.as_str(), |unit| unit.3.as_str());
             let width = field.width;
             format!(
                 "{{\"name\":\"{name}\",\"type\":\"{wire}\",\"offset\":{offset},\"length\":{width}}}"
@@ -204,7 +292,7 @@ fn struct_expand(input: &DeriveInput, id: u16, fields: &[Scalar]) -> TokenStream
         .join(",");
     let metadata = fields.iter().map(|(field, offset)| {
         let field_name = field.ident.to_string();
-        let wire_type = &field.wire;
+        let wire_type = field.unit.as_ref().map_or(field.wire.as_str(), |unit| unit.3.as_str());
         let width = field.width;
         quote!(::vescpkg_rs::MessageField { name: #field_name, wire_type: #wire_type, offset: #offset, length: #width })
     });
@@ -214,7 +302,7 @@ fn struct_expand(input: &DeriveInput, id: u16, fields: &[Scalar]) -> TokenStream
         .map(|(field, offset)| {
             let property = field.ident.to_string();
             let getter = match field.wire.as_str() {
-                "bool" | "u8" => "getUint8",
+                "bool" | "u8" | "choice" => "getUint8",
                 "i8" => "getInt8",
                 "u16" => "getUint16",
                 "i16" => "getInt16",
@@ -272,7 +360,7 @@ fn struct_expand(input: &DeriveInput, id: u16, fields: &[Scalar]) -> TokenStream
             format!("if (typeof value.{property} !== 'boolean') throw new TypeError('invalid {property}'); view.setUint8({offset}, value.{property} ? 1 : 0);")
         } else {
             let setter = match field.wire.as_str() {
-                "u8" => "setUint8", "i8" => "setInt8", "u16" => "setUint16", "i16" => "setInt16",
+                "u8" | "choice" => "setUint8", "i8" => "setInt8", "u16" => "setUint16", "i16" => "setInt16",
                 "u32" => "setUint32", "i32" => "setInt32", "f32" => "setFloat32", _ => unreachable!(),
             };
             let endian = if field.width == 1 { String::new() } else { ", false".to_owned() };
@@ -340,7 +428,7 @@ fn variant_tag(variant: &syn::Variant) -> Result<u8> {
 
 fn js_read(field: &Scalar, offset: usize) -> String {
     let getter = match field.wire.as_str() {
-        "bool" | "u8" => "getUint8",
+        "bool" | "u8" | "choice" => "getUint8",
         "i8" => "getInt8",
         "u16" => "getUint16",
         "i16" => "getInt16",
@@ -366,7 +454,7 @@ fn js_read(field: &Scalar, offset: usize) -> String {
 
 fn js_write(field: &Scalar, offset: usize, value: &str) -> String {
     let getter = match field.wire.as_str() {
-        "u8" => "setUint8",
+        "u8" | "choice" => "setUint8",
         "i8" => "setInt8",
         "u16" => "setUint16",
         "i16" => "setInt16",
@@ -515,7 +603,7 @@ fn enum_expand(input: &DeriveInput, id: u16, data: &syn::DataEnum) -> Result<Tok
         };
         decode_arms.push(quote!(#tag => { #(#decoded_fields)* #(#decode_checks)* Ok(#construct) }));
         let field_schema = fields.iter().map(|(field, offset)| {
-            let field_name = field.ident.to_string(); let wire = &field.wire; let width = field.width;
+            let field_name = field.ident.to_string(); let wire = field.unit.as_ref().map_or(field.wire.as_str(), |unit| unit.3.as_str()); let width = field.width;
             let full_name = format!("{variant_name}.{field_name}");
             metadata.push(quote!(::vescpkg_rs::MessageField { name: #full_name, wire_type: #wire, offset: #offset, length: #width }));
             format!("{{\"name\":\"{field_name}\",\"type\":\"{wire}\",\"offset\":{offset},\"length\":{width}}}")

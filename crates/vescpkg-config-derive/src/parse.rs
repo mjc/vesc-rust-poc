@@ -89,6 +89,12 @@ impl Field {
         } else {
             parse_kind(&field.ty)?
         };
+        if attrs.step.is_some() && !matches!(kind, Kind::U8 | Kind::U16 | Kind::I32 | Kind::F32) {
+            return Err(Error::new(ident.span(), "step requires a numeric field"));
+        }
+        if attrs.decimals.is_some() && kind != Kind::F32 {
+            return Err(Error::new(ident.span(), "decimals requires an f32 field"));
+        }
         let default_expr = attrs
             .default
             .ok_or_else(|| Error::new(ident.span(), "missing #[vesc(default = ...)]"))?;
@@ -155,6 +161,8 @@ impl Field {
             tooltip: attrs.tooltip.unwrap_or_default(),
             scale: scale_value.to_string(),
             scaled_f32,
+            step: attrs.step,
+            decimals: attrs.decimals,
             visible_if: attrs.visible_if,
             choices,
             typed_choice: attrs.typed_choice,
@@ -177,6 +185,8 @@ struct FieldAttributes {
     visible_if: Option<String>,
     choices: Option<String>,
     typed_choice: bool,
+    step: Option<String>,
+    decimals: Option<u8>,
 }
 
 fn parse_kind(ty: &Type) -> Result<Kind> {
@@ -222,8 +232,33 @@ fn parse_attributes(field: &syn::Field) -> Result<FieldAttributes> {
                 &mut attrs.min
             } else if meta.path.is_ident("max") {
                 &mut attrs.max
+            } else if meta.path.is_ident("step") {
+                let expr = meta.value()?.parse::<Expr>()?;
+                let text = number(&expr)?;
+                let value = text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .ok_or_else(|| {
+                        Error::new_spanned(expr, "step must be a positive finite number")
+                    })?;
+                if attrs.step.replace(value.to_string()).is_some() {
+                    return Err(meta.error("duplicate step"));
+                }
+                return Ok(());
+            } else if meta.path.is_ident("decimals") {
+                let value = meta.value()?.parse::<syn::LitInt>()?.base10_parse::<u8>()?;
+                if value > 6 {
+                    return Err(meta.error("decimals must be between 0 and 6"));
+                }
+                if attrs.decimals.replace(value).is_some() {
+                    return Err(meta.error("duplicate decimals"));
+                }
+                return Ok(());
             } else {
-                return Err(meta.error("expected default, min, max or setting metadata"));
+                return Err(
+                    meta.error("expected default, min, max, step, decimals or setting metadata")
+                );
             };
             if slot.replace(meta.value()?.parse::<Expr>()?).is_some() {
                 return Err(meta.error("duplicate setting attribute"));
@@ -401,6 +436,25 @@ mod tests {
                     .to_string()
                     .contains(expected)
             );
+        }
+    }
+
+    #[test]
+    fn parses_steps_and_float_editor_decimals_with_field_specific_rules() {
+        let integer = Field::parse(
+            &parse_quote!(#[vesc(default = 2, min = 0, max = 10, step = 2)] count: u8),
+        )
+        .unwrap();
+        assert_eq!(integer.step.as_deref(), Some("2"));
+        let float = Field::parse(&parse_quote!(#[vesc(default = 1.5, min = 0.0, max = 3.0, step = 0.25, decimals = 2)] gain: f32)).unwrap();
+        assert_eq!(float.step.as_deref(), Some("0.25"));
+        assert_eq!(float.decimals, Some(2));
+        for declaration in [
+            parse_quote!(#[vesc(default = 1, min = 0, max = 3, step = 0)] count: u8),
+            parse_quote!(#[vesc(default = 1, min = 0, max = 3, decimals = 2)] count: u8),
+            parse_quote!(#[vesc(default = 1.0, min = 0.0, max = 3.0, decimals = 7)] gain: f32),
+        ] {
+            assert!(Field::parse(&declaration).is_err());
         }
     }
 }

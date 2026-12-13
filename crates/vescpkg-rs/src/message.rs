@@ -129,6 +129,101 @@ pub fn dispatch_typed_message<Request: VescMessage, Response: VescMessage>(
     Ok(outcome == crate::AppDataReplyOutcome::Staged)
 }
 
+/// Chainable, allocation-free routing for a single app-data packet.
+///
+/// The first handler whose message identifier matches is run. A matching
+/// identifier with a malformed frame returns its codec error from [`finish`].
+pub struct MessageRouter<'a, 'b, 'c> {
+    packet: AppDataPacket<'a>,
+    reply: &'b mut AppDataReply<'c>,
+    matched: bool,
+    error: Option<MessageDispatchError>,
+}
+
+impl<'a, 'b, 'c> MessageRouter<'a, 'b, 'c> {
+    /// Start routing `packet`, staging any reply into `reply`.
+    pub fn new(packet: AppDataPacket<'a>, reply: &'b mut AppDataReply<'c>) -> Self {
+        Self {
+            packet,
+            reply,
+            matched: false,
+            error: None,
+        }
+    }
+
+    /// Route a typed request and optionally stage its typed response.
+    #[must_use]
+    pub fn on<Request: VescMessage, Response: VescMessage>(
+        mut self,
+        handler: impl FnOnce(Request) -> Option<Response>,
+    ) -> Self {
+        if !self.matched && self.error.is_none() && packet_matches::<Request>(self.packet) {
+            self.matched = true;
+            self.error =
+                dispatch_typed_message::<Request, Response>(self.packet, self.reply, handler).err();
+        }
+        self
+    }
+
+    /// Route a typed request without staging a reply.
+    #[must_use]
+    pub fn on_silent<Request: VescMessage>(mut self, handler: impl FnOnce(Request)) -> Self {
+        if !self.matched && self.error.is_none() && packet_matches::<Request>(self.packet) {
+            self.matched = true;
+            self.error = Request::decode(self.packet.as_bytes())
+                .map(handler)
+                .err()
+                .map(MessageDispatchError::Message);
+        }
+        self
+    }
+
+    /// Return whether an identifier matched, or the matching route's error.
+    ///
+    /// # Errors
+    /// Returns the decoding or dispatch error from the matching route.
+    pub fn finish(self) -> Result<bool, MessageDispatchError> {
+        self.error.map_or(Ok(self.matched), Err)
+    }
+
+    /// Return whether an identifier matched, treating no match as an invalid id.
+    ///
+    /// # Errors
+    /// Returns the decoding or dispatch error from the matching route, or
+    /// [`MessageError::InvalidId`] when no route matches.
+    pub fn finish_strict(self) -> Result<(), MessageDispatchError> {
+        if self.finish()? {
+            Ok(())
+        } else {
+            Err(MessageError::InvalidId.into())
+        }
+    }
+}
+
+fn packet_matches<Request: VescMessage>(packet: AppDataPacket<'_>) -> bool {
+    packet
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|bytes| bytes == Request::ID.to_be_bytes())
+}
+
+/// Combine generated QML JavaScript codecs into one host-side helper file.
+#[cfg(not(target_arch = "arm"))]
+#[must_use]
+pub fn render_qml_message_bundle(codecs: &[&str]) -> std::string::String {
+    let mut output = std::string::String::from("// Generated VESC message codecs.\n");
+    for codec in codecs
+        .iter()
+        .map(|codec| codec.trim())
+        .filter(|codec| !codec.is_empty())
+    {
+        output.push('\n');
+        output.push_str(codec);
+        output.push('\n');
+    }
+    output
+}
+
 /// Stateless host-side transport helper for request/response round trips.
 #[cfg(not(target_arch = "arm"))]
 pub struct HostMessageClient;
@@ -229,6 +324,24 @@ mod tests {
         Reset { code: u16 },
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, crate::VescChoice)]
+    #[repr(u8)]
+    enum Mode {
+        #[vesc_choice(label = "Off", default)]
+        Off = 0,
+        #[vesc_choice(label = "On")]
+        On = 1,
+    }
+
+    #[derive(Debug, PartialEq, VescMessage)]
+    #[vesc_message(id = 0x3344)]
+    struct TypedUnits {
+        #[vesc_message(choice)]
+        mode: Mode,
+        #[vesc_message(min = 0.0, max = 20.0)]
+        speed: crate::Speed,
+    }
+
     #[test]
     fn message_roundtrip_is_fixed_bounded_and_exposes_qml_schema() {
         let request = SetLimit {
@@ -247,6 +360,41 @@ mod tests {
             SetLimit::decode(&bytes),
             Err(MessageError::InvalidValue("limit"))
         );
+    }
+
+    #[test]
+    fn choices_and_units_encode_to_one_byte_and_big_endian_f32() {
+        let value = TypedUnits {
+            mode: Mode::On,
+            speed: crate::Speed::from_meters_per_second(12.5),
+        };
+        let mut bytes = [0; TypedUnits::LEN];
+        value.encode(&mut bytes).unwrap();
+        assert_eq!(bytes, [0x33, 0x44, 1, 0x41, 0x48, 0, 0]);
+        assert_eq!(TypedUnits::decode(&bytes).unwrap(), value);
+        assert!(TypedUnits::SCHEMA.contains("\"type\":\"m/s\""));
+        assert!(TypedUnits::QML_JS.contains("getUint8(2)"));
+        assert!(TypedUnits::QML_JS.contains("getFloat32(3, false)"));
+    }
+
+    #[test]
+    fn router_skips_nonmatching_ids_and_routes_the_first_match() {
+        let request = LimitReply { accepted: true };
+        let mut bytes = [0; LimitReply::LEN];
+        request.encode(&mut bytes).unwrap();
+        let mut storage = crate::firmware::AppDataReplyBuffer::new();
+        let mut reply = AppDataReply::new(&mut storage);
+        let outcome = MessageRouter::new(AppDataPacket::from_bytes(&bytes), &mut reply)
+            .on::<SetLimit, LimitReply>(|_| None)
+            .on::<LimitReply, SetLimit>(|_| {
+                Some(SetLimit {
+                    limit: 42,
+                    enabled: true,
+                })
+            })
+            .finish();
+        assert_eq!(outcome, Ok(true));
+        assert_eq!(storage.as_bytes(), Some(&[0x12, 0x34, 0, 42, 1][..]));
     }
 
     #[test]
@@ -344,7 +492,12 @@ mod tests {
     fn generated_javascript_matches_rust_golden_frames_in_node() {
         use std::process::Command as ProcessCommand;
 
-        let mut script = format!("{}\n{}\n", SetLimit::QML_JS, self::Command::QML_JS);
+        let mut script = format!(
+            "{}\n{}\n{}\n",
+            SetLimit::QML_JS,
+            self::Command::QML_JS,
+            TypedUnits::QML_JS
+        );
         script.push_str(
             "const golden = [18, 52, 0, 42, 1];\n\
              const encoded = Array.from(encodeSetLimit({ limit: 42, enabled: true }));\n\
@@ -360,6 +513,12 @@ mod tests {
              }\n\
              let enumRejected = false; try { decodeCommand(new Uint8Array([0,34,99,0,0])); } catch (_) { enumRejected = true; }\n\
              if (!enumRejected) throw Error('malformed enum accepted');",
+        );
+        script.push_str(
+            "\nconst typedGolden = [51,68,1,65,72,0,0];\n\
+             if (JSON.stringify(Array.from(encodeTypedUnits({ mode: 1, speed: 12.5 }))) !== JSON.stringify(typedGolden)) throw Error('typed unit encoder mismatch');\n\
+             const typedDecoded = decodeTypedUnits(new Uint8Array(typedGolden));\n\
+             if (typedDecoded.mode !== 1 || typedDecoded.speed !== 12.5) throw Error('typed unit decoder mismatch');",
         );
         let result = match ProcessCommand::new("node").args(["-e", &script]).output() {
             Ok(result) => result,

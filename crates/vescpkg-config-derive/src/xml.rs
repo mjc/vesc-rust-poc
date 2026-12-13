@@ -83,6 +83,9 @@ fn config_params_xml(fields: &[Field]) -> String {
 }
 
 fn write_param(xml: &mut String, field: &Field) {
+    let int_step = field.step.as_deref().unwrap_or("1");
+    let double_step = field.step.as_deref().unwrap_or("0.1");
+    let decimals = field.decimals.unwrap_or(3);
     xml.push_str("    <");
     push_xml_escaped(xml, &field.name);
     xml.push_str(">\n      <longName>");
@@ -123,7 +126,9 @@ fn write_param(xml: &mut String, field: &Field) {
             push_xml_escaped(xml, &field.max);
             xml.push_str("</maxInt>\n      <minInt>");
             push_xml_escaped(xml, &field.min);
-            xml.push_str("</minInt>\n      <showDisplay>0</showDisplay>\n      <stepInt>1</stepInt>\n      <valInt>");
+            xml.push_str("</minInt>\n      <showDisplay>0</showDisplay>\n      <stepInt>");
+            push_xml_escaped(xml, int_step);
+            xml.push_str("</stepInt>\n      <valInt>");
             push_xml_escaped(xml, &field.default);
             xml.push_str("</valInt>\n      <suffix>");
             push_xml_escaped(xml, &field.unit);
@@ -132,11 +137,15 @@ fn write_param(xml: &mut String, field: &Field) {
             xml.push_str("</vTx>\n");
         }
         Kind::F32 => {
-            xml.push_str("      <editorDecimalsDouble>3</editorDecimalsDouble>\n      <editorScale>1</editorScale>\n      <editAsPercentage>0</editAsPercentage>\n      <maxDouble>");
+            xml.push_str("      <editorDecimalsDouble>");
+            push_xml_escaped(xml, &decimals.to_string());
+            xml.push_str("</editorDecimalsDouble>\n      <editorScale>1</editorScale>\n      <editAsPercentage>0</editAsPercentage>\n      <maxDouble>");
             push_xml_escaped(xml, &field.max);
             xml.push_str("</maxDouble>\n      <minDouble>");
             push_xml_escaped(xml, &field.min);
-            xml.push_str("</minDouble>\n      <showDisplay>0</showDisplay>\n      <stepDouble>0.1</stepDouble>\n      <valDouble>");
+            xml.push_str("</minDouble>\n      <showDisplay>0</showDisplay>\n      <stepDouble>");
+            push_xml_escaped(xml, double_step);
+            xml.push_str("</stepDouble>\n      <valDouble>");
             push_xml_escaped(xml, &field.default);
             xml.push_str("</valDouble>\n      <vTxDoubleScale>");
             push_xml_escaped(xml, &field.scale);
@@ -249,6 +258,8 @@ mod tests {
             visible_if: None,
             choices: Vec::new(),
             typed_choice: false,
+            step: None,
+            decimals: None,
         }
     }
 
@@ -324,5 +335,21 @@ mod tests {
                 .signature,
             renamed_signature
         );
+    }
+
+    #[test]
+    fn custom_steps_and_decimals_change_xml_without_changing_signature() {
+        let mut count = make_field("count", "Count", "", Kind::U16, "4", "0", "10");
+        let mut gain = make_field("gain", "Gain", "", Kind::F32, "1.5", "0", "3");
+        count.step = Some("2".into());
+        gain.step = Some("0.25".into());
+        gain.decimals = Some(2);
+        let fields = [count, gain];
+        let (signature, _, xml) = super::generate(&fields);
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains("<stepInt>2</stepInt>"));
+        assert!(xml.contains("<stepDouble>0.25</stepDouble>"));
+        assert!(xml.contains("<editorDecimalsDouble>2</editorDecimalsDouble>"));
+        assert_eq!(signature, super::signature(&fields));
     }
 }

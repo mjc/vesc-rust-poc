@@ -24,6 +24,7 @@ pub struct AppSimulator<A: VescApp> {
     inputs: AppInputs,
     elapsed_ms: u64,
     clock_elapsed_ms: u64,
+    previous_callback_ms: Option<u64>,
     tick: u64,
     readings: AppReadings,
     app_settings: AppSettings,
@@ -81,6 +82,7 @@ impl<A: VescApp> AppSimulator<A> {
             inputs: AppInputs::default(),
             elapsed_ms: 0,
             clock_elapsed_ms: 0,
+            previous_callback_ms: None,
             tick: 0,
             readings: AppReadings::default(),
             app_settings: AppSettings::default(),
@@ -124,6 +126,29 @@ impl<A: VescApp> AppSimulator<A> {
         self.advance_ms(u32::from(super::interval_ms::<A>()));
     }
 
+    /// Set typed readings and advance one interval without deriving over them from legacy inputs.
+    pub fn step_with_readings(&mut self, readings: AppReadings) {
+        self.set_readings(readings);
+        self.advance_ms(u32::from(super::interval_ms::<A>()));
+    }
+
+    /// Set typed readings and invoke one update at an exact timestamp.
+    pub fn step_readings(&mut self, timestamp_ms: u64, readings: AppReadings) {
+        self.set_readings(readings);
+        self.clock_elapsed_ms = timestamp_ms;
+        let delta = self
+            .previous_callback_ms
+            .map_or(0, |previous| timestamp_ms.saturating_sub(previous));
+        self.invoke_update(
+            AppClock::with_delta(
+                Duration::from_millis(timestamp_ms),
+                Duration::from_millis(delta),
+                self.tick,
+            ),
+            None,
+        );
+    }
+
     /// Advances simulated time and runs every update interval that completes.
     pub fn advance_ms(&mut self, ms: u32) {
         let interval = u64::from(super::interval_ms::<A>());
@@ -133,7 +158,11 @@ impl<A: VescApp> AppSimulator<A> {
         for _ in 0..updates {
             let interval = u64::from(super::interval_ms::<A>());
             self.clock_elapsed_ms = self.clock_elapsed_ms.saturating_add(interval);
-            let clock = AppClock::new(Duration::from_millis(self.clock_elapsed_ms), self.tick);
+            let clock = AppClock::with_delta(
+                Duration::from_millis(self.clock_elapsed_ms),
+                Duration::from_millis(interval),
+                self.tick,
+            );
             self.invoke_update(clock, None);
         }
     }
@@ -154,13 +183,22 @@ impl<A: VescApp> AppSimulator<A> {
     ) {
         self.set_inputs(inputs);
         self.clock_elapsed_ms = timestamp_ms;
-        let clock = AppClock::new(Duration::from_millis(timestamp_ms), self.tick);
+        let delta = self
+            .previous_callback_ms
+            .map_or(0, |previous| timestamp_ms.saturating_sub(previous));
+        let clock = AppClock::with_delta(
+            Duration::from_millis(timestamp_ms),
+            Duration::from_millis(delta),
+            self.tick,
+        );
         self.invoke_update(clock, failure.map(app_failure));
     }
 
     fn invoke_update(&mut self, clock: AppClock, failure: Option<AppFailure>) {
         self.tick = self.tick.saturating_add(1);
-        let clock = AppClock::new(clock.elapsed, self.tick);
+        let clock = AppClock::with_delta(clock.elapsed, clock.delta, self.tick);
+        self.previous_callback_ms =
+            Some(u64::try_from(clock.elapsed.as_millis()).unwrap_or(u64::MAX));
         self.outputs.clear();
         {
             let mut context = AppContext::new_with_failure(
@@ -214,6 +252,17 @@ impl<A: VescApp> AppSimulator<A> {
         &self.outputs
     }
 
+    /// Events emitted by the most recent update.
+    #[must_use]
+    pub fn events(&self) -> &[crate::AppEvent] {
+        self.outputs.events()
+    }
+    /// Telemetry emitted by the most recent update.
+    #[must_use]
+    pub fn telemetry(&self) -> &[crate::AppTelemetry] {
+        self.outputs.telemetry()
+    }
+
     /// Faults requested by the most recently run scenario or replay.
     #[must_use]
     pub fn failures(&self) -> &[SimulationFailureRecord] {
@@ -252,6 +301,7 @@ impl<A: VescApp> AppSimulator<A> {
     fn reset_capture(&mut self) {
         self.elapsed_ms = 0;
         self.clock_elapsed_ms = 0;
+        self.previous_callback_ms = None;
         self.tick = 0;
         self.snapshots.clear();
         self.dropped_snapshots = 0;
@@ -269,6 +319,19 @@ impl<A: VescApp> AppSimulator<A> {
             self.state.on_message(message, &mut reply);
         }
         self.reply.as_bytes()
+    }
+
+    /// Encode and dispatch a typed request, then decode its optional typed response.
+    ///
+    /// # Errors
+    /// Returns an error if encoding the request or decoding a response fails.
+    pub fn send_message<Req: crate::VescMessage, Resp: crate::VescMessage>(
+        &mut self,
+        request: &Req,
+    ) -> Result<Option<Resp>, crate::MessageError> {
+        let mut encoded = std::vec![0_u8; Req::LEN];
+        request.encode(&mut encoded)?;
+        self.message(&encoded).map(Resp::decode).transpose()
     }
 
     /// Returns the app's current state.
@@ -314,6 +377,15 @@ impl<A: VescApp> Drop for AppSimulator<A> {
 }
 
 impl<A: super::ConfigurableApp> AppSimulator<A> {
+    /// Start a new app with the supplied validated configuration.
+    ///
+    /// # Errors
+    /// Returns the configuration validation error when the supplied settings are invalid.
+    pub fn with_settings(config: A::Config) -> Result<Self, crate::ConfigError> {
+        let mut simulator = Self::new();
+        simulator.settings_mut().replace(config)?;
+        Ok(simulator)
+    }
     /// Read the configuration that the app sees on its next update.
     #[must_use]
     pub fn settings(&self) -> &crate::Settings<A::Config> {

@@ -43,6 +43,26 @@ pub struct AppReadings {
     pub adc2: Option<crate::AdcVoltage>,
     /// Explicitly supplied BMS telemetry; the firmware SDK has no passive BMS reader.
     pub bms: Option<crate::BmsSample>,
+    /// Estimated battery charge level.
+    pub battery_level: Option<crate::BatteryLevel>,
+    /// Absolute trip distance.
+    pub trip_distance: Option<crate::TripDistance>,
+    /// Stored cumulative odometer distance.
+    pub odometer: Option<crate::OdometerMeters>,
+    /// Discharged amp-hours.
+    pub amp_hours_discharged: Option<crate::AmpHoursDischarged>,
+    /// Charged amp-hours.
+    pub amp_hours_charged: Option<crate::AmpHoursCharged>,
+    /// Discharged watt-hours.
+    pub watt_hours_discharged: Option<crate::WattHoursDischarged>,
+    /// Charged watt-hours.
+    pub watt_hours_charged: Option<crate::WattHoursCharged>,
+    /// Active firmware motor fault.
+    pub firmware_fault: Option<crate::FirmwareFault>,
+    /// Body-frame IMU acceleration.
+    pub imu_acceleration: Option<crate::ImuAcceleration>,
+    /// Body-frame IMU angular rate.
+    pub imu_gyro: Option<crate::ImuAngularRate>,
 }
 
 impl AppReadings {
@@ -88,6 +108,8 @@ pub struct AppSettings {
 pub struct AppClock {
     /// Elapsed time since application updates began.
     pub elapsed: Duration,
+    /// Time since the preceding application update.
+    pub delta: Duration,
     /// Number of scheduled update callbacks so far, starting at one.
     pub tick: u64,
 }
@@ -107,7 +129,21 @@ impl AppClock {
     /// Construct a clock snapshot.
     #[must_use]
     pub const fn new(elapsed: Duration, tick: u64) -> Self {
-        Self { elapsed, tick }
+        Self {
+            elapsed,
+            delta: Duration::ZERO,
+            tick,
+        }
+    }
+
+    /// Construct a clock snapshot with elapsed and per-update durations.
+    #[must_use]
+    pub const fn with_delta(elapsed: Duration, delta: Duration, tick: u64) -> Self {
+        Self {
+            elapsed,
+            delta,
+            tick,
+        }
     }
 }
 
@@ -182,6 +218,251 @@ impl<'a> AppContext<'a> {
     pub fn outputs(&mut self) -> &mut super::AppOutputs {
         self.outputs
     }
+
+    /// Return grouped motor readings.
+    #[must_use]
+    pub const fn motor(&self) -> MotorView {
+        MotorView {
+            readings: self.readings,
+        }
+    }
+    /// Return grouped battery readings.
+    #[must_use]
+    pub const fn battery(&self) -> BatteryView {
+        BatteryView {
+            readings: self.readings,
+        }
+    }
+    /// Return grouped IMU readings.
+    #[must_use]
+    pub const fn imu(&self) -> ImuView {
+        ImuView {
+            readings: self.readings,
+        }
+    }
+    /// Return grouped controller settings.
+    #[must_use]
+    pub const fn controller(&self) -> ControllerView {
+        ControllerView {
+            settings: self.settings,
+        }
+    }
+    /// Return grouped control inputs.
+    #[must_use]
+    pub const fn control_inputs(&self) -> ControlInputsView {
+        ControlInputsView {
+            readings: self.readings,
+        }
+    }
+}
+
+/// Zero-cost grouped access to motor readings.
+#[derive(Debug, Clone, Copy)]
+pub struct MotorView {
+    readings: AppReadings,
+}
+impl MotorView {
+    /// Electrical motor speed.
+    #[must_use]
+    pub const fn electrical_speed(self) -> Option<ElectricalSpeed> {
+        self.readings.electrical_speed
+    }
+    /// Mechanical motor speed.
+    #[must_use]
+    pub const fn mechanical_speed(self) -> Option<MechanicalSpeed> {
+        self.readings.mechanical_speed
+    }
+    /// Vehicle speed.
+    #[must_use]
+    pub const fn vehicle_speed(self) -> Option<VehicleSpeed> {
+        self.readings.vehicle_speed
+    }
+    /// Total motor current.
+    #[must_use]
+    pub const fn current(self) -> Option<TotalMotorCurrent> {
+        self.readings.motor_current
+    }
+    /// Motor duty cycle.
+    #[must_use]
+    pub const fn duty_cycle(self) -> Option<DutyCycle> {
+        self.readings.duty_cycle
+    }
+    /// Motor winding temperature.
+    #[must_use]
+    pub const fn temperature(self) -> Option<MotorTemperature> {
+        self.readings.motor_temperature
+    }
+    /// MOSFET temperature.
+    #[must_use]
+    pub const fn mosfet_temperature(self) -> Option<MosfetTemperature> {
+        self.readings.mosfet_temperature
+    }
+    /// Absolute trip distance.
+    #[must_use]
+    pub const fn trip_distance(self) -> Option<crate::TripDistance> {
+        self.readings.trip_distance
+    }
+    /// Stored odometer distance.
+    #[must_use]
+    pub const fn odometer(self) -> Option<crate::OdometerMeters> {
+        self.readings.odometer
+    }
+    /// Active firmware fault.
+    #[must_use]
+    pub const fn fault(self) -> Option<crate::FirmwareFault> {
+        self.readings.firmware_fault
+    }
+}
+
+/// Zero-cost grouped access to battery readings.
+#[derive(Debug, Clone, Copy)]
+pub struct BatteryView {
+    readings: AppReadings,
+}
+impl BatteryView {
+    /// Battery voltage.
+    #[must_use]
+    pub const fn voltage(self) -> Option<InputVoltage> {
+        self.readings.battery_voltage
+    }
+    /// Battery current.
+    #[must_use]
+    pub const fn current(self) -> Option<InputCurrent> {
+        self.readings.battery_current
+    }
+    /// Battery input power.
+    #[must_use]
+    pub const fn power(self) -> Option<Power> {
+        self.readings.battery_power
+    }
+    /// Estimated battery charge level.
+    #[must_use]
+    pub const fn level(self) -> Option<crate::BatteryLevel> {
+        self.readings.battery_level
+    }
+    /// Discharged amp-hours.
+    #[must_use]
+    pub const fn amp_hours_discharged(self) -> Option<crate::AmpHoursDischarged> {
+        self.readings.amp_hours_discharged
+    }
+    /// Charged amp-hours.
+    #[must_use]
+    pub const fn amp_hours_charged(self) -> Option<crate::AmpHoursCharged> {
+        self.readings.amp_hours_charged
+    }
+    /// Discharged watt-hours.
+    #[must_use]
+    pub const fn watt_hours_discharged(self) -> Option<crate::WattHoursDischarged> {
+        self.readings.watt_hours_discharged
+    }
+    /// Charged watt-hours.
+    #[must_use]
+    pub const fn watt_hours_charged(self) -> Option<crate::WattHoursCharged> {
+        self.readings.watt_hours_charged
+    }
+}
+
+/// Zero-cost grouped access to IMU readings.
+#[derive(Debug, Clone, Copy)]
+pub struct ImuView {
+    readings: AppReadings,
+}
+impl ImuView {
+    /// IMU orientation.
+    #[must_use]
+    pub const fn orientation(self) -> Option<ImuOrientation> {
+        self.readings.imu_orientation
+    }
+    /// Euler pitch, when math support is enabled and orientation is available.
+    #[cfg(feature = "math")]
+    #[must_use]
+    pub fn pitch(self) -> Option<crate::Angle> {
+        self.orientation().map(ImuOrientation::pitch)
+    }
+    /// Euler roll, when math support is enabled and orientation is available.
+    #[cfg(feature = "math")]
+    #[must_use]
+    pub fn roll(self) -> Option<crate::Angle> {
+        self.orientation().map(ImuOrientation::roll)
+    }
+    /// Euler yaw derived from orientation, when math support is enabled.
+    #[cfg(feature = "math")]
+    #[must_use]
+    pub fn yaw(self) -> Option<crate::Angle> {
+        self.orientation().and_then(|orientation| {
+            let [w, x, y, z] = orientation.quaternion().normalized_wxyz()?;
+            Some(crate::Angle::from_radians(crate::atan2(
+                2.0 * (w * z + x * y),
+                1.0 - 2.0 * (y * y + z * z),
+            )))
+        })
+    }
+    /// Body-frame acceleration.
+    #[must_use]
+    pub const fn acceleration(self) -> Option<crate::ImuAcceleration> {
+        self.readings.imu_acceleration
+    }
+    /// Body-frame angular rate.
+    #[must_use]
+    pub const fn gyro(self) -> Option<crate::ImuAngularRate> {
+        self.readings.imu_gyro
+    }
+}
+
+/// Zero-cost grouped access to controller configuration.
+#[derive(Debug, Clone, Copy)]
+pub struct ControllerView {
+    settings: AppSettings,
+}
+impl ControllerView {
+    /// Configured motor pole count.
+    #[must_use]
+    pub const fn motor_pole_count(self) -> Option<MotorPoleCount> {
+        self.settings.motor_pole_count
+    }
+    /// Configured motor-to-wheel reduction ratio.
+    #[must_use]
+    pub const fn gear_ratio(self) -> Option<GearRatio> {
+        self.settings.gear_ratio
+    }
+    /// Configured wheel diameter.
+    #[must_use]
+    pub const fn wheel_diameter(self) -> Option<crate::Distance> {
+        self.settings.wheel_diameter
+    }
+}
+
+/// Zero-cost grouped access to decoded control inputs.
+#[derive(Debug, Clone, Copy)]
+pub struct ControlInputsView {
+    readings: AppReadings,
+}
+impl ControlInputsView {
+    /// Remote control state.
+    #[must_use]
+    pub const fn remote(self) -> Option<RemoteInputSnapshot> {
+        self.readings.remote
+    }
+    /// PPM input snapshot.
+    #[must_use]
+    pub const fn ppm(self) -> Option<PpmSnapshot> {
+        self.readings.ppm
+    }
+    /// Explicit ADC1 sample.
+    #[must_use]
+    pub const fn adc1(self) -> Option<crate::AdcVoltage> {
+        self.readings.adc1
+    }
+    /// Explicit ADC2 sample.
+    #[must_use]
+    pub const fn adc2(self) -> Option<crate::AdcVoltage> {
+        self.readings.adc2
+    }
+    /// Explicit BMS sample.
+    #[must_use]
+    pub const fn bms(self) -> Option<crate::BmsSample> {
+        self.readings.bms
+    }
 }
 
 impl<'a> AppContext<'a> {
@@ -192,94 +473,139 @@ impl<'a> AppContext<'a> {
         clock: AppClock,
         outputs: &'a mut super::AppOutputs,
     ) -> Self {
-        let telemetry = firmware.telemetry();
-        let has = |slot| presence.contains(slot);
         let input_readings = AppReadings::from_inputs(inputs, AppSettings::default());
-        let electrical_speed = input_readings.electrical_speed;
-        let vehicle_speed = has(vescpkg_rs_sys::VescIfAbi::MC_GET_SPEED)
-            .then(|| telemetry.vehicle_speed())
-            .filter(|speed| speed.speed().as_meters_per_second().is_finite());
-        let motor_current = has(vescpkg_rs_sys::VescIfAbi::MC_GET_TOT_CURRENT_FILTERED)
-            .then(|| telemetry.motor_current())
-            .filter(|current| current.as_amps().is_finite());
-        let battery_current = has(vescpkg_rs_sys::VescIfAbi::MC_GET_TOT_CURRENT_IN_FILTERED)
-            .then(|| telemetry.battery_current())
-            .filter(|current| current.as_amps().is_finite());
-        let duty_cycle = has(vescpkg_rs_sys::VescIfAbi::MC_GET_DUTY_CYCLE_NOW)
-            .then(|| telemetry.duty_cycle())
-            .filter(|duty| duty.as_ratio().is_finite());
-        let motor_temperature = has(vescpkg_rs_sys::VescIfAbi::MC_TEMP_MOTOR_FILTERED)
-            .then(|| telemetry.motor_temperature())
-            .filter(|temperature| temperature.as_degrees_celsius().is_finite());
-        let mosfet_temperature = has(vescpkg_rs_sys::VescIfAbi::MC_TEMP_FET_FILTERED)
-            .then(|| telemetry.mosfet_temperature())
-            .filter(|temperature| temperature.as_degrees_celsius().is_finite());
-        let battery_voltage = input_readings.battery_voltage;
-        let imu_orientation = if has(vescpkg_rs_sys::VescIfAbi::IMU_STARTUP_DONE)
-            && has(vescpkg_rs_sys::VescIfAbi::IMU_GET_QUATERNIONS)
-        {
-            let imu = firmware.imu();
-            imu.is_ready().then(|| imu.orientation())
-        } else {
-            None
-        };
-        let inputs_capability = firmware.inputs();
-        let remote = has(vescpkg_rs_sys::VescIfAbi::GET_REMOTE_STATE)
-            .then(|| inputs_capability.remote().ok())
-            .flatten();
-        let ppm = inputs_capability.ppm().ok();
-        let settings = firmware.settings();
-        let motor_pole_count = has(vescpkg_rs_sys::VescIfAbi::GET_CFG_INT)
-            .then(|| settings.motor_pole_count().ok())
-            .flatten();
-        let gear_ratio = has(vescpkg_rs_sys::VescIfAbi::GET_CFG_FLOAT)
-            .then(|| settings.gear_ratio().ok())
-            .flatten();
-        let wheel_diameter = if has(vescpkg_rs_sys::VescIfAbi::GET_CFG_FLOAT) {
-            let diameter = settings.wheel_diameter();
-            (diameter.as_meters().is_finite() && diameter.as_meters() > 0.0).then_some(diameter)
-        } else {
-            None
-        };
-        let battery_power = battery_current
-            .zip(battery_voltage)
-            .and_then(|(current, voltage)| {
-                let watts = current.as_amps() * voltage.as_volts();
-                watts.is_finite().then(|| Power::from_watts(watts))
-            });
-        let app_settings = AppSettings {
-            motor_pole_count,
-            gear_ratio,
-            wheel_diameter,
-        };
-        let base_readings = AppReadings::from_inputs(inputs, app_settings);
-        let mechanical_speed = base_readings.mechanical_speed;
+        let settings = sample_settings(firmware, presence);
+        let mechanical_speed = AppReadings::from_inputs(inputs, settings).mechanical_speed;
+        let motor_battery =
+            sample_motor_battery(firmware, presence, input_readings.battery_voltage);
+        let imu_inputs = sample_imu_and_inputs(firmware, presence);
         Self::new(
             inputs,
             AppReadings {
-                electrical_speed,
+                electrical_speed: input_readings.electrical_speed,
                 mechanical_speed,
-                vehicle_speed,
-                motor_current,
-                battery_current,
-                duty_cycle,
-                motor_temperature,
-                mosfet_temperature,
-                battery_voltage,
-                battery_power,
-                imu_orientation,
-                remote,
-                ppm,
-                ..AppReadings::default()
+                ..AppReadings {
+                    imu_orientation: imu_inputs.imu_orientation,
+                    imu_acceleration: imu_inputs.imu_acceleration,
+                    imu_gyro: imu_inputs.imu_gyro,
+                    remote: imu_inputs.remote,
+                    ppm: imu_inputs.ppm,
+                    ..motor_battery
+                }
             },
-            AppSettings {
-                motor_pole_count,
-                gear_ratio,
-                wheel_diameter,
-            },
+            settings,
             clock,
             outputs,
         )
+    }
+}
+
+fn sample_motor_battery(
+    firmware: crate::Firmware,
+    presence: vescpkg_rs_sys::VescIfPresence,
+    battery_voltage: Option<InputVoltage>,
+) -> AppReadings {
+    let telemetry = firmware.telemetry();
+    let has = |slot| presence.contains(slot);
+    let vehicle_speed = has(vescpkg_rs_sys::VescIfAbi::MC_GET_SPEED)
+        .then(|| telemetry.vehicle_speed())
+        .filter(|speed| speed.speed().as_meters_per_second().is_finite());
+    let motor_current = has(vescpkg_rs_sys::VescIfAbi::MC_GET_TOT_CURRENT_FILTERED)
+        .then(|| telemetry.motor_current())
+        .filter(|current| current.as_amps().is_finite());
+    let battery_current = has(vescpkg_rs_sys::VescIfAbi::MC_GET_TOT_CURRENT_IN_FILTERED)
+        .then(|| telemetry.battery_current())
+        .filter(|current| current.as_amps().is_finite());
+    let battery_power = battery_current
+        .zip(battery_voltage)
+        .and_then(|(current, voltage)| {
+            let watts = current.as_amps() * voltage.as_volts();
+            watts.is_finite().then(|| Power::from_watts(watts))
+        });
+    AppReadings {
+        vehicle_speed,
+        motor_current,
+        battery_current,
+        duty_cycle: has(vescpkg_rs_sys::VescIfAbi::MC_GET_DUTY_CYCLE_NOW)
+            .then(|| telemetry.duty_cycle())
+            .filter(|duty| duty.as_ratio().is_finite()),
+        motor_temperature: has(vescpkg_rs_sys::VescIfAbi::MC_TEMP_MOTOR_FILTERED)
+            .then(|| telemetry.motor_temperature())
+            .filter(|temperature| temperature.as_degrees_celsius().is_finite()),
+        mosfet_temperature: has(vescpkg_rs_sys::VescIfAbi::MC_TEMP_FET_FILTERED)
+            .then(|| telemetry.mosfet_temperature())
+            .filter(|temperature| temperature.as_degrees_celsius().is_finite()),
+        battery_voltage,
+        battery_power,
+        battery_level: has(vescpkg_rs_sys::VescIfAbi::MC_GET_BATTERY_LEVEL)
+            .then(|| telemetry.battery_level()),
+        trip_distance: has(vescpkg_rs_sys::VescIfAbi::MC_GET_DISTANCE_ABS)
+            .then(|| telemetry.trip_distance()),
+        odometer: has(vescpkg_rs_sys::VescIfAbi::MC_GET_ODOMETER).then(|| telemetry.odometer()),
+        amp_hours_discharged: has(vescpkg_rs_sys::VescIfAbi::MC_GET_AMP_HOURS)
+            .then(|| telemetry.amp_hours_discharged()),
+        amp_hours_charged: has(vescpkg_rs_sys::VescIfAbi::MC_GET_AMP_HOURS_CHARGED)
+            .then(|| telemetry.amp_hours_charged()),
+        watt_hours_discharged: has(vescpkg_rs_sys::VescIfAbi::MC_GET_WATT_HOURS)
+            .then(|| telemetry.watt_hours_discharged()),
+        watt_hours_charged: has(vescpkg_rs_sys::VescIfAbi::MC_GET_WATT_HOURS_CHARGED)
+            .then(|| telemetry.watt_hours_charged()),
+        firmware_fault: has(vescpkg_rs_sys::VescIfAbi::MC_GET_FAULT)
+            .then(|| telemetry.firmware_fault()),
+        ..AppReadings::default()
+    }
+}
+
+fn sample_imu_and_inputs(
+    firmware: crate::Firmware,
+    presence: vescpkg_rs_sys::VescIfPresence,
+) -> AppReadings {
+    let has = |slot| presence.contains(slot);
+    let imu_orientation = if has(vescpkg_rs_sys::VescIfAbi::IMU_STARTUP_DONE)
+        && has(vescpkg_rs_sys::VescIfAbi::IMU_GET_QUATERNIONS)
+    {
+        let imu = firmware.imu();
+        imu.is_ready().then(|| imu.orientation())
+    } else {
+        None
+    };
+    let input = firmware.inputs();
+    AppReadings {
+        imu_orientation,
+        imu_acceleration: has(vescpkg_rs_sys::VescIfAbi::IMU_GET_ACCEL)
+            .then(|| firmware.imu().acceleration()),
+        imu_gyro: has(vescpkg_rs_sys::VescIfAbi::IMU_GET_GYRO)
+            .then(|| firmware.imu().angular_rate()),
+        remote: has(vescpkg_rs_sys::VescIfAbi::GET_REMOTE_STATE)
+            .then(|| input.remote().ok())
+            .flatten(),
+        ppm: input.ppm().ok(),
+        ..AppReadings::default()
+    }
+}
+
+fn sample_settings(
+    firmware: crate::Firmware,
+    presence: vescpkg_rs_sys::VescIfPresence,
+) -> AppSettings {
+    let has = |slot| presence.contains(slot);
+    let settings = firmware.settings();
+    let motor_pole_count = has(vescpkg_rs_sys::VescIfAbi::GET_CFG_INT)
+        .then(|| settings.motor_pole_count().ok())
+        .flatten();
+    let gear_ratio = has(vescpkg_rs_sys::VescIfAbi::GET_CFG_FLOAT)
+        .then(|| settings.gear_ratio().ok())
+        .flatten();
+    let wheel_diameter = if has(vescpkg_rs_sys::VescIfAbi::GET_CFG_FLOAT) {
+        let diameter = settings.wheel_diameter();
+        (diameter.as_meters().is_finite() && diameter.as_meters() > 0.0).then_some(diameter)
+    } else {
+        None
+    };
+    AppSettings {
+        motor_pole_count,
+        gear_ratio,
+        wheel_diameter,
     }
 }
 

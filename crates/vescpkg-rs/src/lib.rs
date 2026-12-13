@@ -178,7 +178,8 @@ pub use application::simulator::{
 };
 pub use application::{
     APP_OUTPUT_CAPACITY, AppClock, AppContext, AppEvent, AppFailure, AppInputs, AppOutputs,
-    AppReadings, AppSettings, AppTelemetry, ConfigurableApp, VescApp,
+    AppReadings, AppSettings, AppTelemetry, BatteryView, ConfigurableApp, ControlInputsView,
+    ControllerView, ImuView, MotorView, VescApp,
 };
 #[cfg(feature = "math")]
 mod ahrs;
@@ -340,8 +341,11 @@ pub use data_recorder::{
 };
 #[cfg(not(target_arch = "arm"))]
 pub use message::HostMessageClient;
+#[cfg(not(target_arch = "arm"))]
+pub use message::render_qml_message_bundle;
 pub use message::{
-    MessageDispatchError, MessageError, MessageField, VescMessage, dispatch_typed_message,
+    MessageDispatchError, MessageError, MessageField, MessageRouter, VescMessage,
+    dispatch_typed_message,
 };
 #[cfg(not(target_arch = "arm"))]
 pub use settings::run_settings_preview_cli;
@@ -509,7 +513,8 @@ pub mod prelude {
     };
     pub use crate::application::{
         AppClock, AppContext, AppEvent, AppFailure, AppInputs, AppOutputs, AppReadings,
-        AppSettings, AppTelemetry, ConfigurableApp, VescApp,
+        AppSettings, AppTelemetry, BatteryView, ConfigurableApp, ControlInputsView, ControllerView,
+        ImuView, MotorView, VescApp,
     };
     pub use crate::types::*;
     pub use crate::units::{
@@ -526,14 +531,14 @@ pub mod prelude {
         Firmware, FirmwareClock, FirmwareEffects, FirmwareImu, FirmwareMutex, FirmwareSemaphore,
         FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs, FromLispValue, Imu,
         ImuReadHandler, InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue,
-        MessageDispatchError, MessageError, MessageField, MotorOutput, MotorTelemetry, NvmCapacity,
-        NvmEffects, NvmError, NvmOffset, NvmRegion, PackageStart, PackageStartError,
-        PackageStartResult, PackageStopDisposition, PacketWriter, SemaphoreWaitOutcome,
-        SettingsMut, SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
-        StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
-        StatelessThread, StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec,
-        ThreadWorkingAreaSize, TypedThreadSpec, VescMessage, VescPackage, dispatch_typed_message,
-        vesc_app, vesc_package,
+        MessageDispatchError, MessageError, MessageField, MessageRouter, MotorOutput,
+        MotorTelemetry, NvmCapacity, NvmEffects, NvmError, NvmOffset, NvmRegion, PackageStart,
+        PackageStartError, PackageStartResult, PackageStopDisposition, PacketWriter,
+        SemaphoreWaitOutcome, SettingsMut, SpawnThreadSpec, StatefulCallbackContext,
+        StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart, StatefulThread,
+        StatelessFirmwareThread, StatelessThread, StatelessThreadContext, ThreadContext,
+        ThreadName, ThreadSpec, ThreadWorkingAreaSize, TypedThreadSpec, VescMessage, VescPackage,
+        dispatch_typed_message, vesc_app, vesc_package,
     };
     pub use crate::{
         ConfigChoice, ConfigError, ConfigField, ConfigKind, ConfigValue, FlushPermission,

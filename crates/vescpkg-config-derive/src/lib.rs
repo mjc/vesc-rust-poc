@@ -33,6 +33,8 @@ struct Field {
     visible_if: Option<String>,
     choices: Vec<(i64, String)>,
     typed_choice: bool,
+    step: Option<String>,
+    decimals: Option<u8>,
 }
 
 mod parse;

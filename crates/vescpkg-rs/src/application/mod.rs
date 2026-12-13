@@ -11,7 +11,11 @@ use crate::{
 mod inputs;
 pub use inputs::AppInputs;
 mod context;
-pub use context::{AppClock, AppContext, AppFailure, AppReadings, AppSettings};
+#[allow(unused_imports)]
+pub use context::{
+    AppClock, AppContext, AppFailure, AppReadings, AppSettings, BatteryView, ControlInputsView,
+    ControllerView, ImuView, MotorView,
+};
 mod outputs;
 pub use outputs::{APP_OUTPUT_CAPACITY, AppEvent, AppOutputs, AppTelemetry};
 #[cfg(not(target_arch = "arm"))]
@@ -130,14 +134,22 @@ impl<A: VescApp + PackageRuntimeState> FirmwareThread for Worker<A> {
         // The firmware table is fixed for the lifetime of this worker.
         let presence = firmware.capabilities().presence();
         let mut tick = 0_u64;
+        let mut previous_elapsed: Option<Duration> = None;
         let mut outputs = AppOutputs::new();
         while wait_for_update(&threads, interval_ms::<A>()) {
             let inputs = AppInputs::sample(firmware, presence);
             tick = tick.saturating_add(1);
-            let clock = AppClock::new(
-                Duration::from_millis(tick.saturating_mul(u64::from(interval_ms::<A>()))),
-                tick,
-            );
+            let fallback =
+                Duration::from_millis(tick.saturating_mul(u64::from(interval_ms::<A>())));
+            let elapsed = if presence.contains(vescpkg_rs_sys::VescIfAbi::SYSTEM_TIME_TICKS) {
+                Duration::from_millis(u64::from(firmware.clock().now().as_ticks()))
+            } else {
+                fallback
+            };
+            let delta = previous_elapsed
+                .map_or(Duration::ZERO, |previous| elapsed.saturating_sub(previous));
+            let clock = AppClock::with_delta(elapsed, delta, tick);
+            previous_elapsed = Some(elapsed);
             outputs.clear();
             let mut app_context = if A::USES_TYPED_CONTEXT {
                 AppContext::sample(firmware, presence, inputs, clock, &mut outputs)

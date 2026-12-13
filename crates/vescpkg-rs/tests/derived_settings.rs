@@ -2,7 +2,7 @@
 #![cfg(feature = "config-derive")]
 #![forbid(unsafe_code)]
 
-use vescpkg_rs::{ConfigError, ConfigKind, Settings, VescChoice, VescConfig};
+use vescpkg_rs::{ConfigError, ConfigKind, Settings, VescChoice, VescConfig, VescMessage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VescChoice)]
 #[repr(u8)]
@@ -55,6 +55,39 @@ struct ScaledGain {
 struct TypedTuning {
     #[vesc(default = 0, choices = "Coast:0,Brake:1", choice)]
     mode: DriveMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VescChoice)]
+#[repr(u8)]
+enum MessageMode {
+    #[vesc_choice(label = "Off", default)]
+    Off = 0,
+    #[vesc_choice(label = "On")]
+    On = 1,
+}
+
+#[derive(Debug, PartialEq, VescMessage)]
+#[vesc_message(id = 0x3412)]
+struct TypedMessage {
+    #[vesc_message(choice)]
+    mode: MessageMode,
+    #[vesc_message(min = 0.0, max = 100.0)]
+    speed: vescpkg_rs::Speed,
+}
+
+#[derive(Debug, PartialEq, VescConfig)]
+#[vesc(validate = Self::valid)]
+struct SteppedSettings {
+    #[vesc(default = 2, min = 0, max = 10, step = 2)]
+    count: u8,
+    #[vesc(default = 1.5, min = 0.0, max = 10.0, step = 0.25, decimals = 2)]
+    gain: f32,
+}
+
+impl SteppedSettings {
+    fn valid(&self) -> bool {
+        self.count != 8
+    }
 }
 
 impl Tuning {
@@ -157,6 +190,42 @@ fn typed_choice_fields_round_trip_with_checked_variant_metadata() {
     assert_eq!(
         TypedTuning::decode(&invalid),
         Err(ConfigError::InvalidValue("mode"))
+    );
+}
+
+#[test]
+fn message_choices_and_units_round_trip_with_wire_f32_metadata() {
+    let value = TypedMessage {
+        mode: MessageMode::On,
+        speed: vescpkg_rs::Speed::from_meters_per_second(12.5),
+    };
+    let mut bytes = [0; TypedMessage::LEN];
+    value.encode(&mut bytes).unwrap();
+    assert_eq!(bytes, [0x34, 0x12, 1, 0x41, 0x48, 0, 0]);
+    assert_eq!(TypedMessage::decode(&bytes).unwrap(), value);
+    assert!(TypedMessage::QML_JS.contains("getUint8(2)"));
+    assert!(TypedMessage::QML_JS.contains("getFloat32(3, false)"));
+    let mut invalid = bytes;
+    invalid[2] = 3;
+    assert_eq!(
+        TypedMessage::decode(&invalid),
+        Err(vescpkg_rs::MessageError::InvalidValue("mode"))
+    );
+}
+
+#[test]
+fn config_step_decimals_and_struct_validator_are_emitted() {
+    let xml = std::str::from_utf8(SteppedSettings::XML_UNCOMPRESSED).unwrap();
+    assert!(xml.contains("<stepInt>2</stepInt>"));
+    assert!(xml.contains("<stepDouble>0.25</stepDouble>"));
+    assert!(xml.contains("<editorDecimalsDouble>2</editorDecimalsDouble>"));
+    assert_eq!(
+        SteppedSettings {
+            count: 8,
+            gain: 1.0
+        }
+        .validate(),
+        Err(ConfigError::InvalidValue("SteppedSettings"))
     );
 }
 
