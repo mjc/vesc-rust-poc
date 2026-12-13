@@ -5,7 +5,7 @@ use core::num::NonZeroU32;
 use vescpkg_rs::{
     AudioChannel, FirmwareFault, FirmwareFaultHistory, Frequency, HapticBeatDuration,
     HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Ratio, SampleRate, SampleRateTracker,
-    SampleRateTrackingPolicy, Speed, TimestampTicks, VescSeconds, Voltage,
+    SampleRateTrackingPolicy, Speed, TimestampTicks, VescSeconds, Voltage, WrappingTimer,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,7 @@ pub(crate) enum WarningKind {
 pub(crate) struct HapticFeedback {
     player: HapticPulsePlayer<WarningKind>,
     tone_active: bool,
+    hv_timer: Option<WrappingTimer>,
 }
 
 impl HapticFeedback {
@@ -26,6 +27,7 @@ impl HapticFeedback {
         Self {
             player: HapticPulsePlayer::new(),
             tone_active: false,
+            hv_timer: None,
         }
     }
 
@@ -47,6 +49,7 @@ impl HapticFeedback {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn select_warning(
+        &mut self,
         driving: bool,
         margin: f32,
         duty: f32,
@@ -56,27 +59,34 @@ impl HapticFeedback {
         volts: f32,
         min_v: f32,
         max_v: f32,
+        now: TimestampTicks,
     ) -> Option<WarningKind> {
-        let voltage_warning = volts <= min_v + 3.0 || volts >= max_v - 3.0;
+        let low_voltage = volts <= min_v + 3.0;
+        let hv_threshold = max_v - 1.5;
+        let hv_immediate = max_v - 0.5;
+        let high_voltage = if driving && duty.abs() > 0.05 && volts >= hv_threshold {
+            let timer = self
+                .hv_timer
+                .get_or_insert_with(|| WrappingTimer::started_at(now));
+            volts >= hv_immediate || timer.older_than(now, VescSeconds::from_seconds(0.5))
+        } else {
+            self.hv_timer = None;
+            false
+        };
+        let voltage_warning = low_voltage || high_voltage;
         let thermal_warning = motor_c >= 80.0 || fet_c >= 70.0;
-        if !driving
-            || !(margin <= 0.0
-                || one_sided
-                || duty.abs() >= 0.80
-                || voltage_warning
-                || thermal_warning)
-        {
+        if !driving {
             return None;
         }
         if duty.abs() >= 0.80 {
             Some(WarningKind::Duty)
         } else if one_sided {
             Some(WarningKind::OneSided)
-        } else if motor_c >= 80.0 || fet_c >= 70.0 {
+        } else if thermal_warning {
             Some(WarningKind::Thermal)
         } else if voltage_warning {
             Some(WarningKind::Voltage)
-        } else if margin <= 0.0 {
+        } else if margin <= 0.0 && volts < max_v - 1.0 {
             Some(WarningKind::Duty)
         } else {
             None
@@ -123,6 +133,7 @@ impl HapticFeedback {
 
     pub(crate) fn silence(&mut self, audio: &vescpkg_rs::FocAudio) {
         self.player = HapticPulsePlayer::new();
+        self.hv_timer = None;
         if self.tone_active {
             let _ = audio.stop_tone();
             self.tone_active = false;
@@ -180,24 +191,130 @@ impl RuntimeMonitors {
 #[cfg(test)]
 mod tests {
     use super::{HapticFeedback, RuntimeMonitors, WarningKind};
-    use vescpkg_rs::{FirmwareFault, TimestampTicks};
+    use vescpkg_rs::{FirmwareFault, TimestampTicks, test_support::FirmwareTest};
+
+    fn select(
+        feedback: &mut HapticFeedback,
+        driving: bool,
+        duty: f32,
+        volts: f32,
+        now: u32,
+    ) -> Option<WarningKind> {
+        feedback.select_warning(
+            driving,
+            0.5,
+            duty,
+            false,
+            25.0,
+            25.0,
+            volts,
+            45.0,
+            66.0,
+            TimestampTicks::from_ticks(now),
+        )
+    }
 
     #[test]
-    fn haptic_warning_selection_covers_duty_voltage_and_contact() {
+    fn fresh_fifteen_cell_pack_is_silent_stationary_and_moving() {
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(select(&mut feedback, false, 0.0, 63.0, 0), None);
+        assert_eq!(select(&mut feedback, true, 0.2, 63.0, 1), None);
+    }
+
+    #[test]
+    fn stationary_high_voltage_does_not_arm_timer() {
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(select(&mut feedback, true, 0.0, 64.6, 10), None);
+        assert_eq!(feedback.hv_timer, None);
+    }
+
+    #[test]
+    fn moving_high_voltage_waits_strictly_past_half_second_and_resets_on_drop() {
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(select(&mut feedback, true, 0.2, 64.6, 10_000), None);
+        assert_eq!(select(&mut feedback, true, 0.2, 64.6, 15_000), None);
         assert_eq!(
-            HapticFeedback::select_warning(true, 0.5, 0.81, false, 25., 25., 55., 45., 66.),
+            select(&mut feedback, true, 0.2, 64.6, 15_001),
+            Some(WarningKind::Voltage)
+        );
+        assert_eq!(select(&mut feedback, true, 0.2, 64.4, 15_002), None);
+        assert_eq!(feedback.hv_timer, None);
+        assert_eq!(select(&mut feedback, true, 0.2, 64.6, 20_000), None);
+    }
+
+    #[test]
+    fn immediate_high_voltage_warns_on_first_tick() {
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(
+            select(&mut feedback, true, 0.2, 65.5, 0),
+            Some(WarningKind::Voltage)
+        );
+    }
+
+    #[test]
+    fn low_voltage_warning_is_immediate() {
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(
+            select(&mut feedback, true, 0.2, 48.0, 0),
+            Some(WarningKind::Voltage)
+        );
+    }
+
+    #[test]
+    fn silence_clears_high_voltage_timer() {
+        let mut feedback = HapticFeedback::new();
+        let _ = select(&mut feedback, true, 0.2, 64.6, 10);
+        assert!(feedback.hv_timer.is_some());
+        feedback.silence(&FirmwareTest::new().audio());
+        assert_eq!(feedback.hv_timer, None);
+    }
+
+    #[test]
+    fn haptic_warning_selection_covers_duty_and_contact() {
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(
+            feedback.select_warning(
+                true,
+                0.5,
+                0.81,
+                false,
+                25.,
+                25.,
+                55.,
+                45.,
+                66.,
+                TimestampTicks::from_ticks(0)
+            ),
             Some(WarningKind::Duty)
         );
         assert_eq!(
-            HapticFeedback::select_warning(true, 0.5, 0.1, false, 25., 25., 47., 45., 66.),
-            Some(WarningKind::Voltage)
-        );
-        assert_eq!(
-            HapticFeedback::select_warning(true, 0.5, 0.1, true, 25., 25., 55., 45., 66.),
+            feedback.select_warning(
+                true,
+                0.5,
+                0.1,
+                true,
+                25.,
+                25.,
+                55.,
+                45.,
+                66.,
+                TimestampTicks::from_ticks(1)
+            ),
             Some(WarningKind::OneSided)
         );
         assert_eq!(
-            HapticFeedback::select_warning(false, -1., 0.9, true, 90., 90., 40., 45., 66.),
+            feedback.select_warning(
+                false,
+                -1.,
+                0.9,
+                true,
+                90.,
+                90.,
+                40.,
+                45.,
+                66.,
+                TimestampTicks::from_ticks(2)
+            ),
             None
         );
     }

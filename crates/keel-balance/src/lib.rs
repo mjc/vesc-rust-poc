@@ -625,11 +625,21 @@ impl vescpkg_rs::FirmwareThread for Worker {
                 })
                 .flatten()
             {
+                let stamp = fw.clock().now();
                 let warning = feedback::HapticFeedback::select_warning(
-                    owns, margin, duty, one_sided, motor_c, fet_c, volts, min_v, max_v,
+                    &mut self.haptic,
+                    owns,
+                    margin,
+                    duty,
+                    one_sided,
+                    motor_c,
+                    fet_c,
+                    volts,
+                    min_v,
+                    max_v,
+                    stamp,
                 );
-                self.haptic
-                    .update(warning, speed, fw.clock().now(), &fw.audio());
+                self.haptic.update(warning, speed, stamp, &fw.audio());
             }
             fw.threads()
                 .sleep_for(core::time::Duration::from_micros(300));
