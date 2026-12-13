@@ -29,20 +29,8 @@ fn positive_cap(value: f32, ceiling: f32) -> f32 {
     }
 }
 
-// Third row of the body-to-world rotation. Divide by the squared norm
-// so projecting specific force and rejecting yaw need no trig or square root.
-fn project([w, x, y, z]: [f32; 4], [ax, ay, az]: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
-    let norm = w * w + x * x + y * y + z * z;
-    let ux = 2. * (x * z - w * y);
-    let uy = 2. * (w * x + y * z);
-    let uz = norm - 2. * (x * x + y * y);
-    let yz = uy * uy + uz * uz;
-    if !(0.5..=1.5).contains(&norm) || yz < 0.01 {
-        return (f32::NAN, f32::NAN);
-    }
-    let vertical = 9.81 * ((ux * ax + uy * ay + uz * az) / norm - 1.);
-    // Remove the component of body Y rate caused by turning while banked.
-    (vertical, -(gy * uz - gz * uy) * uz / yz)
+fn project(q: [f32; 4], acc: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
+    keel_core::attitude::Attitude::project_exact(q, acc, gy, gz)
 }
 
 impl Reading {
@@ -50,14 +38,13 @@ impl Reading {
     fn read(
         fw: Firmware,
         imu: ImuReadSample,
-        config: super::Config,
+        config: &super::Config,
         ride: bool,
         config_generation: u32,
+        attitude_obs: &mut keel_core::attitude::Attitude,
     ) -> Self {
         let acquired_us = now(fw);
-        let attitude = fw.imu();
-        let pitch = -attitude.pitch().as_radians();
-        let roll = attitude.roll().as_radians();
+        let imu_state = fw.imu();
         let motor = fw.telemetry();
         let gpio = fw.gpio();
         let adc = [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| {
@@ -67,27 +54,47 @@ impl Reading {
                 .map_or(f32::NAN, vescpkg_rs::AdcVoltage::as_volts)
         });
         let erpm = motor.electrical_speed().rpm().as_revolutions_per_minute();
-        let q = attitude.orientation().quaternion();
+        let q = imu_state.orientation().quaternion();
+        let q = [
+            q.w().as_f32(),
+            q.x().as_f32(),
+            q.y().as_f32(),
+            q.z().as_f32(),
+        ];
         let acc = imu.acceleration();
+        let accel_g = [acc.x().as_g(), acc.y().as_g(), acc.z().as_g()];
         let gyro = imu.angular_rate();
-        let (vertical, rate) = project(
-            [
-                q.w().as_f32(),
-                q.x().as_f32(),
-                q.y().as_f32(),
-                q.z().as_f32(),
-            ],
-            [acc.x().as_g(), acc.y().as_g(), acc.z().as_g()],
+        let gyro = [
+            gyro.roll().as_radians_per_second(),
             gyro.pitch().as_radians_per_second(),
             gyro.yaw().as_radians_per_second(),
-        );
+        ];
+        let speed = motor.vehicle_speed().speed().as_meters_per_second();
+        let dt = imu.period().as_seconds();
+        let (pitch, roll, vertical, rate) =
+            if ride && imu_state.is_ready() && attitude_obs.update(gyro, accel_g, speed, dt, q) {
+                (
+                    attitude_obs.pitch_rad(),
+                    attitude_obs.roll_rad(),
+                    attitude_obs.vertical_mps2(accel_g),
+                    attitude_obs.pitch_rate_rad_s(gyro),
+                )
+            } else {
+                let _ = attitude_obs.sync(q, speed);
+                (
+                    -imu_state.pitch().as_radians(),
+                    imu_state.roll().as_radians(),
+                    project(q, accel_g, gyro[1], gyro[2]).0,
+                    project(q, accel_g, gyro[1], gyro[2]).1,
+                )
+            };
         let sample = Observation {
             pitch,
             rate,
-            speed: motor.vehicle_speed().speed().as_meters_per_second(),
+            speed,
             // VESC applies motor inversion to current commands. Raw FOC Iq omits it.
             iq: motor.directional_motor_current().current().as_amps(),
-            dt: imu.period().as_seconds(),
+            dt,
         };
         let volts = motor.input_voltage().voltage().as_volts();
         let limits = Envelope {
@@ -134,7 +141,8 @@ impl Reading {
             } else {
                 (0.7..=1.3).contains(&imu.acceleration().z().as_g())
             },
-            firmware_fault: !attitude.is_ready() || motor.firmware_fault().active_and_wire_code().0,
+            firmware_fault: !imu_state.is_ready()
+                || motor.firmware_fault().active_and_wire_code().0,
         };
         let (protection, margin) = if ride {
             limits.rolling_with_params(
@@ -183,7 +191,7 @@ impl Reading {
         }
     }
 
-    pub(super) fn reject(self, driving: bool, ride: bool) -> Option<u8> {
+    pub(super) fn reject(&self, driving: bool, ride: bool) -> Option<u8> {
         let f = self.frame;
         let s = f.sample;
         if f.pads == Pads::Invalid || (!ride && driving && f.pads != Pads::Both) {
@@ -220,10 +228,14 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let (config, ride, generation) =
-            ctx.with_state(|s| (s.config, s.mode == super::ArmMode::Ride, s.generation));
-        let reading = Reading::read(fw, sample, config, ride, generation);
-        ctx.with_state_mut(|s| s.publish(reading, now(fw), &fw.motor()));
+        let (ride, generation, mut attitude) =
+            ctx.with_state(|s| (s.mode == super::ArmMode::Ride, s.generation, s.attitude));
+        let reading = ctx
+            .with_state(|s| Reading::read(fw, sample, &s.config, ride, generation, &mut attitude));
+        ctx.with_state_mut(|s| {
+            s.attitude = attitude;
+            s.publish(reading, now(fw), &fw.motor());
+        });
     }
 }
 
@@ -255,4 +267,20 @@ fn banked_yaw_is_neither_a_bump_nor_a_pitch_request() {
         1.6,
     );
     assert!(vertical.abs() < 1e-5 && rate.abs() < 1e-5);
+}
+
+#[test]
+fn pitch_rate_projection_is_exact_with_pitch_roll_and_yaw() {
+    let pitch = 10_f32.to_radians();
+    let roll = 35_f32.to_radians();
+    let (sp, cp) = (pitch / 2.).sin_cos();
+    let (sr, cr) = (roll / 2.).sin_cos();
+    let q = [cr * cp, sr * cp, cr * sp, -sr * sp];
+    let rate = 20_f32.to_radians();
+    let yaw = 1.2;
+    let uy = 2. * (q[0] * q[1] + q[2] * q[3]);
+    let uz = 1. - 2. * (q[1] * q[1] + q[2] * q[2]);
+    let gy = (-rate * (uy * uy + uz * uz).sqrt() + yaw * uy) / uz;
+    let (_, projected) = project(q, [0., 0., 1.], gy, yaw);
+    assert!((projected - rate).abs() < 1e-4, "{projected} != {rate}");
 }

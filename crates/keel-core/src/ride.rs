@@ -901,8 +901,8 @@ mod tests {
                 assert!(ride.equilibrium_amps().abs() < 0.3);
             }
         }
-        for i in 0..1000 {
-            let roll = (25.0 * (1.0 - (i as f32 / 999.0))).to_radians();
+        for i in 0_u16..1000 {
+            let roll = (25.0 * (1.0 - (f32::from(i) / 999.0))).to_radians();
             ride.control(s, 0.0, bounds, true, 1., 0., roll).unwrap();
         }
         assert!(
@@ -931,9 +931,9 @@ mod tests {
         for _ in 0..100 {
             ride.control(s, 0., bounds, true, 1., 0., 0.).unwrap();
         }
-        for i in 0..250 {
+        for i in 0_u16..250 {
             s.speed += 0.4 / 250.0;
-            let roll = (30.0 * (i as f32 + 1.0) / 250.0).to_radians();
+            let roll = (30.0 * (f32::from(i) + 1.0) / 250.0).to_radians();
             ride.control(s, 0., bounds, true, 1., 0., roll).unwrap();
         }
         assert!(

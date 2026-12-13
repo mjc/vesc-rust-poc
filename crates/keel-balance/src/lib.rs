@@ -35,6 +35,7 @@ struct Reading {
 /// The worker owns the footpad engagement sequence.
 #[derive(Default)]
 pub struct Session {
+    attitude: keel_core::attitude::Attitude,
     trace: trace::Trace,
     timing: timing::Timing,
     reading: Option<Reading>,
@@ -130,6 +131,7 @@ fn now(fw: Firmware) -> u32 {
 impl Session {
     fn new() -> Result<Self, PackageStartError> {
         Ok(Self {
+            attitude: keel_core::attitude::Attitude::default(),
             trace: trace::Trace::new()?,
             armed: true,
             mode: ArmMode::Ride,

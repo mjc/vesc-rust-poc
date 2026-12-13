@@ -164,6 +164,50 @@ fn handtest_requires_release_then_contact_and_cancels_on_loss() {
 use core::cell::Cell;
 use keel_core::balance::Bounds;
 
+#[test]
+fn ride_attitude_stays_level_through_a_banked_carve() {
+    let mut rig = Rig::engaged();
+    rig.arm_ride();
+    rig.session.attitude = keel_core::attitude::Attitude::default();
+
+    let bank = 25_f32.to_radians();
+    let half = bank / 2.;
+    let q = [half.cos(), half.sin(), 0., 0.];
+    let speed = 6.;
+    let yaw_rate = 9.81 * bank.tan() / speed;
+    for _ in 0..1000 {
+        let current = rig.session.attitude.quaternion();
+        let u = [
+            2. * (current[1] * current[3] - current[0] * current[2]),
+            2. * (current[0] * current[1] + current[2] * current[3]),
+            1. - 2. * (current[1] * current[1] + current[2] * current[2]),
+        ];
+        let yz = (u[1] * u[1] + u[2] * u[2]).sqrt();
+        let gyro = [0., yaw_rate * u[1] / yz, yaw_rate * u[2] / yz];
+        let lateral = [0., u[2] / yz, -u[1] / yz];
+        let accel = core::array::from_fn(|i| u[i] + speed * yaw_rate / 9.81 * lateral[i]);
+        let ok = rig.session.attitude.update(gyro, accel, speed, 0.002, q);
+        assert!(ok);
+        let attitude = &rig.session.attitude;
+        rig.input.sample.pitch = attitude.pitch_rad();
+        rig.input.sample.rate = attitude.pitch_rate_rad_s(gyro);
+        rig.input.sample.speed = speed;
+        rig.input.sample.dt = 0.002;
+        rig.input.vertical = attitude.vertical_mps2(accel);
+        rig.input.roll = attitude.roll_rad();
+        rig.input.protection = Protection::Available(Bounds::symmetric(55.));
+        rig.run(1, Pads::Both);
+    }
+
+    assert!(
+        rig.session.attitude.pitch_rad().to_degrees().abs() < 0.15,
+        "pitch={}",
+        rig.session.attitude.pitch_rad().to_degrees()
+    );
+    assert!(rig.session.diagnostics.equilibrium.abs() < 0.5);
+    assert!(rig.session.issued.abs() < 1.5);
+}
+
 #[derive(Default)]
 struct Recorder {
     calls: Cell<u32>,

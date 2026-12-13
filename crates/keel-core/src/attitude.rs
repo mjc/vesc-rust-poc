@@ -29,9 +29,7 @@ pub fn sqrt_f32(x: f32) -> f32 {
 }
 
 fn atan_unit(x: f32) -> f32 {
-    if x > 1.0 {
-        return core::f32::consts::FRAC_PI_2 - atan_unit(1.0 / x);
-    }
+    let (invert, x) = if x > 1.0 { (true, 1.0 / x) } else { (false, x) };
     let (z, offset) = if x > 0.414_213_57 {
         ((x - 1.0) / (x + 1.0), core::f32::consts::FRAC_PI_4)
     } else {
@@ -40,11 +38,16 @@ fn atan_unit(x: f32) -> f32 {
     let z2 = z * z;
     let mut term = z;
     let mut sum = z;
-    for n in 1..=9 {
+    for n in 1_u16..=9 {
         term *= -z2;
-        sum += term / (2 * n + 1) as f32;
+        sum += term / f32::from(2 * n + 1);
     }
-    offset + sum
+    let result = offset + sum;
+    if invert {
+        core::f32::consts::FRAC_PI_2 - result
+    } else {
+        result
+    }
 }
 
 /// Arctangent with full-circle quadrant handling.
@@ -102,12 +105,12 @@ fn normalize(q: [f32; 4]) -> Option<[f32; 4]> {
     let n = norm4(q);
     (n > 0.5 && n <= 1.5).then(|| q.map(|x| x / n))
 }
-fn up(q: [f32; 4]) -> [f32; 3] {
-    let [w, x, y, z] = q;
+fn up(quat: [f32; 4]) -> [f32; 3] {
+    let [qw, qx, qy, qz] = quat;
     [
-        2.0 * (x * z - w * y),
-        2.0 * (w * x + y * z),
-        w * w - x * x - y * y + z * z,
+        2.0 * (qx * qz - qw * qy),
+        2.0 * (qw * qx + qy * qz),
+        qw * qw - qx * qx - qy * qy + qz * qz,
     ]
 }
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -189,34 +192,34 @@ impl Attitude {
             self.last_speed = speed_mps;
             return true;
         }
-        let u = up(self.q);
-        let yz = u[1] * u[1] + u[2] * u[2];
+        let up_vec = up(self.q);
+        let yz = up_vec[1] * up_vec[1] + up_vec[2] * up_vec[2];
         if yz < 0.01 {
             return false;
         }
         let inv_h = 1.0 / sqrt_f32(yz);
-        let y_h = [0.0, u[2] * inv_h, -u[1] * inv_h];
-        let x_h = cross(y_h, u);
-        let omega_z = dot(gyro_rad_s, u);
+        let y_h = [0.0, up_vec[2] * inv_h, -up_vec[1] * inv_h];
+        let x_h = cross(y_h, up_vec);
+        let omega_z = dot(gyro_rad_s, up_vec);
         let dv_dt = ((speed_mps - self.last_speed) / dt).clamp(-12.0, 12.0);
         self.last_speed = speed_mps;
-        let mut f = accel_g;
+        let mut grav = accel_g;
         for i in 0..3 {
-            f[i] -= speed_mps * omega_z / G * y_h[i] + dv_dt / G * x_h[i];
+            grav[i] -= speed_mps * omega_z / G * y_h[i] + dv_dt / G * x_h[i];
         }
-        let f_norm = sqrt_f32(dot(f, f));
-        let mut w = gyro_rad_s;
-        if f_norm > 0.25 {
-            let e = cross(f.map(|v| v / f_norm), u);
-            let conf_mag = (1.0 - 2.0 * (f_norm - 1.0).abs()).clamp(0.0, 1.0);
+        let grav_norm = sqrt_f32(dot(grav, grav));
+        let mut rates = gyro_rad_s;
+        if grav_norm > 0.25 {
+            let err = cross(grav.map(|v| v / grav_norm), up_vec);
+            let conf_mag = (1.0 - 2.0 * (grav_norm - 1.0).abs()).clamp(0.0, 1.0);
             let conf_roll = (1.0 - (gyro_rad_s[0].abs() - 0.5).max(0.0) / 1.5).clamp(0.15, 1.0);
-            let k = self.kp * conf_mag * conf_roll;
+            let gain = self.kp * conf_mag * conf_roll;
             for i in 0..3 {
-                w[i] += k * e[i];
+                rates[i] += gain * err[i];
             }
         }
         let [qw, qx, qy, qz] = self.q;
-        let [gx, gy, gz] = w;
+        let [gx, gy, gz] = rates;
         let next = [
             qw + 0.5 * dt * (-qx * gx - qy * gy - qz * gz),
             qx + 0.5 * dt * (qw * gx + qy * gz - qz * gy),
@@ -290,8 +293,8 @@ mod tests {
     }
     #[test]
     fn no_std_math_helpers_match_std() {
-        for i in 1..10000 {
-            let x = i as f32 / 10000.0;
+        for i in 1_u16..10000 {
+            let x = f32::from(i) / 10000.0;
             assert!((sqrt_f32(x) - x.sqrt()).abs() < 1e-6);
             let a = 2.0 * x - 1.0;
             assert!(
@@ -310,8 +313,8 @@ mod tests {
                 x.sqrt()
             );
         }
-        for i in 0..3600 {
-            let a = i as f32 * core::f32::consts::TAU / 3600.0;
+        for i in 0_u16..3600 {
+            let a = f32::from(i) * core::f32::consts::TAU / 3600.0;
             let expected = if a > core::f32::consts::PI {
                 a - core::f32::consts::TAU
             } else {
