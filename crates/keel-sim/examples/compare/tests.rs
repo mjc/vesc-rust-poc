@@ -240,3 +240,37 @@ fn check_mirrors(mode: Mode) {
         assert!(a.1.iter().zip(b.1).all(|(x, y)| (x + y).abs() < 1e-8));
     }
 }
+
+#[test]
+fn ride_responds_to_measured_terrain_and_mirrors_travel() {
+    for surface in [
+        terrain::Terrain::Rise,
+        terrain::Terrain::Dip,
+        terrain::Terrain::Uphill,
+    ] {
+        let traces = [-1., 1.].map(|direction| {
+            let case = Case {
+                direction,
+                maneuver: Maneuver::Coast,
+                rider_rate_gain: 0.05,
+                ..Case::default()
+            };
+            let mut trace = Vec::new();
+            let score = trial_on::<2, 0>(
+                case,
+                Mode::Ride,
+                riders::Profile::Original,
+                surface.model(case),
+                END,
+                |row| trace.push(direction * row.request),
+            );
+            assert_eq!(score.exit, None, "{surface:?}: {score:?}");
+            assert!(trace.iter().any(|x| x.abs() > 0.1));
+            if !matches!(surface, terrain::Terrain::Uphill) {
+                assert!(trace[..102].iter().all(|x| x.abs() < 1e-6));
+            }
+            trace
+        });
+        assert_eq!(traces[0], traces[1]);
+    }
+}

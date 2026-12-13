@@ -130,6 +130,7 @@ fn engage_recover_and_dismount_at_bench_cadences() {
                 };
                 let frame = Frame {
                     sample,
+                    vertical: 0.,
                     roll: 0.,
                     acquired_us,
                     pads,

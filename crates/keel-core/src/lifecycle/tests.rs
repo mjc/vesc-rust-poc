@@ -5,18 +5,18 @@ fn pintv_startup_matches_refloat_and_trail_handtest_feedback() {
     // First ten session 7 inputs, nose-down positive. Expected amps from
     // Refloat e96ddab pid_control at 500 Hz and Float Out Boy's HandTest
     // balance loop at measured dt. Both use 30 deg/s centering and zero Ki.
-    let mut feedback = HandtestFeedback::default();
+    let mut feedback = crate::ride::Ride::default();
     for (pitch, rate, dt, refloat, trail) in [
-        (-0.01736, 0., 0.001749, 0., 0.),
-        (-0.01736, 0., 0.002044, -0.31429, -0.32594),
-        (-0.01737, -0.003, 0.001930, -0.87148, -0.87316),
-        (-0.01734, 0.0139, 0.001951, -1.42340, -1.42286),
-        (-0.01732, 0.0139, 0.001893, -2.11437, -2.09415),
-        (-0.01728, 0.0256, 0.001893, -2.79861, -2.76397),
-        (-0.01724, 0.0192, 0.002272, -3.69564, -3.79110),
-        (-0.01718, 0.0267, 0.001978, -4.57067, -4.64809),
-        (-0.01716, 0.0085, 0.001879, -5.21399, -5.24920),
-        (-0.01714, 0.0053, 0.001914, -5.68694, -5.70382),
+        (-0.01736, 0., 0.001_749, 0., 0.),
+        (-0.01736, 0., 0.002_044, -0.31429, -0.32594),
+        (-0.01737, -0.003, 0.001_930, -0.87148, -0.87316),
+        (-0.01734, 0.0139, 0.001_951, -1.42340, -1.42286),
+        (-0.01732, 0.0139, 0.001_893, -2.11437, -2.09415),
+        (-0.01728, 0.0256, 0.001_893, -2.79861, -2.76397),
+        (-0.01724, 0.0192, 0.002_272, -3.69564, -3.79110),
+        (-0.01718, 0.0267, 0.001_978, -4.57067, -4.64809),
+        (-0.01716, 0.0085, 0.001_879, -5.21399, -5.24920),
+        (-0.01714, 0.0053, 0.001_914, -5.68694, -5.70382),
     ] {
         let s = Observation {
             pitch,
@@ -24,7 +24,7 @@ fn pintv_startup_matches_refloat_and_trail_handtest_feedback() {
             dt,
             ..frame().sample
         };
-        let amps = feedback.update(s, Bounds::symmetric(7.)).unwrap();
+        let amps = feedback.update(s, 0., Bounds::symmetric(7.)).unwrap();
         assert!((amps - trail).abs() < 0.0001);
         assert!((amps - refloat).abs() < 0.1);
     }
@@ -101,6 +101,7 @@ fn frame() -> Frame {
             iq: 0.,
             dt: 0.002,
         },
+        vertical: 0.,
         roll: 0.,
         acquired_us: 0,
         pads: Pads::Released,
@@ -378,4 +379,43 @@ fn delayed_worker_on_previous_tick_cannot_mask_a_callback_gap() {
         bench.tick(f, f.acquired_us, 0.),
         Decision::Stopped(Stop::Timing)
     );
+}
+
+#[test]
+fn handtest_uses_ride_control_and_only_limits_current() {
+    for sign in [-1., 1.] {
+        let mut f = frame();
+        f.protection = Protection::Available(Bounds::symmetric(60.));
+        f.sample.pitch = 0.;
+        let mut bench = Handtest::default();
+        let mut ride = Ride::default();
+        let mut issued = 0.;
+        for k in 0..=190 {
+            f.acquired_us += 2000;
+            f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+            if k > 130 {
+                f.sample.pitch = sign * if k < 160 { 0.002 } else { 0.02 };
+                f.sample.speed = sign * 0.55;
+                f.vertical = 1.75;
+            }
+            let output = bench.tick(f, f.acquired_us, issued);
+            if k < 130 {
+                continue;
+            }
+            let full = ride
+                .update(f.sample, f.vertical, Bounds::symmetric(60.))
+                .unwrap();
+            let Decision::Request(amps) = output else {
+                panic!("{output:?}")
+            };
+            if k < 160 {
+                assert_eq!(amps.to_bits(), full.to_bits());
+            }
+            assert!(amps.abs() <= 7.);
+            if k == 190 {
+                assert!(sign * amps > 6.99 && sign * full > 20.);
+            }
+            issued = amps;
+        }
+    }
 }

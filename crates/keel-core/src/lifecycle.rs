@@ -1,6 +1,7 @@
 //! Bench-only engagement policy. Treat a missing interlock or pad as a stop.
 //! This intentionally excludes riding, moving dismounts and high-speed recovery.
 use crate::balance::{Bounds, Controller, Observation};
+use crate::ride::Ride;
 
 /// Independent left and right zones after sensor validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +30,8 @@ pub enum Protection {
 pub struct Frame {
     /// Deck and motor data.
     pub sample: Observation,
+    /// Gravity-removed world vertical acceleration, m/s².
+    pub vertical: f32,
     /// Roll angle, radians.
     pub roll: f32,
     /// Time of the oldest observation, microseconds.
@@ -100,16 +103,8 @@ pub struct Fixture<C> {
 
 /// Rolling fixture with the coupled rider model.
 pub type Bench = Fixture<Controller>;
-/// Unloaded handtest with a free rotor.
-pub type Handtest = Fixture<HandtestFeedback>;
-
-/// Handtest only. Center from the engagement angle and filter pitch feedback.
-#[derive(Default)]
-pub struct HandtestFeedback {
-    center: Option<f32>,
-    rate_limit: f32,
-    filtered: f32,
-}
+/// The normal controller with bench engagement checks and restricted current.
+pub type Handtest = Fixture<Ride>;
 
 impl Bench {
     /// Consume each acquisition at most once. The simulator supplies the
@@ -123,52 +118,36 @@ impl Handtest {
     /// Apply the same contact and freshness checks as the rolling fixture.
     pub fn tick(&mut self, f: Frame, now_us: u32, issued: f32) -> Decision {
         self.tick_with(f, now_us, issued, |feedback, s, _, bounds| {
-            feedback.update(s, bounds)
+            feedback.update(s, f.vertical, Self::limit(bounds))
         })
     }
 
-    /// Refloat MODE_HANDTEST phase-current ceiling, in amps.
+    /// Compute a disarmed proposal. The owner discards this fixture on arming.
+    pub fn preview(&mut self, frame: Frame) -> Decision {
+        if let Protection::Available(bounds) = frame.protection
+            && bounds.usable()
+            && let Some(amps) =
+                self.controller
+                    .update(frame.sample, frame.vertical, Self::limit(bounds))
+        {
+            return Decision::Request(amps);
+        }
+        self.controller = Ride::default();
+        Decision::Waiting
+    }
+
+    fn limit(bounds: Bounds) -> Bounds {
+        Bounds {
+            low: bounds.low.max(-Self::CURRENT_LIMIT),
+            high: bounds.high.min(Self::CURRENT_LIMIT),
+        }
+    }
+
+    /// Refloat `MODE_HANDTEST` phase-current ceiling, in amps.
     pub const CURRENT_LIMIT: f32 = 7.;
 
     /// Wheel surface speed limit in m/s, also enforced by the IMU callback.
     pub const SPEED_LIMIT: f32 = 0.75;
-}
-
-impl HandtestFeedback {
-    /// Refloat handtest profile with the Trail Feel elapsed-time feedback filter.
-    pub fn update(&mut self, s: Observation, bounds: Bounds) -> Option<f32> {
-        // Refloat e96ddab: reset_runtime_vars, SAT_CENTERING, cmd_handtest
-        // and pid_control. The selected motor model uses 0.62775 N m/A.
-        const SCALE: f32 = 0.6075 / 0.62775;
-        if !(IMU_PERIOD.contains(&s.dt)
-            && s.pitch.abs() <= 0.27
-            && s.rate.abs() <= 12.
-            && s.iq.abs() <= 150.
-            && s.speed.abs() <= Handtest::SPEED_LIMIT
-            && (-60. ..0.).contains(&bounds.low)
-            && bounds.high > 0.
-            && bounds.high <= 60.)
-        {
-            *self = Self::default();
-            return None;
-        }
-        let pitch = s.pitch.to_degrees();
-        let center = self.center.map_or(pitch, |previous| {
-            (previous.abs() - 30. * s.dt).max(0.).copysign(previous)
-        });
-        self.center = Some(center);
-        let rate = (0.6 * s.rate.to_degrees() * SCALE).clamp(-self.rate_limit, self.rate_limit);
-        self.rate_limit = (self.rate_limit + 100. * s.dt).min(60.);
-        let request = 20. * (pitch - center) * SCALE + rate;
-        // Clamp on both sides of the 25 Hz EMA so a lower hardware limit
-        // takes effect immediately. Speed and contact stops bypass this path.
-        let low = bounds.low.max(-Handtest::CURRENT_LIMIT);
-        let high = bounds.high.min(Handtest::CURRENT_LIMIT);
-        let alpha = crate::balance::relax(core::f32::consts::TAU * 25. * s.dt);
-        self.filtered =
-            (self.filtered + alpha * (request.clamp(low, high) - self.filtered)).clamp(low, high);
-        Some(self.filtered)
-    }
 }
 
 impl<C: Default> Fixture<C> {

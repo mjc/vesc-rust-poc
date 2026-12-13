@@ -27,6 +27,22 @@ fn positive_cap(value: f32, ceiling: f32) -> f32 {
     }
 }
 
+// Third row of the body-to-world rotation. Divide by the squared norm
+// so projecting specific force and rejecting yaw need no trig or square root.
+fn project([w, x, y, z]: [f32; 4], [ax, ay, az]: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
+    let norm = w * w + x * x + y * y + z * z;
+    let ux = 2. * (x * z - w * y);
+    let uy = 2. * (w * x + y * z);
+    let uz = norm - 2. * (x * x + y * y);
+    let yz = uy * uy + uz * uz;
+    if !(0.5..=1.5).contains(&norm) || yz < 0.01 {
+        return (f32::NAN, f32::NAN);
+    }
+    let vertical = 9.81 * ((ux * ax + uy * ay + uz * az) / norm - 1.);
+    // Remove the component of body Y rate caused by turning while banked.
+    (vertical, -(gy * uz - gz * uy) * uz / yz)
+}
+
 impl Reading {
     fn read(fw: Firmware, imu: ImuReadSample) -> Self {
         let acquired_us = now(fw);
@@ -42,9 +58,23 @@ impl Reading {
                 .map_or(f32::NAN, vescpkg_rs::AdcVoltage::as_volts)
         });
         let erpm = motor.electrical_speed().rpm().as_revolutions_per_minute();
+        let q = attitude.orientation().quaternion();
+        let acc = imu.acceleration();
+        let gyro = imu.angular_rate();
+        let (vertical, rate) = project(
+            [
+                q.w().as_f32(),
+                q.x().as_f32(),
+                q.y().as_f32(),
+                q.z().as_f32(),
+            ],
+            [acc.x().as_g(), acc.y().as_g(), acc.z().as_g()],
+            gyro.pitch().as_radians_per_second(),
+            gyro.yaw().as_radians_per_second(),
+        );
         let sample = Observation {
             pitch,
-            rate: -imu.angular_rate().pitch().as_radians_per_second(),
+            rate,
             speed: motor.vehicle_speed().speed().as_meters_per_second(),
             // VESC applies motor inversion to current commands. Raw FOC Iq omits it.
             iq: motor.directional_motor_current().current().as_amps(),
@@ -87,6 +117,7 @@ impl Reading {
         Self {
             frame: Frame {
                 sample,
+                vertical,
                 roll,
                 acquired_us,
                 pads: pads(adc),
@@ -105,6 +136,7 @@ impl Reading {
             return Some(8);
         }
         if !(s.pitch.is_finite()
+            && f.vertical.is_finite()
             && s.rate.abs() <= 3.
             && f.roll.is_finite()
             && s.iq.abs() <= 9.
@@ -148,4 +180,16 @@ fn both_channels_must_cross_the_active_threshold() {
     ] {
         assert_eq!(pads([left, right]), expected);
     }
+}
+
+#[test]
+fn banked_yaw_is_neither_a_bump_nor_a_pitch_request() {
+    // A 3-4-5 triangle describes world up in board coordinates.
+    let (vertical, rate) = project(
+        [3., 1., 0., 0.].map(|v| v / 10_f32.sqrt()),
+        [0.2, 0.6, 0.8],
+        1.2,
+        1.6,
+    );
+    assert!(vertical.abs() < 1e-5 && rate.abs() < 1e-5);
 }

@@ -202,6 +202,7 @@ impl Default for Rig {
                     dt: 0.002,
                 },
                 acquired_us: u32::MAX - 150_000,
+                vertical: 0.,
                 roll: 0.,
                 pads: Pads::Released,
                 protection: Protection::Available(Bounds::symmetric(7.)),
@@ -271,7 +272,6 @@ fn held_tilt_reaches_the_handtest_limit_until_the_actual_speed_trip() {
             for k in 0..325 {
                 rig.input.sample.speed = sign
                     * match k {
-                        0..=12 => 0.,
                         13..=65 => 0.37,
                         66..=120 => 0.31,
                         121..=175 => 0.02,

@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use keel_core::balance::Observation;
-use keel_core::lifecycle::{Decision, Frame, Handtest, HandtestFeedback, Pads, Protection, Stop};
+use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Stop};
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::{Current, Firmware, MotorCurrent};
 mod inputs;
@@ -224,7 +224,6 @@ struct Worker {
     generation: u32,
     last: u32,
     bench: Handtest,
-    preview: HandtestFeedback,
 }
 
 impl Worker {
@@ -253,25 +252,14 @@ impl Worker {
     fn solve(&mut self, job: &Job, time: u32) -> Decision {
         if self.generation != job.generation {
             self.bench = Handtest::default();
-            self.preview = HandtestFeedback::default();
             self.generation = job.generation;
         }
+        // Firmware reports rotor travel relative to the pitching deck.
+        // The callback keeps the raw wheel speed for its independent trip.
         let mut frame = job.frame;
-        if let Protection::Available(ref mut bounds) = frame.protection {
-            bounds.low = bounds.low.max(-HANDTEST_AMPS);
-            bounds.high = bounds.high.min(HANDTEST_AMPS);
-        }
+        frame.sample.speed += keel_core::ride::RADIUS * frame.sample.rate;
         if !job.armed {
-            return match frame.protection {
-                Protection::Available(bounds) => self
-                    .preview
-                    .update(frame.sample, bounds)
-                    .map_or(Decision::Waiting, Decision::Request),
-                Protection::Blocked => {
-                    self.preview = HandtestFeedback::default();
-                    Decision::Waiting
-                }
-            };
+            return self.bench.preview(frame);
         }
         self.bench.tick(frame, time, job.issued)
     }

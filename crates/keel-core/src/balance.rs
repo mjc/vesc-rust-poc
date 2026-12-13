@@ -36,10 +36,10 @@ impl Bounds {
             high: limit,
         }
     }
-    fn usable(self) -> bool {
+    pub(crate) fn usable(self) -> bool {
         (-60. ..=0.).contains(&self.low) && (0. ..=60.).contains(&self.high) && self.low < self.high
     }
-    fn project(self, x: f32) -> f32 {
+    pub(crate) fn project(self, x: f32) -> f32 {
         x.clamp(self.low, self.high)
     }
 }

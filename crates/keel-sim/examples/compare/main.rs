@@ -25,6 +25,7 @@ const LIMIT: f64 = 60.0;
 #[derive(Debug, Clone, Copy)]
 enum Mode {
     Refloat,
+    Ride,
     Keel,
     Predictive,
     Coupled,
@@ -136,10 +137,12 @@ struct Score {
 
 #[derive(Default)]
 struct Experiment<const N: usize, const R: usize> {
-    imu: Sensor<(f64, f64), N>,
+    imu: Sensor<(f64, f64, f64), N>,
     encoder: Sensor<(f64, f64), 2>,
     delivered_mean: f64,
     prediction: predictive::Predictive,
+    ride: keel_core::ride::Ride,
+    acceleration: f64,
     body: Sensor<(f64, f64), R>,
     motor: Drive<3>,
     reference: Refloat,
@@ -161,7 +164,9 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                 .bench
                 .command(tick, policy, stress, s.deck, s.deck_rate, rotor);
         }
-        let imu = self.imu.sample(tick, Some((s.deck, s.deck_rate)));
+        let imu = self
+            .imu
+            .sample(tick, Some((s.deck, s.deck_rate, self.acceleration)));
         // Pair the rotor reading with current over the interval ending here.
         let motor = self
             .encoder
@@ -169,9 +174,13 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         let (Some(angle), Some(speed)) = (imu, motor) else {
             return 0.0;
         };
-        let (pitch, rate) = angle.value;
+        let (pitch, rate, vertical) = angle.value;
         let (rotor, iq) = speed.value;
         match mode {
+            Mode::Ride => {
+                assert_eq!(angle.tick, speed.tick);
+                ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical)
+            }
             Mode::Refloat => {
                 let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
                 self.reference.step(pitch, rate, erpm, DT)
@@ -191,6 +200,32 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             Mode::Study(..) => unreachable!(),
         }
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Replay sensor readings at firmware precision"
+)]
+fn ride_command(
+    ride: &mut keel_core::ride::Ride,
+    pitch: f64,
+    rate: f64,
+    rotor: f64,
+    iq: f64,
+    vertical: f64,
+) -> f64 {
+    use keel_core::balance::{Bounds, Observation};
+    let sample = Observation {
+        pitch: pitch as f32,
+        rate: rate as f32,
+        speed: (rotor + rate) as f32 * keel_core::ride::RADIUS,
+        iq: iq as f32,
+        dt: DT as f32,
+    };
+    f64::from(
+        ride.update(sample, vertical as f32, Bounds::symmetric(LIMIT as f32))
+            .expect("valid rolling observation"),
+    )
 }
 
 fn run<const N: usize, const R: usize>(case: Case, mode: Mode, record: impl FnMut(Row)) -> Score {
@@ -239,6 +274,12 @@ fn trial_on<const N: usize, const R: usize>(
         let mut loads = rider.loads(case, tick, body, model);
         if matches!(mode, Mode::Study(_, momentum::Stress::Drag)) && tick >= START {
             loads.force = -case.direction * model.mass * 0.20;
+        }
+        if matches!(mode, Mode::Ride) {
+            // Sample before computing the command, with the previous interval's torque.
+            loads.motor = KT * rig.delivered_mean;
+            let imu = model.observe(state, loads).expect("valid rolling sample");
+            rig.acceleration = imu.up * state.deck.cos() - imu.forward * state.deck.sin() - 9.81;
         }
         let request = rig.command(tick, state, model, mode);
         let Some(delivered) = rig.apply(request) else {

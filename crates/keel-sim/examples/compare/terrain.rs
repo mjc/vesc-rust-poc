@@ -65,6 +65,7 @@ fn sweep<const N: usize, const R: usize>(case: Case) {
         let model = terrain.model(case);
         for (name, mode) in [
             ("Refloat", Mode::Refloat),
+            ("Ride", Mode::Ride),
             ("Fixed", Mode::Keel),
             ("Soft", Mode::Study(Policy::Soft, Stress::Clean)),
             ("Linear", Mode::Study(Policy::Linear, Stress::Clean)),
