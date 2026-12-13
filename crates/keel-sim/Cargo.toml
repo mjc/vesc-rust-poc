@@ -12,3 +12,7 @@ workspace = true
 [[example]]
 name = "compare"
 test = true
+
+[[example]]
+name = "turns"
+test = true

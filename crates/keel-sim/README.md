@@ -1,9 +1,10 @@
 # Keel host experiments
 
-Run the same synthetic rider and disturbance on independent simulated boards. Each controller receives delayed measurements from its own board. All experiments run on the host.
+Start with the flat-ground turn traces to compare course and body motion. The separate `compare` experiment runs independent simulated boards and feeds each controller delayed measurements. Both experiments run on the host.
 
 ```sh
-cargo test -p keel-sim --lib --example compare
+cargo test -p keel-sim --lib --examples
+cargo run -p keel-sim --release --example turns -- 3 6 70 15 1 > turns.csv
 cargo run -p keel-sim --release --example compare > pairs.csv
 cargo run -p keel-sim --release --example compare -- --runs > runs.csv
 cargo run -p keel-sim --release --example compare -- --trace > trace.csv
@@ -17,6 +18,18 @@ cargo run -p keel-sim --release --example compare -- --climbs compare > grade-co
 ```
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
+
+## Flat-ground circles, linked carves and figure eights
+
+Pass forward speed (m/s), minimum turn radius (m), rider mass (kg), board mass (kg) and effective rider height above the axle (m). The runner prescribes the axle course at constant speed and solves for the lateral displacement of a point rider at fixed height. It assumes no roll moment at the support, flat ground and no sideslip. It does not simulate steering, tire deformation, deck roll, motor control or the rider's reactions during entry and exit.
+
+For a circle the heading changes at speed divided by radius. For a carve or eight the heading is −A cos(phase). The phase rate gives the same peak curvature as the circle. Carves sweep ±0.5 rad about the direction of travel. The eight uses A ≈ 2.40483 rad so both lobes return to the crossing. The radius input describes the tightest turn, not the size of a lobe.
+
+Take left as positive, with speed v, heading rate w, lateral rider offset q and height h. In the rotating frame the rider's lateral acceleration is v w + q″ − w² q. The line of support gives g q/h. Equating these yields a periodic boundary problem. The solver uses the entire cycle, so it cannot supply real-time feedback. The forward acceleration −2 w q′ − w′ q means equal axle speeds can require different longitudinal forces during direction changes.
+
+Each (path, first_turn) has its own clock in seconds, with 2,048 equal intervals and a closing sample. Use time_s for alignment. A carve advances one wavelength. The other paths close. Coordinates x and y are horizontal meters and heading is unwrapped counterclockwise from +x. The axle and rider accelerations use horizontal forward and left axes, without gravity. The lean angle is atan(q/h). Force columns give the net horizontal force required at the ground in newtons. required_mu is its magnitude divided by total weight. The calculation neither checks tire grip nor predicts motor current.
+
+For a recorded comparison, identify steady circles, heading-rate reversals and crossing times. Use the observed speed and turn geometry. Project IMU measurements into common axes and account for gravity, sensor position, clock drift and sample gaps. Phone-axis gyro readings, board heading rate and course rate can differ. Keep measured channels separate from the prescribed path and the predicted body response.
 
 ## Forward runs with separate rider and board masses
 
