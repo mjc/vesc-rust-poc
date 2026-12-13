@@ -11,21 +11,8 @@ mod panel;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum Mode {
-    Handtest = 1,
-    Balance = 2,
-}
-
-impl Mode {
-    fn cap(self) -> f32 {
-        match self {
-            Self::Handtest => 2.,
-            Self::Balance => 6.,
-        }
-    }
-}
+// Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
+const HANDTEST_AMPS: f32 = 7.;
 
 #[derive(Clone, Copy)]
 struct Reading {
@@ -42,7 +29,7 @@ pub struct Session {
     reading: Option<Reading>,
     count: u32,
     generation: u32,
-    mode: Option<Mode>,
+    armed: bool,
     selected: u32,
     stage: u8,
     issued: f32,
@@ -87,13 +74,13 @@ impl Session {
         self.driving = false;
         self.issued = 0.;
         self.stage = stage;
-        self.mode = None;
+        self.armed = false;
         self.generation = self.generation.wrapping_add(1);
         self.challenge = None;
     }
 
     fn watchdog(&mut self, time: u32, motor: &impl Output) {
-        if self.mode.is_none() {
+        if !self.armed {
             return;
         }
         if self
@@ -111,7 +98,7 @@ impl Session {
         self.watchdog(time, motor);
         self.count = self.count.wrapping_add(1);
         self.reading = Some(reading);
-        if self.mode.is_some()
+        if self.armed
             && let Some(reason) = reading.reject(self.driving)
         {
             self.stop(reason, motor);
@@ -131,7 +118,7 @@ impl Session {
         if job.generation != self.generation {
             return;
         }
-        let Some(mode) = self.mode else {
+        if !self.armed {
             if let Decision::Request(a) = result {
                 self.predicted = a;
             } else {
@@ -139,9 +126,9 @@ impl Session {
             }
             self.processed = self.processed.wrapping_add(1);
             return;
-        };
+        }
         self.watchdog(time, motor);
-        if self.mode.is_none() {
+        if !self.armed {
             return;
         }
         if job.count != self.count || time.wrapping_sub(job.frame.acquired_us) > 1500 {
@@ -154,7 +141,8 @@ impl Session {
             Decision::Settling => self.stage = 3,
             Decision::Stopped(reason) => self.stop(stop_code(reason), motor),
             Decision::Request(amps) => {
-                if job.frame.pads != Pads::Both || !(-mode.cap()..=mode.cap()).contains(&amps) {
+                if job.frame.pads != Pads::Both || !(-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps)
+                {
                     self.stop(7, motor);
                     return;
                 }
@@ -186,7 +174,7 @@ fn stop_code(reason: Stop) -> u8 {
 
 struct Job {
     frame: Frame,
-    mode: Option<Mode>,
+    armed: bool,
     generation: u32,
     count: u32,
     issued: f32,
@@ -207,13 +195,13 @@ impl Worker {
         if self.last == state.count {
             return None;
         }
-        if self.last.wrapping_add(1) != state.count && state.mode.is_some() {
+        if self.last.wrapping_add(1) != state.count && state.armed {
             state.stop(5, motor);
         }
         self.last = state.count;
         Some(Job {
             frame: reading.frame,
-            mode: state.mode,
+            armed: state.armed,
             generation: state.generation,
             count: state.count,
             issued: state.issued,
@@ -227,7 +215,7 @@ impl Worker {
             self.generation = job.generation;
         }
         let mut frame = job.frame;
-        let Some(mode) = job.mode else {
+        if !job.armed {
             // Exercise the same solver on the device without feeding its proposal back.
             if let Protection::Available(bounds) = frame.protection {
                 return self
@@ -237,10 +225,10 @@ impl Worker {
             }
             self.passive = Controller::default();
             return Decision::Waiting;
-        };
+        }
         if let Protection::Available(ref mut bounds) = frame.protection {
-            bounds.low = bounds.low.max(-mode.cap());
-            bounds.high = bounds.high.min(mode.cap());
+            bounds.low = bounds.low.max(-HANDTEST_AMPS);
+            bounds.high = bounds.high.min(HANDTEST_AMPS);
         }
         self.bench.tick(frame, time, job.issued)
     }

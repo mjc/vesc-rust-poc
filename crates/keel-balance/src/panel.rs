@@ -1,15 +1,15 @@
 use super::{
-    AppDataHandler, AppDataPacket, AppDataReply, Mode, Output, Pads, Panel, Session,
+    AppDataHandler, AppDataPacket, AppDataReply, Output, Pads, Panel, Session,
     StatefulCallbackContext, now,
 };
 use vesc_protocol::buffer::{CursorError, LeWriter};
 
 impl Session {
-    pub(super) fn select(&mut self, mode: Mode, time: u32) -> bool {
+    fn arm(&mut self, time: u32) -> bool {
         let Some(r) = self.reading else {
             return false;
         };
-        if self.mode.is_some()
+        if self.armed
             || self.driving
             || r.frame.pads != Pads::Released
             || r.reject(false).is_some()
@@ -22,7 +22,7 @@ impl Session {
         }
         self.generation = self.generation.wrapping_add(1);
         self.selected = time;
-        self.mode = Some(mode);
+        self.armed = true;
         self.stage = 1;
         self.predicted = 0.;
         true
@@ -40,22 +40,16 @@ impl Session {
         match action {
             [0] => {}
             [3] => self.stop(0, motor),
-            [kind @ (1 | 2), a, b, c, d] => {
+            // Old clients label commands 1 and 2 as 2 A and 6 A. Reject both.
+            [4, a, b, c, d] => {
                 let token = u32::from_le_bytes([*a, *b, *c, *d]);
                 accepted = self.challenge.take() == Some(token)
                     && time.wrapping_sub(token) < 750_000
-                    && self.select(
-                        if *kind == 1 {
-                            Mode::Handtest
-                        } else {
-                            Mode::Balance
-                        },
-                        time,
-                    );
+                    && self.arm(time);
             }
             _ => return None,
         }
-        if self.mode.is_none() {
+        if !self.armed {
             self.challenge = Some(time);
         }
         self.encode(time, accepted).ok()
@@ -66,7 +60,7 @@ impl Session {
         let mut w = LeWriter::new(&mut bytes);
         w.write_bytes(b"KEEL\x02")?;
         w.write_u8(u8::from(accepted))?;
-        w.write_u8(self.mode.map_or(0, |m| m as u8))?;
+        w.write_u8(u8::from(self.armed))?;
         w.write_u8(self.stage)?;
         w.write_u32(time)?;
         w.write_u32(self.count)?;

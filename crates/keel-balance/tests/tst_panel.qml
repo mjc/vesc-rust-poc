@@ -49,16 +49,18 @@ TestCase {
     function test_select_does_not_claim_engagement() {
         var hand = findChild(panel,"handtest")
         verify(!hand.enabled)
+        compare(hand.text,"Arm handtest  ·  ±7 A")
+        verify(!findChild(panel,"balance"))
         respond(0,0,321)
         tryVerify(function(){return hand.enabled && hand.width > 0})
         waitForRendering(panel)
         mouseClick(hand)
         compare(VescIf.writes.length,1)
-        compare(VescIf.writes[0].join(), "75,69,69,76,2,1,65,1,0,0")
+        compare(VescIf.writes[0].join(), "75,69,69,76,2,4,65,1,0,0")
         verify(!hand.enabled)
         respond(1,2,400)
         compare(panel.mode,1)
-        verify(!findChild(panel,"balance").enabled)
+        verify(!findChild(panel,"handtest").enabled)
         compare(panel.stage,2)
         respond(1,4,490)
         respond(0,0,440)
@@ -74,7 +76,7 @@ TestCase {
         respond(0,0,900)
         VescIf.portConnected = false
         verify(!panel.live)
-        verify(!findChild(panel,"balance").enabled)
+        verify(!findChild(panel,"handtest").enabled)
         compare(VescIf.writes.length,0)
     }
 }

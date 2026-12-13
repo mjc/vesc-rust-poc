@@ -39,9 +39,9 @@ Rectangle {
         expiry.stop()
     }
     function send(op) {
-        if (!connected || ((op === 1 || op === 2) && !selectable))
+        if (!connected || (op === 4 && !selectable))
             return
-        var data = new Uint8Array(op === 1 || op === 2 ? 10 : 6)
+        var data = new Uint8Array(op === 4 ? 10 : 6)
         data.set([75,69,69,76,2,op])
         if (data.length === 10)
             new DataView(data.buffer).setUint32(6, tick, true)
@@ -56,7 +56,7 @@ Rectangle {
             return
         var v = new DataView(data)
         if (v.getUint32(0) !== 0x4b45454c || v.getUint8(4) !== 2 ||
-            v.getUint8(5) > 1 || v.getUint8(6) > 2 || v.getUint8(7) >= states.length)
+            v.getUint8(5) > 1 || v.getUint8(6) > 1 || v.getUint8(7) >= states.length)
             return
         var next = v.getUint32(8,true)
         if (live && ((next - tick) >>> 0) >= 0x80000000)
@@ -114,7 +114,7 @@ Rectangle {
         Text {
             Layout.fillWidth: true
             text: !root.live ? "Board status unknown" :
-                (root.mode === 1 ? "Handtest  ·  " : root.mode === 2 ? "Balance  ·  " : "") + root.states[root.stage]
+                (root.mode === 1 ? "Armed  ·  " : "") + root.states[root.stage]
             color: root.live && root.mode === 0 && root.stage === 0 ? root.mint : root.amber
             font.pixelSize: 19; font.bold: true; wrapMode: Text.Wrap
         }
@@ -168,20 +168,14 @@ Rectangle {
                     font.pixelSize: 13; wrapMode: Text.Wrap
                 }
                 Button {
-                    objectName: "handtest"; text: "Select handtest  ·  2 A"
+                    objectName: "handtest"; text: "Arm handtest  ·  ±7 A"
                     Layout.fillWidth: true; Layout.preferredHeight: 48
                     enabled: root.selectable
-                    onClicked: root.send(1)
-                }
-                Button {
-                    objectName: "balance"; text: "Select bench balance  ·  6 A"
-                    Layout.fillWidth: true; Layout.preferredHeight: 48
-                    enabled: root.selectable
-                    onClicked: root.send(2)
+                    onClicked: root.send(4)
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: root.notice || "Select a mode with the pads clear. Closing this panel does not disarm the board."
+                    text: root.notice || "Arm with both pads clear. Closing this panel does not disarm the board."
                     color: root.ink; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
             }

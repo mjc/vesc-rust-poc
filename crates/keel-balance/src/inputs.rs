@@ -1,5 +1,5 @@
 use super::{
-    Firmware, Frame, Observation, Pads, Protection, Reading, Sample, Session,
+    Firmware, Frame, HANDTEST_AMPS, Observation, Pads, Protection, Reading, Sample, Session,
     StatefulCallbackContext, now,
 };
 use keel_core::lifecycle::{Electrical, Envelope};
@@ -53,8 +53,8 @@ impl Reading {
         };
         let volts = motor.input_voltage().voltage().as_volts();
         let limits = Envelope {
-            drive_a: positive_cap(motor.drive_current_limit().as_amps(), 6.),
-            brake_a: positive_cap(motor.brake_current_limit().as_amps(), 6.),
+            drive_a: positive_cap(motor.drive_current_limit().as_amps(), HANDTEST_AMPS),
+            brake_a: positive_cap(motor.brake_current_limit().as_amps(), HANDTEST_AMPS),
             min_v: 50.,
             max_v: 62.,
             max_motor_c: positive_cap(

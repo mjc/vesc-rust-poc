@@ -30,32 +30,30 @@ fn no_motion_on_startup_or_held_contact() {
     let mut rig = Rig::default();
     rig.run(300, Pads::Both);
     assert_eq!(rig.motor.calls.get(), 0);
-    rig.select(1);
+    rig.arm();
     rig.run(150, Pads::Both);
     assert_eq!(rig.motor.calls.get(), 0);
 }
 
 #[test]
-fn both_modes_require_release_then_contact_and_cancel_on_loss() {
-    for (mode, cap) in [(1, 2.), (2, 6.)] {
-        for direction in [-1., 1.] {
-            let mut rig = Rig::default();
-            rig.input.sample.pitch = direction * 0.03;
-            rig.select(mode);
-            rig.run(60, Pads::Released);
-            rig.run(70, Pads::Both);
-            assert_eq!(rig.motor.calls.get(), 0);
-            rig.run(20, Pads::Both);
-            assert!(rig.motor.calls.get() > 0);
-            assert!(rig.session.issued * direction > 0.);
-            assert!(rig.motor.peak.get() <= cap);
-            rig.run(1, Pads::One);
-            assert!(rig.session.mode.is_none());
-            assert_eq!(rig.motor.releases.get(), 1);
-            let calls = rig.motor.calls.get();
-            rig.run(160, Pads::Both);
-            assert_eq!(rig.motor.calls.get(), calls);
-        }
+fn handtest_requires_release_then_contact_and_cancels_on_loss() {
+    for direction in [-1., 1.] {
+        let mut rig = Rig::default();
+        rig.input.sample.pitch = direction * 0.03;
+        rig.arm();
+        rig.run(60, Pads::Released);
+        rig.run(70, Pads::Both);
+        assert_eq!(rig.motor.calls.get(), 0);
+        rig.run(20, Pads::Both);
+        assert!(rig.motor.calls.get() > 0);
+        assert!(rig.session.issued * direction > 0.);
+        assert!(rig.motor.peak.get() <= 7.);
+        rig.run(1, Pads::One);
+        assert!(!rig.session.armed);
+        assert_eq!(rig.motor.releases.get(), 1);
+        let calls = rig.motor.calls.get();
+        rig.run(160, Pads::Both);
+        assert_eq!(rig.motor.calls.get(), calls);
     }
 }
 
@@ -102,7 +100,7 @@ impl Default for Rig {
                 acquired_us: u32::MAX - 150_000,
                 roll: 0.,
                 pads: Pads::Released,
-                protection: Protection::Available(Bounds::symmetric(6.)),
+                protection: Protection::Available(Bounds::symmetric(7.)),
             },
         };
         rig.run(2, Pads::Released);
@@ -110,14 +108,13 @@ impl Default for Rig {
     }
 }
 impl Rig {
-    fn select(&mut self, mode: u8) {
+    fn arm(&mut self) {
         let t = self.input.acquired_us.wrapping_add(500);
         let status = self
             .session
             .packet(b"KEEL\x02\x00", t, &self.motor)
             .unwrap();
-        let mut packet = *b"KEEL\x02\x01\0\0\0\0";
-        packet[5] = mode;
+        let mut packet = *b"KEEL\x02\x04\0\0\0\0";
         packet[6..].copy_from_slice(&status[8..12]);
         self.session.packet(&packet, t, &self.motor).unwrap();
     }
@@ -147,7 +144,7 @@ impl Rig {
     }
     fn engaged() -> Self {
         let mut rig = Self::default();
-        rig.select(1);
+        rig.arm();
         rig.run(54, Pads::Released);
         rig.run(85, Pads::Both);
         assert!(rig.session.driving);
@@ -158,7 +155,7 @@ impl Rig {
 #[test]
 fn one_zone_or_interrupted_contact_never_engages() {
     let mut rig = Rig::default();
-    rig.select(1);
+    rig.arm();
     rig.run(55, Pads::Released);
     for _ in 0..4 {
         rig.run(200, Pads::One);
@@ -175,7 +172,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
         let t = rig.input.acquired_us.wrapping_add(500);
         let old = Job {
             frame: rig.input,
-            mode: s.mode,
+            armed: s.armed,
             generation: s.generation,
             count: s.count,
             issued: s.issued,
@@ -212,7 +209,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
         rig.session
             .finish(&old, Decision::Request(1.), t, 100, &rig.motor);
         assert_eq!(rig.motor.calls.get(), before);
-        assert!(!rig.session.driving && rig.session.mode.is_none());
+        assert!(!rig.session.driving && !rig.session.armed);
     }
 }
 fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
@@ -239,16 +236,21 @@ fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
 
 #[test]
 fn package_requires_both_physical_zones_and_releases_on_either_edge() {
-    use vescpkg_rs::{InputVoltage, QCurrent, test_support::FirmwareTest};
+    for (drive, brake, expected) in [(20., 20., 7.), (4., 20., 4.), (20., 3., 3.)] {
+        exercise_footpad(drive, brake, expected);
+    }
+}
+
+fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
+    use vescpkg_rs::{InputVoltage, MotorCurrentLimit, QCurrent, test_support::FirmwareTest};
     let fw = FirmwareTest::new()
+        .with_motor_current_limits(
+            MotorCurrentLimit::new(Current::from_amps(drive)),
+            MotorCurrentLimit::new(Current::from_amps(brake)),
+        )
         .with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)))
         .with_q_axis_current(QCurrent::new(Current::ZERO));
     fw.set_imu_ready(true);
-    fw.set_imu_attitude(
-        Angle::from_degrees(0.),
-        Angle::from_degrees(-1.),
-        Angle::from_degrees(0.),
-    );
     let package = fw.start_package::<KeelBalance>().unwrap();
     let mut worker = Worker::default();
     let mut ticks = 0;
@@ -269,10 +271,15 @@ fn package_requires_both_physical_zones_and_releases_on_either_edge() {
                 .unwrap();
         }
     };
-    for (a, b) in [(2.4, 0.), (0., 2.4)] {
+    for (a, b, direction) in [(2.4, 0., 1.), (0., 2.4, -1.)] {
+        fw.set_imu_attitude(
+            Angle::from_degrees(0.),
+            Angle::from_degrees(-direction),
+            Angle::from_degrees(0.),
+        );
         simulate(0., 0., 3);
         let status = package.app_data::<Panel>(b"KEEL\x02\x00").unwrap();
-        let mut select = *b"KEEL\x02\x01\0\0\0\0";
+        let mut select = *b"KEEL\x02\x04\0\0\0\0";
         select[6..].copy_from_slice(&status.reply().unwrap()[8..12]);
         let selected = package.app_data::<Panel>(&select).unwrap();
         assert_eq!(&selected.reply().unwrap()[5..8], &[1, 1, 1]);
@@ -283,7 +290,18 @@ fn package_requires_both_physical_zones_and_releases_on_either_edge() {
         assert_eq!(fw.current_command_count(), issued);
         simulate(2.4, 2.4, 90);
         assert!(fw.current_command_count() > issued);
-        assert!((0.0..=2.).contains(&fw.commanded_current().current().as_amps()));
+        fw.set_imu_attitude(
+            Angle::from_degrees(0.),
+            Angle::from_degrees(-5. * direction),
+            Angle::from_degrees(0.),
+        );
+        simulate(2.4, 2.4, 40);
+        let issued = fw.commanded_current().current().as_amps();
+        assert!(
+            (issued - direction * expected).abs() < 1e-4,
+            "expected {} A, got {issued}",
+            direction * expected
+        );
         simulate(a, b, 1);
         assert_eq!(fw.motor_release_count(), releases + 1);
         assert!(!package.with_state_mut(|s| s.driving).unwrap());
@@ -293,10 +311,10 @@ fn package_requires_both_physical_zones_and_releases_on_either_edge() {
 }
 
 #[test]
-fn selection_needs_a_fresh_board_reply_and_cannot_change_an_active_mode() {
+fn arming_needs_a_fresh_board_reply_and_cannot_restart_an_active_session() {
     let mut rig = Rig::default();
     let t = rig.input.acquired_us.wrapping_add(500);
-    let mut request = *b"KEEL\x02\x02\0\0\0\0";
+    let mut request = *b"KEEL\x02\x04\0\0\0\0";
     request[6..].copy_from_slice(&t.to_le_bytes());
     assert_eq!(rig.session.packet(&request, t, &rig.motor).unwrap()[5], 0);
     rig.run(400, Pads::Released);
@@ -306,13 +324,15 @@ fn selection_needs_a_fresh_board_reply_and_cannot_change_an_active_mode() {
             .unwrap()[5],
         0
     );
-    rig.select(1);
+    rig.arm();
     rig.run(55, Pads::Released);
     rig.run(80, Pads::Both);
-    rig.select(2);
-    assert!(matches!(rig.session.mode, Some(Mode::Handtest)));
+    let selected = rig.session.selected;
+    rig.arm();
+    assert!(rig.session.armed);
+    assert_eq!(rig.session.selected, selected);
     rig.run(1, Pads::One);
-    assert!(rig.session.mode.is_none());
+    assert!(!rig.session.armed);
 }
 
 #[test]
@@ -322,7 +342,7 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
         let now = rig.input.acquired_us;
         let job = Job {
             frame: rig.input,
-            mode: rig.session.mode,
+            armed: rig.session.armed,
             generation: rig.session.generation,
             count: rig.session.count,
             issued: rig.session.issued,
@@ -341,6 +361,20 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
         );
         assert_eq!(rig.motor.calls.get(), issued);
         assert_eq!(rig.motor.releases.get(), 1);
-        assert!(rig.session.mode.is_none());
+        assert!(!rig.session.armed);
+    }
+}
+
+#[test]
+fn old_panel_requests_cannot_arm_the_higher_limit() {
+    let mut rig = Rig::default();
+    let t = rig.input.acquired_us.wrapping_add(500);
+    for op in [1, 2] {
+        rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
+        let mut request = *b"KEEL\x02\x00\0\0\0\0";
+        request[5] = op;
+        request[6..].copy_from_slice(&t.to_le_bytes());
+        assert!(rig.session.packet(&request, t, &rig.motor).is_none());
+        assert!(!rig.session.armed);
     }
 }
