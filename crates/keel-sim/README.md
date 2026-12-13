@@ -29,7 +29,26 @@ Take left as positive, with speed v, heading rate w, lateral rider offset q and 
 
 Each (path, first_turn) has its own clock in seconds, with 2,048 equal intervals and a closing sample. Use time_s for alignment. A carve advances one wavelength. The other paths close. Coordinates x and y are horizontal meters and heading is unwrapped counterclockwise from +x. The axle and rider accelerations use horizontal forward and left axes, without gravity. The lean angle is atan(q/h). Force columns give the net horizontal force required at the ground in newtons. required_mu is its magnitude divided by total weight. The calculation neither checks tire grip nor predicts motor current.
 
-For a recorded comparison, identify steady circles, heading-rate reversals and crossing times. Use the observed speed and turn geometry. Project IMU measurements into common axes and account for gravity, sensor position, clock drift and sample gaps. Phone-axis gyro readings, board heading rate and course rate can differ. Keep measured channels separate from the prescribed path and the predicted body response.
+### Check a board recording
+
+Use the firmware reader with the installed package. It sends no motor commands and changes no settings. Keel itself only reads sensors and cannot balance the board. Keep it unoccupied.
+
+```sh
+cargo run -p cargo-vescpkg -- motion-log --device "VESC BLE UART" --samples 100 --output motion.csv
+cargo run -p keel-sim --release --example turns -- --check motion.csv
+```
+
+Start with a stationary recording. The report shows sensor noise, speed, sample rate, largest gap and maximum time between paired reads. Each channel uses the midpoint of its host request and reply. Sensor age inside the firmware remains unknown. The checker rejects firmware faults, changes of controller, multiple controllers, inconsistent clocks and unusable orientations.
+
+For moving data on flat ground the checker projects the gyro and accelerometer onto horizontal heading and left axes using the firmware quaternion. It compares left acceleration with speed times heading rate. It interpolates firmware speed between adjacent readings up to 250 ms apart and skips speeds below 0.05 m/s in magnitude. Check the moving pair count before interpreting the residual. Wheel calibration, slip, sensor position, attitude error and transport delay can all affect it.
+
+To compare one complete recorded period with a prescribed path, supply the path (`circle`, `carve` or `eight`), first turn (`left` or `right`), speed in m/s, minimum radius in meters and start time in seconds from the first IMU midpoint. For carves and eights, start at a heading-rate zero crossing into the first turn.
+
+```sh
+cargo run -p keel-sim --release --example turns -- --check recorded.csv carve left 3 6 0.5
+```
+
+The report gives sample RMS errors for speed, heading rate and left acceleration without fitting the path to the recording. Each channel needs at least 20 samples per period. Gaps and read skew must be at most 0.5 s and at most 5% of a period. These checks evaluate axle kinematics. The board sensors alone cannot verify rider lean or the predicted forces.
 
 ## Forward runs with separate rider and board masses
 

@@ -137,6 +137,16 @@ cargo run -p cargo-vescpkg -- lisp-stats --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 ```
 
+`motion-log` requires a new output path and accepts 1 to 65,535 samples
+(default 100). It requests IMU data and selective setup values in sequence on
+one connection. Each complete pair includes both request and reply times in
+microseconds from capture start. A disconnect leaves completed rows in place.
+The firmware reports angles in radians, gyro rates in degrees per second and
+acceleration in g. Speed depends on firmware calibration. The current columns
+are filtered setup totals across controllers, unsuitable for measuring
+individual motor Iq. See the [Keel turn checks](../crates/keel-sim/README.md#check-a-board-recording)
+for timing and motion analysis.
+
 Package-specific read-only probes:
 
 ```console

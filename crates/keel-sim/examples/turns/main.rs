@@ -3,6 +3,7 @@
 use std::f64::consts::TAU;
 use std::io::{self, Write};
 
+mod capture;
 #[cfg(test)]
 mod tests;
 
@@ -191,6 +192,11 @@ fn report(cfg: Setup, mut out: impl Write) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, file, options @ ..] = args.as_slice()
+        && flag == "--check"
+    {
+        return capture::check(file, options);
+    }
     let cfg = match args.as_slice() {
         [speed, radius, rider, board, height] => {
             Setup::parse([speed, radius, rider, board, height])
@@ -199,7 +205,7 @@ fn main() -> io::Result<()> {
     };
     let Some(cfg) = cfg else {
         eprintln!(
-            "usage: turns SPEED_M_S (0.1..30) MIN_RADIUS_M (0.25..100) RIDER_KG (1..500) BOARD_KG (1..100) COM_HEIGHT_M (0.1..3)"
+            "usage: turns SPEED_M_S (0.1..30) MIN_RADIUS_M (0.25..100) RIDER_KG (1..500) BOARD_KG (1..100) COM_HEIGHT_M (0.1..3)\n       turns --check FILE [circle|carve|eight left|right SPEED_M_S MIN_RADIUS_M START_S]"
         );
         std::process::exit(2);
     };
