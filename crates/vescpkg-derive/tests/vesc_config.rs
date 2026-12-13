@@ -20,8 +20,9 @@ mod strict_configs {
     )]
 
     use vescpkg_rs::{
-        Angle, AngularVelocity, ElectricalSpeed, Frequency, MotorCurrent, MotorCurrentLimit, Ratio,
-        Rpm, SampleRate, Speed, VescConfig, VescSeconds, Voltage, WireByte,
+        Angle, AngularVelocity, BmsTemperature, ElectricalSpeed, Frequency, MotorCurrent,
+        MotorCurrentLimit, Ratio, Rpm, SampleRate, Speed, VescConfig, VescSeconds, Voltage,
+        WireByte,
     };
 
     /// Total Refloat custom-config image size.
@@ -251,6 +252,68 @@ mod strict_configs {
         pub const START: usize = 4;
     }
 
+    /// Trait codecs use their symbolic widths and generated typed descriptors.
+    #[derive(Debug, Clone, Copy, PartialEq, VescConfig)]
+    pub struct TraitCodecConfig {
+        /// Electrical speed codec.
+        pub erpm: ElectricalSpeed,
+        /// Duration codec.
+        pub duration: VescSeconds,
+        /// Voltage codec.
+        pub voltage: Voltage,
+        /// Sample rate codec.
+        pub sample_rate: SampleRate,
+        /// Signed byte BMS temperature codec.
+        pub temperature: BmsTemperature,
+        /// Signed integer codec.
+        pub signed: i16,
+        /// Floating point codec.
+        pub floating: f32,
+    }
+
+    /// A scale expression may refer to an associated constant on its config.
+    #[derive(Debug, Clone, Copy, PartialEq, VescConfig)]
+    pub struct AssociatedScaleConfig {
+        /// Scaled field whose scale comes from the config type.
+        #[vesc_config(scale = Self::SCALE)]
+        pub angle: Angle,
+    }
+
+    impl AssociatedScaleConfig {
+        /// Scale used for the encoded angle.
+        pub const SCALE: f32 = 100.0;
+    }
+
+    /// First nested image section.
+    #[derive(Debug, Clone, Copy, PartialEq, VescConfig)]
+    #[vesc_config(len = 16, signature = [1, 2, 3, 4])]
+    pub struct NestedSectionA {
+        /// Section A payload.
+        #[vesc_config(offset = 4)]
+        pub a: u16,
+    }
+
+    /// Second nested image section.
+    #[derive(Debug, Clone, Copy, PartialEq, VescConfig)]
+    #[vesc_config(len = 16, signature = [1, 2, 3, 4])]
+    pub struct NestedSectionB {
+        /// Section B payload.
+        #[vesc_config(offset = 8)]
+        pub b: u8,
+    }
+
+    /// Root config whose sections share one serialized image.
+    #[derive(Debug, Clone, Copy, PartialEq, VescConfig)]
+    #[vesc_config(len = 16, signature = [1, 2, 3, 4], image = NestedRootImage)]
+    pub struct NestedRoot {
+        /// First nested section.
+        #[vesc_config(section)]
+        pub section_a: NestedSectionA,
+        /// Second nested section.
+        #[vesc_config(section)]
+        pub section_b: NestedSectionB,
+    }
+
     /// Config exercising out-of-order explicit offsets (`a` at 8, `b` at 7) followed by implicit `c`
     /// placed at the high-water mark (offset 10) without overlapping `a`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, VescConfig)]
@@ -267,9 +330,11 @@ mod strict_configs {
 }
 
 use strict_configs::{
-    Level, OutOfOrderExplicitThenImplicit, ParkingBrakeMode, REFLOAT_LEN, RefloatMappedFields,
+    AssociatedScaleConfig, Level, NestedRoot, NestedRootImage, NestedSectionA, NestedSectionB,
+    OutOfOrderExplicitThenImplicit, ParkingBrakeMode, REFLOAT_LEN, RefloatMappedFields,
     RefloatMappedView, RefloatSampleConfig, RefloatSampleImage, RefloatSampleView,
     SequentialConfig, SignaturelessCustomConfig, StrictMode, SymbolicAndCustomScaledConfig,
+    TraitCodecConfig,
 };
 use vescpkg_rs::{
     Angle, AngularVelocity, CustomConfigImage, ElectricalSpeed, Frequency, MotorCurrent, Ratio,
@@ -355,6 +420,80 @@ fn sequential_config_round_trips_struct_view_and_editor() {
     let mut bad_mode = wire;
     bad_mode[31] = 77;
     assert_eq!(SequentialConfig::from_serialized(&bad_mode), None);
+}
+
+#[test]
+fn trait_codec_fields_round_trip_through_image_view_and_editor() {
+    let cfg = TraitCodecConfig {
+        erpm: ElectricalSpeed::from_revolutions_per_minute(1200.0),
+        duration: VescSeconds::from_seconds(0.25),
+        voltage: Voltage::from_volts(2.15),
+        sample_rate: SampleRate::from_hertz(500.0),
+        temperature: vescpkg_rs::BmsTemperature::from_degrees_celsius(-12),
+        signed: -321,
+        floating: 1.75,
+    };
+    let mut image = cfg.to_image().expect("encode trait codecs");
+    let view = TraitCodecConfig::view(&image);
+    assert!((view.erpm().as_revolutions_per_minute() - 1200.0).abs() < 1e-4);
+    assert!((view.duration().as_seconds() - 0.25).abs() < 1e-4);
+    assert!((view.voltage().as_volts() - 2.15).abs() < 1e-4);
+    assert!((view.sample_rate().as_hertz() - 500.0).abs() < 1e-4);
+    assert_eq!(view.temperature(), cfg.temperature);
+    assert_eq!(view.signed(), -321);
+    assert!((view.floating() - 1.75).abs() < 1e-6);
+
+    let decoded = TraitCodecConfig::decode_from_image(&image).expect("decode trait codecs");
+    assert_eq!(decoded, cfg);
+
+    {
+        let mut editor = TraitCodecConfig::edit(&mut image);
+        assert!(editor.set_signed(222));
+        assert!(editor.set_floating(2.5));
+        assert!(editor.set_temperature(vescpkg_rs::BmsTemperature::from_degrees_celsius(7)));
+    }
+    let view = TraitCodecConfig::view(&image);
+    assert_eq!(view.signed(), 222);
+    assert!((view.floating() - 2.5).abs() < 1e-6);
+    assert_eq!(view.temperature().to_config_byte(), 7);
+}
+
+#[test]
+fn associated_scale_expression_is_supported() {
+    let cfg = AssociatedScaleConfig {
+        angle: Angle::from_degrees(12.5),
+    };
+    let image = cfg.to_image().expect("encode associated scale");
+    let view = AssociatedScaleConfig::view(&image);
+    assert!((view.angle().as_degrees() - 12.5).abs() < 1e-4);
+}
+
+#[test]
+fn nested_sections_share_image_and_encode_decode() {
+    let cfg = NestedRoot {
+        section_a: NestedSectionA { a: 0x1234 },
+        section_b: NestedSectionB { b: 0x56 },
+    };
+    let image = cfg.to_image().expect("encode nested sections");
+    let typed_image = NestedRootImage::from_image(image);
+    assert_eq!(typed_image.section_a().a(), 0x1234);
+    assert_eq!(typed_image.section_b().b(), 0x56);
+
+    let view = NestedRoot::view(&image);
+    assert_eq!(view.section_a().a(), 0x1234);
+    assert_eq!(view.section_b().b(), 0x56);
+
+    let decoded = NestedRoot::decode_from_image(&image).expect("decode sections");
+    assert_eq!(decoded, cfg);
+
+    let replacement = NestedRoot {
+        section_a: NestedSectionA { a: 0xabcd },
+        section_b: NestedSectionB { b: 0xef },
+    };
+    let mut edited = image;
+    assert!(replacement.encode_to_image(&mut edited));
+    assert_eq!(NestedSectionA::view(&edited).a(), 0xabcd);
+    assert_eq!(NestedSectionB::view(&edited).b(), 0xef);
 }
 
 #[test]

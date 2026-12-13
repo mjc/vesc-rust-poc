@@ -5,6 +5,8 @@ use core::time::Duration;
 
 use super::{FirmwareThread, FirmwareThreads, ThreadContext};
 
+pub(crate) const MIN_WORKER_SLEEP: Duration = Duration::from_micros(100);
+
 /// A stateful firmware worker whose one-time initialization and bounded
 /// iteration are separated from the firmware sleep/termination loop so both
 /// STM32 firmware and host `FirmwareTest` execute the exact same code.
@@ -53,7 +55,7 @@ impl<W: Worker> FirmwareThread for WorkerThread<W> {
                 }
             }
             match worker.step(ctx) {
-                Some(sleep) => next_sleep = sleep.max(Duration::from_micros(100)),
+                Some(sleep) => next_sleep = sleep.max(MIN_WORKER_SLEEP),
                 None => break,
             }
         }

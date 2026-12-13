@@ -31,6 +31,7 @@ const CLIPPY_FLAGS: &[&str] = &["-D", "warnings"];
 const CLIPPY_PEDANTIC_FLAGS: &[&str] = &["-D", "warnings", "-W", "clippy::pedantic"];
 const PEDANTIC_PACKAGES: &[&str] = &[
     "vesc-protocol",
+    "vescpkg-derive",
     "float-out-boy-protocol",
     "vescpkg-rs-sys",
     "vescpkg-rs-units",

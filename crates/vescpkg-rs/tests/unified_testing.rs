@@ -92,6 +92,63 @@ impl Worker for UnspawnedWorker {
     }
 }
 
+struct ZeroDelayWorkerPackage;
+impl VescPackage for ZeroDelayWorkerPackage {
+    type State = QuietState;
+
+    fn start(
+        start: PackageStart<'_>,
+    ) -> Result<StatefulPackageStart<'_, Self::State>, PackageStartError> {
+        let mut start = start.install_runtime_state(QuietState)?;
+        start.spawn_threads(vescpkg_rs::ThreadSpec::worker::<UnspawnedWorker, 1_024>(
+            vescpkg_rs::thread_name!("zero-delay"),
+        ))?;
+        Ok(start)
+    }
+}
+
+#[test]
+fn test_worker_clamps_zero_delay_to_minimum_firmware_tick() {
+    let fw = FirmwareTest::new();
+    let pkg = fw
+        .start_package::<ZeroDelayWorkerPackage>()
+        .expect("package start");
+    let mut worker = pkg.worker::<UnspawnedWorker>().expect("spawned worker");
+    assert_eq!(worker.step(), Some(Duration::from_micros(100)));
+    assert!(pkg.stop());
+}
+
+#[test]
+fn custom_config_codec_fields_round_trip_big_endian_values() {
+    use vescpkg_rs::{
+        CustomConfigCodecField, CustomConfigEditableField, CustomConfigEditor, CustomConfigImage,
+    };
+
+    let mut bytes = [0_u8; 16];
+    {
+        let mut editor = CustomConfigEditor::from_bytes(&mut bytes);
+        assert!(CustomConfigCodecField::<i8>::new(4).write_field(&mut editor, -2));
+        assert!(CustomConfigCodecField::<u16>::new(5).write_field(&mut editor, 0x1234));
+        assert!(CustomConfigCodecField::<i32>::new(7).write_field(&mut editor, -0x0123_4567));
+        assert!(CustomConfigCodecField::<f32>::new(11).write_field(&mut editor, 1.5));
+    }
+
+    let image = CustomConfigImage::from_raw_bytes(bytes);
+    assert_eq!(CustomConfigCodecField::<i8>::new(4).read(&image), Some(-2));
+    assert_eq!(
+        CustomConfigCodecField::<u16>::new(5).read(&image),
+        Some(0x1234)
+    );
+    assert_eq!(
+        CustomConfigCodecField::<i32>::new(7).read(&image),
+        Some(-0x0123_4567)
+    );
+    assert_eq!(
+        CustomConfigCodecField::<f32>::new(11).read(&image),
+        Some(1.5)
+    );
+}
+
 #[test]
 fn unregistered_callbacks_and_worker_are_absent() {
     let fw = FirmwareTest::new();

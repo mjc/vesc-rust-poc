@@ -212,12 +212,71 @@ mod strict_messages {
         #[vesc_message(scale = TEN, wire = u16)]
         pub positive_value: f32,
     }
+
+    /// VESC float32-auto wire representation.
+    #[derive(Debug, Clone, Copy, PartialEq, VescMessage)]
+    pub struct AutoFloatMessage {
+        /// Float encoded with the VESC compact float32-auto format.
+        #[vesc_message(float32_auto)]
+        pub value: f32,
+    }
+
+    /// Exercises `Self::` references in scaled field attributes.
+    #[derive(Debug, Clone, Copy, PartialEq, VescMessage)]
+    pub struct SelfScaleOffset {
+        /// Scaled using the associated constants above.
+        #[vesc_message(scale = Self::SCALE, offset = Self::OFFSET, wire = i16)]
+        pub value: f32,
+    }
+
+    impl SelfScaleOffset {
+        /// Test scale value.
+        pub const SCALE: f32 = 10.0;
+        /// Test offset value.
+        pub const OFFSET: f32 = 5.0;
+    }
+
+    /// Nested payload used by the tagged enum fixture.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, VescMessage)]
+    pub struct NestedPayload {
+        /// Payload byte.
+        pub code: u8,
+        /// Payload word.
+        pub count: u16,
+    }
+
+    /// Tagged light information commands.
+    #[derive(Debug, Clone, Copy, PartialEq, VescMessage)]
+    #[vesc_message(prefix = [101])]
+    pub enum LightInfoCommand {
+        /// Light information is disabled.
+        #[vesc_message(prefix = [25, 0])]
+        LightInfoDisabled,
+        /// Light information is enabled with fixed fields.
+        #[vesc_message(prefix = [25, 3])]
+        LightInfoEnabled {
+            /// Brightness channel values.
+            brightness: [u8; 3],
+            /// Reserved bytes.
+            reserved: [u8; 6],
+        },
+        /// Float payload variant.
+        #[vesc_message(id = 29)]
+        Level {
+            /// Automatic compact float value.
+            #[vesc_message(float32_auto)]
+            level: f32,
+        },
+        /// Nested payload variant.
+        #[vesc_message(id = 30)]
+        Fault(NestedPayload),
+    }
 }
 
 use strict_messages::{
-    AllPrimitivesMessage, BoundedChannel, CMD_ID, ConstScaleAndNegativeOffset,
-    CustomCodecAndSaturation, EmptyNamedCommand, LittleEndianHeader, Mode, PKG_ID, PingCommand,
-    TelemetryFrame, encode_small,
+    AllPrimitivesMessage, AutoFloatMessage, BoundedChannel, CMD_ID, ConstScaleAndNegativeOffset,
+    CustomCodecAndSaturation, EmptyNamedCommand, LightInfoCommand, LittleEndianHeader, Mode,
+    NestedPayload, PKG_ID, PingCommand, SelfScaleOffset, TelemetryFrame, encode_small,
 };
 use vescpkg_rs::{Angle, Ratio, Voltage};
 
@@ -452,4 +511,63 @@ fn const_scale_and_finite_negative_offset_round_trip() {
     let neg_decoded = ConstScaleAndNegativeOffset::decode(&neg_wire).expect("decode neg");
     assert!((neg_decoded.bias_value - (-2.05)).abs() < 1e-4);
     assert!((neg_decoded.positive_value - 0.1).abs() < 1e-4);
+}
+
+#[test]
+fn float32_auto_round_trip_and_flushes_subnormal() {
+    let msg = AutoFloatMessage { value: 1.5 };
+    let bytes = msg.to_wire_bytes();
+    assert_eq!(AutoFloatMessage::WIRE_LEN, 4);
+    assert_eq!(AutoFloatMessage::decode(&bytes), Some(msg));
+
+    let tiny = AutoFloatMessage { value: 1.4e-38 };
+    assert_eq!(
+        AutoFloatMessage::decode(&tiny.to_wire_bytes()),
+        Some(AutoFloatMessage { value: 0.0 })
+    );
+}
+
+#[test]
+fn self_scale_and_offset_round_trip() {
+    let message = SelfScaleOffset { value: 1.5 };
+    let bytes = message.to_wire_bytes();
+    assert_eq!(bytes, [0, 20]);
+    let decoded = SelfScaleOffset::decode(&bytes).expect("decode Self constants");
+    assert!((decoded.value - 1.5).abs() < 1e-4);
+}
+
+#[test]
+fn tagged_enum_variants_round_trip_and_validate_lengths() {
+    let values = [
+        LightInfoCommand::LightInfoDisabled,
+        LightInfoCommand::LightInfoEnabled {
+            brightness: [1, 2, 3],
+            reserved: [4, 5, 6, 7, 8, 9],
+        },
+        LightInfoCommand::Level { level: 1.5 },
+        LightInfoCommand::Fault(NestedPayload {
+            code: 9,
+            count: 0x1234,
+        }),
+    ];
+    assert_eq!(LightInfoCommand::MAX_WIRE_LEN, 12);
+    assert_eq!([3, 12, 6, 5], values.map(|value| value.wire_len()));
+    for value in values {
+        let mut bytes = [0_u8; LightInfoCommand::MAX_WIRE_LEN];
+        let written = value.encode(&mut bytes).expect("encode tagged variant");
+        assert_eq!(written, value.wire_len());
+        assert_eq!(LightInfoCommand::decode(&bytes[..written]), Some(value));
+    }
+    let mut short = [0_u8; 11];
+    assert_eq!(
+        LightInfoCommand::LightInfoEnabled {
+            brightness: [1, 2, 3],
+            reserved: [4, 5, 6, 7, 8, 9]
+        }
+        .encode(&mut short),
+        None
+    );
+    assert_eq!(LightInfoCommand::decode(&[100, 25, 0]), None);
+    assert_eq!(LightInfoCommand::decode(&[101, 99, 0]), None);
+    assert_eq!(LightInfoCommand::decode(&[101, 25, 0, 0]), None);
 }

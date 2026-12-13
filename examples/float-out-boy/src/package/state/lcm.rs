@@ -11,7 +11,6 @@ use crate::protocol::{
     FloatOutBoyMode, FloatOutBoyPacket, FloatOutBoyRideState, FloatOutBoyRunState, degrees,
 };
 use vescpkg_rs::prelude::{Angle, FirmwareFaultWireCode};
-use vescpkg_rs::protocol_buffer::float32_auto_bits;
 use vescpkg_rs::{MotorTelemetry, VescMessage};
 
 const MAX_LCM_NAME_LENGTH: usize = 20;
@@ -37,40 +36,22 @@ struct LcmPollHeader {
 }
 
 #[derive(VescMessage)]
-#[vesc_message(prefix = [
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-    FloatOutBoyAppDataCommand::LcmLightInfo.id(),
-    3
-])]
-struct LcmLightInfoEnabledResponse {
-    brightness: [u8; 3],
-    reserved: [u8; 6],
-}
-
-#[derive(VescMessage)]
-#[vesc_message(prefix = [
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-    FloatOutBoyAppDataCommand::LcmLightInfo.id(),
-    0
-])]
-struct LcmLightInfoDisabledResponse;
-
-#[derive(VescMessage)]
-#[vesc_message(prefix = [
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-    FloatOutBoyAppDataCommand::LcmGetBattery.id()
-])]
-struct LcmBatteryResponse {
-    level_bits: u32,
-}
-
-#[derive(VescMessage)]
-#[vesc_message(prefix = [
-    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
-    FloatOutBoyAppDataCommand::LightsControl.id()
-])]
-struct LightsControlResponse {
-    flags: u8,
+#[vesc_message(prefix = [FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID])]
+enum LcmResponse {
+    #[vesc_message(prefix = [FloatOutBoyAppDataCommand::LcmLightInfo.id(), 3])]
+    LightInfoEnabled {
+        brightness: [u8; 3],
+        reserved: [u8; 6],
+    },
+    #[vesc_message(prefix = [FloatOutBoyAppDataCommand::LcmLightInfo.id(), 0])]
+    LightInfoDisabled,
+    #[vesc_message(id = FloatOutBoyAppDataCommand::LcmGetBattery.id())]
+    Battery {
+        #[vesc_message(float32_auto)]
+        level: f32,
+    },
+    #[vesc_message(id = FloatOutBoyAppDataCommand::LightsControl.id())]
+    LightsControl { flags: u8 },
 }
 
 fn nul_terminated_prefix(bytes: &[u8]) -> &[u8] {
@@ -305,16 +286,21 @@ impl LcmLightInfoSnapshot {
         let mut packet = FloatOutBoyPacket::new();
         // Refloat `lcm_light_info_response` always appends 3 when enabled or 0 when disabled.
         // Refloat's Float-specific LED fields are intentionally not sent through this LCM interface.
-        if self.enabled {
-            packet.extend(
-                &LcmLightInfoEnabledResponse {
-                    brightness: self.brightness,
-                    reserved: [0; 6],
-                }
-                .to_wire_bytes(),
-            );
+        let response = if self.enabled {
+            LcmResponse::LightInfoEnabled {
+                brightness: self.brightness,
+                reserved: [0; 6],
+            }
         } else {
-            packet.extend(&LcmLightInfoDisabledResponse.to_wire_bytes());
+            LcmResponse::LightInfoDisabled
+        };
+        let response_len = response.wire_len();
+        let mut response_bytes = [0_u8; 12];
+        let _ = response.encode(&mut response_bytes);
+        if let Some(response_bytes) = response_bytes.get(..response_len) {
+            packet.extend(response_bytes);
+        } else {
+            packet.extend(&[]);
         }
         packet
     }
@@ -338,23 +324,28 @@ pub(in crate::package) fn encode_lcm_battery_response(
         return lcm_packet(FloatOutBoyAppDataCommand::LcmGetBattery);
     }
     let mut packet = FloatOutBoyPacket::new();
-    packet.extend(
-        &LcmBatteryResponse {
-            level_bits: float32_auto_bits(battery_level_fraction),
-        }
-        .to_wire_bytes(),
-    );
+    let response = LcmResponse::Battery {
+        level: battery_level_fraction,
+    };
+    let response_len = response.wire_len();
+    let mut response_bytes = [0_u8; 6];
+    let _ = response.encode(&mut response_bytes);
+    if let Some(response_bytes) = response_bytes.get(..response_len) {
+        packet.extend(response_bytes);
+    }
     packet
 }
 
 pub(in crate::package) fn encode_lights_control_response(
     enabled: bool,
     headlights_enabled: bool,
-) -> [u8; LightsControlResponse::WIRE_LEN] {
-    LightsControlResponse {
+) -> [u8; 3] {
+    let response = LcmResponse::LightsControl {
         flags: u8::from(enabled) | (u8::from(headlights_enabled) << 1),
-    }
-    .to_wire_bytes()
+    };
+    let mut response_bytes = [0_u8; 3];
+    let _ = response.encode(&mut response_bytes);
+    response_bytes
 }
 
 fn lcm_packet<const N: usize>(command: FloatOutBoyAppDataCommand) -> FloatOutBoyPacket<N> {

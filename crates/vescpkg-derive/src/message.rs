@@ -76,6 +76,8 @@ struct FieldAttrs {
     wire: Option<WirePrim>,
     scale: Option<ParsedF32>,
     offset: Option<ParsedF32>,
+    float32_auto: bool,
+    nested: bool,
     encode: Option<Expr>,
     decode: Option<Expr>,
     try_decode: Option<Expr>,
@@ -86,6 +88,8 @@ impl FieldAttrs {
         let mut wire = None;
         let mut scale = None;
         let mut offset = None;
+        let mut float32_auto = false;
+        let mut nested = false;
         let mut encode = None;
         let mut decode = None;
         let mut try_decode = None;
@@ -105,6 +109,12 @@ impl FieldAttrs {
                 } else if meta.path.is_ident("offset") {
                     let value = meta.value()?;
                     offset = Some(parse_f32_expr(value, false)?);
+                    Ok(())
+                } else if meta.path.is_ident("float32_auto") {
+                    float32_auto = true;
+                    Ok(())
+                } else if meta.path.is_ident("nested") {
+                    nested = true;
                     Ok(())
                 } else if meta.path.is_ident("encode") {
                     let value = meta.value()?;
@@ -143,6 +153,8 @@ impl FieldAttrs {
             wire,
             scale,
             offset,
+            float32_auto,
+            nested,
             encode,
             decode,
             try_decode,
@@ -168,6 +180,7 @@ enum FieldPlan<'a> {
         decode: Option<Expr>,
         try_decode: Option<Expr>,
     },
+    Float32Auto,
 }
 
 struct CompiledField<'a> {
@@ -176,9 +189,280 @@ struct CompiledField<'a> {
     plan: FieldPlan<'a>,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "enum variant planning shares the field codec pipeline"
+)]
+fn expand_enum(
+    input: &DeriveInput,
+    data: &syn::DataEnum,
+    container: &ContainerAttrs,
+) -> Result<TokenStream> {
+    if data.variants.is_empty() {
+        return Err(syn::Error::new(
+            input.span(),
+            "`VescMessage` enums require at least one variant",
+        ));
+    }
+    let enum_name = &input.ident;
+    let crate_path = &container.crate_path;
+    let mut helpers = Vec::new();
+    let mut wire_arms = Vec::new();
+    let mut encode_arms = Vec::new();
+    let mut decode_arms = Vec::new();
+    let mut lengths = Vec::new();
+    let container_prefix = container.prefix.clone();
+    let prefix_len = container_prefix.len();
+    let prefix_write = if container_prefix.is_empty() {
+        quote!()
+    } else {
+        quote! {
+            let (__vesc_prefix, __vesc_rest) = __vesc_rest.split_first_chunk_mut::<#prefix_len>()?;
+            *__vesc_prefix = [#(#container_prefix),*];
+        }
+    };
+    let prefix_check = if container_prefix.is_empty() {
+        quote!(let __vesc_rest = __vesc_bytes;)
+    } else {
+        quote! {
+            let (__vesc_head, __vesc_rest) = __vesc_bytes.split_first_chunk::<#prefix_len>()?;
+            if *__vesc_head != [#(#container_prefix),*] { return ::core::option::Option::None; }
+        }
+    };
+    for (index, variant) in data.variants.iter().enumerate() {
+        let mut tag: Option<Vec<Expr>> = None;
+        for attr in &variant.attrs {
+            if !attr.path().is_ident("vesc_message") {
+                continue;
+            }
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("prefix") {
+                    if tag.is_some() {
+                        return Err(meta.error("variant `id` and `prefix` are mutually exclusive"));
+                    }
+                    tag = Some(parse_byte_array_expr(meta.value()?)?);
+                    if tag.as_ref().is_some_and(Vec::is_empty) {
+                        return Err(meta.error("variant `prefix` must contain at least one byte"));
+                    }
+                    Ok(())
+                } else if meta.path.is_ident("id") {
+                    if tag.is_some() {
+                        return Err(meta.error("variant `id` and `prefix` are mutually exclusive"));
+                    }
+                    tag = Some(vec![meta.value()?.parse()?]);
+                    Ok(())
+                } else {
+                    Err(meta.error("variant expects `id` or `prefix`"))
+                }
+            })?;
+        }
+        let tag = tag.ok_or_else(|| {
+            syn::Error::new(
+                variant.span(),
+                "each enum variant requires `#[vesc_message(id = ...)]` or `prefix = [...]`",
+            )
+        })?;
+        let variant_name = &variant.ident;
+        let helper_name = Ident::new(
+            &format!("__VescMessage{enum_name}{variant_name}{index}"),
+            Span::mixed_site(),
+        );
+        let (helper_data, encode_pattern, decode_construct, field_len) = match &variant.fields {
+            Fields::Unit => (
+                quote!(struct #helper_name;),
+                quote!(Self::#variant_name),
+                quote!(Self::#variant_name),
+                quote!(0_usize),
+            ),
+            Fields::Named(fields) => {
+                let fields_quote = &variant.fields;
+                let endian_lit = match container.endian {
+                    Endian::Big => "be",
+                    Endian::Little => "le",
+                };
+                helpers.push(quote!(#[derive(#crate_path::VescMessage)] #[vesc_message(endian = #endian_lit)] struct #helper_name #fields_quote));
+                let names: Vec<_> = fields
+                    .named
+                    .iter()
+                    .filter_map(|field| field.ident.as_ref())
+                    .collect();
+                let binds: Vec<_> = names
+                    .iter()
+                    .map(|name| Ident::new(&format!("__vesc_{name}"), Span::mixed_site()))
+                    .collect();
+                let decode_fields = names.iter().map(|name| quote!(#name: __vesc_payload.#name));
+                (
+                    quote!(),
+                    quote!(Self::#variant_name { #(#names: #binds),* }),
+                    quote!(Self::#variant_name { #(#decode_fields),* }),
+                    quote!(#helper_name::WIRE_LEN),
+                )
+            }
+            Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+                let field = fields
+                    .unnamed
+                    .first()
+                    .ok_or_else(|| syn::Error::new(variant.span(), "expected one tuple field"))?;
+                let ty = &field.ty;
+                if WirePrim::from_type(ty).is_none()
+                    && matches!(ty, Type::Path(path) if path.qself.is_none())
+                    && FieldAttrs::parse(&field.attrs).is_ok_and(|attrs| {
+                        attrs.nested
+                            || (attrs.wire.is_none()
+                                && attrs.scale.is_none()
+                                && !attrs.float32_auto
+                                && attrs.encode.is_none()
+                                && attrs.decode.is_none()
+                                && attrs.try_decode.is_none())
+                    })
+                {
+                    (
+                        quote!(),
+                        quote!(Self::#variant_name(__vesc_value)),
+                        quote!(Self::#variant_name(<#ty>::decode(__vesc_payload)?)),
+                        quote!(<#ty>::WIRE_LEN),
+                    )
+                } else {
+                    let endian_lit = match container.endian {
+                        Endian::Big => "be",
+                        Endian::Little => "le",
+                    };
+                    let field_attrs = &field.attrs;
+                    helpers.push(quote!(#[derive(#crate_path::VescMessage)] #[vesc_message(endian = #endian_lit)] struct #helper_name { #[doc = "Payload value."] #(#field_attrs)* value: #ty }));
+                    (
+                        quote!(),
+                        quote!(Self::#variant_name(__vesc_value)),
+                        quote!(Self::#variant_name(__vesc_payload.value)),
+                        quote!(#helper_name::WIRE_LEN),
+                    )
+                }
+            }
+            Fields::Unnamed(_) => {
+                return Err(syn::Error::new(
+                    variant.span(),
+                    "`VescMessage` does not support tuple variants with multiple fields",
+                ));
+            }
+        };
+        let tag_size = tag.len();
+        let variant_len = quote!(usize::saturating_add(usize::saturating_add(#prefix_len, #tag_size), #field_len));
+        lengths.push(variant_len.clone());
+        let (bindings, construct) = match &variant.fields {
+            Fields::Named(fields) => {
+                let names: Vec<_> = fields
+                    .named
+                    .iter()
+                    .filter_map(|field| field.ident.as_ref())
+                    .collect();
+                let binds: Vec<_> = names
+                    .iter()
+                    .map(|name| Ident::new(&format!("__vesc_{name}"), Span::mixed_site()))
+                    .collect();
+                (
+                    quote!(#(#names: #binds),*),
+                    quote!(#(#names: __vesc_payload.#names),*),
+                )
+            }
+            Fields::Unnamed(_) => (quote!(__vesc_value), quote!(__vesc_payload.value)),
+            Fields::Unit => (quote!(), quote!()),
+        };
+        let pattern = match &variant.fields {
+            Fields::Unit => quote!(Self::#variant_name),
+            Fields::Named(_) => quote!(Self::#variant_name { #bindings }),
+            Fields::Unnamed(_) => quote!(Self::#variant_name(__vesc_value)),
+        };
+        let tag_bytes = tag;
+        let helper_encode = match &variant.fields {
+            Fields::Unit => quote!(),
+            Fields::Named(fields) => {
+                let names: Vec<_> = fields
+                    .named
+                    .iter()
+                    .filter_map(|field| field.ident.as_ref())
+                    .collect();
+                let binds: Vec<_> = names
+                    .iter()
+                    .map(|name| Ident::new(&format!("__vesc_{name}"), Span::mixed_site()))
+                    .collect();
+                let construct_fields = names
+                    .iter()
+                    .zip(binds.iter())
+                    .map(|(name, bind)| quote!(#name: *#bind));
+                quote! { let __vesc_payload = #helper_name { #(#construct_fields),* }; let _ = __vesc_payload.encode(__vesc_rest)?; }
+            }
+            Fields::Unnamed(fields)
+                if fields.unnamed.len() == 1
+                    && fields.unnamed.first().is_some_and(|field| {
+                        WirePrim::from_type(&field.ty).is_none()
+                            && matches!(&field.ty, Type::Path(path) if path.qself.is_none())
+                    }) =>
+            {
+                quote! { let _ = __vesc_value.encode(__vesc_rest)?; }
+            }
+            Fields::Unnamed(_) => {
+                quote! { let __vesc_payload = #helper_name { value: *__vesc_value }; let _ = __vesc_payload.encode(__vesc_rest)?; }
+            }
+        };
+        wire_arms.push(quote!(#pattern => #variant_len));
+        encode_arms.push(quote! { #pattern => { let mut __vesc_rest = __vesc_out.get_mut(..__vesc_len)?; #prefix_write let (__vesc_tag, __vesc_rest) = __vesc_rest.split_first_chunk_mut::<#tag_size>()?; *__vesc_tag = [#(#tag_bytes),*]; #helper_encode ::core::option::Option::Some(__vesc_len) } });
+        let nested_decode = match &variant.fields {
+            Fields::Named(_) => {
+                quote! {{ let __vesc_payload = #helper_name::decode(__vesc_payload_bytes)?; ::core::option::Option::Some(Self::#variant_name { #construct }) }}
+            }
+            Fields::Unit => quote!(::core::option::Option::Some(Self::#variant_name)),
+            Fields::Unnamed(fields)
+                if fields.unnamed.len() == 1
+                    && fields.unnamed.first().is_some_and(|field| {
+                        WirePrim::from_type(&field.ty).is_none()
+                            && matches!(&field.ty, Type::Path(path) if path.qself.is_none())
+                    }) =>
+            {
+                let field = fields
+                    .unnamed
+                    .first()
+                    .ok_or_else(|| syn::Error::new(variant.span(), "expected one tuple field"))?;
+                let ty = &field.ty;
+                quote!(::core::option::Option::Some(Self::#variant_name(<#ty>::decode(__vesc_payload_bytes)?)))
+            }
+            Fields::Unnamed(_) => {
+                quote! {{ let __vesc_payload = #helper_name::decode(__vesc_payload_bytes)?; ::core::option::Option::Some(Self::#variant_name(__vesc_payload.value)) }}
+            }
+        };
+        let allow_trailing = container.allow_trailing;
+        decode_arms.push(quote! { if __vesc_rest.get(..#tag_size) == Some(&[#(#tag_bytes),*][..]) { let __vesc_variant_rest = __vesc_rest.get(#tag_size..)?; let __vesc_len = #field_len; if __vesc_variant_rest.len() >= __vesc_len && (#allow_trailing || __vesc_variant_rest.len() == __vesc_len) { let __vesc_payload_bytes = __vesc_variant_rest.get(..__vesc_len)?; return #nested_decode; } } });
+        let _ = (helper_data, encode_pattern, decode_construct);
+    }
+    let max_len = lengths
+        .into_iter()
+        .reduce(|left, right| quote!(if #left > #right { #left } else { #right }))
+        .unwrap_or_else(|| quote!(0_usize));
+    let (validate_const, _) = (quote!(), quote!());
+    let _ = validate_const;
+    Ok(quote! { #(#helpers)* impl #enum_name {
+        /// Maximum encoded wire length across all variants.
+        pub const MAX_WIRE_LEN: usize = #max_len;
+        /// Exact encoded length for the active variant.
+        pub const fn wire_len(&self) -> usize { match self { #(#wire_arms),* } }
+        /// Encode this variant into the output buffer.
+        #[must_use] pub fn encode(&self, __vesc_out: &mut [u8]) -> ::core::option::Option<usize> { let __vesc_len = self.wire_len(); if __vesc_out.len() < __vesc_len { return ::core::option::Option::None; } match self { #(#encode_arms),* } }
+        /// Decode a tagged variant from bytes.
+        #[must_use] pub fn decode(__vesc_bytes: &[u8]) -> ::core::option::Option<Self> { #prefix_check let __vesc_rest = __vesc_rest; #(#decode_arms)* ::core::option::Option::None }
+    } })
+}
+
 fn plan_field(field: &Field) -> Result<FieldPlan<'_>> {
     let attrs = FieldAttrs::parse(&field.attrs)?;
     let ty = &field.ty;
+
+    if attrs.float32_auto {
+        if WirePrim::from_type(ty) != Some(WirePrim::F32) {
+            return Err(syn::Error::new(
+                field.span(),
+                "`float32_auto` requires an `f32` field",
+            ));
+        }
+        return Ok(FieldPlan::Float32Auto);
+    }
 
     if let Some(scale) = attrs.scale {
         let wire = attrs.wire.unwrap_or(WirePrim::I16);
@@ -235,11 +519,14 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new(
             input.generics.span(),
-            "`VescMessage` does not support generic structs",
+            "`VescMessage` does not support generic types",
         ));
     }
 
     let container = ContainerAttrs::parse(&input.attrs)?;
+    if let Data::Enum(data) = &input.data {
+        return expand_enum(input, data, &container);
+    }
     let struct_name = &input.ident;
     let (_, _, where_clause) = input.generics.split_for_impl();
 
@@ -284,6 +571,11 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             | FieldPlan::WireConvert { wire: prim, .. }
             | FieldPlan::ScaledFloat { wire: prim, .. } => {
                 literal_len = literal_len.checked_add(prim.byte_len()).ok_or_else(|| {
+                    syn::Error::new(input.span(), "message WIRE_LEN overflowed usize")
+                })?;
+            }
+            FieldPlan::Float32Auto => {
+                literal_len = literal_len.checked_add(4).ok_or_else(|| {
                     syn::Error::new(input.span(), "message WIRE_LEN overflowed usize")
                 })?;
             }
@@ -352,6 +644,21 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 decode_stmts.push(quote! {
                     let (#head_ident, #rest_ident) = #rest_ident.split_first_chunk::<#width>()?;
                     let #local_ident: #field_ty = #from_bytes;
+                });
+            }
+            FieldPlan::Float32Auto => {
+                let byte_method = endian.to_bytes_method();
+                let decode_bytes = match endian {
+                    Endian::Big => quote!(*#head_ident),
+                    Endian::Little => quote!(u32::from_le_bytes(*#head_ident).to_be_bytes()),
+                };
+                encode_stmts.push(quote! {
+                    let (#slot_ident, #rest_ident) = #rest_ident.split_first_chunk_mut::<4>()?;
+                    *#slot_ident = #crate_path::__wire_support::float32_auto_bits(self.#field_ident).#byte_method();
+                });
+                decode_stmts.push(quote! {
+                    let (#head_ident, #rest_ident) = #rest_ident.split_first_chunk::<4>()?;
+                    let #local_ident: #field_ty = #crate_path::__wire_support::decode_float32_auto(#decode_bytes);
                 });
             }
             FieldPlan::ByteArray(len_expr) => {

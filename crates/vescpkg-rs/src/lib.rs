@@ -254,7 +254,14 @@ pub use vescpkg_derive::{VescConfig, VescMessage};
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 pub mod __wire_support {
-    pub use vesc_protocol::buffer::saturating_round_f32_to_i16;
+    pub use vesc_protocol::buffer::{float32_auto_bits, saturating_round_f32_to_i16};
+
+    /// Decode a four-byte VESC float32-auto representation.
+    #[inline]
+    #[must_use]
+    pub fn decode_float32_auto(bytes: [u8; 4]) -> f32 {
+        vesc_protocol::buffer::read_float32_auto(&bytes, &mut 0).unwrap_or(0.0)
+    }
 
     /// Project an `Option<T>` or `Result<T, E>` decode output into `Option<T>`.
     pub trait IntoOption<T> {

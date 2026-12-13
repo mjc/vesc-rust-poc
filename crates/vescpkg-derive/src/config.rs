@@ -93,6 +93,7 @@ enum SpecialKind {
 }
 
 struct ConfigFieldAttrs {
+    section: bool,
     offset: Option<Expr>,
     const_name: Option<Ident>,
     scale: Option<ParsedF32>,
@@ -107,6 +108,7 @@ struct ConfigFieldAttrs {
 impl ConfigFieldAttrs {
     fn parse(attrs: &[Attribute]) -> Result<Self> {
         let mut offset = None;
+        let mut section = false;
         let mut const_name = None;
         let mut scale = None;
         let mut raw_ty = None;
@@ -129,7 +131,10 @@ impl ConfigFieldAttrs {
                     Ok(())
                 };
 
-                if meta.path.is_ident("offset") {
+                if meta.path.is_ident("section") {
+                    section = true;
+                    Ok(())
+                } else if meta.path.is_ident("offset") {
                     let value = meta.value()?;
                     offset = Some(value.parse()?);
                     Ok(())
@@ -194,6 +199,7 @@ impl ConfigFieldAttrs {
         }
 
         Ok(Self {
+            section,
             offset,
             const_name,
             scale,
@@ -262,7 +268,19 @@ fn check_reserved_field_name(ident: &Ident, has_image: bool) -> Result<()> {
     Ok(())
 }
 
+fn schema_trait_for_type(ty: &Type) -> Option<Path> {
+    let Type::Path(type_path) = ty else {
+        return None;
+    };
+    let mut path = type_path.path.clone();
+    let last = path.segments.last_mut()?;
+    last.ident = format_ident!("{}VescpkgSchema", last.ident);
+    Some(path)
+}
+
 enum ConfigFieldPlan<'a> {
+    Codec,
+    Section,
     Flag,
     WireByte {
         is_u8: bool,
@@ -315,6 +333,7 @@ enum ConfigFieldPlan<'a> {
 impl<'a> ConfigFieldPlan<'a> {
     fn width(&self) -> FieldWidth<'a> {
         match self {
+            Self::Section | Self::Codec => FieldWidth::Const(0),
             Self::Flag | Self::WireByte { .. } | Self::EnumByte { .. } => FieldWidth::Const(1),
             Self::WireU16 { .. }
             | Self::UnsignedU16Descriptor { .. }
@@ -328,7 +347,9 @@ impl<'a> ConfigFieldPlan<'a> {
 
     fn is_writable(&self) -> bool {
         match self {
-            Self::Flag | Self::DirectPrim(_) | Self::ByteArray(_) => true,
+            Self::Flag | Self::DirectPrim(_) | Self::ByteArray(_) | Self::Codec | Self::Section => {
+                true
+            }
             Self::WireByte {
                 read,
                 try_read,
@@ -429,6 +450,31 @@ fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan
     let attrs = ConfigFieldAttrs::parse(&field.attrs)?;
     let ty = &field.ty;
 
+    if attrs.section {
+        if schema_trait_for_type(ty).is_none() {
+            return Err(syn::Error::new(
+                field.span(),
+                "`section` requires a named config struct type",
+            ));
+        }
+        if attrs.offset.is_some()
+            || attrs.const_name.is_some()
+            || attrs.scale.is_some()
+            || attrs.raw_ty.is_some()
+            || attrs.wire.is_some()
+            || attrs.special.is_some()
+            || attrs.read.is_some()
+            || attrs.try_read.is_some()
+            || attrs.write.is_some()
+        {
+            return Err(syn::Error::new(
+                field.span(),
+                "`section` cannot be combined with field attributes",
+            ));
+        }
+        return Ok((attrs, ConfigFieldPlan::Section));
+    }
+
     let plan = if let Some(kind) = attrs.special {
         match kind {
             SpecialKind::Duration
@@ -493,10 +539,7 @@ fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan
     } else if let Some(len_expr) = parse_byte_array_len(ty) {
         ConfigFieldPlan::ByteArray(len_expr)
     } else {
-        return Err(syn::Error::new(
-            ty.span(),
-            "unsupported `VescConfig` field type; use a primitive (`bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `[u8; N]`, `WireByte`) or specify `scale`, `wire`, `duration`, `voltage`, `erpm`, `sample_rate`, `enum_byte`, or `wire_byte`",
-        ));
+        ConfigFieldPlan::Codec
     };
 
     Ok((attrs, plan))
@@ -506,9 +549,14 @@ fn descriptor_type_and_init(
     field: &CompiledConfigField<'_>,
     crate_path: &Path,
 ) -> Option<(TokenStream, TokenStream)> {
+    let ty = field.ty;
     let off_const = &field.off_const;
     let off = quote!(Self::#off_const);
     match &field.plan {
+        ConfigFieldPlan::Codec => Some((
+            quote!(#crate_path::CustomConfigCodecField<#ty>),
+            quote!(#crate_path::CustomConfigCodecField::<#ty>::new(#off)),
+        )),
         ConfigFieldPlan::Flag
         | ConfigFieldPlan::WireConvert {
             wire: WirePrim::Bool,
@@ -832,9 +880,11 @@ fn gen_wire_convert_view_getter(
 fn view_getter_return_type(field: &CompiledConfigField<'_>) -> TokenStream {
     let ty = field.ty;
     let is_option = match &field.plan {
-        ConfigFieldPlan::Flag | ConfigFieldPlan::DirectPrim(_) | ConfigFieldPlan::ByteArray(_) => {
-            false
-        }
+        ConfigFieldPlan::Flag
+        | ConfigFieldPlan::DirectPrim(_)
+        | ConfigFieldPlan::ByteArray(_)
+        | ConfigFieldPlan::Codec
+        | ConfigFieldPlan::Section => false,
         ConfigFieldPlan::WireByte { try_read, .. }
         | ConfigFieldPlan::WireU16 { try_read, .. }
         | ConfigFieldPlan::EnumByte { try_read, .. }
@@ -883,11 +933,30 @@ fn gen_view_getter(
 ) -> TokenStream {
     let ident = field.ident;
     let ty = field.ty;
+    let const_name = &field.const_name;
     let off_const = &field.off_const;
     let off = quote!(#struct_name::#off_const);
     let doc = format!("Read the `{ident}` config field directly from the image.");
+    let schema_trait = schema_trait_for_type(ty)
+        .unwrap_or_else(|| Path::from(Ident::new("__InvalidSectionType", ty.span())));
 
     match &field.plan {
+        ConfigFieldPlan::Section => quote! {
+            #[doc = #doc]
+            #allow_dead_code
+            #[must_use]
+            pub const fn #ident(self) -> <#ty as #schema_trait>::__VescpkgView<'a> {
+                <#ty>::view(self.0)
+            }
+        },
+        ConfigFieldPlan::Codec => quote! {
+            #[doc = #doc]
+            #allow_dead_code
+            #[must_use]
+            pub fn #ident(self) -> #ty {
+                Self::#const_name.read_or_default(self.0)
+            }
+        },
         ConfigFieldPlan::Flag => {
             gen_descriptor_view_getter(field, crate_path, allow_dead_code, &doc, None, None, false)
         }
@@ -983,10 +1052,17 @@ fn gen_decode_field_stmt(
     crate_path: &Path,
 ) -> TokenStream {
     let ty = field.ty;
+    let const_name = &field.const_name;
     let off_const = &field.off_const;
     let off = quote!(Self::#off_const);
 
     match &field.plan {
+        ConfigFieldPlan::Codec => quote! {
+            let #local_ident: #ty = Self::#const_name.read(__vesc_image)?;
+        },
+        ConfigFieldPlan::Section => quote! {
+            let #local_ident: #ty = #ty::decode_from_image(__vesc_image)?;
+        },
         ConfigFieldPlan::Flag => {
             gen_descriptor_decode_stmt(field, local_ident, crate_path, None, None, false)
         }
@@ -1092,6 +1168,14 @@ fn gen_editor_setter(
     let doc = format!("Write the `{ident}` config field into the image.");
 
     let body = match &field.plan {
+        ConfigFieldPlan::Codec => quote!(
+            #crate_path::CustomConfigEditableField::write_field(
+                #struct_name::#const_name,
+                &mut self.0,
+                value,
+            )
+        ),
+        ConfigFieldPlan::Section => return None,
         ConfigFieldPlan::Flag => quote!(self.0.set(#struct_name::#const_name, value)),
         ConfigFieldPlan::WireByte { is_u8, write, .. } => {
             if let Some(write_fn) = write {
@@ -1233,7 +1317,11 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             (prev_cursor_ts.clone(), host_cursor)
         };
 
-        let literal_width = width.as_usize();
+        let literal_width = if matches!(plan, ConfigFieldPlan::Codec) {
+            None
+        } else {
+            width.as_usize()
+        };
         let literal_end = match (literal_offset, literal_width) {
             (Some(start), Some(w)) => {
                 let end = start.checked_add(w).ok_or_else(|| {
@@ -1329,6 +1417,12 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let mut decode_stmts = Vec::new();
     let mut field_inits = Vec::new();
     let mut encode_calls = Vec::new();
+    let mut encode_section_calls = Vec::new();
+    let mut section_image_getters = Vec::new();
+    let section_fields = compiled_fields
+        .iter()
+        .filter(|field| matches!(field.plan, ConfigFieldPlan::Section))
+        .collect::<Vec<_>>();
 
     let all_writable = compiled_fields.iter().all(|field| field.plan.is_writable());
     let max_runtime_offset = usize::from(u16::MAX);
@@ -1342,7 +1436,12 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         let cursor_const = &field.cursor_const;
         let off_init = &field.off_init;
         let cursor_init = &field.cursor_init;
-        let width_ts = field.plan.width().tokens();
+        let width_ts = if matches!(field.plan, ConfigFieldPlan::Codec) {
+            let ty = field.ty;
+            quote!(<#ty as #crate_path::CustomConfigCodec>::WIDTH)
+        } else {
+            field.plan.width().tokens()
+        };
         let local_ident = Ident::new(&format!("__vesc_cfg_field_{idx}"), Span::mixed_site());
 
         layout_consts.push(quote! {
@@ -1355,6 +1454,35 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             #allow_dead_code
             const #cursor_const: usize = #cursor_init;
         });
+
+        if matches!(field.plan, ConfigFieldPlan::Section) {
+            if container.image.is_some() {
+                let ty = field.ty;
+                let schema_trait = schema_trait_for_type(ty)
+                    .unwrap_or_else(|| Path::from(Ident::new("__InvalidSectionType", ty.span())));
+                section_image_getters.push(quote! {
+                    #[doc = "Borrow this nested config section from the image."]
+                    #allow_dead_code
+                    #[must_use]
+                    pub const fn #field_ident(&self) -> <#ty as #schema_trait>::__VescpkgView<'_> {
+                        <#ty>::view(self.inner())
+                    }
+                });
+            }
+            view_getters.push(gen_view_getter(
+                field,
+                struct_name,
+                crate_path,
+                &allow_dead_code,
+            ));
+            let local_ident = Ident::new(&format!("__vesc_cfg_field_{idx}"), Span::mixed_site());
+            decode_stmts.push(gen_decode_field_stmt(field, &local_ident, crate_path));
+            field_inits.push(quote!(#field_ident: #local_ident));
+            encode_section_calls.push(quote! {
+                __vesc_ok &= self.#field_ident.encode_to_image(image);
+            });
+            continue;
+        }
 
         bounds_asserts.push(quote! {
             assert!(
@@ -1493,8 +1621,9 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 &self,
                 image: &mut #crate_path::CustomConfigImage<{ Self::CONFIG_LEN }>,
             ) -> bool {
-                let mut __vesc_editor = Self::edit(image);
                 let mut __vesc_ok = true;
+                #(#encode_section_calls)*
+                let mut __vesc_editor = Self::edit(image);
                 #(#encode_calls)*
                 __vesc_ok
             }
@@ -1626,11 +1755,87 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 }
 
                 #(#image_getters)*
+                #(#section_image_getters)*
             }
         }
     });
 
+    for left in 0..compiled_fields.len() {
+        for right in left.saturating_add(1)..compiled_fields.len() {
+            let left_width = &compiled_fields[left].width_const;
+            let right_width = &compiled_fields[right].width_const;
+            let left_off = &compiled_fields[left].off_const;
+            let right_off = &compiled_fields[right].off_const;
+            let left_end = &compiled_fields[left].end_const;
+            let right_end = &compiled_fields[right].end_const;
+            bounds_asserts.push(quote! {
+                assert!(
+                    Self::#left_width == 0
+                        || Self::#right_width == 0
+                        || !(Self::#left_off < Self::#right_end && Self::#right_off < Self::#left_end),
+                    "vesc_config fields overlap"
+                );
+            });
+        }
+    }
+
     let validate_ident = Ident::new("__VESCPKG_VALIDATE", Span::mixed_site());
+    let schema_trait = format_ident!("{struct_name}VescpkgSchema");
+
+    let own_ranges = compiled_fields
+        .iter()
+        .filter(|field| !matches!(field.plan, ConfigFieldPlan::Section))
+        .map(|field| {
+            let off = &field.off_const;
+            let end = &field.end_const;
+            quote!((Self::#off, Self::#end))
+        })
+        .collect::<Vec<_>>();
+    let section_validation = section_fields.iter().map(|field| {
+        let ty = field.ty;
+        let signature_guard = container.signature.as_ref().map(|_| quote! {
+            let mut __vesc_sig_i = 0_usize;
+            while __vesc_sig_i < <#ty>::__VESCPKG_BYTE_RANGES.len() {
+                let (__vesc_sig_start, __vesc_sig_end) = <#ty>::__VESCPKG_BYTE_RANGES[__vesc_sig_i];
+                assert!(__vesc_sig_start == __vesc_sig_end || __vesc_sig_start >= 4, "vesc_config section field overlaps reserved signature bytes");
+                __vesc_sig_i = __vesc_sig_i.saturating_add(1);
+            }
+        });
+        quote! {
+            assert!(<#ty>::CONFIG_LEN == Self::CONFIG_LEN, "vesc_config section CONFIG_LEN must match parent CONFIG_LEN");
+            #signature_guard
+            let mut __vesc_i = 0_usize;
+            while __vesc_i < Self::__VESCPKG_BYTE_RANGES.len() {
+                let (__vesc_start, __vesc_end) = Self::__VESCPKG_BYTE_RANGES[__vesc_i];
+                let mut __vesc_j = 0_usize;
+                while __vesc_j < <#ty>::__VESCPKG_BYTE_RANGES.len() {
+                    let (__vesc_child_start, __vesc_child_end) = <#ty>::__VESCPKG_BYTE_RANGES[__vesc_j];
+                    assert!(__vesc_start == __vesc_end || __vesc_child_start == __vesc_child_end || !(__vesc_start < __vesc_child_end && __vesc_child_start < __vesc_end), "vesc_config fields overlap across sections");
+                    __vesc_j = __vesc_j.saturating_add(1);
+                }
+                __vesc_i = __vesc_i.saturating_add(1);
+            }
+        }
+    }).collect::<Vec<_>>();
+    let section_pair_validation = section_fields.iter().enumerate().flat_map(|(left, left_field)| {
+        section_fields.iter().skip(left.saturating_add(1)).map(move |right_field| {
+            let left_ty = left_field.ty;
+            let right_ty = right_field.ty;
+            quote! {
+                let mut __vesc_i = 0_usize;
+                while __vesc_i < <#left_ty>::__VESCPKG_BYTE_RANGES.len() {
+                    let (__vesc_start, __vesc_end) = <#left_ty>::__VESCPKG_BYTE_RANGES[__vesc_i];
+                    let mut __vesc_j = 0_usize;
+                    while __vesc_j < <#right_ty>::__VESCPKG_BYTE_RANGES.len() {
+                        let (__vesc_child_start, __vesc_child_end) = <#right_ty>::__VESCPKG_BYTE_RANGES[__vesc_j];
+                        assert!(__vesc_start == __vesc_end || __vesc_child_start == __vesc_child_end || !(__vesc_start < __vesc_child_end && __vesc_child_start < __vesc_end), "vesc_config sections overlap");
+                        __vesc_j = __vesc_j.saturating_add(1);
+                    }
+                    __vesc_i = __vesc_i.saturating_add(1);
+                }
+            }
+        })
+    }).collect::<Vec<_>>();
 
     Ok(quote! {
         const _: () = #struct_name::#validate_ident;
@@ -1710,12 +1915,29 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             #(#editor_setters)*
         }
 
+        #[doc(hidden)]
+        #vis trait #schema_trait {
+            type __VescpkgView<'a>;
+        }
+
+        impl #schema_trait for #struct_name {
+            type __VescpkgView<'a> = #view_name<'a>;
+        }
+
         impl #struct_name {
             #(#layout_consts)*
 
+            #[doc(hidden)]
+            #vis const __VESCPKG_BYTE_RANGES: &'static [(usize, usize)] = &[#(#own_ranges),*];
+
             const #validate_ident: () = {
+                #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects, reason = "generated constant range validation uses bounded array indexing and saturating loop increments")]
+                {
                 #signature_bounds_assert
                 #(#bounds_asserts)*
+                #(#section_validation)*
+                #(#section_pair_validation)*
+                }
             };
 
             /// Serialized custom-config image length in bytes.

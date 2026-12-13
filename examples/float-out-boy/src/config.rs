@@ -78,26 +78,12 @@ fn wire_angle_deg(value: WireByte) -> Angle {
     value.scaled(1.0, 0.0, Angle::from_degrees)
 }
 
-fn wire_bms_temp(value: WireByte) -> BmsTemperature {
-    BmsTemperature::from_config_byte(value.as_u8())
-}
-
 fn wire_led_mode(value: WireByte) -> FloatOutBoyLedMode {
     FloatOutBoyLedMode::try_from(value.as_u8()).unwrap_or(FloatOutBoyLedMode::Off)
 }
 
 fn motor_current_limit(value: MotorCurrent) -> MotorCurrentLimit {
     MotorCurrentLimit::new(value.current())
-}
-
-macro_rules! config_views {
-    ($( $getter:ident => $view:ident; )+) => {
-        $(
-            pub(crate) const fn $getter(&self) -> $view<'_> {
-                $view::new(self.inner())
-            }
-        )+
-    };
 }
 
 #[cfg(test)]
@@ -120,6 +106,24 @@ mod led_config_tests;
     image = FloatOutBoyConfigImage
 )]
 pub(crate) struct FloatOutBoyCoreSchema {
+    #[vesc_config(section)]
+    balance: FloatOutBoyBalanceSchema,
+    #[vesc_config(section)]
+    filter: FloatOutBoyFilterSchema,
+    #[vesc_config(section)]
+    faults: FloatOutBoyFaultSchema,
+    #[vesc_config(section)]
+    startup: FloatOutBoyStartupSchema,
+    #[vesc_config(section)]
+    motor_control: FloatOutBoyMotorControlSchema,
+    #[vesc_config(section)]
+    bms: FloatOutBoyBmsSchema,
+    #[vesc_config(section)]
+    haptic: FloatOutBoyHapticSchema,
+    #[vesc_config(section)]
+    metadata: FloatOutBoyMetadataSchema,
+    #[vesc_config(section)]
+    remote: FloatOutBoyRemoteSchema,
     #[vesc_config(offset = 170, scale = 100.0, const_name = ATR_FILTER_FIELD)]
     motor_current_filter_frequency: Frequency,
     #[vesc_config(offset = 64, scale = 100.0)]
@@ -269,18 +273,6 @@ impl FloatOutBoyConfigImage {
         self.as_bytes().get(232..247).unwrap_or_default()
     }
 
-    config_views! {
-        balance => FloatOutBoyBalanceConfig;
-        filter => FloatOutBoyFilterConfig;
-        faults => FloatOutBoyFaultConfig;
-        startup => FloatOutBoyStartupConfig;
-        motor_control => FloatOutBoyMotorControlConfig;
-        metadata => FloatOutBoyMetadataConfig;
-        remote => FloatOutBoyRemoteConfig;
-        bms => FloatOutBoyBmsConfig;
-        haptic => FloatOutBoyHapticConfig;
-    }
-
     pub(crate) fn balance_loop_config(&self) -> LoopConfig {
         // C map: `configure(d)` consumes these generated `float_conf` fields to
         // drive the control loop and timing at `third_party/float-out-boy/src/main.c:161-199`;
@@ -313,7 +305,7 @@ impl FloatOutBoyConfigImage {
 
 #[expect(
     dead_code,
-    reason = "schema struct drives VescConfig view and descriptor derivation"
+    reason = "schema fields drive generated VescConfig descriptors"
 )]
 #[derive(VescConfig)]
 #[vesc_config(len = FLOAT_OUT_BOY_CONFIG_LEN, view = FloatOutBoyHapticConfig)]
@@ -551,10 +543,6 @@ pub(crate) struct FloatOutBoyMetadataSchema {
 
 // The pinned cutoff serialization places `bms.enabled` after the haptic fields
 // and before the six BMS thresholds.
-#[expect(
-    dead_code,
-    reason = "schema struct drives VescConfig view and descriptor derivation"
-)]
 #[derive(VescConfig)]
 #[vesc_config(len = FLOAT_OUT_BOY_CONFIG_LEN, view = FloatOutBoyBmsConfig)]
 pub(crate) struct FloatOutBoyBmsSchema {
@@ -566,11 +554,11 @@ pub(crate) struct FloatOutBoyBmsSchema {
     cell_high_voltage: Voltage,
     #[vesc_config(offset = 276, scale = 1000.0)]
     cell_balance_voltage: Voltage,
-    #[vesc_config(offset = 278, wire_byte, map = wire_bms_temp)]
+    #[vesc_config(offset = 278)]
     cell_high_temperature: BmsTemperature,
-    #[vesc_config(offset = 279, wire_byte, map = wire_bms_temp)]
+    #[vesc_config(offset = 279)]
     cell_low_temperature: BmsTemperature,
-    #[vesc_config(offset = 280, wire_byte, map = wire_bms_temp)]
+    #[vesc_config(offset = 280)]
     bms_high_temperature: BmsTemperature,
 }
 
@@ -625,9 +613,9 @@ pub(crate) struct FloatOutBoyFaultSchema {
     roll_angle: Angle,
     #[vesc_config(offset = 57, erpm)]
     adc_half_erpm: ElectricalSpeed,
-    #[vesc_config(offset = 44, voltage, const_name = ADC1_FIELD)]
+    #[vesc_config(offset = 44, const_name = ADC1_FIELD)]
     adc1_voltage: Voltage,
-    #[vesc_config(offset = 46, voltage, const_name = ADC2_FIELD)]
+    #[vesc_config(offset = 46, const_name = ADC2_FIELD)]
     adc2_voltage: Voltage,
     #[vesc_config(offset = 49, duration, const_name = DELAY_PITCH_FIELD)]
     pitch_delay: VescSeconds,
@@ -674,7 +662,7 @@ pub(crate) struct FloatOutBoyStartupSchema {
 // `third_party/float-out-boy/src/conf/settings.xml:3916-3923,3975-3984`.
 #[expect(
     dead_code,
-    reason = "schema struct drives VescConfig view and descriptor derivation"
+    reason = "schema fields drive generated VescConfig descriptors"
 )]
 #[derive(VescConfig)]
 #[vesc_config(len = FLOAT_OUT_BOY_CONFIG_LEN, view = FloatOutBoyBalanceConfig)]
@@ -815,7 +803,7 @@ impl FloatOutBoyBalanceConfig<'_> {
 // tolerances.
 #[expect(
     dead_code,
-    reason = "schema struct drives VescConfig view and descriptor derivation"
+    reason = "schema fields drive generated VescConfig descriptors"
 )]
 #[derive(VescConfig)]
 #[vesc_config(len = FLOAT_OUT_BOY_CONFIG_LEN, view = FloatOutBoyRemoteConfig)]

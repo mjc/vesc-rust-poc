@@ -15,6 +15,8 @@ use crate::types::ThreadPriority;
 
 mod firmware;
 mod worker;
+#[cfg(all(feature = "test-support", not(test), not(target_arch = "arm")))]
+pub(crate) use worker::MIN_WORKER_SLEEP;
 pub use worker::{Worker, WorkerThread};
 #[cfg(test)]
 pub mod test_support;

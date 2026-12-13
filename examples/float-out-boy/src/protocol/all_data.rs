@@ -20,7 +20,6 @@ use vescpkg_rs::prelude::{
     MotorTorque, OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged,
     WattHoursDischarged,
 };
-use vescpkg_rs::protocol_buffer::float32_auto_bits;
 
 #[derive(VescMessage)]
 #[vesc_message(prefix = [
@@ -67,7 +66,8 @@ struct AllDataBaseResponse {
 
 #[derive(VescMessage)]
 struct AllDataMode2Block {
-    distance_abs_bits: u32,
+    #[vesc_message(float32_auto)]
+    distance_abs: f32,
     mosfet_temp: u8,
     motor_temp: u8,
     battery_temp: u8,
@@ -231,7 +231,7 @@ impl FloatOutBoyAllDataPayloads {
         // C map: mode >= 2 appends distance, motor temperatures, and the zero
         // battery-temperature placeholder at `third_party/float-out-boy/src/main.c:1373-1379`.
         AllDataMode2Block {
-            distance_abs_bits: float32_auto_bits(self.distance_abs().distance().as_meters()),
+            distance_abs: self.distance_abs().distance().as_meters(),
             mosfet_temp: nonnegative_scaled_u8(
                 self.temperatures()
                     .mosfet()

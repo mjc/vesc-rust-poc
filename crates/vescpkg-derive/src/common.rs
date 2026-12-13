@@ -204,7 +204,7 @@ pub(crate) fn scale_const_assert(scale: &ParsedF32) -> Option<TokenStream> {
     let scale_const = Ident::new("__VESCPKG_SCALE", Span::mixed_site());
     Some(quote! {
         {
-            const #scale_const: f32 = #scale_tokens;
+            let #scale_const: f32 = (#scale_tokens);
             assert!(
                 #scale_const.is_finite() && #scale_const > 0.0_f32,
                 "scale must be finite and positive"
@@ -221,7 +221,7 @@ pub(crate) fn offset_const_assert(offset: &ParsedF32) -> Option<TokenStream> {
     let offset_const = Ident::new("__VESCPKG_OFFSET", Span::mixed_site());
     Some(quote! {
         {
-            const #offset_const: f32 = #offset_tokens;
+            let #offset_const: f32 = (#offset_tokens);
             assert!(#offset_const.is_finite(), "offset must be finite");
         }
     })

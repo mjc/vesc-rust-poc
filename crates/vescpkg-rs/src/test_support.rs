@@ -480,7 +480,9 @@ impl<W: crate::Worker> TestWorker<'_, W> {
 
     /// Run one bounded worker iteration.
     pub fn step(&mut self) -> Option<core::time::Duration> {
-        self.worker.step(&mut self.ctx)
+        self.worker
+            .step(&mut self.ctx)
+            .map(|delay| delay.max(crate::thread::MIN_WORKER_SLEEP))
     }
 
     /// Borrow the worker-local state.
