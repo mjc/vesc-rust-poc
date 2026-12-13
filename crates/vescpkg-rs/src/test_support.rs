@@ -129,6 +129,48 @@ pub struct TestAppDataReply {
     len: Option<usize>,
 }
 
+/// Snapshot of persistent virtual firmware storage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VirtualStorageSnapshot {
+    eeprom_words: std::vec::Vec<u32>,
+    eeprom_present: std::vec::Vec<bool>,
+    nvm_bytes: std::vec::Vec<u8>,
+}
+
+/// A motor effect requested by a production package.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MotorAction {
+    /// Leave the motor output unchanged.
+    NoChange,
+    /// Apply motor current.
+    Current(crate::MotorCurrent),
+    /// Apply braking current.
+    Brake(crate::BrakeCurrent),
+    /// Release motor current.
+    Release,
+}
+
+/// One host-observed firmware motor command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotorCommandRecord {
+    /// Monotonic command sequence number.
+    pub sequence: u64,
+    /// Firmware timestamp when the command was observed.
+    pub timestamp: crate::TimestampTicks,
+    /// Name of the handler that issued the command.
+    pub handler: &'static str,
+    /// Requested motor action.
+    pub action: MotorAction,
+    /// Whether the command also reset the motor timeout.
+    pub timeout_reset: bool,
+    /// Current off delay, when the command sets it.
+    pub off_delay_seconds: Option<f32>,
+    /// Whether the simulated firmware accepted the command.
+    pub accepted: bool,
+    /// Control generation active when the command was observed.
+    pub generation: u64,
+}
+
 impl TestAppDataReply {
     fn from_buffer(buffer: &crate::firmware::AppDataReplyBuffer) -> Self {
         let mut bytes = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
@@ -430,6 +472,163 @@ impl FirmwareTest {
             effects: crate::FirmwareEffects::new(),
             _lock: lock,
         }
+    }
+
+    /// Configure electrical motor speed returned by the fake firmware.
+    pub fn set_electrical_speed(&self, speed: crate::ElectricalSpeed) {
+        crate::test_ffi::set_electrical_speed(speed);
+    }
+
+    /// Configure motor pole count returned by the fake firmware.
+    pub fn set_motor_pole_count(&self, poles: i32) {
+        crate::test_ffi::set_motor_pole_count(poles);
+    }
+
+    /// Configure filtered motor current returned by the fake firmware.
+    pub fn set_motor_current(&self, current: crate::TotalMotorCurrent) {
+        crate::test_ffi::set_motor_current(current);
+    }
+
+    /// Configure input voltage returned by the fake firmware.
+    pub fn set_input_voltage(&self, voltage: crate::InputVoltage) {
+        crate::test_ffi::set_input_voltage(voltage);
+    }
+
+    /// Configure input current returned by the fake firmware.
+    pub fn set_input_current(&self, current: crate::InputCurrent) {
+        crate::test_ffi::set_input_current(current);
+    }
+
+    /// Configure duty cycle returned by the fake firmware.
+    pub fn set_duty_cycle(&self, duty: crate::DutyCycle) {
+        crate::test_ffi::set_duty_cycle(duty);
+    }
+
+    /// Configure MOSFET temperature returned by the fake firmware.
+    pub fn set_mosfet_temperature(&self, temp: crate::MosfetTemperature) {
+        crate::test_ffi::set_mosfet_temperature(temp);
+    }
+
+    /// Configure motor temperature returned by the fake firmware.
+    pub fn set_motor_temperature(&self, temp: crate::MotorTemperature) {
+        crate::test_ffi::set_motor_temperature(temp);
+    }
+
+    /// Configure battery level returned by the fake firmware.
+    pub fn set_battery_level(&self, level: crate::BatteryLevel) {
+        crate::test_ffi::set_battery_level(level);
+    }
+
+    /// Configure the firmware motor fault returned by the fake firmware.
+    pub fn set_firmware_fault(&self, fault: crate::FirmwareFault) {
+        crate::test_ffi::set_firmware_fault(fault);
+    }
+
+    /// Apply available sensor readings and mark absent float sensors unavailable.
+    pub fn apply_readings(&self, readings: &crate::AppReadings) {
+        crate::test_ffi::clear_app_readings();
+        if let Some(speed) = readings.electrical_speed {
+            self.set_electrical_speed(speed);
+        }
+        if let Some(speed) = readings.vehicle_speed {
+            crate::test_ffi::set_vehicle_speed(speed);
+        }
+        if let Some(current) = readings.motor_current {
+            self.set_motor_current(current);
+        }
+        if let Some(current) = readings.battery_current {
+            self.set_input_current(current);
+        }
+        if let Some(duty) = readings.duty_cycle {
+            self.set_duty_cycle(duty);
+        }
+        if let Some(temp) = readings.mosfet_temperature {
+            self.set_mosfet_temperature(temp);
+        }
+        if let Some(temp) = readings.motor_temperature {
+            self.set_motor_temperature(temp);
+        }
+        if let Some(voltage) = readings.battery_voltage {
+            self.set_input_voltage(voltage);
+        }
+        if let Some(level) = readings.battery_level {
+            self.set_battery_level(level);
+        }
+        if let Some(fault) = readings.firmware_fault {
+            self.set_firmware_fault(fault);
+        }
+        self.set_imu_ready(readings.imu_orientation.is_some());
+        if let Some(orientation) = readings.imu_orientation {
+            crate::test_ffi::set_imu_orientation(orientation);
+        }
+        if let Some(gyro) = readings.imu_gyro {
+            self.set_imu_angular_rate(gyro);
+        }
+        if let Some(acceleration) = readings.imu_acceleration {
+            self.set_imu_acceleration(acceleration);
+        }
+    }
+
+    /// Capture all persistent virtual EEPROM and NVM bytes.
+    #[must_use]
+    pub fn snapshot_storage(&self) -> VirtualStorageSnapshot {
+        let (eeprom_words, eeprom_present, nvm_bytes) = crate::test_ffi::snapshot_storage();
+        VirtualStorageSnapshot {
+            eeprom_words,
+            eeprom_present,
+            nvm_bytes,
+        }
+    }
+
+    /// Restore persistent storage without changing volatile firmware state.
+    pub fn restore_storage(&self, snapshot: &VirtualStorageSnapshot) {
+        crate::test_ffi::restore_storage(
+            &snapshot.eeprom_words,
+            &snapshot.eeprom_present,
+            &snapshot.nvm_bytes,
+        );
+    }
+
+    /// Clear EEPROM and NVM fault injection settings.
+    pub fn clear_storage_faults(&self) {
+        crate::test_ffi::clear_storage_faults();
+    }
+
+    /// Fail an NVM write after the specified number of successful writes.
+    pub fn fail_nvm_write_after(&self, successful_writes: usize) {
+        crate::test_ffi::fail_nvm_write_after(successful_writes);
+    }
+
+    /// Return the number of NVM write operations attempted.
+    #[must_use]
+    pub fn nvm_write_count(&self) -> usize {
+        crate::test_ffi::nvm_write_count()
+    }
+
+    /// Set the handler tag attached to subsequent motor commands.
+    pub fn set_active_handler_tag(&self, handler: &'static str) {
+        crate::test_ffi::set_motor_handler_tag(handler);
+    }
+
+    /// Set the control generation attached to subsequent motor commands.
+    pub fn set_motor_control_generation(&self, generation: u64) {
+        crate::test_ffi::set_motor_control_generation(generation);
+    }
+
+    /// Configure whether subsequent motor commands are accepted.
+    pub fn set_motor_command_reject(&self, reject: bool) {
+        crate::test_ffi::set_motor_command_reject(reject);
+    }
+
+    /// Return a copy of the observed motor command trace.
+    #[must_use]
+    pub fn motor_command_trace(&self) -> std::vec::Vec<crate::test_support::MotorCommandRecord> {
+        crate::test_ffi::motor_command_trace()
+    }
+
+    /// Remove all observed motor commands.
+    pub fn clear_motor_command_trace(&self) {
+        crate::test_ffi::clear_motor_command_trace();
     }
 
     /// Start a [`crate::VescPackage`] under this host firmware fixture.

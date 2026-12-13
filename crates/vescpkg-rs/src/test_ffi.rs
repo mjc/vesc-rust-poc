@@ -313,6 +313,15 @@ const NVM_BYTES: usize = 256;
 static NVM: [AtomicU8; NVM_BYTES] = [const { AtomicU8::new(0) }; NVM_BYTES];
 static NVM_FAILURE: AtomicBool = AtomicBool::new(false);
 static NVM_SUPPORTED: AtomicBool = AtomicBool::new(true);
+static NVM_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static NVM_WRITE_FAILURE_AT_COUNT: AtomicUsize = AtomicUsize::new(usize::MAX);
+static MOTOR_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static MOTOR_CONTROL_GENERATION: AtomicU64 = AtomicU64::new(0);
+static MOTOR_COMMAND_REJECT: AtomicBool = AtomicBool::new(false);
+static MOTOR_COMMAND_TRACE: std::sync::Mutex<
+    std::vec::Vec<crate::test_support::MotorCommandRecord>,
+> = std::sync::Mutex::new(std::vec::Vec::new());
+static ACTIVE_HANDLER_TAG: std::sync::Mutex<&'static str> = std::sync::Mutex::new("unknown");
 static LBM_FLOAT_BITS: AtomicU32 = AtomicU32::new(0);
 static LBM_CONS_CAR: AtomicU32 = AtomicU32::new(0);
 static LBM_CONS_CDR: AtomicU32 = AtomicU32::new(0);
@@ -556,6 +565,8 @@ fn reset_storage_and_sync() {
     }
     NVM_FAILURE.store(false, Ordering::Relaxed);
     NVM_SUPPORTED.store(true, Ordering::Relaxed);
+    NVM_WRITE_COUNT.store(0, Ordering::Relaxed);
+    NVM_WRITE_FAILURE_AT_COUNT.store(usize::MAX, Ordering::Relaxed);
     CLOCK_TICKS.store(0, Ordering::Relaxed);
     TIMER_TICKS.store(0, Ordering::Relaxed);
     MUTEX_LOCK_COUNT.store(0, Ordering::Relaxed);
@@ -593,6 +604,15 @@ pub(crate) fn lock_firmware() -> FirmwareLockGuard {
         spin_loop();
     }
     reset_motor_state();
+    MOTOR_SEQUENCE.store(0, Ordering::Relaxed);
+    MOTOR_CONTROL_GENERATION.store(0, Ordering::Relaxed);
+    MOTOR_COMMAND_REJECT.store(false, Ordering::Relaxed);
+    *MOTOR_COMMAND_TRACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = std::vec::Vec::new();
+    *ACTIVE_HANDLER_TAG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = "unknown";
     reset_imu_and_threads();
     reset_storage_and_sync();
     FirmwareLockGuard
@@ -666,6 +686,108 @@ pub(crate) fn eeprom_write_count() -> usize {
     EEPROM_WRITE_COUNT.load(Ordering::Relaxed)
 }
 
+pub(crate) fn snapshot_storage() -> (std::vec::Vec<u32>, std::vec::Vec<bool>, std::vec::Vec<u8>) {
+    (
+        EEPROM
+            .iter()
+            .map(|word| word.load(Ordering::Relaxed))
+            .collect(),
+        EEPROM_PRESENT
+            .iter()
+            .map(|present| present.load(Ordering::Relaxed))
+            .collect(),
+        NVM.iter()
+            .map(|byte| byte.load(Ordering::Relaxed))
+            .collect(),
+    )
+}
+
+pub(crate) fn restore_storage(words: &[u32], present: &[bool], bytes: &[u8]) {
+    for (slot, value) in EEPROM.iter().zip(words) {
+        slot.store(*value, Ordering::Relaxed);
+    }
+    for (slot, value) in EEPROM_PRESENT.iter().zip(present) {
+        slot.store(*value, Ordering::Relaxed);
+    }
+    for (slot, value) in NVM.iter().zip(bytes) {
+        slot.store(*value, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn clear_storage_faults() {
+    EEPROM_READ_FAILURE.store(-1, Ordering::Relaxed);
+    EEPROM_WRITE_FAILURE.store(-1, Ordering::Relaxed);
+    EEPROM_WRITE_FAILURE_AT_COUNT.store(usize::MAX, Ordering::Relaxed);
+    NVM_FAILURE.store(false, Ordering::Relaxed);
+    NVM_WRITE_FAILURE_AT_COUNT.store(usize::MAX, Ordering::Relaxed);
+}
+
+pub(crate) fn fail_nvm_write_after(successful_writes: usize) {
+    NVM_WRITE_FAILURE_AT_COUNT.store(
+        NVM_WRITE_COUNT
+            .load(Ordering::Relaxed)
+            .saturating_add(successful_writes),
+        Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn nvm_write_count() -> usize {
+    NVM_WRITE_COUNT.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_motor_handler_tag(handler: &'static str) {
+    *ACTIVE_HANDLER_TAG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = handler;
+}
+
+pub(crate) fn set_motor_control_generation(generation: u64) {
+    MOTOR_CONTROL_GENERATION.store(generation, Ordering::Relaxed);
+}
+
+pub(crate) fn set_motor_command_reject(reject: bool) {
+    MOTOR_COMMAND_REJECT.store(reject, Ordering::Relaxed);
+}
+
+pub(crate) fn motor_command_trace() -> std::vec::Vec<crate::test_support::MotorCommandRecord> {
+    MOTOR_COMMAND_TRACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+pub(crate) fn clear_motor_command_trace() {
+    MOTOR_COMMAND_TRACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+fn record_motor_command(
+    action: crate::test_support::MotorAction,
+    timeout_reset: bool,
+    off_delay_seconds: Option<f32>,
+) {
+    let sequence = MOTOR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let handler = *ACTIVE_HANDLER_TAG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let record = crate::test_support::MotorCommandRecord {
+        sequence,
+        timestamp: crate::TimestampTicks::from_ticks(CLOCK_TICKS.load(Ordering::Relaxed)),
+        handler,
+        action,
+        timeout_reset,
+        off_delay_seconds,
+        accepted: !MOTOR_COMMAND_REJECT.load(Ordering::Relaxed),
+        generation: MOTOR_CONTROL_GENERATION.load(Ordering::Relaxed),
+    };
+    MOTOR_COMMAND_TRACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(record);
+}
+
 pub unsafe fn read_nvm(buffer: *mut u8, len: u32, address: u32) -> Option<bool> {
     if !NVM_SUPPORTED.load(Ordering::Relaxed) || !NVM_AVAILABLE.load(Ordering::Relaxed) {
         return None;
@@ -710,6 +832,10 @@ pub unsafe fn write_nvm(buffer: *mut u8, len: u32, address: u32) -> Option<bool>
         return Some(false);
     };
     if end > NVM_BYTES || NVM_FAILURE.load(Ordering::Relaxed) {
+        return Some(false);
+    }
+    let write_count = NVM_WRITE_COUNT.fetch_add(1, Ordering::Relaxed);
+    if NVM_WRITE_FAILURE_AT_COUNT.load(Ordering::Relaxed) == write_count {
         return Some(false);
     }
     for index in 0..usize::try_from(len).ok()? {
@@ -1274,6 +1400,69 @@ pub(crate) fn set_runtime_motor(
     store(&DUTY_CYCLE, duty_cycle.ratio().as_ratio());
 }
 
+pub(crate) fn set_electrical_speed(speed: ElectricalSpeed) {
+    store(&ELECTRICAL_SPEED, speed.rpm().as_revolutions_per_minute());
+}
+
+pub(crate) fn set_vehicle_speed(speed: VehicleSpeed) {
+    store(&VEHICLE_SPEED, speed.speed().as_meters_per_second());
+}
+
+pub(crate) fn set_motor_pole_count(poles: i32) {
+    MOTOR_POLE_COUNT.store(poles, Ordering::Relaxed);
+}
+
+pub(crate) fn set_motor_current(current: TotalMotorCurrent) {
+    store(&MOTOR_CURRENT, current.current().as_amps());
+}
+
+pub(crate) fn set_input_current(current: InputCurrent) {
+    store(&INPUT_CURRENT, current.current().as_amps());
+}
+
+pub(crate) fn set_duty_cycle(duty: DutyCycle) {
+    store(&DUTY_CYCLE, duty.ratio().as_ratio());
+}
+
+pub(crate) fn set_mosfet_temperature(temp: MosfetTemperature) {
+    store(&MOSFET_TEMPERATURE, temp.temperature().as_degrees_celsius());
+}
+
+pub(crate) fn set_motor_temperature(temp: MotorTemperature) {
+    store(&MOTOR_TEMPERATURE, temp.temperature().as_degrees_celsius());
+}
+
+pub(crate) fn set_battery_level(level: BatteryLevel) {
+    store(&BATTERY_LEVEL, level.as_fraction());
+}
+
+pub(crate) fn clear_app_readings() {
+    for sensor in [
+        &ELECTRICAL_SPEED,
+        &VEHICLE_SPEED,
+        &MOTOR_CURRENT,
+        &INPUT_CURRENT,
+        &DUTY_CYCLE,
+        &MOSFET_TEMPERATURE,
+        &MOTOR_TEMPERATURE,
+        &INPUT_VOLTAGE,
+        &BATTERY_LEVEL,
+    ] {
+        sensor.store(f32::NAN.to_bits(), Ordering::Relaxed);
+    }
+    for sensor in [&IMU_ROLL, &IMU_PITCH, &IMU_YAW] {
+        sensor.store(f32::NAN.to_bits(), Ordering::Relaxed);
+    }
+    for sensor in IMU_GYRO
+        .iter()
+        .chain(IMU_ACCEL.iter())
+        .chain(IMU_QUATERNION.iter())
+    {
+        sensor.store(f32::NAN.to_bits(), Ordering::Relaxed);
+    }
+    FIRMWARE_FAULT.store(u32::MAX, Ordering::Relaxed);
+}
+
 pub(crate) fn set_motor_current_limits(max: MotorCurrentLimit, min: MotorCurrentLimit) {
     store(&MOTOR_CURRENT_MAX, max.current().as_amps());
     store(&MOTOR_CURRENT_MIN, -min.current().as_amps());
@@ -1739,6 +1928,7 @@ pub(crate) fn pid_position_offset_stored() -> bool {
 pub unsafe fn timeout_reset() {
     RESET_TIMEOUT_COUNT.fetch_add(1, Ordering::Relaxed);
     TIMEOUT_OCCURRED.store(false, Ordering::Relaxed);
+    record_motor_command(crate::test_support::MotorAction::NoChange, true, None);
 }
 
 pub unsafe fn timeout_has_timeout() -> bool {
@@ -1798,6 +1988,11 @@ pub(crate) fn set_settings_store_ok(ok: bool) {
 pub unsafe fn mc_set_current_off_delay(seconds: f32) {
     CURRENT_OFF_DELAY_COUNT.fetch_add(1, Ordering::Relaxed);
     CURRENT_OFF_DELAY.store(seconds.to_bits(), Ordering::Relaxed);
+    record_motor_command(
+        crate::test_support::MotorAction::Release,
+        false,
+        Some(seconds),
+    );
 }
 
 pub unsafe fn mc_select_motor_thread(motor: i32) {
@@ -1807,6 +2002,11 @@ pub unsafe fn mc_select_motor_thread(motor: i32) {
 pub unsafe fn mc_set_current(amps: f32) {
     CURRENT_COUNT.fetch_add(1, Ordering::Relaxed);
     CURRENT.store(amps.to_bits(), Ordering::Relaxed);
+    record_motor_command(
+        crate::test_support::MotorAction::Current(crate::MotorCurrent::from_amps(amps)),
+        false,
+        None,
+    );
 }
 
 pub unsafe fn mc_set_current_rel(_ratio: f32) {}
@@ -1827,6 +2027,11 @@ pub unsafe fn mc_set_duty_noramp(_duty: f32) {}
 pub unsafe fn mc_set_brake_current(amps: f32) {
     BRAKE_CURRENT_COUNT.fetch_add(1, Ordering::Relaxed);
     BRAKE_CURRENT.store(amps.to_bits(), Ordering::Relaxed);
+    record_motor_command(
+        crate::test_support::MotorAction::Brake(crate::BrakeCurrent::from_amps(amps)),
+        false,
+        None,
+    );
 }
 
 pub unsafe fn mc_set_handbrake(_amps: f32) {}
