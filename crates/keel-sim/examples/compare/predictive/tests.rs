@@ -394,3 +394,19 @@ fn both_sensitivity_tables_reproduce_rollout_with_nonzero_force_and_torque() {
         }
     }
 }
+
+#[test]
+fn embedded_first_move_matches_fresh_nonlinear_solves_near_rest() {
+    for pitch in [-0.002_f32, 0., 0.002] {
+        for rate in [-0.03_f32, 0., 0.03] {
+            for iq in [-1.0_f32, 0., 1.] {
+                let full = Predictive::default().command(pitch.into(), rate.into(), 0., iq.into());
+                let local = keel_core::first_move(pitch, rate, iq).unwrap();
+                assert!(
+                    (full - f64::from(local)).abs() < 0.005,
+                    "{pitch} {rate} {iq}: {full} vs {local}"
+                );
+            }
+        }
+    }
+}

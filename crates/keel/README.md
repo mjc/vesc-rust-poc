@@ -1,6 +1,6 @@
 # Keel development
 
-Keel 0.1 reads a direct-drive board on demand. **It has no balance controller. Do not ride with it installed.** The native package registers one app-data callback. It starts with no calibration, creates no worker thread and discards its state on unload.
+Keel 0.1 reads a direct-drive board and calculates a diagnostic current prediction on each IMU callback. **Keel cannot drive the motor or balance the board. Do not ride with it installed.** It starts without calibration, creates no worker thread and discards its state on unload.
 
 ## Build and test
 
@@ -17,6 +17,18 @@ QT_QUICK_CONTROLS_STYLE=Basic qmltestrunner -platform offscreen -import crates/k
 ```
 
 ## App data, version 1
+
+### Near-level prediction
+
+Command `02` reads the most recent IMU callback result. Send it with `cargo run -p cargo-vescpkg -- custom-app-data 75,69,69,76,1,2 --device "VESC BLE UART"`. No polling is needed for the calculation to run.
+
+The 40-byte little-endian reply begins with `KEEL`, version 1 and response code `83` (hex). Byte 6 gives the state. Byte 7 is reserved. Three u32 values at offsets 8, 12 and 16 give the callback count, sample clock tick and reply clock tick. Compare counts and ticks across replies to detect a stalled callback. Recalibration resets the snapshot.
+
+State 1 contains five f32 values at offset 20, in order. They give the sample period in seconds, nose-down pitch in radians, nose-down pitch axis rate in rad/s, measured Iq in amps and predicted current in amps. For all other states the fields are zero. State 0 means waiting for a sample, 2 means the IMU is unavailable, 3 indicates a firmware fault and 4 indicates missing inputs or measurements outside the diagnostic range.
+
+The calculation linearizes the first move of the host Predictive model around upright with a nominal 2 ms model step. Each sample assumes an empty command queue and zero surge and disturbance estimates. It uses instantaneous Iq in place of interval mean current. The pitch reference defaults to firmware zero until session calibration. The calculation accepts pitch and roll within 0.05 rad of level, pitch rate within 0.5 rad/s, Iq within 10 A and sample periods from 0.1 to 10 ms. These are diagnostic bounds. The package never sends the result to the motor.
+
+### Status and calibration
 
 Each frame starts with ASCII `KEEL`, version byte `01`, then a command byte. Multibyte fields use little-endian order. A status request ends with command `00`. Command `01` takes the eight calibration bytes below. The device replaces all four settings together or keeps the previous calibration. It ignores unknown commands, versions and incorrect lengths.
 

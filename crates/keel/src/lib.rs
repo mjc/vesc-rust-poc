@@ -33,11 +33,14 @@ extern crate std;
 use keel_core::Calibration;
 use vesc_protocol::buffer::{CursorError, LeReader, LeWriter};
 use vescpkg_rs::prelude::*;
+mod preview;
+use preview::{Predict, Preview};
 
 /// Keel's only mutable state. Unloading the package discards it.
 #[derive(Default)]
 pub struct Session {
     calibration: Option<Calibration>,
+    preview: Preview,
 }
 
 /// Keel's diagnostic package entry point.
@@ -51,12 +54,19 @@ impl VescPackage for Keel {
     ) -> Result<StatefulPackageStart<'_, Session>, PackageStartError> {
         let mut started = start.install_runtime_state(Session::default())?;
         started.register_app_data::<Diagnostics>()?;
+        started.register_imu_read_callback::<Predict>()?;
         Ok(started)
     }
 }
 
 struct Diagnostics;
-vescpkg_rs::vesc_package!(Keel, state = Session, app_data = Diagnostics, library);
+vescpkg_rs::vesc_package!(
+    Keel,
+    state = Session,
+    app_data = Diagnostics,
+    imu_read = Predict,
+    library
+);
 
 const PREFIX: &[u8; 5] = b"KEEL\x01";
 const STATUS: u8 = 0x80;
@@ -93,6 +103,7 @@ impl Session {
             Request::Inspect => STATUS,
             Request::Configure(Some(calibration)) => {
                 self.calibration = Some(calibration);
+                self.preview = Preview::default();
                 APPLIED
             }
             Request::Configure(None) => REJECTED,
@@ -201,6 +212,14 @@ impl AppDataHandler for Diagnostics {
         packet: AppDataPacket<'_>,
         reply: &mut AppDataReply<'_>,
     ) {
+        if packet.as_bytes() == b"KEEL\x01\x02" {
+            let preview = ctx.with_state_mut(|session| session.preview);
+            let now = ctx.firmware().clock().now().as_ticks();
+            if let Ok(bytes) = preview.encode(now) {
+                let _ = reply.write(&bytes);
+            }
+            return;
+        }
         let Some(request) = Request::parse(packet.as_bytes()) else {
             return;
         };

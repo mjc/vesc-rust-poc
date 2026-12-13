@@ -2,6 +2,23 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+/// Local first move in amps for a fresh predictive solve about upright.
+/// Pitch and pitch rate are nose-down positive in rad and rad/s. The third
+/// input is measured Iq in amps. No queued command, surge or disturbance
+/// estimate is assumed. This diagnostic never predicts its own actuation.
+#[must_use]
+pub fn first_move(pitch: f32, rate: f32, iq: f32) -> Option<f32> {
+    // Diagnostic domain only. Outside it the quartic cost and constraints
+    // can change the solution substantially.
+    if pitch.abs() <= 0.05 && rate.abs() <= 0.5 && iq.abs() <= 10. {
+        // Derivatives of Predictive::command at zero, 0.00001 increments
+        // in each independent input, with the 2 ms nominal model step.
+        Some(219.432_72 * pitch + 37.086_98 * rate - 0.097_788_14 * iq)
+    } else {
+        None
+    }
+}
+
 /// Session calibration. The package starts without a calibration because
 /// the board geometry and motor winding are unknown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +91,28 @@ impl Calibration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_rejects_invalid_inputs_and_mirrors_all_three_axes() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 11., -11.] {
+            assert_eq!(first_move(bad, 0., 0.), None);
+            assert_eq!(first_move(0., bad, 0.), None);
+            assert_eq!(first_move(0., 0., bad), None);
+        }
+        assert_eq!(first_move(0.051, 0., 0.), None);
+        assert_eq!(first_move(0., -0.501, 0.), None);
+        for i in -50_i16..=50 {
+            for j in -50_i16..=50 {
+                for iq in [-10., 0., 10.] {
+                    let p = f32::from(i) / 1000.;
+                    let r = f32::from(j) / 100.;
+                    let amps = first_move(p, r, iq).unwrap();
+                    assert!(amps.abs() < 31.);
+                    assert_eq!(first_move(-p, -r, -iq), Some(-amps));
+                }
+            }
+        }
+    }
 
     #[test]
     fn signed_wheel_motion_and_force_are_independent_of_deck_zero() {

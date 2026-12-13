@@ -16,3 +16,6 @@ test = true
 [[example]]
 name = "turns"
 test = true
+
+[dev-dependencies]
+keel-core = { path = "../keel-core" }

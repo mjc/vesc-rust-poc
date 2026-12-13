@@ -78,6 +78,12 @@ fn unknown_firmware_fault_hides_measurements() {
     let reply = outcome.reply().unwrap();
     assert_eq!(reply[6], Sample::FAULT);
     assert_eq!(&reply[20..], &[0; 24]);
+    package
+        .imu_read::<Predict>(pitch_rate_imu_sample())
+        .unwrap();
+    let preview = package.app_data::<Diagnostics>(PREVIEW).unwrap();
+    assert_eq!(preview.reply().unwrap()[6], 3);
+    assert_eq!(&preview.reply().unwrap()[20..], &[0; 20]);
     assert!(package.stop());
     assert_passive(&firmware);
 }
@@ -98,6 +104,7 @@ fn every_word_in_each_calibration_slot_is_accepted_or_rejected_atomically() {
             };
             let mut session = Session {
                 calibration: Some(initial),
+                ..Session::default()
             };
             let (code, settings) = session.handle(Request::parse(&bytes).unwrap());
             if allowed.contains(&value) {
@@ -111,4 +118,83 @@ fn every_word_in_each_calibration_slot_is_accepted_or_rejected_atomically() {
             assert_eq!(settings, session.calibration);
         }
     }
+}
+
+const PREVIEW: &[u8] = b"KEEL\x01\x02";
+fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
+    use vescpkg_rs::*;
+    ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationZ::new(AccelerationG::from_g(1.0)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(0.0)),
+            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(1.0)),
+            ImuAngularRateYaw::new(AngularVelocity::from_degrees_per_second(0.0)),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::from_microteslas(0.0)),
+            ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
+        ),
+        VescSeconds::from_seconds(0.002),
+    )
+}
+
+#[test]
+fn preview_runs_on_imu_ticks_without_polling_or_motor_commands() {
+    let firmware = FirmwareTest::new();
+    firmware.set_imu_ready(true);
+    firmware.set_imu_attitude(
+        Angle::from_degrees(0.),
+        Angle::from_degrees(-1.),
+        Angle::from_degrees(0.),
+    );
+    let package = firmware.start_package::<Keel>().unwrap();
+    let status = || {
+        package
+            .app_data::<Diagnostics>(PREVIEW)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .to_vec()
+    };
+    let sample = pitch_rate_imu_sample();
+    assert_eq!(status()[6], 0);
+    for _ in 0..1000 {
+        package.imu_read::<Predict>(sample).unwrap();
+    }
+    let bytes = status();
+    assert_eq!(&bytes[..8], b"KEEL\x01\x83\x01\x00");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1000);
+    let field = |i: usize| f32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    assert!((field(20) - 0.002).abs() < 1e-6);
+    assert!((field(24) - 1_f32.to_radians()).abs() < 1e-6);
+    assert!((field(28) + 1_f32.to_radians()).abs() < 1e-6);
+    assert!((field(32) - 2.5).abs() < 1e-6);
+    assert!((field(36) - 2.94).abs() < 0.01);
+    package.app_data::<Diagnostics>(SET).unwrap();
+    assert_eq!(status()[6], 0);
+    package.imu_read::<Predict>(sample).unwrap();
+    assert_eq!(status()[6], 1);
+    firmware.set_imu_attitude(
+        Angle::from_degrees(0.),
+        Angle::from_degrees(19.6),
+        Angle::from_degrees(0.),
+    );
+    package.imu_read::<Predict>(sample).unwrap();
+    assert_eq!(status()[6], 4);
+    assert_eq!(&status()[20..], &[0; 20]);
+    firmware.set_imu_ready(false);
+    package.imu_read::<Predict>(sample).unwrap();
+    assert_eq!(status()[6], 2);
+    assert_eq!(&status()[20..], &[0; 20]);
+    assert!(package.stop());
+    let fresh = firmware.start_package::<Keel>().unwrap();
+    let result = fresh.app_data::<Diagnostics>(PREVIEW).unwrap();
+    assert_eq!(&result.reply().unwrap()[6..16], &[0; 10]);
+    assert!(fresh.stop());
+    assert_passive(&firmware);
 }
