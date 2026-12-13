@@ -44,6 +44,94 @@ struct TraceRow {
     values: [f32; 8],
 }
 
+impl Status {
+    fn adc0(&self) -> f32 {
+        self.values[0]
+    }
+    fn adc1(&self) -> f32 {
+        self.values[1]
+    }
+    fn pitch_deg(&self) -> f32 {
+        self.values[2]
+    }
+    fn erpm(&self) -> f32 {
+        self.values[3]
+    }
+    fn iq_a(&self) -> f32 {
+        self.values[4]
+    }
+    fn issued_a(&self) -> f32 {
+        self.values[5]
+    }
+    fn battery_v(&self) -> f32 {
+        self.values[6]
+    }
+    fn preview_a(&self) -> f32 {
+        self.values[7]
+    }
+    fn roll_deg(&self) -> f32 {
+        self.values[8]
+    }
+}
+
+impl Diagnostics {
+    fn speed_mps(&self) -> f32 {
+        self.values[0]
+    }
+    fn equilibrium_a(&self) -> f32 {
+        self.values[1]
+    }
+    fn attitude_a(&self) -> f32 {
+        self.values[2]
+    }
+    fn pushback_deg(&self) -> f32 {
+        self.values[3]
+    }
+    fn margin(&self) -> f32 {
+        self.values[4]
+    }
+    fn duty(&self) -> f32 {
+        self.values[5]
+    }
+    fn motor_c(&self) -> f32 {
+        self.values[6]
+    }
+    fn fet_c(&self) -> f32 {
+        self.values[7]
+    }
+    fn load_pct(&self) -> f32 {
+        self.values[8]
+    }
+}
+
+fn format_status(status: &Status, diagnostics: &Diagnostics) -> String {
+    format!(
+        "Keel: accepted={} mode={} stage={} time={}us\nfootpads adc0={:.3}V adc1={:.3}V pitch={:.2}° roll={:.2}° speed={:.2}m/s erpm={:.1}\ncurrents iq={:.2}A issued={:.2}A equilibrium={:.2}A preview={:.2}A attitude={:.2}A pushback={:.2}° margin={:.3} duty={:.3}\nbattery={:.2}V motor={:.1}°C FET={:.1}°C load={:.2}%",
+        status.accepted,
+        status.mode,
+        status.stage,
+        status.time_us,
+        status.adc0(),
+        status.adc1(),
+        status.pitch_deg(),
+        status.roll_deg(),
+        diagnostics.speed_mps(),
+        status.erpm(),
+        status.iq_a(),
+        status.issued_a(),
+        diagnostics.equilibrium_a(),
+        status.preview_a(),
+        diagnostics.attitude_a(),
+        diagnostics.pushback_deg(),
+        diagnostics.margin(),
+        diagnostics.duty(),
+        status.battery_v(),
+        diagnostics.motor_c(),
+        diagnostics.fet_c(),
+        diagnostics.load_pct()
+    )
+}
+
 fn valid_header(bytes: &[u8], opcode: u8, len: usize) -> Result<(), String> {
     if bytes.len() != len || bytes.get(..6) != Some(&[PREFIX.as_slice(), &[opcode]].concat()) {
         return Err(format!("invalid Keel opcode {opcode} reply"));
@@ -178,30 +266,7 @@ pub(super) fn run_status(device: DeviceArgs) -> ExitCode {
     match with_link(device, |link| {
         let status = decode_status(&exchange(link, b"KEEL\x02\x00")?)?;
         let diagnostics = decode_diagnostics(&exchange(link, b"KEEL\x02\x0c")?)?;
-        println!(
-            "Keel: accepted={} mode={} stage={} time={}us",
-            status.accepted, status.mode, status.stage, status.time_us
-        );
-        println!(
-            "footpads adc0={:.3}V adc1={:.3}V pitch={:.2}° roll={:.2}° speed={:.2}m/s",
-            status.values[0],
-            status.values[1],
-            status.values[2],
-            status.values[8],
-            diagnostics.values[0]
-        );
-        println!(
-            "currents iq={:.2}A issued={:.2}A equilibrium={:.2}A pushback={:.2}° margin={:.3}",
-            status.values[4],
-            status.values[5],
-            status.values[7],
-            diagnostics.values[3],
-            diagnostics.values[4]
-        );
-        println!(
-            "battery={:.2}V motor={:.1}°C FET={:.1}°C grade={:.2}%",
-            status.values[6], diagnostics.values[6], diagnostics.values[7], diagnostics.values[8]
-        );
+        println!("{}", format_status(&status, &diagnostics));
         Ok(())
     }) {
         Ok(()) => ExitCode::SUCCESS,
@@ -308,6 +373,11 @@ fn download_trace(
     valid_header(&header, 6, 64)?;
     let total = usize::from(u16::from_le_bytes([header[12], header[13]]));
     let id = u32_at(&header, 8);
+    let stopped = header[6] != 0;
+    let stop_reason = header[7];
+    eprintln!(
+        "Keel trace snapshot_id={id} count={total} stop_stage={stopped} stop_reason={stop_reason}"
+    );
     let mut rows = Vec::with_capacity(total);
     for index in (0..total).step_by(2) {
         let page = if index == 0 {
@@ -332,6 +402,11 @@ fn download_trace(
     }
     let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out = std::io::BufWriter::new(file);
+    writeln!(
+        out,
+        "# snapshot_id={id} count={total} stop_stage={stopped} stop_reason={stop_reason}"
+    )
+    .map_err(|e| e.to_string())?;
     writeln!(
         out,
         "time_us,dt_s,cmd_age_us,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v"
@@ -427,6 +502,14 @@ mod tests {
         stationary: Cell<bool>,
         identity_checked: Cell<bool>,
         config: RefCell<Config>,
+        installed: Cell<InstalledPackage>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum InstalledPackage {
+        FloatOutBoy,
+        KeelBalance,
+        None,
     }
 
     impl Default for SimController {
@@ -443,11 +526,19 @@ mod tests {
                     values: [0.; 11],
                     pole_pairs: 0,
                 }),
+                installed: Cell::new(InstalledPackage::None),
             }
         }
     }
 
     impl SimController {
+        fn write_eeprom_word(&self, index: usize, word: u32) {
+            let mut eeprom = self.eeprom.borrow_mut();
+            let offset = index * 4;
+            eeprom[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+            self.eeprom_writes.set(self.eeprom_writes.get() + 1);
+        }
+
         fn preflight_stationary_identity(&self) -> Result<(), &'static str> {
             if !self.stationary.get() {
                 return Err("controller is moving");
@@ -478,6 +569,13 @@ mod tests {
                 ));
             }
             *self.lisp.borrow_mut() = lisp.to_vec();
+            self.installed.set(if lisp.starts_with(b"Float Out Boy") {
+                InstalledPackage::FloatOutBoy
+            } else if lisp.starts_with(b"Keel Balance") {
+                InstalledPackage::KeelBalance
+            } else {
+                InstalledPackage::None
+            });
             Ok(())
         }
         fn set_running(&self, _: bool) -> Result<(), PackageInstallError> {
@@ -490,6 +588,22 @@ mod tests {
 
     impl AppDataTransport for SimController {
         fn custom_app_data(&self, request: &[u8], _: Duration) -> Result<Vec<u8>, String> {
+            let keel_request = request.starts_with(b"KEEL\x02");
+            let fob_request = request.starts_with(b"FOB");
+            match (self.installed.get(), keel_request, fob_request) {
+                (InstalledPackage::KeelBalance, true, false)
+                | (InstalledPackage::FloatOutBoy, false, true) => {}
+                (InstalledPackage::KeelBalance, _, true) => {
+                    return Err("FOB request rejected while Keel Balance is installed".into());
+                }
+                (InstalledPackage::FloatOutBoy, true, _) => {
+                    return Err("KEEL request rejected while Float Out Boy is installed".into());
+                }
+                _ => return Err("no matching simulated package installed".into()),
+            }
+            if fob_request {
+                return Ok(vec![0; 64]);
+            }
             let mut response = vec![0; 64];
             match request.get(..6) {
                 Some(b"KEEL\x02\x00") => {
@@ -521,6 +635,21 @@ mod tests {
                         values: std::array::from_fn(|i| f32_at(request, 8 + i * 4)),
                         pole_pairs: u16::from_le_bytes([request[52], request[53]]),
                     };
+                    let physical = config.values;
+                    if !(physical[0].is_finite()
+                        && (0.05..=0.50).contains(&physical[0])
+                        && physical[1].is_finite()
+                        && (0.05..=5.0).contains(&physical[1])
+                        && physical[2].is_finite()
+                        && (25.0..=250.0).contains(&physical[2])
+                        && physical[3].is_finite()
+                        && (0.005..=0.50).contains(&physical[3])
+                        && physical[4].is_finite()
+                        && (-30.0..=30.0).contains(&physical[4])
+                        && (1..=128).contains(&config.pole_pairs))
+                    {
+                        return Err("invalid Keel physical config".into());
+                    }
                     *self.config.borrow_mut() = config;
                     response[..6].copy_from_slice(b"KEEL\x02\x0b");
                     response[6] = 1;
@@ -563,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn float_out_boy_install_and_rollback_preserve_eeprom_during_keel_lifecycle() {
+    fn installer_retry_and_package_dispatch_isolation_preserve_fob_eeprom() {
         let fob_payload = b"Float Out Boy app payload, fixture revision 1";
         let keel_payload = b"Keel Balance app payload, fixture revision 1";
         let fob_digest = crate::digest::sha256_hex(fob_payload);
@@ -609,7 +738,9 @@ mod tests {
         let mut config = decode_config(&exchange(&controller, b"KEEL\x02\x0a").unwrap(), 10)
             .unwrap()
             .1;
-        config.values[0] = 2.5;
+        config.values = [
+            0.14, 0.62775, 80.3, 0.06, 0.0, 0.0, 0.0, 0.0, 0.0, 45.0, 63.0,
+        ];
         let write = encode_config(config);
         let (accepted, written) =
             decode_config(&exchange(&controller, &write).unwrap(), 11).unwrap();
@@ -619,13 +750,15 @@ mod tests {
             decode_config(&exchange(&controller, b"KEEL\x02\x0a").unwrap(), 10).unwrap(),
             (true, config)
         );
+        let mut invalid = config;
+        invalid.values[0] = 2.5;
+        assert!(exchange(&controller, &encode_config(invalid)).is_err());
         let output = std::env::temp_dir().join(format!("keel-trace-{}.csv", std::process::id()));
         download_trace(&controller, &output, false).unwrap();
-        assert!(
-            std::fs::read_to_string(&output)
-                .unwrap()
-                .starts_with("time_us,dt_s,cmd_age_us,")
-        );
+        let csv = std::fs::read_to_string(&output).unwrap();
+        assert!(csv.starts_with(
+            "# snapshot_id=7 count=1 stop_stage=false stop_reason=0\ntime_us,dt_s,cmd_age_us,"
+        ));
         std::fs::remove_file(output).unwrap();
         assert!(exchange(&controller, b"FOB\0\0\0").is_err());
 
@@ -637,5 +770,40 @@ mod tests {
         );
         assert_eq!(*controller.eeprom.borrow(), custom_words);
         assert_eq!(controller.eeprom_writes.get(), 0);
+        assert!(exchange(&controller, b"KEEL\x02\x00").is_err());
+        assert!(exchange(&controller, b"FOB\0\0\0").is_ok());
+    }
+
+    #[test]
+    fn eeprom_isolation_assertion_detects_any_word_mutation() {
+        for index in 0..126 {
+            let controller = SimController::default();
+            let original = controller.eeprom.borrow().clone();
+            controller.write_eeprom_word(index, 0x1122_3344);
+            let isolated =
+                controller.eeprom_writes.get() == 0 && *controller.eeprom.borrow() == original;
+            assert!(
+                !isolated,
+                "EEPROM isolation check passed after mutation at word {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_format_distinguishes_preview_from_equilibrium_current() {
+        let mut packet = [0; 64];
+        packet[..5].copy_from_slice(PREFIX);
+        let mut status = decode_status(&packet).unwrap();
+        let mut diagnostics = Diagnostics {
+            mode: 0,
+            stage: 0,
+            time_us: 0,
+            values: [0.; 9],
+        };
+        status.values[7] = 1.25;
+        diagnostics.values[1] = 8.40;
+        let formatted = format_status(&status, &diagnostics);
+        assert!(formatted.contains("equilibrium=8.40A"));
+        assert!(formatted.contains("preview=1.25A"));
     }
 }

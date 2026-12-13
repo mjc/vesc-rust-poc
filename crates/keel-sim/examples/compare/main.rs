@@ -436,7 +436,7 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
         riders::report::<N, R>(&key, case);
         return;
     }
-    let [reference, candidate] = [Mode::Refloat, Mode::Keel].map(|mode| {
+    let [reference, candidate] = [Mode::Refloat, Mode::Ride].map(|mode| {
         let mut history = Vec::new();
         let result = run::<N, R>(case, mode, |row| {
             if output == Output::Loads {
@@ -564,7 +564,7 @@ fn main() {
             "{keys},controller,status,peak_deg,peak_shift_m,delta_speed_mps,rms_a,release_impulse_ns,settle_ms,limit_ms"
         ),
         Output::Pairs => println!(
-            "{keys},refloat,keel,delta_peak_deg,delta_rms_a,delta_impulse_ns,delta_settle_ms,flags"
+            "{keys},refloat,ride,delta_peak_deg,delta_rms_a,delta_impulse_ns,delta_settle_ms,flags"
         ),
     }
     for maneuver in [
