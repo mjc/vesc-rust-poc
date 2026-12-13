@@ -127,9 +127,120 @@ fn config_cursor_does_not_advance_past_eof_on_empty_or_short_reads() {
 
     let mut single = CustomConfigCursor::new(&[0xab], 0);
     assert_eq!(single.be_u16(), None);
-    assert_eq!(single.offset(), 1);
+    assert_eq!(single.offset(), 0);
+    assert_eq!(single.byte(), Some(0xab));
     assert_eq!(single.byte(), None);
     assert_eq!(single.offset(), 1);
+}
+
+#[test]
+fn config_cursor_failed_conversions_are_transactional() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Mode;
+
+    impl TryFrom<u8> for Mode {
+        type Error = u8;
+
+        fn try_from(value: u8) -> Result<Self, Self::Error> {
+            Err(value)
+        }
+    }
+
+    for len in 0..=2 {
+        for start in 0..=len {
+            let bytes = [0x01, 0x02];
+            let mut cursor = CustomConfigCursor::new(&bytes[..len], start);
+            let before = cursor.offset();
+            assert_eq!(
+                cursor.be_u16(),
+                (start
+                    .checked_add(2)
+                    .filter(|end| *end <= len)
+                    .map(|_| 0x0102))
+            );
+            if before + 2 > len {
+                assert_eq!(cursor.offset(), before);
+            }
+        }
+    }
+
+    let mut enum_cursor = CustomConfigCursor::new(&[8], 0);
+    assert_eq!(enum_cursor.enum_value::<Mode>(), None);
+    assert_eq!(enum_cursor.offset(), 0);
+
+    let mut zero_scale = CustomConfigCursor::new(&[0, 1], 0);
+    assert_eq!(zero_scale.scaled_ratio(0.0), None);
+    assert_eq!(zero_scale.offset(), 0);
+    let mut infinite_scale = CustomConfigCursor::new(&[0, 1], 0);
+    assert_eq!(infinite_scale.scaled_ratio(f32::INFINITY), None);
+    assert_eq!(infinite_scale.offset(), 0);
+    let mut out_of_range_ratio = CustomConfigCursor::new(&[1, 0], 0);
+    assert_eq!(out_of_range_ratio.scaled_ratio(1.0), None);
+    assert_eq!(out_of_range_ratio.offset(), 0);
+}
+
+#[test]
+fn custom_config_image_diagnostics_preserve_compatible_failures_and_bytes() {
+    use super::CustomConfigImageError;
+
+    assert_eq!(
+        CustomConfigImage::<6>::try_from_serialized(&[1; 5], SIGNATURE),
+        Err(CustomConfigImageError::InvalidLength {
+            expected: 6,
+            actual: 5
+        }),
+    );
+    assert_eq!(
+        CustomConfigImage::<6>::try_from_serialized(&[0; 6], SIGNATURE),
+        Err(CustomConfigImageError::SignatureMismatch),
+    );
+    assert_eq!(
+        CustomConfigImage::<6>::try_from_serialized(&[0; 7], SIGNATURE),
+        Err(CustomConfigImageError::InvalidLength {
+            expected: 6,
+            actual: 7
+        }),
+    );
+
+    let mut image = CustomConfigImage::from_raw_bytes([0x90, 0xb7, 0xa9, 0xba, 4, 5]);
+    let original = *image.as_bytes();
+    assert_eq!(
+        image.try_copy_from_serialized(&[0; 6], SIGNATURE),
+        Err(CustomConfigImageError::SignatureMismatch),
+    );
+    assert_eq!(image.as_bytes(), &original);
+    assert_eq!(
+        image.try_copy_from_serialized(&[1; 5], SIGNATURE),
+        Err(CustomConfigImageError::InvalidLength {
+            expected: 6,
+            actual: 5
+        }),
+    );
+    assert_eq!(image.as_bytes(), &original);
+    assert_eq!(
+        image.try_write_payload_bytes(usize::MAX, &[1]),
+        Err(CustomConfigImageError::RangeOverflow),
+    );
+    assert_eq!(image.as_bytes(), &original);
+    assert_eq!(
+        image.try_write_payload_bytes(3, &[1]),
+        Err(CustomConfigImageError::SignatureProtected),
+    );
+    assert_eq!(image.as_bytes(), &original);
+    assert_eq!(
+        image.try_write_payload_bytes(5, &[1, 2]),
+        Err(CustomConfigImageError::OutOfBounds),
+    );
+    assert_eq!(image.as_bytes(), &original);
+    assert_eq!(image.try_write_payload_bytes(4, &[8, 9]), Ok(()));
+    assert_eq!(image.as_bytes(), &[0x90, 0xb7, 0xa9, 0xba, 8, 9]);
+
+    assert_eq!(
+        CustomConfigImage::<6>::from_serialized(&[0; 5], SIGNATURE),
+        None
+    );
+    assert!(!image.copy_from_serialized(&[0; 6], SIGNATURE));
+    assert!(!image.write_payload_bytes(3, &[0]));
 }
 
 #[test]

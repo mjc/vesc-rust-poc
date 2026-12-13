@@ -80,12 +80,7 @@ pub(crate) use callbacks::CallbackRegistrations;
 use callbacks::RuntimePayloadMeta;
 #[cfg(all(not(target_arch = "arm"), feature = "test-support", not(test)))]
 pub(crate) use callbacks::disable_callback_dispatch;
-#[cfg(target_arch = "arm")]
-pub(crate) use callbacks::release_callback_registrations;
-pub(crate) use callbacks::{
-    CallbackRecorder, claim_app_data_registration, claim_custom_config_registration,
-    release_app_data_registration, release_custom_config_registration,
-};
+pub(crate) use callbacks::{CallbackRecorder, CallbackSlot};
 
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
 #[cfg_attr(
@@ -773,42 +768,18 @@ impl<T: Send + 'static> PackageStateStore<T> {
     }
 
     #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-    pub(crate) fn record_app_data_callback(&self, state: NonNull<T>) -> bool {
-        self.update_callbacks(state, |callbacks| callbacks.app_data = true)
-    }
-
-    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-    pub(crate) fn clear_app_data_registration(&self, state: NonNull<T>) -> bool {
-        self.update_callbacks(state, |callbacks| callbacks.app_data = false)
-    }
-
-    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-    pub(crate) fn record_custom_config_callbacks(&self, state: NonNull<T>) -> bool {
-        self.update_callbacks(state, |callbacks| callbacks.custom_config = true)
-    }
-
-    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-    pub(crate) fn clear_custom_config_registration(&self, state: NonNull<T>) -> bool {
-        self.update_callbacks(state, |callbacks| callbacks.custom_config = false)
-    }
-
-    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-    pub(crate) fn record_imu_callback(&self, state: NonNull<T>) -> bool {
-        self.update_callbacks(state, |callbacks| callbacks.imu = true)
-    }
-
-    #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
-    fn update_callbacks(
+    fn update_callback(
         &self,
         state: NonNull<T>,
-        update: impl FnOnce(&mut CallbackRegistrations),
-    ) -> bool {
+        slot: CallbackSlot,
+        registered: bool,
+    ) -> Option<bool> {
         if !self.slot.owns(state) {
-            return false;
+            return None;
         }
         self.slot
             .meta
-            .update_callbacks(&self.slot.lifecycle, update)
+            .update_callback(&self.slot.lifecycle, slot, registered)
     }
 
     #[cfg(all(not(target_arch = "arm"), test))]

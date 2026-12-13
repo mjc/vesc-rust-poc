@@ -1,4 +1,5 @@
 use super::{StatefulCallbackContext, borrowed_slice};
+use vesc_protocol::buffer::{BeReader, BeWriter, CursorError, LeReader, LeWriter};
 
 /// Maximum app-data payload accepted by VESC firmware.
 pub const MAX_APP_DATA_PAYLOAD_LEN: usize = 511;
@@ -11,6 +12,8 @@ pub enum AppDataReplyError {
     PayloadTooLarge,
     /// The requested response prefix length exceeds the caller's slice.
     SliceOutOfBounds,
+    /// A typed cursor write exceeded the reply buffer.
+    Cursor(CursorError),
 }
 
 impl core::fmt::Display for AppDataReplyError {
@@ -18,6 +21,12 @@ impl core::fmt::Display for AppDataReplyError {
         match self {
             Self::PayloadTooLarge => f.write_str("app-data reply exceeds 511 bytes"),
             Self::SliceOutOfBounds => f.write_str("app-data reply length exceeds source slice"),
+            Self::Cursor(error) => write!(
+                f,
+                "app-data reply needs {} bytes with {} remaining",
+                error.needed(),
+                error.remaining()
+            ),
         }
     }
 }
@@ -40,6 +49,18 @@ impl<'a> AppDataPacket<'a> {
     #[must_use]
     pub const fn as_bytes(self) -> &'a [u8] {
         self.0
+    }
+
+    /// Create a checked big-endian reader over this packet's borrowed bytes.
+    #[must_use]
+    pub const fn be_reader(self) -> BeReader<'a> {
+        BeReader::new(self.0)
+    }
+
+    /// Create a checked little-endian reader over this packet's borrowed bytes.
+    #[must_use]
+    pub const fn le_reader(self) -> LeReader<'a> {
+        LeReader::new(self.0)
     }
 }
 
@@ -82,23 +103,11 @@ impl AppDataReplyBuffer {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn clear(&mut self) {
         self.len = None;
     }
 
-    #[cfg(not(any(test, feature = "test-support")))]
-    fn clear(&mut self) {
-        self.len = None;
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn as_bytes(&self) -> Option<&[u8]> {
-        self.len.and_then(|len| self.bytes.get(..usize::from(len)))
-    }
-
-    #[cfg(not(any(test, feature = "test-support")))]
-    fn as_bytes(&self) -> Option<&[u8]> {
         self.len.and_then(|len| self.bytes.get(..usize::from(len)))
     }
 }
@@ -233,7 +242,9 @@ impl<'a> PacketWriter<'a> {
 /// Callback-scoped writer for one app-data reply.
 ///
 /// Package code can stage reply bytes through this capability but cannot
-/// construct or retain the runtime-owned storage behind it.
+/// construct or retain the runtime-owned storage behind it. Direct copies
+/// validate the input before replacing a staged reply. In-place writers
+/// discard the previous reply as soon as they borrow the storage.
 pub struct AppDataReply<'a> {
     buffer: &'a mut AppDataReplyBuffer,
 }
@@ -274,13 +285,15 @@ impl AppDataReply<'_> {
 
     /// Borrow callback-owned scratch space without using the callback stack.
     ///
-    /// The scratch bytes are discarded unless [`Self::write`] is called later.
+    /// Lending the buffer cancels any staged reply. Scratch writes are not
+    /// transmitted. Use [`Self::write_with_scratch`] to stage a response.
     /// Returns `None` when `LEN` exceeds the firmware app-data buffer.
     pub fn with_scratch<const LEN: usize, R>(
         &mut self,
         operation: impl FnOnce(&mut [u8; LEN]) -> R,
     ) -> Option<R> {
         let scratch = <&mut [u8; LEN]>::try_from(self.buffer.bytes.get_mut(..LEN)?).ok()?;
+        self.buffer.len = None;
         Some(operation(scratch))
     }
 
@@ -301,6 +314,46 @@ impl AppDataReply<'_> {
             AppDataReplyOutcome::Staged
         })
         .map(|_| ())
+    }
+
+    /// Write typed big-endian values directly into the owned reply buffer.
+    ///
+    /// The reply remains empty if `write` fails or if a value does not fit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::Cursor`] when the writer runs out of capacity.
+    pub fn write_be(
+        &mut self,
+        write: impl FnOnce(&mut BeWriter<'_>) -> Result<(), CursorError>,
+    ) -> Result<(), AppDataReplyError> {
+        self.buffer.len = None;
+        let mut writer = BeWriter::new(&mut self.buffer.bytes);
+        write(&mut writer).map_err(AppDataReplyError::Cursor)?;
+        let len =
+            u16::try_from(writer.written()).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
+        self.buffer.len = Some(len);
+        Ok(())
+    }
+
+    /// Write typed little-endian values directly into the owned reply buffer.
+    ///
+    /// The reply remains empty if `write` fails or if a value does not fit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppDataReplyError::Cursor`] when the writer runs out of capacity.
+    pub fn write_le(
+        &mut self,
+        write: impl FnOnce(&mut LeWriter<'_>) -> Result<(), CursorError>,
+    ) -> Result<(), AppDataReplyError> {
+        self.buffer.len = None;
+        let mut writer = LeWriter::new(&mut self.buffer.bytes);
+        write(&mut writer).map_err(AppDataReplyError::Cursor)?;
+        let len =
+            u16::try_from(writer.written()).map_err(|_| AppDataReplyError::PayloadTooLarge)?;
+        self.buffer.len = Some(len);
+        Ok(())
     }
 
     /// Conditionally stage a variable-length response using [`PacketWriter`].
@@ -348,7 +401,6 @@ impl AppDataReply<'_> {
         else {
             return Err(AppDataReplyError::SliceOutOfBounds);
         };
-        // Invalidate any previously staged reply before letting the caller write into `scratch`.
         self.buffer.len = None;
         let Some(len) = fill(scratch) else {
             return Ok(AppDataReplyOutcome::NoReply);

@@ -54,10 +54,11 @@ pub use config::{
     BatteryCellCount, BatteryCellCountError, BatteryChemistry, CanApplicationMode, CanBaudRate,
     CustomConfigCursor, CustomConfigDurationField, CustomConfigEditor,
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
-    CustomConfigImage, CustomConfigRawField, CustomConfigResetField, CustomConfigSampleRateField,
-    CustomConfigScaledField, CustomConfigScaledValue, CustomConfigVoltageField,
-    CustomConfigWireByteField, CustomConfigWireU16Field, CustomConfigWritableField, GearRatio,
-    GearRatioError, ImuAhrsMode, MotorPoleCount, MotorPoleCountError, ShutdownMode, WireByte,
+    CustomConfigImage, CustomConfigImageError, CustomConfigRawField, CustomConfigResetField,
+    CustomConfigSampleRateField, CustomConfigScaledField, CustomConfigScaledValue,
+    CustomConfigVoltageField, CustomConfigWireByteField, CustomConfigWireU16Field,
+    CustomConfigWritableField, GearRatio, GearRatioError, ImuAhrsMode, MotorPoleCount,
+    MotorPoleCountError, ShutdownMode, WireByte,
 };
 pub use control::{
     AngleCurrentGain, IntegralCurrentGain, MahonyPitchGain, MahonyRollGain, PidScale,

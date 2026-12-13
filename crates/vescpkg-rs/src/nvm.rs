@@ -20,7 +20,9 @@ impl NvmOffset {
         u32::try_from(offset).ok().map(Self)
     }
 
-    pub(crate) const fn get(self) -> u32 {
+    /// Return the firmware byte offset.
+    #[must_use]
+    pub const fn get(self) -> u32 {
         self.0
     }
 }
@@ -107,6 +109,30 @@ impl<'effects> NvmEffects<'effects> {
         self.nvm.capacity()
     }
 
+    /// Create a bounded view of a byte range in firmware NVM.
+    ///
+    /// Offsets used through the returned handle are relative to the beginning
+    /// of this region. If this handle has a known capacity, the requested
+    /// region must fit within it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NvmError::InvalidRange`] if the region end overflows the
+    /// firmware offset representation, or [`NvmError::OutOfBounds`] if it
+    /// exceeds this handle's known capacity.
+    pub fn region(
+        self,
+        offset: NvmOffset,
+        capacity: NvmCapacity,
+    ) -> Result<NvmRegion<'effects>, NvmError> {
+        checked_range(offset, capacity.get(), self.capacity())?;
+        Ok(NvmRegion {
+            nvm: self,
+            offset,
+            capacity,
+        })
+    }
+
     /// Read bytes beginning at `offset` into an owned caller buffer.
     ///
     /// # Errors
@@ -132,6 +158,82 @@ impl<'effects> NvmEffects<'effects> {
     /// Returns an error when NVM is unsupported or the firmware operation fails.
     pub fn wipe(self) -> Result<(), NvmError> {
         self.nvm.wipe(self.effects)
+    }
+}
+
+/// Lifetime-bound NVM view restricted to a fixed byte range.
+///
+/// The view exposes relative reads and writes and can create smaller nested
+/// views. It intentionally has no operation for erasing firmware NVM.
+#[derive(Clone, Copy)]
+pub struct NvmRegion<'effects> {
+    nvm: NvmEffects<'effects>,
+    offset: NvmOffset,
+    capacity: NvmCapacity,
+}
+
+impl NvmRegion<'_> {
+    /// Return this region's byte capacity.
+    #[must_use]
+    pub const fn capacity(self) -> NvmCapacity {
+        self.capacity
+    }
+
+    /// Create a nested bounded view using an offset relative to this region.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NvmError::InvalidRange`] if the nested region end overflows
+    /// the firmware offset representation, or [`NvmError::OutOfBounds`] if it
+    /// exceeds this region's capacity.
+    pub fn region(self, offset: NvmOffset, capacity: NvmCapacity) -> Result<Self, NvmError> {
+        checked_range(offset, capacity.get(), Some(self.capacity))?;
+        let absolute_offset = self
+            .offset
+            .get()
+            .checked_add(offset.get())
+            .map(NvmOffset::new)
+            .ok_or(NvmError::InvalidRange)?;
+        Ok(Self {
+            nvm: self.nvm,
+            offset: absolute_offset,
+            capacity,
+        })
+    }
+
+    /// Read bytes beginning at a region-relative offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a range outside this region, unsupported firmware,
+    /// or firmware failure.
+    pub fn read(self, offset: NvmOffset, bytes: &mut [u8]) -> Result<(), NvmError> {
+        let absolute_offset = self.absolute_offset(offset, bytes.len())?;
+        self.nvm.read(absolute_offset, bytes)
+    }
+
+    /// Write bytes beginning at a region-relative offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a range outside this region, unsupported firmware,
+    /// or firmware failure.
+    pub fn write(self, offset: NvmOffset, bytes: &[u8]) -> Result<(), NvmError> {
+        let absolute_offset = self.absolute_offset(offset, bytes.len())?;
+        self.nvm.write(absolute_offset, bytes)
+    }
+
+    fn absolute_offset(
+        self,
+        relative_offset: NvmOffset,
+        len: usize,
+    ) -> Result<NvmOffset, NvmError> {
+        checked_len(relative_offset, len, Some(self.capacity))?;
+        self.offset
+            .get()
+            .checked_add(relative_offset.get())
+            .map(NvmOffset::new)
+            .ok_or(NvmError::InvalidRange)
     }
 }
 
@@ -221,6 +323,15 @@ fn checked_len(
     capacity: Option<NvmCapacity>,
 ) -> Result<u32, NvmError> {
     let len = u32::try_from(len).map_err(|_| NvmError::InvalidRange)?;
+    checked_range(offset, len, capacity)?;
+    Ok(len)
+}
+
+fn checked_range(
+    offset: NvmOffset,
+    len: u32,
+    capacity: Option<NvmCapacity>,
+) -> Result<(), NvmError> {
     let end = offset
         .get()
         .checked_add(len)
@@ -230,5 +341,5 @@ fn checked_len(
     {
         return Err(NvmError::OutOfBounds);
     }
-    Ok(len)
+    Ok(())
 }

@@ -871,6 +871,9 @@ fn package_start_rejects_custom_config_larger_than_the_firmware_buffer() {
 
 #[test]
 fn package_start_registers_typed_imu_callback_from_loader_image() {
+    let _registration_lock = CALLBACK_REGISTRATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let bindings = FakeAppDataBindings::new();
     let mut info = TestLibInfo::new(0x3000);
     let image = ffi::NativeImage::from_info(&info);
@@ -881,6 +884,10 @@ fn package_start_registers_typed_imu_callback_from_loader_image() {
     assert_eq!(
         started.register_imu_read_callback_with_bindings::<TestPackageImuRead, _>(&bindings),
         Ok(())
+    );
+    assert_eq!(
+        started.register_imu_read_callback_with_bindings::<TestPackageImuRead, _>(&bindings),
+        Err(PackageStartError::ImuHandlerAlreadyRegistered)
     );
     // C map: Float Out Boy registers `imu_ref_callback` at
     // `third_party/float-out-boy/src/main.c:2454`; VESC stores the resolved pointer

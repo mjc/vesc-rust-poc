@@ -289,6 +289,86 @@ fn app_data_reply_enforces_the_vesc_payload_limit() {
 }
 
 #[test]
+fn app_data_packet_exposes_borrowed_endian_readers() {
+    let bytes = [0x12, 0x34, 0x56, 0x78];
+    let packet = AppDataPacket::from_bytes(&bytes);
+
+    let mut big_endian = packet.be_reader();
+    assert_eq!(big_endian.read_u16(), Ok(0x1234));
+    assert_eq!(big_endian.read_u16(), Ok(0x5678));
+    assert_eq!(big_endian.read_u8().unwrap_err().remaining(), 0);
+
+    let mut little_endian = packet.le_reader();
+    assert_eq!(little_endian.read_u32(), Ok(0x7856_3412));
+    assert!(little_endian.is_empty());
+}
+
+#[test]
+fn app_data_reply_typed_writes_are_endian_correct_and_clear_on_failure() {
+    let mut buffer = AppDataReplyBuffer::new();
+    {
+        let mut reply = AppDataReply::new(&mut buffer);
+        assert_eq!(
+            reply.write_be(|writer| {
+                writer.write_u16(0x1234)?;
+                writer.write_f32(1.0)
+            }),
+            Ok(())
+        );
+    }
+    assert_eq!(buffer.as_bytes(), Some(&[0x12, 0x34, 0x3f, 0x80, 0, 0][..]));
+
+    {
+        let mut reply = AppDataReply::new(&mut buffer);
+        assert_eq!(
+            reply.write_le(|writer| {
+                writer.write_u32(0x1234_5678)?;
+                Ok(())
+            }),
+            Ok(())
+        );
+    }
+    assert_eq!(buffer.as_bytes(), Some(&[0x78, 0x56, 0x34, 0x12][..]));
+
+    {
+        let mut reply = AppDataReply::new(&mut buffer);
+        assert_eq!(
+            reply.write_le(|writer| {
+                writer.write_bytes(&[0; MAX_APP_DATA_PAYLOAD_LEN])?;
+                writer.write_u8(0)
+            }),
+            Err(AppDataReplyError::Cursor(
+                vesc_protocol::buffer::CursorError::new(0, 1)
+            ))
+        );
+    }
+    assert!(buffer.as_bytes().is_none());
+}
+
+#[test]
+fn scratch_mutation_cannot_corrupt_a_staged_reply() {
+    let mut buffer = AppDataReplyBuffer::new();
+    let mut reply = AppDataReply::new(&mut buffer);
+    reply.write(&[9, 8, 7]).unwrap();
+    reply
+        .with_scratch::<2, _>(|scratch| scratch.fill(0))
+        .unwrap();
+    assert_eq!(buffer.as_bytes(), None);
+}
+
+#[test]
+fn rejected_direct_writes_preserve_a_staged_reply() {
+    let mut buffer = AppDataReplyBuffer::new();
+    let mut reply = AppDataReply::new(&mut buffer);
+    reply.write(&[9, 8, 7]).unwrap();
+    assert_eq!(
+        reply.write(&[0; MAX_APP_DATA_PAYLOAD_LEN + 1]),
+        Err(AppDataReplyError::PayloadTooLarge)
+    );
+    assert_eq!(buffer.as_bytes(), Some(&[9, 8, 7][..]));
+}
+
+#[test]
 fn prepared_app_data_reply_sends_after_package_state_is_released() {
     let _lock = APP_DATA_DISPATCH_TEST_LOCK
         .lock()

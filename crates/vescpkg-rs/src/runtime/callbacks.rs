@@ -15,12 +15,41 @@ use super::{
     firmware_runtime_untyped_gpio_leases, update_firmware_callbacks,
 };
 
-#[cfg(target_arch = "arm")]
-const APP_DATA_CALLBACK: u8 = 1;
-#[cfg(target_arch = "arm")]
-const CUSTOM_CONFIG_CALLBACKS: u8 = 1 << 1;
-#[cfg(target_arch = "arm")]
-const IMU_CALLBACK: u8 = 1 << 2;
+/// One firmware singleton. ARM tracks ownership in the loader's runtime
+/// payload. Host tests additionally share a simulated firmware table.
+#[derive(Clone, Copy)]
+pub(crate) enum CallbackSlot {
+    AppData,
+    CustomConfig,
+    Imu,
+}
+
+impl CallbackSlot {
+    fn conflict(self) -> crate::PackageStartError {
+        match self {
+            Self::AppData => crate::PackageStartError::AppDataHandlerAlreadyRegistered,
+            Self::CustomConfig => crate::PackageStartError::CustomConfigHandlerAlreadyRegistered,
+            Self::Imu => crate::PackageStartError::ImuHandlerAlreadyRegistered,
+        }
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    fn host_owner(self) -> &'static AtomicBool {
+        static APP_DATA: AtomicBool = AtomicBool::new(false);
+        static CUSTOM_CONFIG: AtomicBool = AtomicBool::new(false);
+        static IMU: AtomicBool = AtomicBool::new(false);
+        match self {
+            Self::AppData => &APP_DATA,
+            Self::CustomConfig => &CUSTOM_CONFIG,
+            Self::Imu => &IMU,
+        }
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    fn release(self) {
+        self.host_owner().store(false, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
@@ -62,11 +91,14 @@ impl CallbackRegistrations {
 
     #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
     pub(crate) fn release_host_slots(self) {
+        if self.imu {
+            CallbackSlot::Imu.release();
+        }
         if self.app_data {
-            release_app_data_registration();
+            CallbackSlot::AppData.release();
         }
         if self.custom_config {
-            release_custom_config_registration();
+            CallbackSlot::CustomConfig.release();
         }
     }
 }
@@ -134,18 +166,25 @@ impl RuntimePayloadMeta {
     }
 
     #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
-    pub(super) fn update_callbacks(
+    // Return the previous value, or None when the lifecycle disallows changes.
+    pub(super) fn update_callback(
         &self,
         lifecycle: &RuntimeLifecycle,
-        update: impl FnOnce(&mut CallbackRegistrations),
-    ) -> bool {
+        slot: CallbackSlot,
+        registered: bool,
+    ) -> Option<bool> {
         let _borrow = self.lock();
         if !lifecycle.is_admitting() {
-            return false;
+            return None;
         }
-        // SAFETY: `self.state_lock` prevents any simultaneous access to `self.callbacks`.
-        update(unsafe { &mut *self.callbacks.get() });
-        true
+        // SAFETY: state_lock excludes all other access to the callback record.
+        let callbacks = unsafe { &mut *self.callbacks.get() };
+        let flag = match slot {
+            CallbackSlot::AppData => &mut callbacks.app_data,
+            CallbackSlot::CustomConfig => &mut callbacks.custom_config,
+            CallbackSlot::Imu => &mut callbacks.imu,
+        };
+        Some(core::mem::replace(flag, registered))
     }
 
     #[cfg(any(test, feature = "test-support", target_arch = "arm"))]
@@ -170,60 +209,36 @@ pub(crate) fn disable_callback_dispatch() {
     crate::terminal::disable_callback_dispatch();
 }
 
-#[cfg(not(target_arch = "arm"))]
-static APP_DATA_REGISTRATION_LIVE: AtomicBool = AtomicBool::new(false);
-#[cfg(not(target_arch = "arm"))]
-static CUSTOM_CONFIG_REGISTRATION_LIVE: AtomicBool = AtomicBool::new(false);
-
-/// Claim the package-global app-data callback slot.
-pub(crate) fn claim_app_data_registration() -> bool {
-    #[cfg(target_arch = "arm")]
-    {
-        // The firmware app-data setter returns a registration result on ARM;
-        // avoid adding writable package statics to the flat image.
-        true
-    }
-    #[cfg(not(target_arch = "arm"))]
-    {
-        APP_DATA_REGISTRATION_LIVE
+impl CallbackRecorder {
+    /// Reserve before calling a firmware setter so a second registration
+    /// cannot overwrite the handler that teardown is responsible for.
+    pub(crate) fn claim(self, slot: CallbackSlot) -> Result<(), crate::PackageStartError> {
+        #[cfg(not(target_arch = "arm"))]
+        slot.host_owner()
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+            .map_err(|_| slot.conflict())?;
+
+        match self.update(slot, true) {
+            Some(false) => Ok(()),
+            Some(true) => Err(slot.conflict()),
+            None => {
+                #[cfg(not(target_arch = "arm"))]
+                slot.release();
+                // Preserve the public rejection error for app-data setters.
+                Err(match slot {
+                    CallbackSlot::AppData => crate::PackageStartError::AppDataHandlerRejected,
+                    _ => crate::PackageStartError::LoaderUnavailable,
+                })
+            }
+        }
     }
-}
 
-/// Release a failed or stopped app-data callback registration.
-pub(crate) fn release_app_data_registration() {
-    #[cfg(not(target_arch = "arm"))]
-    APP_DATA_REGISTRATION_LIVE.store(false, Ordering::Release);
-}
-
-/// Claim the package-global custom-config callback slot.
-pub(crate) fn claim_custom_config_registration() -> bool {
-    #[cfg(target_arch = "arm")]
-    {
-        // The pinned custom-config registration slot has no status return;
-        // collision detection remains a provider/firmware boundary on ARM.
-        true
+    /// The caller has already unregistered the callback or its setter failed.
+    pub(crate) fn rollback(self, slot: CallbackSlot) {
+        let _ = self.update(slot, false);
+        #[cfg(not(target_arch = "arm"))]
+        slot.release();
     }
-    #[cfg(not(target_arch = "arm"))]
-    {
-        CUSTOM_CONFIG_REGISTRATION_LIVE
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-    }
-}
-
-/// Release a failed or stopped custom-config callback registration.
-pub(crate) fn release_custom_config_registration() {
-    #[cfg(not(target_arch = "arm"))]
-    CUSTOM_CONFIG_REGISTRATION_LIVE.store(false, Ordering::Release);
-}
-
-/// Release callback slots owned by the package lifecycle.
-#[cfg(target_arch = "arm")]
-pub(crate) fn release_callback_registrations() {
-    release_app_data_registration();
-    release_custom_config_registration();
 }
 
 #[cfg(not(target_arch = "arm"))]
@@ -233,11 +248,7 @@ pub(crate) struct CallbackRecorder {
     state: NonNull<core::ffi::c_void>,
     header: NonNull<FirmwareRuntimeHeader>,
     finish_start: unsafe fn(NonNull<core::ffi::c_void>, bool) -> bool,
-    app_data: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
-    clear_app_data: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
-    custom_config: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
-    clear_custom_config: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
-    imu: unsafe fn(NonNull<core::ffi::c_void>) -> bool,
+    update: fn(NonNull<core::ffi::c_void>, CallbackSlot, bool) -> Option<bool>,
 }
 
 #[cfg(all(not(target_arch = "arm"), not(any(test, feature = "test-support"))))]
@@ -254,24 +265,8 @@ impl CallbackRecorder {
         started
     }
 
-    pub(crate) const fn record_app_data(self) -> bool {
-        true
-    }
-
-    pub(crate) const fn clear_app_data(self) -> bool {
-        true
-    }
-
-    pub(crate) const fn record_custom_config(self) -> bool {
-        true
-    }
-
-    pub(crate) const fn clear_custom_config(self) -> bool {
-        true
-    }
-
-    pub(crate) const fn record_imu(self) -> bool {
-        true
+    const fn update(self, _: CallbackSlot, _: bool) -> Option<bool> {
+        Some(false)
     }
 }
 
@@ -281,15 +276,12 @@ impl CallbackRecorder {
         state: NonNull<T>,
         header: NonNull<FirmwareRuntimeHeader>,
     ) -> Self {
-        unsafe fn app_data<T: crate::PackageRuntimeState>(
+        fn update<T: crate::PackageRuntimeState>(
             state: NonNull<core::ffi::c_void>,
-        ) -> bool {
-            T::runtime_store().record_app_data_callback(state.cast())
-        }
-        unsafe fn clear_app_data<T: crate::PackageRuntimeState>(
-            state: NonNull<core::ffi::c_void>,
-        ) -> bool {
-            T::runtime_store().clear_app_data_registration(state.cast())
+            slot: CallbackSlot,
+            registered: bool,
+        ) -> Option<bool> {
+            T::runtime_store().update_callback(state.cast(), slot, registered)
         }
         unsafe fn finish_start<T: crate::PackageRuntimeState>(
             state: NonNull<core::ffi::c_void>,
@@ -297,29 +289,11 @@ impl CallbackRecorder {
         ) -> bool {
             T::runtime_store().finish_start(state.cast(), started)
         }
-        unsafe fn custom_config<T: crate::PackageRuntimeState>(
-            state: NonNull<core::ffi::c_void>,
-        ) -> bool {
-            T::runtime_store().record_custom_config_callbacks(state.cast())
-        }
-        unsafe fn clear_custom_config<T: crate::PackageRuntimeState>(
-            state: NonNull<core::ffi::c_void>,
-        ) -> bool {
-            T::runtime_store().clear_custom_config_registration(state.cast())
-        }
-        unsafe fn imu<T: crate::PackageRuntimeState>(state: NonNull<core::ffi::c_void>) -> bool {
-            T::runtime_store().record_imu_callback(state.cast())
-        }
-
         Self {
             state: state.cast(),
             header,
             finish_start: finish_start::<T>,
-            app_data: app_data::<T>,
-            clear_app_data: clear_app_data::<T>,
-            custom_config: custom_config::<T>,
-            clear_custom_config: clear_custom_config::<T>,
-            imu: imu::<T>,
+            update: update::<T>,
         }
     }
 
@@ -334,29 +308,8 @@ impl CallbackRecorder {
         running
     }
 
-    pub(crate) fn record_app_data(self) -> bool {
-        // SAFETY: `new` pairs this erased pointer with the matching `T` function.
-        unsafe { (self.app_data)(self.state) }
-    }
-
-    pub(crate) fn clear_app_data(self) -> bool {
-        // SAFETY: `new` pairs this erased pointer with the matching `T` function.
-        unsafe { (self.clear_app_data)(self.state) }
-    }
-
-    pub(crate) fn record_custom_config(self) -> bool {
-        // SAFETY: `new` pairs this erased pointer with the matching `T` function.
-        unsafe { (self.custom_config)(self.state) }
-    }
-
-    pub(crate) fn clear_custom_config(self) -> bool {
-        // SAFETY: `new` pairs this erased pointer with the matching `T` function.
-        unsafe { (self.clear_custom_config)(self.state) }
-    }
-
-    pub(crate) fn record_imu(self) -> bool {
-        // SAFETY: `new` pairs this erased pointer with the matching `T` function.
-        unsafe { (self.imu)(self.state) }
+    fn update(self, slot: CallbackSlot, registered: bool) -> Option<bool> {
+        (self.update)(self.state, slot, registered)
     }
 }
 
@@ -380,16 +333,9 @@ impl CallbackRecorder {
         unsafe { firmware_runtime_untyped_data_recorder_claimed(self.0) }
     }
 
-    fn update(self, flag: u8, registered: bool) -> bool {
-        // SAFETY: `CallbackRecorder::new` receives the live `FirmwareRuntimeHeader` pointer.
-        unsafe {
-            update_firmware_callbacks(self.0, |callbacks| match flag {
-                APP_DATA_CALLBACK => callbacks.app_data = registered,
-                CUSTOM_CONFIG_CALLBACKS => callbacks.custom_config = registered,
-                IMU_CALLBACK => callbacks.imu = registered,
-                _ => {}
-            })
-        }
+    fn update(self, slot: CallbackSlot, registered: bool) -> Option<bool> {
+        // SAFETY: the recorder holds this startup generation's live header.
+        unsafe { update_firmware_callbacks(self.0, slot, registered) }
     }
 
     pub(crate) fn finish_start(self, started: bool) -> bool {
@@ -398,25 +344,5 @@ impl CallbackRecorder {
             return false;
         };
         header.lifecycle.finish_start(started)
-    }
-
-    pub(crate) fn record_app_data(self) -> bool {
-        self.update(APP_DATA_CALLBACK, true)
-    }
-
-    pub(crate) fn clear_app_data(self) -> bool {
-        self.update(APP_DATA_CALLBACK, false)
-    }
-
-    pub(crate) fn record_custom_config(self) -> bool {
-        self.update(CUSTOM_CONFIG_CALLBACKS, true)
-    }
-
-    pub(crate) fn clear_custom_config(self) -> bool {
-        self.update(CUSTOM_CONFIG_CALLBACKS, false)
-    }
-
-    pub(crate) fn record_imu(self) -> bool {
-        self.update(IMU_CALLBACK, true)
     }
 }

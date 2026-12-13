@@ -13,9 +13,10 @@ use crate::units::Voltage;
 pub use custom_config::{
     CustomConfigCursor, CustomConfigDurationField, CustomConfigEditor,
     CustomConfigElectricalSpeedField, CustomConfigEnumField, CustomConfigFlagField,
-    CustomConfigImage, CustomConfigRawField, CustomConfigResetField, CustomConfigSampleRateField,
-    CustomConfigScaledField, CustomConfigScaledValue, CustomConfigVoltageField,
-    CustomConfigWireByteField, CustomConfigWireU16Field, CustomConfigWritableField,
+    CustomConfigImage, CustomConfigImageError, CustomConfigRawField, CustomConfigResetField,
+    CustomConfigSampleRateField, CustomConfigScaledField, CustomConfigScaledValue,
+    CustomConfigVoltageField, CustomConfigWireByteField, CustomConfigWireU16Field,
+    CustomConfigWritableField,
 };
 pub use wire_byte::WireByte;
 

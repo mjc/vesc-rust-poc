@@ -13,7 +13,7 @@ use super::RuntimeLifecycle;
 use super::mutex::test_mutex_hooks;
 #[cfg(target_arch = "arm")]
 use super::{
-    CallbackRegistrations, FirmwareLifecycleEntry,
+    FirmwareLifecycleEntry,
     mutex::{HeaderEntryStateLockGuard, HeaderStateLockGuard},
 };
 #[cfg(any(test, target_arch = "arm"))]
@@ -624,18 +624,13 @@ pub(crate) fn current_ws2812_leases() -> Option<&'static AtomicU8> {
 #[cfg(target_arch = "arm")]
 pub(super) unsafe fn update_firmware_callbacks(
     handle: NonNull<core::ffi::c_void>,
-    update: impl FnOnce(&mut CallbackRegistrations),
-) -> bool {
+    slot: super::CallbackSlot,
+    registered: bool,
+) -> Option<bool> {
     // SAFETY: caller supplies the live `FirmwareRuntimeHeader` pointer.
-    let Some(header) = (unsafe { firmware_runtime_header_from_untyped(handle) }) else {
-        return false;
-    };
-    let Some(_entry) = header.lifecycle.enter() else {
-        return false;
-    };
+    let header = unsafe { firmware_runtime_header_from_untyped(handle) }?;
+    let _entry = header.lifecycle.enter()?;
     // SAFETY: `_entry` keeps the payload live for this call.
-    let Some(meta) = (unsafe { header.payload_meta() }) else {
-        return false;
-    };
-    meta.update_callbacks(&header.lifecycle, update)
+    let meta = unsafe { header.payload_meta() }?;
+    meta.update_callback(&header.lifecycle, slot, registered)
 }

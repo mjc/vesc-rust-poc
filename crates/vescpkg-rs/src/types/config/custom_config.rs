@@ -5,6 +5,8 @@ use core::marker::PhantomData;
 use super::WireByte;
 
 /// Sequential reader for one generated custom-config region.
+///
+/// A failed read leaves the cursor at the start of the field.
 #[derive(Debug, Clone, Copy)]
 pub struct CustomConfigCursor<'a> {
     bytes: &'a [u8],
@@ -38,17 +40,31 @@ impl<'a> CustomConfigCursor<'a> {
 
     /// Read one big-endian `u16`.
     pub fn be_u16(&mut self) -> Option<u16> {
-        Some(u16::from_be_bytes([self.byte()?, self.byte()?]))
+        let end = self.offset.checked_add(2)?;
+        let bytes = <&[u8; 2]>::try_from(self.bytes.get(self.offset..end)?).ok()?;
+        self.offset = end;
+        Some(u16::from_be_bytes(*bytes))
     }
 
     /// Read one big-endian `u16` divided by `scale` as a bounded ratio.
     pub fn scaled_ratio(&mut self, scale: f32) -> Option<crate::Ratio> {
-        crate::Ratio::from_ratio(f32::from(self.be_u16()?) / scale).ok()
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let start = self.offset;
+        let value = crate::Ratio::from_ratio(f32::from(self.be_u16()?) / scale).ok();
+        if value.is_none() {
+            self.offset = start;
+        }
+        value
     }
 
     /// Read one byte through its generated enum conversion.
     pub fn enum_value<T: TryFrom<u8>>(&mut self) -> Option<T> {
-        T::try_from(self.byte()?).ok()
+        let value = self.bytes.get(self.offset).copied()?;
+        let decoded = T::try_from(value).ok()?;
+        self.offset = self.offset.saturating_add(1);
+        Some(decoded)
     }
 }
 
@@ -69,8 +85,34 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
     /// Parse bytes with the generated 32-bit config signature.
     #[must_use]
     pub fn from_serialized(bytes: &[u8], signature: [u8; 4]) -> Option<Self> {
-        let bytes = <&[u8; LEN]>::try_from(bytes).ok()?;
-        bytes.starts_with(&signature).then_some(Self(*bytes))
+        Self::try_from_serialized(bytes, signature).ok()
+    }
+
+    /// Parse bytes with the generated 32-bit config signature, reporting the failure.
+    ///
+    /// # Errors
+    ///
+    /// Reports a mismatched length or an incorrect four-byte signature.
+    pub fn try_from_serialized(
+        bytes: &[u8],
+        signature: [u8; 4],
+    ) -> Result<Self, CustomConfigImageError> {
+        Self::validated_bytes(bytes, signature).map(|bytes| Self(*bytes))
+    }
+
+    fn validated_bytes(
+        bytes: &[u8],
+        signature: [u8; 4],
+    ) -> Result<&[u8; LEN], CustomConfigImageError> {
+        let bytes =
+            <&[u8; LEN]>::try_from(bytes).map_err(|_| CustomConfigImageError::InvalidLength {
+                expected: LEN,
+                actual: bytes.len(),
+            })?;
+        if !bytes.starts_with(&signature) {
+            return Err(CustomConfigImageError::SignatureMismatch);
+        }
+        Ok(bytes)
     }
 
     /// Return the serialized config bytes.
@@ -82,14 +124,22 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
     /// Overwrite this image in place after validating length and signature.
     #[must_use]
     pub fn copy_from_serialized(&mut self, bytes: &[u8], signature: [u8; 4]) -> bool {
-        let Ok(bytes) = <&[u8; LEN]>::try_from(bytes) else {
-            return false;
-        };
-        if !bytes.starts_with(&signature) {
-            return false;
-        }
-        self.0.copy_from_slice(bytes);
-        true
+        self.try_copy_from_serialized(bytes, signature).is_ok()
+    }
+
+    /// Validate and copy serialized bytes into this image, reporting the failure.
+    ///
+    /// # Errors
+    ///
+    /// An invalid length or signature leaves the destination unchanged.
+    pub fn try_copy_from_serialized(
+        &mut self,
+        bytes: &[u8],
+        signature: [u8; 4],
+    ) -> Result<(), CustomConfigImageError> {
+        self.0
+            .copy_from_slice(Self::validated_bytes(bytes, signature)?);
+        Ok(())
     }
 
     /// Overwrite this image in place from raw bytes without checking a signature.
@@ -104,17 +154,31 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
     /// leading 4-byte signature prefix (`0..4`) or past `LEN`.
     #[must_use]
     pub fn write_payload_bytes(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        self.try_write_payload_bytes(offset, bytes).is_ok()
+    }
+
+    /// Copy payload bytes and report why a write was rejected.
+    ///
+    /// # Errors
+    ///
+    /// Rejects offsets inside the signature, overflowing ranges and writes
+    /// beyond the end of the image before changing any bytes.
+    pub fn try_write_payload_bytes(
+        &mut self,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<(), CustomConfigImageError> {
         if offset < 4 {
-            return false;
+            return Err(CustomConfigImageError::SignatureProtected);
         }
         let Some(end) = offset.checked_add(bytes.len()) else {
-            return false;
+            return Err(CustomConfigImageError::RangeOverflow);
         };
         let Some(dst) = self.0.get_mut(offset..end) else {
-            return false;
+            return Err(CustomConfigImageError::OutOfBounds);
         };
         dst.copy_from_slice(bytes);
-        true
+        Ok(())
     }
 
     /// Read one big-endian `u16`, returning `None` for out-of-range generated offsets.
@@ -153,6 +217,45 @@ impl<const LEN: usize> CustomConfigImage<LEN> {
         CustomConfigEditor(&mut self.0)
     }
 }
+
+/// Diagnostic returned when checked custom-config image operations fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomConfigImageError {
+    /// Serialized input has a different length from the generated image.
+    InvalidLength {
+        /// Number of bytes required by the generated image.
+        expected: usize,
+        /// Number of bytes provided by the caller.
+        actual: usize,
+    },
+    /// The serialized prefix does not match the expected config signature.
+    SignatureMismatch,
+    /// A payload write overlaps the protected signature prefix.
+    SignatureProtected,
+    /// A payload range could not be represented without integer overflow.
+    RangeOverflow,
+    /// A payload range extends beyond the generated image.
+    OutOfBounds,
+}
+
+impl core::fmt::Display for CustomConfigImageError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidLength { expected, actual } => write!(
+                formatter,
+                "expected {expected} config bytes, received {actual}"
+            ),
+            Self::SignatureMismatch => formatter.write_str("custom-config signature mismatch"),
+            Self::SignatureProtected => formatter.write_str("custom-config signature is protected"),
+            Self::RangeOverflow => formatter.write_str("custom-config payload range overflow"),
+            Self::OutOfBounds => {
+                formatter.write_str("custom-config payload range is out of bounds")
+            }
+        }
+    }
+}
+
+impl core::error::Error for CustomConfigImageError {}
 
 /// In-place editor for fixed-size serialized VESC custom-config bytes.
 pub struct CustomConfigEditor<'a, const LEN: usize>(&'a mut [u8; LEN]);

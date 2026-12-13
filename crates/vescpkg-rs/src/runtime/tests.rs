@@ -910,8 +910,14 @@ fn stop_clears_only_callbacks_registered_by_the_package() {
     let state_ptr = NonNull::from(&mut *state);
     // SAFETY: `state` is leaked and remains live until `runtime.clear()`.
     assert!(unsafe { runtime.install(state) });
-    assert!(runtime.record_app_data_callback(state_ptr));
-    assert!(runtime.record_imu_callback(state_ptr));
+    assert_eq!(
+        runtime.update_callback(state_ptr, super::CallbackSlot::AppData, true),
+        Some(false)
+    );
+    assert_eq!(
+        runtime.update_callback(state_ptr, super::CallbackSlot::Imu, true),
+        Some(false)
+    );
 
     let bindings = crate::test_support::FakeAppDataBindings::new();
     runtime
@@ -939,9 +945,19 @@ fn stale_state_cannot_stop_or_update_the_current_installation() {
     assert!(unsafe { runtime.install(installed) });
 
     assert!(!runtime.begin_stop(foreign_id));
-    assert!(!runtime.record_app_data_callback(foreign_id));
+    assert_eq!(
+        runtime.update_callback(foreign_id, super::CallbackSlot::AppData, true),
+        None
+    );
     runtime.take_callbacks(foreign_id);
-    assert!(runtime.record_app_data_callback(installed_id));
+    assert_eq!(
+        runtime.update_callback(installed_id, super::CallbackSlot::AppData, true),
+        Some(false)
+    );
+    assert_eq!(
+        runtime.update_callback(installed_id, super::CallbackSlot::AppData, true),
+        Some(true)
+    );
 
     runtime.clear();
 }

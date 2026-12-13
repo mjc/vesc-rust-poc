@@ -373,7 +373,7 @@ pub use motor::{
     DirectionalCurrentLimits, FirmwareMotorOutput, FirmwareMotorTelemetry, MotorCommandError,
     MotorOutput, MotorReleaseOutcome, MotorTelemetry, current_limit_saturation,
 };
-pub use nvm::{Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset};
+pub use nvm::{Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset, NvmRegion};
 #[cfg(feature = "alloc")]
 pub use packet::OwnedPacketRegistration;
 pub use packet::{PacketCodec, PacketError, PacketHandler, PacketRegistration};

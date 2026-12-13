@@ -1,7 +1,7 @@
 //! Native VESC package loader helpers shared across package payloads.
 
 use crate::ffi;
-use crate::runtime::CallbackRecorder;
+use crate::runtime::{CallbackRecorder, CallbackSlot};
 
 const MAX_CUSTOM_CONFIG_LEN: usize = 510;
 
@@ -35,7 +35,6 @@ unsafe fn destroy_owned_package_state<T>(state: core::ptr::NonNull<T>) {
 unsafe fn quiesce_package_callbacks_and_threads<T: crate::PackageRuntimeState>(
     state: core::ptr::NonNull<T>,
 ) {
-    crate::runtime::release_callback_registrations();
     crate::gpio::reset_leases();
     // SAFETY: the caller supplies the live package state pointer allocated with
     // a `FirmwareRuntime` header immediately preceding `T`.
@@ -63,12 +62,12 @@ unsafe fn quiesce_host_package_callbacks_and_threads<T: crate::PackageRuntimeSta
     let runtime = T::runtime_store();
     if runtime_owned || !runtime.is_installed() {
         let callbacks = runtime.take_callbacks_for_stop(state);
-        callbacks.release_host_slots();
         crate::gpio::reset_leases();
         #[cfg(all(feature = "test-support", not(test)))]
         crate::runtime::disable_callback_dispatch();
         #[cfg(not(test))]
         callbacks.clear_registered(&crate::bindings::RealBindings);
+        callbacks.release_host_slots();
     }
     #[cfg(not(test))]
     if runtime_owned && let Some(threads) = runtime.take_threads(state) {
@@ -186,6 +185,8 @@ pub enum PackageStartError {
     AppDataHandlerAlreadyRegistered,
     /// Another package already owns the custom-config callback slots.
     CustomConfigHandlerAlreadyRegistered,
+    /// The package already has an IMU callback.
+    ImuHandlerAlreadyRegistered,
     /// Serialized custom config cannot fit in the firmware packet buffer.
     CustomConfigTooLarge,
     /// Extension registration requires a retained package image.
@@ -217,6 +218,7 @@ impl core::fmt::Display for PackageStartError {
             Self::CustomConfigHandlerAlreadyRegistered => {
                 "another package already owns the custom-config handlers"
             }
+            Self::ImuHandlerAlreadyRegistered => "the IMU callback is already registered",
             Self::CustomConfigTooLarge => "custom config exceeds the firmware packet limit",
             Self::PackageNotRetained => "package image is not retained",
             Self::ExtensionRegistrationIncomplete => {
@@ -282,20 +284,13 @@ fn register_resolved_app_data<B: crate::bindings::AppDataBindings>(
     recorder: CallbackRecorder,
     bindings: &B,
 ) -> Result<(), PackageStartError> {
-    if !crate::runtime::claim_app_data_registration() {
-        return Err(PackageStartError::AppDataHandlerAlreadyRegistered);
-    }
-    if !recorder.record_app_data() {
-        crate::runtime::release_app_data_registration();
-        return Err(PackageStartError::AppDataHandlerRejected);
-    }
+    recorder.claim(CallbackSlot::AppData)?;
     // SAFETY: the handler is a static package function and remains registered
     // until package cleanup clears it.
     if unsafe { bindings.set_app_data_handler(handler) } {
         return Ok(());
     }
-    let _ = recorder.clear_app_data();
-    crate::runtime::release_app_data_registration();
+    recorder.rollback(CallbackSlot::AppData);
     Err(PackageStartError::AppDataHandlerRejected)
 }
 
@@ -859,6 +854,24 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
             .map(|info| ffi::NativeImage::from_info(&*info))
     }
 
+    /// Register custom configuration without claiming the app-data handler.
+    ///
+    /// The callback type must be declared with the `custom_config` option of
+    /// [`crate::vesc_package!`]. Only the coordinator library may own this slot.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the image is unavailable, the slot is already owned by this
+    /// runtime, or the serialized configuration exceeds the firmware limit.
+    pub fn register_custom_config<C, const LEN: usize>(&mut self) -> Result<(), PackageStartError>
+    where
+        C: crate::__macro_support::PackageCustomConfigCallback<LEN, State = S>,
+    {
+        self.register_stateful_custom_config_with_bindings::<_, C, LEN>(
+            &crate::bindings::RealBindings,
+        )
+    }
+
     /// Register typed state-backed custom-config callbacks for this package.
     ///
     /// The callback macro supplies concrete package-local symbols. VESC validates and
@@ -878,9 +891,7 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
             .native_image()
             .ok_or(PackageStartError::LoaderUnavailable)?;
         let recorder = self.callback_recorder;
-        if !crate::runtime::claim_custom_config_registration() {
-            return Err(PackageStartError::CustomConfigHandlerAlreadyRegistered);
-        }
+        recorder.claim(CallbackSlot::CustomConfig)?;
         let (get, set, xml) = T::image_addresses();
         // SAFETY: the callback trait supplies package-local addresses for the
         // matching C ABI function types, and `image` resolves that package.
@@ -899,14 +910,7 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
         unsafe {
             bindings.register_custom_config_callbacks(callbacks.0, callbacks.1, callbacks.2);
         }
-        if recorder.record_custom_config() {
-            Ok(())
-        } else {
-            // SAFETY: this clears the callbacks registered immediately above.
-            unsafe { bindings.clear_custom_configs() };
-            crate::runtime::release_custom_config_registration();
-            Err(PackageStartError::LoaderUnavailable)
-        }
+        Ok(())
     }
 
     /// Register this package's typed app-data callback directly with live firmware.
@@ -984,6 +988,7 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
             .native_image()
             .ok_or(PackageStartError::LoaderUnavailable)?;
         let recorder = self.callback_recorder;
+        recorder.claim(CallbackSlot::Imu)?;
         let address = image.resolve_addr(T::image_address());
         // SAFETY: the callback trait supplies an address with the IMU callback C ABI.
         let callback = unsafe { core::mem::transmute::<usize, ffi::ImuReadCallback>(address) };
@@ -991,13 +996,7 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
         // a resolved package-local C ABI function kept live until package stop
         // clears it.
         unsafe { bindings.set_imu_read_callback_handler(callback) };
-        if recorder.record_imu() {
-            Ok(())
-        } else {
-            // SAFETY: this clears the callback registered immediately above.
-            unsafe { bindings.clear_imu_read_callback() };
-            Err(PackageStartError::LoaderUnavailable)
-        }
+        Ok(())
     }
 
     /// Register this package's typed custom config and app-data callback.
@@ -1037,8 +1036,7 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
         if let Err(error) = register_resolved_app_data(handler, recorder, bindings) {
             // SAFETY: this clears the callbacks registered by the preceding call.
             unsafe { bindings.clear_custom_configs() };
-            crate::runtime::release_custom_config_registration();
-            let _ = recorder.clear_custom_config();
+            recorder.rollback(CallbackSlot::CustomConfig);
             return Err(error);
         }
         Ok(())
