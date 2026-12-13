@@ -314,7 +314,7 @@ fn accepts_clean_arm_elf_with_panic_fmt_and_safe_helpers() {
             ("_RNvNtCs2Y5aVkZPKTG_4core9panicking9panic_fmt", 8, 3, 2),
             ("_RNvNtC4core9panicking9panic_fmt", 12, 3, 2),
             (
-                "_RNvNtC4core9panicking9panic_fmtCsbQ0wusAtIYn_26vesc_example_float_out_boy",
+                "_RNvNtC4core9panicking9panic_fmtCsbQ0wusAtIYn_13float_out_boy",
                 14,
                 3,
                 2,
@@ -327,7 +327,7 @@ fn accepts_clean_arm_elf_with_panic_fmt_and_safe_helpers() {
             ),
             ("_ZN4core9panicking9panic_fmt17h0123456789abcdefE", 20, 3, 2),
             (
-                "_RNvNtCsbQ0wusAtIYn_26vesc_example_float_out_boy4leds8pow_unit",
+                "_RNvNtCsbQ0wusAtIYn_13float_out_boy4leds8pow_unit",
                 24,
                 3,
                 2,
@@ -1108,7 +1108,7 @@ fn symbol_filter_catches_all_forbidden_categories_and_llvm_suffixes() {
         "_RNvNtC4core9panicking9panic_fmt",
         "_RNvNtCs2Y5aVkZPKTG_4core9panicking9panic_fmt.llvm.123456",
         "_ZN4core9panicking9panic_fmt17h0123456789abcdefE",
-        "_RNvNtCsbQ0wusAtIYn_26vesc_example_float_out_boy4leds8pow_unit",
+        "_RNvNtCsbQ0wusAtIYn_13float_out_boy4leds8pow_unit",
         "_RNvMs6_NtNtCsjbIMIXEk0Ax_10vescpkg_rs5types6configINtB5_17CustomConfigImageKj11a_E22read_scaled_be16_pow10",
         "_RNvNtCsjbIMIXEk0Ax_10vescpkg_rs4math9remainder",
         "mylibm::math::sqrt",

@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::package_format::PackageCompression;
 
 mod fob;
+mod init;
 mod packages;
 mod probes;
 mod qml;
@@ -28,7 +29,10 @@ struct Cli {
 
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum Command {
+    /// Compile, audit, and pack a Rust crate for STM32.
     Build(BuildArgs),
+    /// Create a standalone Rust VESC package in a new or empty directory.
+    Init(InitArgs),
     #[command(name = "elf-audit")]
     ElfAudit(ElfAuditArgs),
     #[command(name = "size-report")]
@@ -68,8 +72,9 @@ enum Command {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[group(skip)]
 struct BuildArgs {
+    /// Package to build. Required by deploy commands; `build` infers a sole package.
     #[arg(short = 'p', long)]
-    package: String,
+    package: Option<String>,
     #[arg(long)]
     manifest_path: Option<PathBuf>,
     #[arg(long, default_value = "thumbv7em-none-eabihf")]
@@ -81,6 +86,19 @@ struct BuildArgs {
     /// Compression strategy for `.vescpkg` and QML `qCompress` payloads.
     #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
     compression: PackageCompression,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct InitArgs {
+    /// Directory to initialize.
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Override the package name inferred from the directory.
+    #[arg(long)]
+    name: Option<String>,
+    /// Use a local vesc-rust-poc checkout instead of the pinned Git revision.
+    #[arg(long, value_name = "PATH")]
+    sdk_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -310,7 +328,7 @@ struct FobTrailConfigArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct ElfAuditArgs {
-    #[arg(short = 'p', long, default_value = "vesc-example-float-out-boy")]
+    #[arg(short = 'p', long, default_value = "float-out-boy")]
     package: String,
     #[arg(long)]
     elf: Option<PathBuf>,
@@ -324,7 +342,7 @@ struct ElfAuditArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct SizeReportArgs {
-    #[arg(short = 'p', long, default_value = "vesc-example-float-out-boy")]
+    #[arg(short = 'p', long, default_value = "float-out-boy")]
     package: String,
     #[arg(long, conflicts_with_all = ["elf", "vescpkg"])]
     manifest_path: Option<PathBuf>,
@@ -384,6 +402,7 @@ struct PackageInstallArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[command(mut_arg("package", |arg| arg.required(true)))]
 struct DeployArgs {
     #[command(flatten)]
     build: BuildArgs,
@@ -423,6 +442,7 @@ where
 {
     match parse_args(args) {
         Ok(Command::Build(args)) => packages::run_build(args),
+        Ok(Command::Init(args)) => init::run_init(args),
         Ok(Command::ElfAudit(args)) => packages::run_elf_audit(&args),
         Ok(Command::SizeReport(args)) => packages::run_size_report(&args),
         Ok(Command::PackagePack(command)) => packages::run_package_pack(&command),

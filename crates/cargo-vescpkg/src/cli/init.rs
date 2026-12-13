@@ -1,0 +1,258 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use super::InitArgs;
+
+const SDK_REV: &str = "6a71918284f2c593c8948b340205f905559afb19";
+
+pub(super) fn run_init(args: InitArgs) -> ExitCode {
+    match initialize(&args.path, args.name.as_deref(), args.sdk_path.as_deref()) {
+        Ok(()) => {
+            println!("Created VESC Rust package at {}", args.path.display());
+            println!("Run `cargo test` and `cargo vescpkg build` in that directory.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("cargo vescpkg init failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn initialize(
+    root: &Path,
+    requested_name: Option<&str>,
+    sdk_path: Option<&Path>,
+) -> Result<(), String> {
+    let root = absolute_target(root)?;
+    if root.exists() {
+        if !root.is_dir() {
+            return Err(format!("{} is not a directory", root.display()));
+        }
+        if fs::read_dir(&root)
+            .map_err(|error| error.to_string())?
+            .next()
+            .is_some()
+        {
+            return Err(format!(
+                "refusing to initialize non-empty directory {}",
+                root.display()
+            ));
+        }
+    }
+
+    let inferred = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("cannot infer package name from {}", root.display()))?;
+    let package_name = requested_name.unwrap_or(inferred);
+    let crate_name = crate_name(package_name)?;
+    let display_name = package_name.replace(['-', '_'], " ");
+    let (sdk, support) = if let Some(path) = sdk_path {
+        let sdk_root = path
+            .canonicalize()
+            .map_err(|error| format!("SDK path {}: {error}", path.display()))?;
+        let dependency = |name: &str| {
+            let dir = sdk_root.join("crates").join(name);
+            if !dir.join("Cargo.toml").is_file() {
+                return Err(format!("missing SDK manifest in {}", dir.display()));
+            }
+            let path = dir.to_str().ok_or("SDK path must be valid UTF-8")?;
+            Ok(format!("path = {}", serde_json::Value::from(path)))
+        };
+        (
+            dependency("vescpkg-rs")?,
+            dependency("vescpkg-build-support")?,
+        )
+    } else {
+        let source =
+            format!(r#"git = "https://github.com/mjc/vesc-rust-poc.git", rev = "{SDK_REV}""#);
+        (source.clone(), source)
+    };
+    let manifest = include_str!("../../templates/Cargo.toml.in")
+        .replace("{{crate_name}}", &crate_name)
+        .replace("{{display_name}}", &display_name)
+        .replace("{{sdk}}", &sdk)
+        .replace("{{support}}", &support);
+    let readme = include_str!("../../templates/package/README.md")
+        .replace("{{display_name}}", &display_name);
+    let files = [
+        ("Cargo.toml", manifest),
+        (".gitignore", "/target/\n".to_owned()),
+        (
+            ".cargo/config.toml",
+            include_str!("../../templates/cargo-config.toml.in").to_owned(),
+        ),
+        (
+            "build.rs",
+            include_str!("../../templates/build.rs").to_owned(),
+        ),
+        (
+            "src/main.rs",
+            include_str!("../../templates/src/main.rs").to_owned(),
+        ),
+        (
+            "package/code.lisp",
+            include_str!("../../templates/package/code.lisp").to_owned(),
+        ),
+        ("package/README.md", readme),
+        (
+            "package/assets/README.txt",
+            include_str!("../../templates/package/assets/README.txt").to_owned(),
+        ),
+    ];
+
+    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    for (relative, contents) in files {
+        let destination = root.join(relative);
+        let parent = destination.parent().ok_or("invalid generated file path")?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            .map_err(|error| format!("{}: {error}", destination.display()))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|error| format!("{}: {error}", destination.display()))?;
+    }
+    Ok(())
+}
+
+fn crate_name(name: &str) -> Result<String, String> {
+    let normalized = name.to_ascii_lowercase().replace([' ', '_'], "-");
+    if matches!(
+        normalized.as_str(),
+        "" | "build" | "deps" | "examples" | "incremental"
+    ) || normalized.starts_with(|character: char| character.is_ascii_digit())
+        || normalized.starts_with('-')
+        || normalized.ends_with('-')
+        || !normalized.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+    {
+        return Err(format!("`{name}` is not a valid Cargo package name"));
+    }
+    Ok(normalized)
+}
+
+fn absolute_target(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| error.to_string())?
+            .join(path)
+    };
+    if fs::symlink_metadata(&absolute).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(format!(
+            "refusing to initialize through symlink {}",
+            absolute.display()
+        ));
+    }
+    if absolute.exists() {
+        absolute.canonicalize().map_err(|error| error.to_string())
+    } else {
+        Ok(absolute)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::initialize;
+
+    #[test]
+    fn initializes_a_standalone_package_with_pinned_sdk_and_workspace_boundary() {
+        let temp = tempdir().expect("temp dir");
+        let target = temp.path().join("my-board");
+        initialize(&target, None, None).expect("initialize package");
+        let manifest = fs::read_to_string(target.join("Cargo.toml")).expect("manifest");
+        assert!(manifest.contains("[workspace]"));
+        assert!(manifest.contains("rev = \"6a71918284f2c593c8948b340205f905559afb19\""));
+        assert!(target.join("package/code.lisp").is_file());
+        assert!(target.join(".cargo/config.toml").is_file());
+        assert!(target.join("package/assets/README.txt").is_file());
+    }
+
+    #[test]
+    fn rejects_invalid_names_before_creating_files() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("untouched");
+        for name in [
+            "",
+            " ",
+            "123",
+            "_",
+            "_-x",
+            "bad\n",
+            "a/b",
+            "bad\"name",
+            "build",
+        ] {
+            assert!(initialize(&target, Some(name), None).is_err(), "{name:?}");
+            assert!(!target.exists());
+        }
+        assert!(initialize(&target, None, Some(temp.path())).is_err());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn refuses_non_empty_directories_without_overwriting_their_files() {
+        let temp = tempdir().expect("temp dir");
+        let target = temp.path().join("occupied");
+        fs::create_dir(&target).expect("target dir");
+        fs::write(target.join("keep.txt"), "keep").expect("existing file");
+        assert!(initialize(&target, Some("example"), None).is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("keep.txt")).expect("preserved"),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn writes_absolute_local_sdk_dependencies() {
+        let temp = tempdir().expect("temp dir");
+        let sdk = temp.path().join("sdk");
+        fs::create_dir_all(sdk.join("crates/vescpkg-rs")).expect("sdk crate");
+        fs::create_dir_all(sdk.join("crates/vescpkg-build-support")).expect("support crate");
+        fs::write(sdk.join("crates/vescpkg-rs/Cargo.toml"), "[package]").expect("SDK manifest");
+        fs::write(
+            sdk.join("crates/vescpkg-build-support/Cargo.toml"),
+            "[package]",
+        )
+        .expect("support manifest");
+        let target = temp.path().join("package");
+        initialize(&target, Some("example"), Some(&sdk)).expect("initialize");
+        let manifest = fs::read_to_string(target.join("Cargo.toml")).expect("manifest");
+        assert!(manifest.contains(sdk.join("crates/vescpkg-rs").to_str().expect("utf8 path")));
+        assert!(
+            manifest.contains(
+                sdk.join("crates/vescpkg-build-support")
+                    .to_str()
+                    .expect("utf8 path")
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlink_targets() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempdir().expect("temp dir");
+        let actual = temp.path().join("actual");
+        let link = temp.path().join("linked");
+        fs::create_dir(&actual).expect("actual dir");
+        symlink(&actual, &link).expect("symlink");
+        assert!(initialize(&link, Some("example"), None).is_err());
+        assert_eq!(
+            fs::read_dir(actual).expect("actual remains empty").count(),
+            0
+        );
+    }
+}

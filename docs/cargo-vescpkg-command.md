@@ -43,6 +43,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 
 | Command | Classification | What it does |
 | --- | --- | --- |
+| `init` | host only | Create a standalone Rust package for STM32 in a new or empty directory |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
@@ -67,6 +68,31 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `erase-package` | package-mutating | Stop and erase installed package data |
 | `deploy` | package-mutating | Build the selected Cargo package and install the resulting artifact |
 
+## Create a package
+
+Install the subcommand with `cargo install --locked --path crates/cargo-vescpkg`
+from the workspace root. The [development environment](../README.md#nix-development-environment)
+supplies the Rust ARM target, GNU Arm toolchain, libclang for bindgen, and
+`rust-objcopy` for extracting the payload.
+
+```console
+cargo vescpkg init my-package
+cd my-package
+cargo test
+cargo vescpkg build
+```
+
+`init [PATH]` defaults to the current directory. Use a new or empty directory.
+The directory name supplies the Cargo package name unless you pass `--name`.
+Pass `--sdk-path /path/to/vesc-rust-poc` to use a local SDK checkout in place
+of the pinned Git dependencies.
+
+Edit `src/main.rs` for firmware behavior, `Cargo.toml` for package metadata,
+and `package/` for the assets bundled with the native payload. The generated
+`build.rs` prepares assets and linker arguments. Cargo can run the crate's
+tests on the host, while `cargo vescpkg build` performs the cross-build and
+packages the linked binary.
+
 ## Host-only build
 
 ```console
@@ -75,7 +101,7 @@ cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
 
 Build options:
 
-- `-p, --package <package>` is required;
+- `-p, --package <package>` selects a workspace member. A standalone package can omit it.
 - `--manifest-path <path>` selects another Cargo manifest;
 - `--target <triple>` defaults to `thumbv7em-none-eabihf`;
 - `--profile <name>` defaults to `release`;
@@ -90,8 +116,8 @@ and validates the assembled archive. It writes only Cargo target output.
 To inspect native ELF and `.vescpkg` sizes for a built Cargo package (pass `--build` to build first, `--compare <path>` to diff against a captured upstream `.vescpkg`, `--compression <zopfli|fast>` for `--build` and QML `qCompress` measurement, or `--json` for machine-readable output):
 
 ```console
-cargo run -p cargo-vescpkg -- size-report -p vesc-example-float-out-boy --build
-cargo run -p cargo-vescpkg -- size-report -p vesc-example-float-out-boy --compare upstream-refloat.vescpkg
+cargo run -p cargo-vescpkg -- size-report -p float-out-boy --build
+cargo run -p cargo-vescpkg -- size-report -p float-out-boy --compare upstream-refloat.vescpkg
 ```
 
 To assemble an existing external `pkgdesc.qml` tree without Cargo metadata:

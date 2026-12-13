@@ -26,7 +26,7 @@ const VESC_TARGET: &str = "thumbv7em-none-eabihf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuildOptions {
-    pub(crate) package: String,
+    pub(crate) package: Option<String>,
     pub(crate) manifest_path: Option<PathBuf>,
     pub(crate) target: String,
     pub(crate) profile: String,
@@ -89,7 +89,7 @@ fn build_package_artifacts(
 ) -> Result<PackageArtifactPaths, BuildError> {
     validate_target(&options.target)?;
     let metadata = cargo_metadata(root, options)?;
-    let package = select_package(&metadata, &options.package)?;
+    let package = select_package(&metadata, options.package.as_deref())?;
     let artifacts = cargo_build(root, options, &package)?;
     crate::elf_audit::audit_elf_path(
         &artifacts.elf,
@@ -323,16 +323,8 @@ fn cargo_rendered_diagnostics(stdout: &[u8]) -> String {
 
 fn cargo_metadata(root: &Path, options: &BuildOptions) -> Result<Value, BuildError> {
     let mut command = Command::new("cargo");
-    command
-        .current_dir(root)
-        .args(["metadata", "--no-deps", "--format-version", "1"]);
-    if let Some(path) = &options.manifest_path {
-        command.args([
-            "--manifest-path",
-            path.to_str()
-                .ok_or_else(|| BuildError("manifest path is not valid UTF-8".to_owned()))?,
-        ]);
-    }
+    command.args(["metadata", "--no-deps", "--format-version", "1"]);
+    configure_manifest(&mut command, root, options.manifest_path.as_deref())?;
     let output = command_output(&mut command)?;
     serde_json::from_slice(&output.stdout)
         .map_err(|error| BuildError(format!("invalid Cargo metadata JSON: {error}")))
@@ -352,15 +344,32 @@ fn is_staticlib_target(target: &Value) -> bool {
         .is_some_and(|types| types.iter().any(|kind| kind == "staticlib"))
 }
 
-fn select_package(metadata: &Value, requested: &str) -> Result<PackageMetadata, BuildError> {
-    let package = metadata["packages"]
+fn select_package(
+    metadata: &Value,
+    requested: Option<&str>,
+) -> Result<PackageMetadata, BuildError> {
+    let packages = metadata["packages"]
         .as_array()
-        .and_then(|packages| {
-            packages
-                .iter()
-                .find(|package| package["name"].as_str() == Some(requested))
-        })
-        .ok_or_else(|| BuildError(format!("Cargo package `{requested}` was not found")))?;
+        .ok_or_else(|| BuildError("Cargo metadata has no packages".to_owned()))?;
+    let package = if let Some(requested) = requested {
+        if requested.is_empty() {
+            return Err(BuildError("package name cannot be empty".to_owned()));
+        }
+        packages
+            .iter()
+            .find(|package| package["name"].as_str() == Some(requested))
+            .ok_or_else(|| BuildError(format!("Cargo package `{requested}` was not found")))?
+    } else {
+        match packages.as_slice() {
+            [package] => package,
+            [] => return Err(BuildError("Cargo metadata has no packages".to_owned())),
+            _ => {
+                return Err(BuildError(
+                    "multiple Cargo packages found; select one with -p/--package".to_owned(),
+                ));
+            }
+        }
+    };
     let name = package["name"]
         .as_str()
         .ok_or_else(|| BuildError("package has no name".to_owned()))?;
@@ -426,7 +435,7 @@ pub(crate) fn audit_built_package_elf(
 ) -> Result<PathBuf, BuildError> {
     validate_target(target)?;
     let options = BuildOptions {
-        package: package_name.to_owned(),
+        package: Some(package_name.to_owned()),
         manifest_path: None,
         target: target.to_owned(),
         profile: profile.to_owned(),
@@ -434,7 +443,7 @@ pub(crate) fn audit_built_package_elf(
         compression: PackageCompression::Fast,
     };
     let metadata = cargo_metadata(root, &options)?;
-    let package = select_package(&metadata, package_name)?;
+    let package = select_package(&metadata, Some(package_name))?;
     let target_dir = metadata_target_dir(&metadata)?;
     let profile_dir = match profile {
         "dev" | "test" => "debug",
@@ -540,7 +549,7 @@ pub(crate) fn resolve_package_artifacts(
     }
     validate_target(&options.target)?;
     let metadata = cargo_metadata(root, options)?;
-    let package = select_package(&metadata, &options.package)?;
+    let package = select_package(&metadata, options.package.as_deref())?;
     let target_dir = metadata_target_dir(&metadata)?;
     let profile_dir = match options.profile.as_str() {
         "dev" | "test" => "debug",
@@ -619,7 +628,7 @@ fn cargo_build_command(
     package: &PackageMetadata,
 ) -> Result<Command, BuildError> {
     let mut command = Command::new("cargo");
-    command.current_dir(root).args([
+    command.args([
         "rustc",
         "--message-format=json-render-diagnostics",
         "--target",
@@ -633,18 +642,36 @@ fn cargo_build_command(
         PayloadKind::Binary => command.args(["--bin", &package.target_name]),
         PayloadKind::Staticlib => command.arg("--lib"),
     };
-    if let Some(path) = &options.manifest_path {
-        command.args([
-            "--manifest-path",
-            path.to_str()
-                .ok_or_else(|| BuildError("manifest path is not valid UTF-8".to_owned()))?,
-        ]);
-    }
+    configure_manifest(&mut command, root, options.manifest_path.as_deref())?;
     if let Some(features) = &options.features {
         command.args(["--features", features]);
     }
     command.args(["--", "-C", "relocation-model=pic"]);
     Ok(command)
+}
+
+// Cargo discovers .cargo/config.toml relative to its working directory, even
+// with --manifest-path. Use the same linker and target directory for both calls.
+fn configure_manifest(
+    command: &mut Command,
+    root: &Path,
+    manifest: Option<&Path>,
+) -> Result<(), BuildError> {
+    command.current_dir(root);
+    if let Some(manifest) = manifest {
+        let path = root.join(manifest);
+        let path = path.canonicalize().map_err(|error| {
+            BuildError(format!(
+                "failed to resolve manifest {}: {error}",
+                path.display()
+            ))
+        })?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| BuildError("manifest path has no parent directory".to_owned()))?;
+        command.current_dir(parent).arg("--manifest-path").arg(path);
+    }
+    Ok(())
 }
 
 #[must_use]

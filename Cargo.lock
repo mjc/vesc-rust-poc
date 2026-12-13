@@ -433,6 +433,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "float-out-boy"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "pin-init",
+ "vesc-protocol",
+ "vescpkg-build-support",
+ "vescpkg-rs",
+]
+
+[[package]]
 name = "float-out-boy-protocol"
 version = "0.1.0"
 dependencies = [
@@ -1433,17 +1444,6 @@ dependencies = [
 name = "vesc-example-control-loop-smoke"
 version = "0.1.0"
 dependencies = [
- "vesc-protocol",
- "vescpkg-build-support",
- "vescpkg-rs",
-]
-
-[[package]]
-name = "vesc-example-float-out-boy"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "pin-init",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",

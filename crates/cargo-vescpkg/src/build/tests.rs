@@ -11,6 +11,37 @@ use std::fs;
 use std::path::Path;
 
 #[test]
+fn package_selection_infers_one_package_and_rejects_ambiguous_metadata() {
+    let package = json!({
+        "id": "path+file:///tmp/demo#demo@0.1.0",
+        "name": "demo",
+        "version": "0.1.0",
+        "targets": [{"name": "demo", "kind": ["bin"], "crate_types": ["bin"]}],
+    });
+    let one_package = json!({"packages": [package.clone()]});
+    assert_eq!(
+        select_package(&one_package, None)
+            .expect("inferred package")
+            .name,
+        "demo"
+    );
+    assert_eq!(
+        select_package(&one_package, Some("demo"))
+            .expect("explicit package")
+            .name,
+        "demo"
+    );
+    assert!(select_package(&one_package, Some("")).is_err());
+    let two_packages = json!({"packages": [package.clone(), package]});
+    assert!(
+        select_package(&two_packages, None)
+            .unwrap_err()
+            .to_string()
+            .contains("multiple Cargo packages")
+    );
+}
+
+#[test]
 fn package_slug_matches_existing_artifact_names() {
     assert_eq!(package_slug("A minimal package"), "A-minimal-package");
 }
@@ -115,7 +146,7 @@ fn selects_any_single_binary_package_from_cargo_metadata() {
         }]
     });
 
-    let package = select_package(&metadata, "minimal-package").expect("package metadata");
+    let package = select_package(&metadata, Some("minimal-package")).expect("package metadata");
 
     assert_eq!(package.name, "minimal-package");
     assert_eq!(package.target_name, "minimal-package");
@@ -143,7 +174,7 @@ fn selects_a_staticlib_package_from_cargo_metadata() {
         }]
     });
 
-    let package = select_package(&metadata, "static-package").expect("package metadata");
+    let package = select_package(&metadata, Some("static-package")).expect("package metadata");
 
     assert_eq!(package.payload_kind, PayloadKind::Staticlib);
     assert_eq!(package.version, "1.2.1");
@@ -314,7 +345,7 @@ fn staticlib_build_uses_cargo_rustc_without_overriding_configured_flags() {
         audit_builtins: false,
     };
     let options = BuildOptions {
-        package: "fixture".to_owned(),
+        package: Some("fixture".to_owned()),
         manifest_path: None,
         target: VESC_TARGET.to_owned(),
         profile: "release".to_owned(),
@@ -356,7 +387,7 @@ fn binary_build_uses_pic_for_the_selected_cargo_target() {
         audit_builtins: false,
     };
     let options = BuildOptions {
-        package: "fixture".to_owned(),
+        package: Some("fixture".to_owned()),
         manifest_path: None,
         target: VESC_TARGET.to_owned(),
         profile: "release".to_owned(),
@@ -396,7 +427,7 @@ fn rejects_a_version_that_is_not_one_path_component() {
         }]
     });
 
-    let error = select_package(&metadata, "static-package").expect_err("unsafe version");
+    let error = select_package(&metadata, Some("static-package")).expect_err("unsafe version");
 
     assert!(error.to_string().contains("version"));
 }
@@ -497,7 +528,7 @@ fn staged_artifacts_stamp_requires_matching_elf_and_options() {
     fs::write(&elf_path, b"elf-v1").expect("write elf");
 
     let options = BuildOptions {
-        package: "pkg".to_owned(),
+        package: Some("pkg".to_owned()),
         manifest_path: None,
         target: "thumbv7em-none-eabihf".to_owned(),
         profile: "release".to_owned(),

@@ -1,6 +1,6 @@
 # Float Out Boy
 
-Float Out Boy is an unofficial Rust port of [Refloat](https://github.com/lukash/refloat), built as a real-world example of the `vescpkg-rs` SDK and `cargo-vescpkg` packaging flow.
+Float Out Boy is a self-balancing skateboard firmware application written in Rust. It is an unofficial port of [Refloat](https://github.com/lukash/refloat) that uses the `vescpkg-rs` SDK and `cargo-vescpkg` packaging flow.
 
 The port has a different name on purpose. It follows Refloat's behavior and package design, but it is a separate implementation; retaining the Refloat name would create confusion around releases, bugs, and support.
 
@@ -9,8 +9,8 @@ The port has a different name on purpose. It follows Refloat's behavior and pack
 From the workspace root:
 
 ```console
-$ cargo nextest run -p vesc-example-float-out-boy --features test-support
-$ cargo run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
+$ cargo nextest run -p float-out-boy --features test-support
+$ cargo run -p cargo-vescpkg -- build -p float-out-boy
 ```
 
 The finished artifact is written below `target/vescpkg/Float-Out-Boy-0.1.0/`.

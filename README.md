@@ -17,29 +17,39 @@ $ direnv allow
 
 All commands below assume that environment is active.
 
-## Quick start
+## Create a package
+
+Install the Cargo subcommand from the repository root. Keep the development
+environment active when you build the new crate so Cargo can find the ARM tools.
 
 ```console
-$ cargo xtask check
+$ cargo install --locked --path crates/cargo-vescpkg
+$ cargo vescpkg init my-controller
+$ cd my-controller
+$ cargo test
+$ cargo vescpkg build
 ```
 
-Build the full Float Out Boy example package:
+`cargo test` runs on the host. `cargo vescpkg build` compiles the release
+binary for `thumbv7em-none-eabihf`, audits the ELF, and prints the path to
+the finished `.vescpkg` under Cargo's target directory.
+
+The new crate uses a pinned Git revision of the SDK. To develop against
+this checkout, run `cargo vescpkg init my-controller --sdk-path .` from
+the repository root. See the [command reference](docs/cargo-vescpkg-command.md)
+for the generated files and build options.
+
+## Build Float Out Boy
+
+[Float Out Boy](crates/float-out-boy/README.md) is a self-balancing skateboard
+application ported from [Refloat](https://github.com/lukash/refloat). Select
+its Cargo package by name from the workspace root.
 
 ```console
-$ cargo xtask package-only
+$ cargo run -p cargo-vescpkg -- build -p float-out-boy
 ```
 
-Generated packages are written below `target/vescpkg/`.
-
-## Building packages
-
-`cargo-vescpkg` accepts ordinary Cargo package selections. A package owns its Rust binary, `[package.metadata.vescpkg]` metadata, build script, and `package/` asset tree.
-
-```console
-$ cargo run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
-```
-
-The command performs the ARM build and final link, checks the resulting image, copies the package assets, and assembles the `.vescpkg` archive without modifying the source tree.
+The workspace shortcut is `cargo xtask package-only`.
 
 ## Workspace
 
@@ -52,12 +62,12 @@ The command performs the ARM build and final link, checks the resulting image, c
 | `crates/cargo-vescpkg` | Host-side `cargo vescpkg` build, install, deploy, erase, and probe commands |
 | `crates/vesc-protocol` | Shared `no_std` framing, buffer, and smoke-test wire codecs used by host tools and package code |
 | `crates/float-out-boy-protocol` | Shared `no_std` wire and companion-EEPROM codecs for Float Out Boy |
+| `crates/float-out-boy` | Float Out Boy firmware, tests, and VESC package assets |
 | `crates/xtask` | Workspace check, ARM/ELF audit, packaging, and deploy task runner |
 | `examples` | Buildable packages that exercise the SDK and packaging flow |
 
 ## Examples
 
-- [Float Out Boy](examples/float-out-boy/README.md) is a full self-balancing skateboard package and a Rust port of [Refloat](https://github.com/lukash/refloat). The port is intentionally renamed to prevent confusion with the original project.
 - `alloc-smoke` proves that Rust allocation can use the firmware allocator.
 - `control-loop-smoke` exercises a no-actuation periodic thread and shared state.
 - `loopback` is a small optional BLE loopback demo package.

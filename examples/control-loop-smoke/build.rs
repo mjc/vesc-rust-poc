@@ -2,6 +2,6 @@
 
 #![deny(warnings, clippy::pedantic)]
 
-fn main() {
-    vescpkg_build_support::build_current_package();
+fn main() -> std::io::Result<()> {
+    vescpkg_build_support::try_build_current_package()
 }

@@ -143,7 +143,7 @@ pub(super) fn run_size_report(args: &SizeReportArgs) -> ExitCode {
             }
         };
         let options = build::BuildOptions {
-            package: args.package.clone(),
+            package: Some(args.package.clone()),
             manifest_path: args.manifest_path.clone(),
             target: args.target.clone(),
             profile: args.profile.clone(),

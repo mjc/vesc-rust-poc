@@ -37,20 +37,20 @@ const PEDANTIC_PACKAGES: &[&str] = &[
     "vescpkg-rs",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
-    "vesc-example-float-out-boy",
+    "float-out-boy",
 ];
 const ARM_CLIPPY_PACKAGES: &[&str] = &[
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
-    "vesc-example-float-out-boy",
+    "float-out-boy",
 ];
-const SAFE_EXAMPLES: &[&str] = &[
+const SAFE_PACKAGE_PATHS: &[&str] = &[
     "examples/alloc-smoke",
     "examples/control-loop-smoke",
-    "examples/float-out-boy",
+    "crates/float-out-boy",
 ];
-const PACKAGING_EXAMPLES: &[&str] = &[
-    "vesc-example-float-out-boy",
+const REPRESENTATIVE_PACKAGES: &[&str] = &[
+    "float-out-boy",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
 ];
@@ -82,21 +82,21 @@ Usage: cargo xtask <TASK> [ARGS...]
 
 Tasks:
   check                        fmt, clippy, workspace tests, and doc-test (default)
-  check-full                   check, arm-gates, safe-example-check, release/feature tests, doc-all
+  check-full                   check, arm-gates, safe-package-check, release/feature tests, doc-all
   pre-commit                   alias for check-full
   fmt                          cargo fmt --all --check
   clippy                       pedantic, target, ARM, and workspace clippy checks
-  clippy-pedantic              clippy::pedantic across core crates and examples
+  clippy-pedantic              clippy::pedantic across core crates and packages
   vescpkg-rs-sys-target-check  verify zero normal deps and thumbv7em check
   thumb-dispatch-smoke         lower thumbv7em bitcode and verify VescIf dispatch offsets
   arm-gates                    all ARM target checks, thumb smoke, and representative package builds
   arm-noalloc-check            check vescpkg-rs without default features on thumbv7em
-  arm-clippy                   pedantic clippy for vescpkg-rs-sys and release ARM examples
+  arm-clippy                   pedantic clippy for vescpkg-rs-sys and release ARM packages
   arm-math-check               check vescpkg-rs --features math on thumbv7em
   arm-alloc-check              check vescpkg-rs --features alloc on thumbv7em
   arm-alloc-math-check         check vescpkg-rs --features 'alloc math' on thumbv7em
   arm-embedded-hal-check       check vescpkg-rs --features embedded-hal on thumbv7em
-  safe-example-check           verify safe examples deny/forbid unsafe and avoid -sys
+  safe-package-check           verify safe packages deny/forbid unsafe and avoid -sys
   fob-elf-audit [ELF]          run Float Out Boy ARM ELF section, builtin, and stack audit
   fob-contact-replay [ARGS...] replay Profile 2 54 B CCM dumps or lossless JSON/bin fixtures
   fob-contact-score [ARGS...]  score one or more fob-contact-log CSV captures against Phase 2 gates
@@ -109,9 +109,9 @@ Tasks:
   doc-all                      cargo doc --workspace --all-features --no-deps
   package                      check + build and audit Float Out Boy .vescpkg
   package-only                 build and audit Float Out Boy .vescpkg without running check
-  package-examples             build all representative example packages
+  package-examples             build representative workspace packages
   fob-production-loc [ARGS...] count Float Out Boy production Rust LOC via tools/fob-production-rust
-  deploy [-p PKG] [--device N|--address A]  build and deploy a package (default: vesc-example-float-out-boy)
+  deploy [-p PKG] [--device N|--address A]  build and deploy a package (default: float-out-boy)
   clean                        cargo clean"
     );
 }
@@ -197,7 +197,7 @@ const SIMPLE_CARGO_TASKS: &[(&str, &[&str])] = &[
             "nextest",
             "run",
             "-p",
-            "vesc-example-float-out-boy",
+            "float-out-boy",
             "--release",
             "--features",
             "test-support",
@@ -252,7 +252,7 @@ const SIMPLE_CARGO_TASKS: &[(&str, &[&str])] = &[
             "--",
             "build",
             "-p",
-            "vesc-example-float-out-boy",
+            "float-out-boy",
         ],
     ),
     ("clean", &["clean"]),
@@ -298,9 +298,9 @@ fn run_task(task: &str, rest: &[String]) -> Result<(), String> {
             ensure_no_extra_args(task, rest)?;
             run_arm_gates(&root)
         }
-        "safe-example-check" => {
+        "safe-package-check" | "safe-example-check" => {
             ensure_no_extra_args(task, rest)?;
-            run_safe_example_check(&root)
+            run_safe_package_check(&root)
         }
         "fob-elf-audit" => run_fob_elf_audit(&root, rest),
         "fob-contact-replay" => contact_replay::run_fob_contact_replay(rest),
@@ -312,7 +312,7 @@ fn run_task(task: &str, rest: &[String]) -> Result<(), String> {
         }
         "package-examples" => {
             ensure_no_extra_args(task, rest)?;
-            run_package_examples(&root)
+            run_representative_package_builds(&root)
         }
         "fob-production-loc" => run_fob_production_loc(&root, rest),
         "deploy" => run_deploy(&root, rest),
@@ -354,7 +354,7 @@ fn run_check(root: &Path) -> Result<(), String> {
 fn run_check_full(root: &Path) -> Result<(), String> {
     run_check(root)?;
     run_arm_gates(root)?;
-    run_safe_example_check(root)?;
+    run_safe_package_check(root)?;
     run_task("release-eeprom-test", &[])?;
     run_task("math-test", &[])?;
     run_task("alloc-math-test", &[])?;
@@ -477,11 +477,11 @@ fn run_arm_gates(root: &Path) -> Result<(), String> {
     run_task("arm-alloc-check", &[])?;
     run_task("arm-alloc-math-check", &[])?;
     run_task("arm-embedded-hal-check", &[])?;
-    run_package_examples(root)
+    run_representative_package_builds(root)
 }
 
-fn run_package_examples(root: &Path) -> Result<(), String> {
-    for package in PACKAGING_EXAMPLES {
+fn run_representative_package_builds(root: &Path) -> Result<(), String> {
+    for package in REPRESENTATIVE_PACKAGES {
         cargo_status(
             root,
             &["run", "-p", "cargo-vescpkg", "--", "build", "-p", package],
@@ -503,7 +503,7 @@ fn run_fob_elf_audit(root: &Path, rest: &[String]) -> Result<(), String> {
                     "--",
                     "elf-audit",
                     "-p",
-                    "vesc-example-float-out-boy",
+                    "float-out-boy",
                 ],
             )
         }
@@ -531,7 +531,7 @@ fn resolve_caller_path(path: &str) -> Result<PathBuf, String> {
 
 fn run_fob_production_loc(root: &Path, rest: &[String]) -> Result<(), String> {
     let temp = TempDir::new("fob-production")?;
-    let source = Path::new("examples/float-out-boy/src");
+    let source = Path::new("crates/float-out-boy/src");
     let destination = temp.path().join(source);
     let src_arg = source.to_string_lossy().into_owned();
     let dst_arg = destination.to_string_lossy().into_owned();
@@ -621,7 +621,7 @@ fn build_deploy_args(
     if !wants_help_or_version {
         if !has_explicit_package {
             owned_args.push("-p".to_owned());
-            owned_args.push("vesc-example-float-out-boy".to_owned());
+            owned_args.push("float-out-boy".to_owned());
         }
         if !has_explicit_target {
             if let Some(name) = env_device_name
@@ -651,21 +651,21 @@ fn run_deploy(root: &Path, rest: &[String]) -> Result<(), String> {
     cargo_status(root, &refs)
 }
 
-fn run_safe_example_check(root: &Path) -> Result<(), String> {
-    for rel in SAFE_EXAMPLES {
-        let example_dir = root.join(rel);
-        let cargo_toml = example_dir.join("Cargo.toml");
+fn run_safe_package_check(root: &Path) -> Result<(), String> {
+    for rel in SAFE_PACKAGE_PATHS {
+        let package_dir = root.join(rel);
+        let cargo_toml = package_dir.join("Cargo.toml");
         if !cargo_toml.is_file() {
             return Err(format!(
-                "missing example manifest: {}",
-                cargo_toml.display()
+                "missing package manifest: {}",
+                cargo_toml.display(),
             ));
         }
-        let src_dir = example_dir.join("src");
+        let src_dir = package_dir.join("src");
         if !src_dir.join("main.rs").is_file() && !src_dir.join("lib.rs").is_file() {
             return Err(format!(
                 "missing src/main.rs or src/lib.rs in {}",
-                example_dir.display()
+                package_dir.display()
             ));
         }
 
@@ -685,21 +685,21 @@ fn run_safe_example_check(root: &Path) -> Result<(), String> {
             }
             if contains_sys_crate_reference(&contents) {
                 return Err(format!(
-                    "safe example reaches vescpkg-rs-sys in {}",
+                    "safe package reaches vescpkg-rs-sys in {}",
                     file.display()
                 ));
             }
         }
         if !has_unsafe_guard {
             return Err(format!(
-                "safe example missing `#![forbid(unsafe_code)]` or `#![deny(unsafe_code)]`: {}",
-                example_dir.display()
+                "safe package missing `#![forbid(unsafe_code)]` or `#![deny(unsafe_code)]`: {}",
+                package_dir.display()
             ));
         }
         let manifest = read_text(&cargo_toml)?;
         if contains_sys_crate_reference(&manifest) {
             return Err(format!(
-                "safe example reaches vescpkg-rs-sys in {}",
+                "safe package reaches vescpkg-rs-sys in {}",
                 cargo_toml.display()
             ));
         }
@@ -1078,7 +1078,7 @@ impl Drop for TempDir {
 mod tests {
     use super::{
         build_deploy_args, contains_bx_r1, contains_sys_crate_reference, function_disassembly,
-        has_forbid_or_deny_unsafe, manifest_slot_index, repo_root, run_safe_example_check,
+        has_forbid_or_deny_unsafe, manifest_slot_index, repo_root, run_safe_package_check,
         verify_thumb_dispatch,
     };
 
@@ -1155,7 +1155,7 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
     }
 
     #[test]
-    fn safe_example_checks_pass_on_workspace_examples() {
+    fn safe_package_check_passes_on_workspace_packages() {
         assert!(has_forbid_or_deny_unsafe("#![forbid(unsafe_code)]\n"));
         assert!(has_forbid_or_deny_unsafe("#![deny(unsafe_code)]\n"));
         assert!(!has_forbid_or_deny_unsafe("fn main() {}\n"));
@@ -1164,8 +1164,8 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
         assert!(contains_sys_crate_reference("vescpkg-rs_sys = \"0.1\""));
         assert!(contains_sys_crate_reference("vescpkg_rs-sys = \"0.1\""));
 
-        run_safe_example_check(&repo_root().expect("repo root"))
-            .expect("workspace safe examples should pass");
+        run_safe_package_check(&repo_root().expect("repo root"))
+            .expect("workspace safe packages should pass");
     }
 
     #[test]
@@ -1180,7 +1180,7 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
                 "--",
                 "deploy",
                 "-p",
-                "vesc-example-float-out-boy",
+                "float-out-boy",
                 "--device",
                 "VESC BLE UART",
             ]
@@ -1200,7 +1200,7 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
                 "--",
                 "deploy",
                 "-p",
-                "vesc-example-float-out-boy",
+                "float-out-boy",
                 "--device",
                 "VESC BLE UART",
                 "--address",
@@ -1271,7 +1271,7 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
                 "--",
                 "deploy",
                 "-p",
-                "vesc-example-float-out-boy",
+                "float-out-boy",
                 "--device",
                 "-p",
             ]

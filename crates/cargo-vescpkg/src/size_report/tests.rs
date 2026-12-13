@@ -53,8 +53,7 @@ fn classifies_symbols_and_traces_double_float_and_thread_children() {
         symbols: vec![
             ElfLoadedSymbol {
                 raw_name: "FLOAT_OUT_BOY_CONFIG_XML".to_owned(),
-                demangled_name: "vesc_example_float_out_boy::config::FLOAT_OUT_BOY_CONFIG_XML"
-                    .to_owned(),
+                demangled_name: "float_out_boy::config::FLOAT_OUT_BOY_CONFIG_XML".to_owned(),
                 section: ".rodata".to_owned(),
                 addr: 0x1400,
                 size: 25000,
@@ -72,7 +71,7 @@ fn classifies_symbols_and_traces_double_float_and_thread_children() {
             },
             ElfLoadedSymbol {
                 raw_name: "balance_step".to_owned(),
-                demangled_name: "vesc_example_float_out_boy::balance::balance_step".to_owned(),
+                demangled_name: "float_out_boy::balance::balance_step".to_owned(),
                 section: ".text".to_owned(),
                 addr: 0x900,
                 size: 800,
@@ -90,8 +89,7 @@ fn classifies_symbols_and_traces_double_float_and_thread_children() {
             },
             ElfLoadedSymbol {
                 raw_name: "REALTIME_DATA_IDS".to_owned(),
-                demangled_name: "vesc_example_float_out_boy::protocol::REALTIME_DATA_IDS"
-                    .to_owned(),
+                demangled_name: "float_out_boy::protocol::REALTIME_DATA_IDS".to_owned(),
                 section: ".rodata".to_owned(),
                 addr: 0x7600,
                 size: 300,
@@ -102,8 +100,8 @@ fn classifies_symbols_and_traces_double_float_and_thread_children() {
     };
     let disasm = "\
 00000100 <vescpkg_rs::thread::firmware_thread_entry::h0123456789abcdef>:\n\
-100: f000 f801 bl 900 <vesc_example_float_out_boy::balance::balance_step::h0123456789abcdef>\n\
-00000900 <vesc_example_float_out_boy::balance::balance_step::h0123456789abcdef>:\n\
+100: f000 f801 bl 900 <float_out_boy::balance::balance_step::h0123456789abcdef>\n\
+00000900 <float_out_boy::balance::balance_step::h0123456789abcdef>:\n\
 900: f000 f801 bl d00 <__adddf3>\n\
 00000d00 <__adddf3>:\n\
 d00: 4770 bx lr\n";
@@ -125,13 +123,13 @@ d00: 4770 bx lr\n";
     assert_eq!(report.double_float_call_paths.len(), 1);
     assert_eq!(
         report.double_float_call_paths[0].direct_callers,
-        vec!["vesc_example_float_out_boy::balance::balance_step"]
+        vec!["float_out_boy::balance::balance_step"]
     );
     assert_eq!(
         report.double_float_call_paths[0].call_chains,
         vec![vec![
             "vescpkg_rs::thread::firmware_thread_entry".to_owned(),
-            "vesc_example_float_out_boy::balance::balance_step".to_owned(),
+            "float_out_boy::balance::balance_step".to_owned(),
             "__adddf3".to_owned(),
         ]]
     );
@@ -139,14 +137,14 @@ d00: 4770 bx lr\n";
     assert_eq!(
         report.thread_entries[0].top_children,
         vec![CalleeSize {
-            name: "vesc_example_float_out_boy::balance::balance_step".to_owned(),
+            name: "float_out_boy::balance::balance_step".to_owned(),
             size: Some(800),
         }]
     );
 
     let text = format_text_report(&report);
     assert!(text.contains("Config XML copies: 1 | Double soft-float total: 864 B"));
-    assert!(text.contains("vescpkg_rs::thread::firmware_thread_entry -> vesc_example_float_out_boy::balance::balance_step -> __adddf3"));
+    assert!(text.contains("vescpkg_rs::thread::firmware_thread_entry -> float_out_boy::balance::balance_step -> __adddf3"));
     let json = report_to_json(&report);
     assert_eq!(json["double_soft_float_bytes"], 864);
     assert_eq!(json["config_xml_symbol_count"], 1);

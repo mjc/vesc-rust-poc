@@ -1,5 +1,5 @@
 #!/bin/sh
-# sh examples/float-out-boy/parity/generate.sh /path/to/refloat > /tmp/trace.csv
+# sh crates/float-out-boy/parity/generate.sh /path/to/refloat > /tmp/trace.csv
 set -eu
 revision=e96ddab412de8877c79242260a925b3832b95813
 work=$(mktemp -d)

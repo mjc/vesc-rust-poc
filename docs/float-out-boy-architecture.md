@@ -8,7 +8,7 @@ reloaded, or persisted.
 
 ## Lifecycle and ownership
 
-[`startup.rs`](../examples/float-out-boy/src/package/startup.rs) installs one
+[`startup.rs`](../crates/float-out-boy/src/package/startup.rs) installs one
 typed `FloatOutBoyPackageState` in loader-owned package state. Startup then:
 
 1. allocates the optional firmware recorder buffer;
@@ -42,13 +42,13 @@ pointer directly.
 The main thread's target is fixed at 500 Hz. The legacy stored `hertz` field is
 layout compatibility, not a runtime rate selector. Each iteration measures the
 actual elapsed time with the firmware timer. After the work is complete,
-[`FloatOutBoyMainLoopTiming`](../examples/float-out-boy/src/package/threads.rs)
+[`FloatOutBoyMainLoopTiming`](../crates/float-out-boy/src/package/threads.rs)
 subtracts rounded work ticks from the nominal period and sleeps for at least one
 system tick. Invalid elapsed samples fall back to the nominal sleep.
 
 The control path uses measured elapsed seconds, not `1 / 500`, for filters,
 integrators, setpoint motion, kinematics, Reverse Stop, and telemetry. The
-[`FrequencyTracker`](../examples/float-out-boy/src/package/state/frequency_tracker.rs)
+[`FrequencyTracker`](../crates/float-out-boy/src/package/state/frequency_tracker.rs)
 low-pass filters the observed frequency. After a strict one-second settle
 period, a change greater than three percent updates the filter frequency used
 by dependent runtime filters. Firmware which reports a zero IMU rate starts
@@ -77,7 +77,7 @@ firmware IMU sample
   -> realtime and recorder telemetry
 ```
 
-[`FloatOutBoyImuRead`](../examples/float-out-boy/src/package/imu_callback.rs)
+[`FloatOutBoyImuRead`](../crates/float-out-boy/src/package/imu_callback.rs)
 receives acceleration, angular velocity, and sample period in the firmware
 callback. It refreshes the balance filter, advances the ride-state/control path,
 and applies the motor command before returning. The main thread consumes the
@@ -95,7 +95,7 @@ Invalid or unavailable inputs fail closed:
 
 ## Setpoint composition
 
-[`SmoothSetpoint`](../examples/float-out-boy/src/package/state/smooth_setpoint.rs)
+[`SmoothSetpoint`](../crates/vescpkg-rs/src/numeric/smooth_setpoint_compat.rs)
 is the common state machine for turn tilt, remote tilt, ATR, torque tilt, and
 brake tilt. Each modifier owns its current value and direction. A configuration
 supplies:
@@ -124,13 +124,13 @@ setpoint. Sign is always explicit:
 ## Torque and current domains
 
 The control loop keeps proportional, rate, integral, and booster state in a
-motor-torque domain. [`MotorTorqueConstant`](../examples/float-out-boy/src/motor_torque.rs)
+motor-torque domain. [`MotorTorqueConstant`](../crates/float-out-boy/src/motor_torque.rs)
 derives newton-metres per amp from firmware FOC flux linkage and pole count.
 When those settings are unavailable or invalid, the explicit Refloat-compatible
 constant is used.
 
 The sequence in
-[`balance/step.rs`](../examples/float-out-boy/src/balance/step.rs) is:
+[`balance/step.rs`](../crates/float-out-boy/src/balance/step.rs) is:
 
 1. update proportional/rate/integral torque from pitch and pitch-rate error;
 2. filter booster torque using measured elapsed time;
@@ -150,7 +150,7 @@ torque.
 
 ## Reverse Stop
 
-[`ReverseStop`](../examples/float-out-boy/src/package/state/reverse_stop.rs)
+[`ReverseStop`](../crates/float-out-boy/src/package/state/reverse_stop.rs)
 uses absolute motor travel in metres, not a tick counter. Reverse travel beyond
 the entry threshold starts a smooth setpoint transition toward 17 degrees over
 0.25 m. Direction changes can reverse the target. A one-hertz elapsed-time
@@ -166,7 +166,7 @@ previous distance accumulator live.
 
 ## Configuration and persistence
 
-[`config.rs`](../examples/float-out-boy/src/config.rs) owns the generated
+[`config.rs`](../crates/float-out-boy/src/config.rs) owns the generated
 custom-config layout:
 
 - serialized config length: **201 bytes**;
@@ -175,7 +175,7 @@ custom-config layout:
 - access: typed field views and `FloatOutBoyConfigEditor`, not open-coded
   offsets in control code.
 
-[`config_storage.rs`](../examples/float-out-boy/src/package/state/config_storage.rs)
+[`config_storage.rs`](../crates/float-out-boy/src/package/state/config_storage.rs)
 wraps that config in a deterministic **320-byte EEPROM image**. The first word
 is the signature; the 201-byte config follows, with `FOB1` at `[316..320]` and zero padding between.
 Writes invalidate the signature first, write the payload, then write the valid

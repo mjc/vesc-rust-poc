@@ -5,6 +5,36 @@
 //!
 //! Device builds stay `no_std`; package crates must opt into the `alloc`
 //! feature before installing the VESC-backed global allocator.
+//!
+//! # Minimal stateless package
+//!
+//! A stateless package uses `()` as its runtime state and calls
+//! [`PackageStart::install_stateless`] before registering startup resources.
+//! [`vesc_package!`] emits the firmware entrypoint for the package type.
+//!
+//! ```
+//! use vescpkg_rs::{PackageStart, PackageStartError, StatefulPackageStart, VescPackage};
+//!
+//! struct MinimalPackage;
+//!
+//! impl VescPackage for MinimalPackage {
+//!     type State = ();
+//!
+//!     fn start(
+//!         start: PackageStart<'_>,
+//!     ) -> Result<StatefulPackageStart<'_, ()>, PackageStartError> {
+//!         start.install_stateless()
+//!     }
+//! }
+//!
+//! vescpkg_rs::vesc_package!(MinimalPackage, library);
+//! ```
+//!
+//! `PackageStart` provides the loader-bound startup operations. For packages
+//! that own state, return `start.install_runtime_state(state)` and use
+//! `vesc_package!(PackageType, state = StateType, library)` to retain that state
+//! until unload. Host unit tests can exercise the same `VescPackage::start`
+//! implementation through `test_support::TestPackage`.
 
 #![doc = include_str!("compile_fail_contracts.md")]
 #![no_std]

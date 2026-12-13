@@ -1272,6 +1272,12 @@ fn vesc_package_macro_supports_stateless_and_stateful_packages() {
     assert!(started.finish_start(true));
     assert!(stateless_info.stop_for_test());
 
+    let package = crate::test_support::TestPackage::<stateless_pkg::StatelessPkg>::start()
+        .expect("start stateless package through the host lifecycle harness");
+    assert!(package.is_state_installed());
+    drop(package);
+    assert!(!<() as crate::PackageRuntimeState>::runtime_store().is_installed());
+
     let mut stateful_info = crate::LoaderInfo::new();
     let started = <stateful_pkg::StatefulPkg as crate::VescPackage>::start(
         crate::PackageStart::from_info(&mut stateful_info),

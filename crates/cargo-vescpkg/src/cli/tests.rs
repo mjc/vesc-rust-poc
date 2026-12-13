@@ -39,7 +39,7 @@ fn parse_args_builds_typed_package_options() {
     let Command::Build(args) = command else {
         panic!("expected build command");
     };
-    assert_eq!(args.package, "minimal-package");
+    assert_eq!(args.package.as_deref(), Some("minimal-package"));
     assert_eq!(args.target, "thumbv7em-none-eabihf");
     assert_eq!(args.profile, "release");
     assert_eq!(args.compression, PackageCompression::Zopfli);
@@ -56,6 +56,26 @@ fn parse_args_builds_typed_package_options() {
         panic!("expected build command");
     };
     assert_eq!(fast_args.compression, PackageCompression::Fast);
+}
+
+#[test]
+fn parse_args_accepts_standalone_build_and_init_arguments() {
+    assert!(parse_args(["cargo-vescpkg", "build"]).is_ok());
+    let Command::Init(args) = parse_args([
+        "cargo-vescpkg",
+        "init",
+        "demo",
+        "--name",
+        "Demo Package",
+        "--sdk-path",
+        "/repo",
+    ])
+    .expect("parse init") else {
+        panic!("expected init command");
+    };
+    assert_eq!(args.path, PathBuf::from("demo"));
+    assert_eq!(args.name.as_deref(), Some("Demo Package"));
+    assert_eq!(args.sdk_path, Some(PathBuf::from("/repo")));
 }
 
 #[test]
@@ -78,7 +98,7 @@ fn parse_args_supports_elf_audit_options() {
         "cargo-vescpkg",
         "elf-audit",
         "-p",
-        "vesc-example-float-out-boy",
+        "float-out-boy",
         "--no-builtins",
     ])
     .expect("parse elf-audit command");
@@ -86,7 +106,7 @@ fn parse_args_supports_elf_audit_options() {
     let Command::ElfAudit(args) = command else {
         panic!("expected elf-audit command");
     };
-    assert_eq!(args.package, "vesc-example-float-out-boy");
+    assert_eq!(args.package, "float-out-boy");
     assert!(args.no_builtins);
     assert!(args.elf.is_none());
 }
@@ -295,7 +315,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
         .expect("control-loop-deploy"),
         Command::ControlLoopDeploy(DeployArgs {
             build: BuildArgs {
-                package: "vesc-example-control-loop-smoke".to_owned(),
+                package: Some("vesc-example-control-loop-smoke".to_owned()),
                 manifest_path: None,
                 target: "thumbv7em-none-eabihf".to_owned(),
                 profile: "release".to_owned(),
@@ -323,7 +343,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
         .expect("control-loop-deploy skip-qml"),
         Command::ControlLoopDeploy(DeployArgs {
             build: BuildArgs {
-                package: "vesc-example-control-loop-smoke".to_owned(),
+                package: Some("vesc-example-control-loop-smoke".to_owned()),
                 manifest_path: None,
                 target: "thumbv7em-none-eabihf".to_owned(),
                 profile: "release".to_owned(),
@@ -462,7 +482,7 @@ fn parse_args_maps_deploy_package_and_device_flags() {
         .expect("deploy package"),
         Command::Deploy(DeployArgs {
             build: BuildArgs {
-                package: "vesc-example-loopback".to_owned(),
+                package: Some("vesc-example-loopback".to_owned()),
                 manifest_path: None,
                 target: "thumbv7em-none-eabihf".to_owned(),
                 profile: "release".to_owned(),
@@ -493,7 +513,7 @@ fn parse_args_maps_deploy_package_and_device_flags() {
         .expect("deploy skip-qml"),
         Command::Deploy(DeployArgs {
             build: BuildArgs {
-                package: "vesc-example-loopback".to_owned(),
+                package: Some("vesc-example-loopback".to_owned()),
                 manifest_path: None,
                 target: "thumbv7em-none-eabihf".to_owned(),
                 profile: "release".to_owned(),
@@ -530,13 +550,20 @@ fn parse_args_maps_deploy_package_and_device_flags() {
 }
 
 #[test]
-fn parse_args_requires_a_package() {
-    assert_eq!(
-        parse_args(["cargo-vescpkg", "build"])
-            .expect_err("missing package")
-            .kind(),
-        clap::error::ErrorKind::MissingRequiredArgument
-    );
+fn parse_args_allows_package_inference_for_build_only() {
+    let Command::Build(args) = parse_args(["cargo-vescpkg", "build"]).expect("infer package")
+    else {
+        panic!("expected Build");
+    };
+    assert_eq!(args.package, None);
+    for command in ["deploy", "control-loop-deploy"] {
+        let error = parse_args(["cargo-vescpkg", command, "--usb"]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        assert!(error.to_string().contains("--package"));
+    }
 }
 
 #[test]
@@ -545,7 +572,7 @@ fn parse_args_supports_size_report_options() {
         "cargo-vescpkg",
         "size-report",
         "-p",
-        "vesc-example-float-out-boy",
+        "float-out-boy",
         "--build",
         "--compare",
         "upstream-refloat.vescpkg",
@@ -556,7 +583,7 @@ fn parse_args_supports_size_report_options() {
     .expect("size-report flags parse") else {
         panic!("expected SizeReport command");
     };
-    assert_eq!(args.package, "vesc-example-float-out-boy");
+    assert_eq!(args.package, "float-out-boy");
     assert!(args.build);
     assert_eq!(
         args.compare,

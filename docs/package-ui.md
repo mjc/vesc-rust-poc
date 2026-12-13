@@ -106,7 +106,7 @@ values matching the staged artifact:
 If the descriptor declares `pkgQmlIsFullscreen`, it must be a Boolean literal
 matching `qml-fullscreen`. The descriptor can contain additional properties
 and functions; Float Out Boy's
-[`pkgdesc.qml`](../examples/float-out-boy/package/pkgdesc.qml) uses this for a
+[`pkgdesc.qml`](../crates/float-out-boy/package/pkgdesc.qml) uses this for a
 compatibility check.
 
 To remove the UI, delete `package/ui.qml` and either delete the custom

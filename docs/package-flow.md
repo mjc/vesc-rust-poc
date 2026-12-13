@@ -1,8 +1,8 @@
 # Rust VESC package flow
 
-`cargo-vescpkg` is the user-facing Cargo command. Packages are ordinary Cargo
-packages selected with `-p`; no package-specific host adapter participates in
-the build.
+Run `cargo vescpkg init my-package` to create a standalone Rust package.
+From the generated directory, `cargo vescpkg build` selects that package
+and produces the STM32 archive. Use `-p` to select a member of a workspace.
 
 ## Package inputs
 
@@ -12,6 +12,18 @@ Each package owns:
 - `[package.metadata.vescpkg]` metadata;
 - a small build script using `vescpkg-build-support`; and
 - a recursive `package/` asset tree.
+
+When working against the local SDK, a build script can return asset and linker
+errors directly to Cargo.
+
+```rust
+fn main() -> std::io::Result<()> {
+    vescpkg_build_support::try_build_current_package()
+}
+```
+
+The starter uses `build_current_package()` for compatibility with its pinned
+SDK revision. Both entry points prepare the same assets and linker arguments.
 
 The reserved `src/package_lib.bin` archive path is always supplied by the
 compiled native payload. Metadata may set the display name and fullscreen-QML
@@ -24,7 +36,7 @@ QML, LispBM, description, descriptor, and default-generation contracts.
 ## Build pipeline
 
 ```console
-cargo run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
+cargo run -p cargo-vescpkg -- build -p float-out-boy
 ```
 
 The command:

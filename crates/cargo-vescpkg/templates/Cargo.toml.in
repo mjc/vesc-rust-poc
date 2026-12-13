@@ -1,0 +1,30 @@
+[package]
+name = "{{crate_name}}"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+
+[workspace]
+
+[package.metadata.vescpkg]
+name = "{{display_name}}"
+version = "0.1.0"
+audit-builtins = true
+
+[dependencies]
+vescpkg-rs = { {{sdk}} }
+
+[dev-dependencies]
+vescpkg-rs = { {{sdk}}, features = ["test-support"] }
+
+[build-dependencies]
+vescpkg-build-support = { {{support}} }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"

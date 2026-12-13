@@ -2,9 +2,9 @@
 
 This is the wire reference for clients talking to the Float Out Boy package.
 The implementation source of truth is
-[`FloatOutBoyAppDataCommand`](../examples/float-out-boy/src/domain/app_data.rs)
+[`FloatOutBoyAppDataCommand`](../crates/float-out-boy/src/protocol/app_data.rs)
 and the package dispatch in
-[`state.rs`](../examples/float-out-boy/src/package/state.rs).
+[`state.rs`](../crates/float-out-boy/src/package/state.rs).
 
 Every request begins with package ID `101`, followed by a command byte and its
 payload:
@@ -102,7 +102,7 @@ The payload is decoded only when a complete block is present:
 
 The primary and torque blocks pack two four-bit settings into most bytes.
 The precise scaling lives in
-[`tuning.rs`](../examples/float-out-boy/src/package/state/tuning.rs); clients
+[`tuning.rs`](../crates/float-out-boy/src/package/state/tuning.rs); clients
 should preserve unused nibbles rather than inventing values.
 
 When at least 94 payload bytes are present, bytes `26..94` supply 34 big-endian
