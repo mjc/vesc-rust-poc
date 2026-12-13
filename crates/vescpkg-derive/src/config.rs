@@ -13,6 +13,7 @@ struct ConfigContainerAttrs {
     signature: Option<[Expr; 4]>,
     view: Option<Ident>,
     editor: Option<Ident>,
+    image: Option<Ident>,
     crate_path: Path,
 }
 
@@ -22,6 +23,7 @@ impl ConfigContainerAttrs {
         let mut signature = None;
         let mut view = None;
         let mut editor = None;
+        let mut image = None;
         let mut crate_path = None;
 
         for attr in attrs {
@@ -52,13 +54,17 @@ impl ConfigContainerAttrs {
                     let value = meta.value()?;
                     editor = Some(value.parse()?);
                     Ok(())
+                } else if meta.path.is_ident("image") {
+                    let value = meta.value()?;
+                    image = Some(value.parse()?);
+                    Ok(())
                 } else if meta.path.is_ident("crate") {
                     let value = meta.value()?;
                     crate_path = Some(value.parse()?);
                     Ok(())
                 } else {
                     Err(meta.error(
-                        "unsupported `#[vesc_config(...)]` attribute; expected `len`, `signature`, `view`, `editor`, or `crate`",
+                        "unsupported `#[vesc_config(...)]` attribute; expected `len`, `signature`, `view`, `editor`, `image`, or `crate`",
                     ))
                 }
             })?;
@@ -69,6 +75,7 @@ impl ConfigContainerAttrs {
             signature,
             view,
             editor,
+            image,
             crate_path: crate_path.unwrap_or_else(default_crate_path),
         })
     }
@@ -784,6 +791,52 @@ fn gen_wire_convert_view_getter(
     }
 }
 
+fn view_getter_return_type(field: &CompiledConfigField<'_>) -> TokenStream {
+    let ty = field.ty;
+    let is_option = match &field.plan {
+        ConfigFieldPlan::Flag | ConfigFieldPlan::DirectPrim(_) | ConfigFieldPlan::ByteArray(_) => {
+            false
+        }
+        ConfigFieldPlan::WireByte { try_read, .. }
+        | ConfigFieldPlan::WireU16 { try_read, .. }
+        | ConfigFieldPlan::EnumByte { try_read, .. }
+        | ConfigFieldPlan::UnsignedU16Descriptor { try_read, .. }
+        | ConfigFieldPlan::ScaledDescriptor { try_read, .. } => try_read.is_some(),
+        ConfigFieldPlan::ScaledRaw {
+            is_plain_f32,
+            read,
+            try_read,
+            ..
+        } => try_read.is_some() || (read.is_none() && !*is_plain_f32),
+        ConfigFieldPlan::WireConvert { read, .. } => read.is_none(),
+    };
+    if is_option {
+        quote!(::core::option::Option<#ty>)
+    } else {
+        quote!(#ty)
+    }
+}
+
+fn gen_image_getter(
+    field: &CompiledConfigField<'_>,
+    allow_dead_code: &TokenStream,
+    allow_trivially_copy: &TokenStream,
+) -> TokenStream {
+    let ident = field.ident;
+    let ret_ty = view_getter_return_type(field);
+    let doc = format!("Read the `{ident}` config field directly from the image.");
+    quote! {
+        #[doc = #doc]
+        #allow_dead_code
+        #allow_trivially_copy
+        #[inline]
+        #[must_use]
+        pub fn #ident(&self) -> #ret_ty {
+            self.view().#ident()
+        }
+    }
+}
+
 fn gen_view_getter(
     field: &CompiledConfigField<'_>,
     crate_path: &Path,
@@ -1196,11 +1249,21 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         let _eq = Token![=](span);
         quote!(#[#allow_ident(#dead_ident, #reason_ident = "derived config items may only be partially used")])
     };
+    let allow_trivially_copy = {
+        let span = Span::mixed_site();
+        let allow_ident = Ident::new("allow", span);
+        let clippy_ident = Ident::new("clippy", span);
+        let lint_ident = Ident::new("trivially_copy_pass_by_ref", span);
+        let reason_ident = Ident::new("reason", span);
+        let _eq = Token![=](span);
+        quote!(#[#allow_ident(#clippy_ident::#lint_ident, #reason_ident = "config images are borrowed by reference to avoid copying the byte buffer")])
+    };
 
     let mut struct_consts = Vec::new();
     let mut view_consts = Vec::new();
     let mut bounds_asserts = Vec::new();
     let mut view_getters = Vec::new();
+    let mut image_getters = Vec::new();
     let mut editor_setters = Vec::new();
     let mut decode_stmts = Vec::new();
     let mut field_inits = Vec::new();
@@ -1251,6 +1314,13 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
 
         view_getters.push(gen_view_getter(field, crate_path, &allow_dead_code));
+        if container.image.is_some() {
+            image_getters.push(gen_image_getter(
+                field,
+                &allow_dead_code,
+                &allow_trivially_copy,
+            ));
+        }
         decode_stmts.push(gen_decode_field_stmt(field, &local_ident, crate_path));
         field_inits.push(quote!(#field_ident: #local_ident));
 
@@ -1365,10 +1435,98 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
 
     let view_doc = format!("Zero-copy borrowed custom-config view for `{struct_name}`.");
     let editor_doc = format!("Zero-copy in-place custom-config editor for `{struct_name}`.");
+    let image_tokens = container.image.as_ref().map(|image_name| {
+        let image_doc = format!("Zero-copy owned custom-config image wrapper for `{struct_name}`.");
+        let image_signature_const = container.signature.as_ref().map(|_| {
+            quote! {
+                /// Four-byte VESC custom-config signature at bytes `0..4`.
+                #allow_dead_code
+                pub const SIGNATURE: [u8; 4] = #struct_name::SIGNATURE;
+            }
+        });
+        quote! {
+            #[doc = #image_doc]
+            #allow_dead_code
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[repr(transparent)]
+            #vis struct #image_name(
+                #crate_path::CustomConfigImage<{ #struct_name::CONFIG_LEN }>,
+            );
+
+            impl ::core::ops::Deref for #image_name {
+                type Target = #crate_path::CustomConfigImage<{ #struct_name::CONFIG_LEN }>;
+
+                fn deref(&self) -> &Self::Target {
+                    &self.0
+                }
+            }
+
+            impl #image_name {
+                /// Serialized custom-config image length in bytes.
+                #allow_dead_code
+                pub const CONFIG_LEN: usize = #struct_name::CONFIG_LEN;
+
+                #image_signature_const
+                #(#view_consts)*
+
+                /// Wrap raw serialized bytes in this typed config image.
+                #allow_dead_code
+                #[must_use]
+                pub const fn from_raw_bytes(bytes: [u8; Self::CONFIG_LEN]) -> Self {
+                    Self(#crate_path::CustomConfigImage::from_raw_bytes(bytes))
+                }
+
+                /// Wrap a [`CustomConfigImage`](vescpkg_rs::CustomConfigImage) in this typed config image.
+                #allow_dead_code
+                #[must_use]
+                pub const fn from_image(
+                    image: #crate_path::CustomConfigImage<{ Self::CONFIG_LEN }>,
+                ) -> Self {
+                    Self(image)
+                }
+
+                /// Borrow the underlying [`CustomConfigImage`](vescpkg_rs::CustomConfigImage).
+                #allow_dead_code
+                #[must_use]
+                #allow_trivially_copy
+                pub const fn inner(&self) -> &#crate_path::CustomConfigImage<{ Self::CONFIG_LEN }> {
+                    &self.0
+                }
+
+                /// Mutably borrow the underlying [`CustomConfigImage`](vescpkg_rs::CustomConfigImage).
+                #allow_dead_code
+                pub fn inner_mut(
+                    &mut self,
+                ) -> &mut #crate_path::CustomConfigImage<{ Self::CONFIG_LEN }> {
+                    &mut self.0
+                }
+
+                /// Borrow the underlying serialized config bytes.
+                #allow_dead_code
+                #[must_use]
+                #allow_trivially_copy
+                pub const fn as_bytes(&self) -> &[u8; Self::CONFIG_LEN] {
+                    self.0.as_bytes()
+                }
+
+                /// Borrow a zero-copy typed view over this image.
+                #allow_dead_code
+                #[must_use]
+                #allow_trivially_copy
+                pub const fn view(&self) -> #view_name<'_> {
+                    #view_name::new(&self.0)
+                }
+
+                #(#image_getters)*
+            }
+        }
+    });
 
     Ok(quote! {
         #signature_bounds_assert
         #(#bounds_asserts)*
+
+        #image_tokens
 
         #[doc = #view_doc]
         #allow_dead_code

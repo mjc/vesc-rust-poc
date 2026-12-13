@@ -128,7 +128,8 @@ mod strict_configs {
         len = REFLOAT_LEN,
         signature = [0x19, 0x1a, 0x6c, 0x1b],
         view = RefloatSampleView,
-        editor = RefloatSampleEditor
+        editor = RefloatSampleEditor,
+        image = RefloatSampleImage
     )]
     pub struct RefloatSampleConfig {
         /// Scaled `Angle` at Refloat offset 64.
@@ -224,7 +225,7 @@ mod strict_configs {
 
 use strict_configs::{
     ParkingBrakeMode, REFLOAT_LEN, RefloatMappedFields, RefloatMappedView, RefloatSampleConfig,
-    RefloatSampleView, SequentialConfig, SignaturelessCustomConfig, StrictMode,
+    RefloatSampleImage, RefloatSampleView, SequentialConfig, SignaturelessCustomConfig, StrictMode,
 };
 use vescpkg_rs::{
     Angle, AngularVelocity, CustomConfigImage, ElectricalSpeed, Frequency, MotorCurrent, Ratio,
@@ -365,6 +366,19 @@ fn refloat_explicit_offset_config_round_trips_and_preserves_gaps() {
     assert!((view.motor_current_filter_frequency().as_hertz() - 45.5).abs() < 1e-4);
     assert_eq!(view.click_current(), WireByte::new(18));
     assert!(view.is_default());
+
+    // Owned image wrapper exposes SIGNATURE, descriptors, Deref, and `&self` getters directly.
+    let owned = RefloatSampleImage::from_image(image);
+    assert_eq!(RefloatSampleImage::CONFIG_LEN, REFLOAT_LEN);
+    assert_eq!(RefloatSampleImage::SIGNATURE, [0x19, 0x1a, 0x6c, 0x1b]);
+    assert_eq!(owned.as_bytes(), image.as_bytes());
+    assert!((owned.duty_pushback_angle().as_degrees() - 6.25).abs() < 1e-4);
+    assert_eq!(owned.parking_brake_mode(), ParkingBrakeMode::High);
+    assert!((owned.adc1_voltage().as_volts() - 2.15).abs() < 1e-4);
+    assert_eq!(
+        RefloatSampleImage::ADC1_FIELD.read(&owned),
+        Some(Voltage::from_volts(2.15))
+    );
 
     // Descriptor constants are directly usable with `CustomConfigEditor::set`
     {

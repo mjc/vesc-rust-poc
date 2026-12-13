@@ -59,6 +59,8 @@ pub fn derive_vesc_message(input: TokenStream) -> TokenStream {
 /// - `signature = [b0, b1, b2, b3]`: 4-byte VESC custom-config signature at bytes `0..4`.
 /// - `view = Ident`: custom name for the zero-copy borrowed view struct (defaults to `<Name>View`).
 /// - `editor = Ident`: custom name for the zero-copy mutable editor struct (defaults to `<Name>Editor`).
+/// - `image = Ident`: optional `#[repr(transparent)]` owned `CustomConfigImage` wrapper carrying
+///   all field descriptors and `&self` zero-copy getters directly.
 /// - `crate = path`: override the `vescpkg_rs` crate path (defaults to `::vescpkg_rs`).
 ///
 /// # Field attributes (`#[vesc_config(...)]`)
