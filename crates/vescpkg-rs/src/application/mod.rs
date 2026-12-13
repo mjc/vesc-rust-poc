@@ -119,6 +119,45 @@ const fn interval_ms<A: VescApp>() -> u16 {
 
 struct Worker<A>(PhantomData<A>);
 
+#[derive(Default)]
+struct FirmwareClockAccumulator {
+    previous_ticks: Option<u32>,
+    elapsed_secs: u64,
+    elapsed_subsec_nanos: u32,
+}
+
+impl FirmwareClockAccumulator {
+    fn advance(&mut self, now_ticks: u32) -> (Duration, Duration) {
+        let delta_ticks = if let Some(previous_ticks) = self.previous_ticks {
+            now_ticks.wrapping_sub(previous_ticks)
+        } else {
+            self.previous_ticks = Some(now_ticks);
+            self.elapsed_secs = u64::from(now_ticks / 10_000);
+            self.elapsed_subsec_nanos = (now_ticks % 10_000) * 100_000;
+            return (self.elapsed(), Duration::ZERO);
+        };
+
+        self.previous_ticks = Some(now_ticks);
+        let delta = duration_from_10khz_ticks(delta_ticks);
+        let delta_nanos = (delta_ticks % 10_000) * 100_000;
+        let nanos = self.elapsed_subsec_nanos + delta_nanos;
+        self.elapsed_secs = self
+            .elapsed_secs
+            .saturating_add(u64::from(delta_ticks / 10_000))
+            .saturating_add(u64::from(nanos / 1_000_000_000));
+        self.elapsed_subsec_nanos = nanos % 1_000_000_000;
+        (self.elapsed(), delta)
+    }
+
+    fn elapsed(&self) -> Duration {
+        Duration::new(self.elapsed_secs, self.elapsed_subsec_nanos)
+    }
+}
+
+const fn duration_from_10khz_ticks(ticks: u32) -> Duration {
+    Duration::new((ticks / 10_000) as u64, (ticks % 10_000) * 100_000)
+}
+
 impl<A> Default for Worker<A> {
     fn default() -> Self {
         Self(PhantomData)
@@ -136,7 +175,8 @@ impl<A: VescApp + PackageRuntimeState> FirmwareThread for Worker<A> {
         let mut tick = 0_u64;
         let mut fallback_secs = 0_u64;
         let mut fallback_subsec_ms = 0_u32;
-        let mut previous_elapsed: Option<Duration> = None;
+        let mut firmware_clock = FirmwareClockAccumulator::default();
+        let mut previous_fallback: Option<Duration> = None;
         let mut outputs = AppOutputs::new();
         while wait_for_update(&threads, interval_ms::<A>()) {
             let inputs = AppInputs::sample(firmware, presence);
@@ -147,16 +187,20 @@ impl<A: VescApp + PackageRuntimeState> FirmwareThread for Worker<A> {
                 fallback_subsec_ms -= 1_000;
             }
             let fallback = Duration::new(fallback_secs, fallback_subsec_ms * 1_000_000);
-            let elapsed = if presence.contains(vescpkg_rs_sys::VescIfAbi::SYSTEM_TIME_TICKS) {
-                let ticks = firmware.clock().now().as_ticks();
-                Duration::new(u64::from(ticks / 1_000), (ticks % 1_000) * 1_000_000)
-            } else {
-                fallback
-            };
-            let delta = previous_elapsed
-                .map_or(Duration::ZERO, |previous| elapsed.saturating_sub(previous));
+            let (elapsed, delta) =
+                if presence.contains(vescpkg_rs_sys::VescIfAbi::SYSTEM_TIME_TICKS) {
+                    firmware_clock.advance(firmware.clock().now().as_ticks())
+                } else {
+                    let delta = if previous_fallback.is_some() {
+                        let interval = u32::from(interval_ms::<A>());
+                        Duration::new(u64::from(interval / 1_000), (interval % 1_000) * 1_000_000)
+                    } else {
+                        Duration::ZERO
+                    };
+                    previous_fallback = Some(fallback);
+                    (fallback, delta)
+                };
             let clock = AppClock::with_delta(elapsed, delta, tick);
-            previous_elapsed = Some(elapsed);
             outputs.clear();
             let mut app_context = if A::USES_TYPED_CONTEXT {
                 AppContext::sample(firmware, presence, inputs, clock, &mut outputs)
@@ -235,7 +279,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::wait_for_update;
+    use super::{FirmwareClockAccumulator, duration_from_10khz_ticks, wait_for_update};
     use crate::thread::{ThreadApi, test_support::FakeThreadBindings};
 
     #[test]
@@ -249,5 +293,26 @@ mod tests {
         let bindings = FakeThreadBindings::new().with_termination_after_checks(1);
         assert!(!wait_for_update(&ThreadApi::new(&bindings), 1));
         assert_eq!(bindings.sleep_calls.get(), 0);
+    }
+
+    #[test]
+    fn firmware_clock_uses_10khz_ticks_and_handles_rollover() {
+        assert_eq!(
+            duration_from_10khz_ticks(1_000),
+            core::time::Duration::from_millis(100)
+        );
+
+        let mut clock = FirmwareClockAccumulator::default();
+        let (boot_elapsed, first_delta) = clock.advance(25_000);
+        assert_eq!(boot_elapsed, core::time::Duration::from_millis(2_500));
+        assert_eq!(first_delta, core::time::Duration::ZERO);
+
+        let mut clock = FirmwareClockAccumulator::default();
+        let (before_wrap, first_delta) = clock.advance(u32::MAX - 500);
+        assert_eq!(first_delta, core::time::Duration::ZERO);
+        let (after_wrap, delta) = clock.advance(500);
+        assert_eq!(delta, core::time::Duration::from_micros(100_100));
+        assert!(after_wrap > before_wrap);
+        assert_eq!(after_wrap.checked_sub(before_wrap), Some(delta));
     }
 }

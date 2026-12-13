@@ -4,6 +4,18 @@ use core::time::Duration;
 
 use vescpkg_rs::{AppClock, AppEvent, AppOutputs, AppReadings, AppSimulator, VescApp};
 
+#[cfg(feature = "config-derive")]
+use vescpkg_rs::{ConfigError, Settings, VescConfig};
+
+#[cfg(feature = "config-derive")]
+#[derive(Clone, Debug, PartialEq, VescConfig)]
+struct EditableSettings {
+    #[vesc(default = 2, min = 0, max = 10)]
+    first: u8,
+    #[vesc(default = 4, min = 0, max = 10)]
+    second: u8,
+}
+
 struct Probe(Option<(Duration, Duration)>);
 
 impl VescApp for Probe {
@@ -74,4 +86,25 @@ fn clock_constructor_preserves_legacy_zero_delta() {
         AppClock::with_delta(Duration::from_millis(5), Duration::from_millis(2), 1).delta,
         Duration::from_millis(2)
     );
+}
+
+#[cfg(feature = "config-derive")]
+#[test]
+fn settings_edit_commits_valid_changes_and_rolls_back_invalid_changes() {
+    let mut settings = Settings::<EditableSettings>::default();
+    settings.edit(|candidate| candidate.first = 7).unwrap();
+    assert_eq!(settings.first, 7);
+    assert_eq!(settings.second, 4);
+
+    let before_fields = (*settings).clone();
+    let before_bytes = settings.as_bytes().to_vec();
+    assert_eq!(
+        settings.edit(|candidate| {
+            candidate.first = 9;
+            candidate.second = 11;
+        }),
+        Err(ConfigError::InvalidValue("second"))
+    );
+    assert_eq!(*settings, before_fields);
+    assert_eq!(settings.as_bytes(), before_bytes);
 }

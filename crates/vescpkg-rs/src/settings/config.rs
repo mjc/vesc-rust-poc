@@ -249,3 +249,17 @@ impl<C: VescConfig> Settings<C> {
         &self.encoded
     }
 }
+
+impl<C: VescConfig + Clone> Settings<C> {
+    /// Clone the active settings, apply `update`, and commit atomically on success.
+    ///
+    /// If validation or encoding fails, the active settings remain unchanged.
+    ///
+    /// # Errors
+    /// Returns the validation or encoding error from [`VescConfig::encode`].
+    pub fn edit(&mut self, update: impl FnOnce(&mut C)) -> Result<(), ConfigError> {
+        let mut candidate = self.value.clone();
+        update(&mut candidate);
+        self.replace(candidate)
+    }
+}

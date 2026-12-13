@@ -221,7 +221,7 @@ fn snapshots_json(snapshots: &[SimulationSnapshot]) -> String {
         let _ = fmt::Write::write_fmt(
             &mut out,
             format_args!(
-                "{{\"timestamp_ms\":{},\"delta_ms\":{},\"tick\":{},\"inputs\":{{\"erpm\":{},\"input_voltage\":{},\"pitch_radians\":{}}},\"events\":[",
+                "{{\"timestamp_ms\":{},\"delta_ms\":{},\"tick\":{},\"inputs\":{{\"erpm\":{},\"input_voltage\":{},\"pitch_radians\":{}}}",
                 snapshot.clock.elapsed.as_millis(),
                 snapshot.clock.delta.as_millis(),
                 snapshot.clock.tick,
@@ -230,6 +230,11 @@ fn snapshots_json(snapshots: &[SimulationSnapshot]) -> String {
                 optional(snapshot.inputs.pitch_radians),
             ),
         );
+        if let Some(readings) = readings_json(&snapshot.readings) {
+            out.push_str(",\"readings\":");
+            out.push_str(&readings);
+        }
+        out.push_str(",\"events\":[");
         for (event_index, event) in snapshot.outputs.events().iter().enumerate() {
             if event_index != 0 {
                 out.push(',');
@@ -270,6 +275,90 @@ fn snapshots_json(snapshots: &[SimulationSnapshot]) -> String {
     }
     out.push(']');
     out
+}
+
+fn readings_json(readings: &crate::AppReadings) -> Option<String> {
+    let orientation = readings.imu_orientation;
+    let gyro = readings.imu_gyro;
+    let euler_radians = orientation.and_then(|value| {
+        let quaternion = value.quaternion();
+        let (w, x, y, z) = (
+            quaternion.w().as_f32(),
+            quaternion.x().as_f32(),
+            quaternion.y().as_f32(),
+            quaternion.z().as_f32(),
+        );
+        let norm = (w * w + x * x + y * y + z * z).sqrt();
+        if !norm.is_finite() || norm <= f32::EPSILON {
+            return None;
+        }
+        let (w, x, y, z) = (w / norm, x / norm, y / norm, z / norm);
+        Some((
+            (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
+            (-2.0 * (x * z - w * y)).clamp(-1.0, 1.0).asin(),
+            (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
+        ))
+    });
+    let fields = [
+        (
+            "motor_current",
+            readings
+                .motor_current
+                .map(crate::TotalMotorCurrent::as_amps),
+        ),
+        (
+            "battery_current",
+            readings.battery_current.map(crate::InputCurrent::as_amps),
+        ),
+        (
+            "duty_cycle",
+            readings.duty_cycle.map(crate::DutyCycle::as_ratio),
+        ),
+        (
+            "mosfet_temp_c",
+            readings
+                .mosfet_temperature
+                .map(crate::MosfetTemperature::as_degrees_celsius),
+        ),
+        (
+            "motor_temp_c",
+            readings
+                .motor_temperature
+                .map(crate::MotorTemperature::as_degrees_celsius),
+        ),
+        (
+            "battery_level",
+            readings.battery_level.map(crate::BatteryLevel::as_fraction),
+        ),
+        ("imu_roll_rad", euler_radians.map(|(roll, _, _)| roll)),
+        ("imu_pitch_rad", euler_radians.map(|(_, pitch, _)| pitch)),
+        ("imu_yaw_rad", euler_radians.map(|(_, _, yaw)| yaw)),
+        (
+            "gyro_roll_rps",
+            gyro.map(|value| value.roll().as_radians_per_second()),
+        ),
+        (
+            "gyro_pitch_rps",
+            gyro.map(|value| value.pitch().as_radians_per_second()),
+        ),
+        (
+            "gyro_yaw_rps",
+            gyro.map(|value| value.yaw().as_radians_per_second()),
+        ),
+    ];
+    let mut out = String::from("{");
+    let mut has_field = false;
+    for (name, value) in fields {
+        let Some(value) = value.filter(|value| value.is_finite()) else {
+            continue;
+        };
+        if has_field {
+            out.push(',');
+        }
+        let _ = fmt::Write::write_fmt(&mut out, format_args!("{}:{}", json_string(name), value));
+        has_field = true;
+    }
+    has_field.then_some(out + "}")
 }
 
 fn json_string(value: &str) -> String {
@@ -315,9 +404,33 @@ mod tests {
             outputs,
         }];
         let json = snapshots_json(&snapshots);
+        assert!(json.starts_with("[{\"timestamp_ms\":"));
+        assert_eq!(json.matches('{').count(), json.matches('}').count());
         assert!(json.contains("\"delta_ms\":10"));
         assert!(json.contains("metric\\\\\\\"name"));
         assert!(json.contains("event\\\\\\\\name"));
+    }
+
+    #[test]
+    fn snapshots_json_emits_rich_readings_and_omits_legacy_readings() {
+        let scenario = SimulationScenario::thermal_throttle(1, 50).unwrap();
+        let rich = scenario.frame_readings(0).unwrap();
+        let snapshots = [SimulationSnapshot {
+            clock: crate::AppClock::default(),
+            inputs: crate::AppInputs::default(),
+            readings: rich,
+            outputs: crate::AppOutputs::new(),
+        }];
+        let json = snapshots_json(&snapshots);
+        assert!(json.contains("\"readings\""));
+        assert!(json.contains("\"mosfet_temp_c\":"));
+        assert!(json.contains("\"motor_current\":"));
+
+        let legacy = [SimulationSnapshot {
+            readings: crate::AppReadings::default(),
+            ..snapshots[0]
+        }];
+        assert!(!snapshots_json(&legacy).contains("\"readings\""));
     }
 
     #[test]
