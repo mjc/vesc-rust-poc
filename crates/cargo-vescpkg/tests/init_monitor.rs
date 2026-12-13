@@ -108,6 +108,20 @@ fn monitor_template_simulates_read_only_motor_samples() {
             .contains("<canvas")
     );
 
+    run(Command::new(cli)
+        .current_dir(&project)
+        .args([
+            "vescpkg",
+            "simulate",
+            "--scenario",
+            "hill-climb",
+            "--samples",
+            "2",
+            "--set",
+            "threshold=5000",
+        ])
+        .env("CARGO_TARGET_DIR", &target));
+
     let rejected = Command::new(env!("CARGO"))
         .current_dir(&project)
         .args(["run", "--offline", "--quiet", "--", "--threshold", "60001"])
@@ -139,6 +153,15 @@ fn monitor_template_simulates_read_only_motor_samples() {
     );
     let package = cargo_vescpkg::package_install::read_package_from_path(&archive).unwrap();
     assert_eq!(package.name, "my monitor");
+    let inspection = run(Command::new(cli)
+        .current_dir(&project)
+        .args(["vescpkg", "inspect"])
+        .arg(&archive)
+        .arg("--json")
+        .env("CARGO_TARGET_DIR", &target));
+    let inspection: serde_json::Value =
+        serde_json::from_str(&inspection).expect("package inspection JSON");
+    assert_eq!(inspection["name"], "my monitor");
     let native = std::fs::read(archive.with_file_name("src").join("package_lib.bin")).unwrap();
     let xml = monitor_xml(&native).expect("packaged VESC settings descriptor");
     assert!(xml.contains("<longName>ERPM threshold</longName>"));

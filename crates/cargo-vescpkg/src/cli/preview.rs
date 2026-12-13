@@ -32,8 +32,11 @@ struct Field {
 
 pub(super) fn run(args: PreviewArgs) -> ExitCode {
     match generate(args) {
-        Ok((qml, html)) => {
+        Ok((qml, html, messages)) => {
             println!("Wrote {} and {}", qml.display(), html.display());
+            if let Some(messages) = messages {
+                println!("Wrote {}", messages.display());
+            }
             println!(
                 "The QML is a standalone package asset; use --qml-output package/ui.qml to include it in a later build."
             );
@@ -46,9 +49,15 @@ pub(super) fn run(args: PreviewArgs) -> ExitCode {
     }
 }
 
-fn generate(args: PreviewArgs) -> Result<(PathBuf, PathBuf), String> {
-    if args.qml_output == args.html_output {
-        return Err("QML and HTML outputs must use different paths".to_owned());
+fn generate(args: PreviewArgs) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
+    let outputs = [&args.qml_output, &args.html_output]
+        .into_iter()
+        .chain(args.messages_output.iter())
+        .collect::<Vec<_>>();
+    for (index, output) in outputs.iter().enumerate() {
+        if outputs[..index].contains(output) {
+            return Err("QML, HTML, and messages outputs must use different paths".to_owned());
+        }
     }
     let manifest = args
         .manifest_path
@@ -92,7 +101,41 @@ fn generate(args: PreviewArgs) -> Result<(PathBuf, PathBuf), String> {
         }
         return Err(error);
     }
-    Ok((args.qml_output, args.html_output))
+    if let Some(path) = args.messages_output.as_ref() {
+        let mut command = Command::new("cargo");
+        command
+            .args(["run", "--quiet", "--manifest-path"])
+            .arg(&manifest);
+        if let Some(package) = args.package.as_deref() {
+            command.args(["--package", package]);
+        }
+        command.args(["--", "--vescpkg-message-bundle"]);
+        let output = command
+            .output()
+            .map_err(|error| format!("could not start cargo run: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{} failed: {}",
+                manifest.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let bundle = std::str::from_utf8(&output.stdout)
+            .map_err(|error| format!("message bundle is not UTF-8: {error}"))?;
+        if bundle.trim().is_empty()
+            || !(bundle.contains("export ") || bundle.contains("// Generated VESC message codecs"))
+        {
+            return Err(
+                "package did not produce a non-empty JavaScript message codec bundle".to_owned(),
+            );
+        }
+        if args.overwrite {
+            write_overwrite(path, bundle.as_bytes())?;
+        } else {
+            write_new(path, bundle.as_bytes())?;
+        }
+    }
+    Ok((args.qml_output, args.html_output, args.messages_output))
 }
 
 fn parse_metadata(output: &[u8]) -> Result<(Vec<Field>, String), String> {

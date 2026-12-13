@@ -161,6 +161,45 @@ fn parse_args_supports_wave_four_cli_flags() {
 }
 
 #[test]
+fn parses_wave_five_cli_arguments() {
+    let Command::Inspect(args) = parse_args(["cargo-vescpkg", "inspect", "foo.vescpkg", "--json"])
+        .expect("inspect json parses")
+    else {
+        panic!("expected Inspect")
+    };
+    assert_eq!(args.path, PathBuf::from("foo.vescpkg"));
+    assert!(args.json);
+
+    let Command::Preview(args) = parse_args([
+        "cargo-vescpkg",
+        "preview",
+        "--messages-output",
+        "package/messages.js",
+    ])
+    .expect("preview messages output parses") else {
+        panic!("expected Preview")
+    };
+    assert_eq!(
+        args.messages_output,
+        Some(PathBuf::from("package/messages.js"))
+    );
+
+    let Command::Simulate(args) = parse_args([
+        "cargo-vescpkg",
+        "simulate",
+        "--set",
+        "a=1",
+        "--compare-set",
+        "a=2",
+    ])
+    .expect("simulate overrides parse") else {
+        panic!("expected Simulate")
+    };
+    assert_eq!(args.set, ["a=1"]);
+    assert_eq!(args.compare_set, ["a=2"]);
+}
+
+#[test]
 fn parse_args_accepts_standalone_build_and_init_arguments() {
     assert!(parse_args(["cargo-vescpkg", "build"]).is_ok());
     let Command::Init(args) = parse_args([

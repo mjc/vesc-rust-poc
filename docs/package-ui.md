@@ -151,6 +151,14 @@ The [Float Out Boy protocol](float-out-boy-protocol.md) is the complete example
 of keeping typed Rust commands, QML behavior, response semantics, and a checked
 wire reference aligned.
 
+Derived `VescMessage` structs and enum variants support fixed `[u8; N]` fields
+for `1 <= N <= 64`. The schema reports `wire_type: "bytes"`, and generated
+JavaScript encodes and decodes these fields as `Uint8Array`. To use the codecs
+from QML, expose a bundle from the host runner with
+`run_message_bundle_cli(&[Msg::QML_JS, ...])` and generate
+`package/messages.js` with `cargo vescpkg preview --messages-output
+package/messages.js`.
+
 QML syntax, imports, widgets, and host APIs are not validated by
 `cargo-vescpkg`. They depend on the client that loads the package. A successful
 Rust/package build proves asset assembly, not that the UI loads or behaves

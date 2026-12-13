@@ -85,6 +85,11 @@ SDK checkout, select the generated package manifest explicitly:
 $ cargo vescpkg simulate --manifest-path my-monitor/Cargo.toml --scenario hill-climb --samples 120 --interval-ms 50 --html ride.html
 ```
 
+Tune host simulations without editing the app: pass `--set field=value` for a
+configuration override and `--compare-set field=value` to compare a second
+configuration on the same app. The host-only `VescConfig::set_field_str` and
+`run_simulation_cli_with_config::<App>()` APIs add no ARM32 flash cost.
+
 Use `--replay samples.csv` instead of `--scenario` to replay a CSV with columns
 `timestamp_ms,erpm,input_voltage,pitch_radians`. `--compare other-package/Cargo.toml`
 runs a second package with the same inputs.
@@ -119,6 +124,10 @@ settings changes in RAM and does not write NVM automatically.
 telemetry, controller snapshots, sensor readings, and energy counters; its
 clock exposes elapsed time and update `delta`. `vescpkg_rs::control` provides
 no-allocation filters, limiters, hysteresis, debounce, and PID utilities.
+`vescpkg_rs::ring_buffer` (also exported through `prelude`) provides
+allocation-free `RingBuffer<T, N>` with eviction on push, oldest/latest access,
+and chronological forward/reverse iteration. `MovingAverage<N>` provides
+NaN-safe rolling mean, minimum, and maximum using hardware 32-bit math on ARM32.
 `VescConfig` supports physical-unit fields and struct-level
 `#[vesc(check = "...")]` cross-field validation. `publish_named` and
 `notify_named` add stable output names. `AppSimulator` provides typed
@@ -131,6 +140,11 @@ numeric `step` and `decimals` metadata.
 See the [package guide](docs/package-flow.md) for simulated inputs, the
 [SDK application guide](docs/sdk-application-guide.md) for typed app APIs, and
 [command reference](docs/cargo-vescpkg-command.md) for build options.
+
+Inspect an archive with `cargo vescpkg inspect <archive.vescpkg>`; pass
+`--json` for machine-readable output. The report includes package name,
+description size, Lisp and native payload sizes, and QML UI size and fullscreen
+metadata.
 
 ## Build Float Out Boy
 

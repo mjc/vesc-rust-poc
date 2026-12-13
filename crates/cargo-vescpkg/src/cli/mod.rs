@@ -10,6 +10,7 @@ mod check;
 mod doctor;
 mod fob;
 mod init;
+mod inspect;
 mod packages;
 mod preview;
 mod probes;
@@ -49,6 +50,8 @@ enum Command {
     Simulate(SimulateArgs),
     /// Generate a settings UI and desktop HTML preview for an opted-in package.
     Preview(PreviewArgs),
+    /// Inspect a built `.vescpkg` archive's metadata, native payload, QML UI, and embedded config summary.
+    Inspect(InspectArgs),
     /// Update generated Git SDK pins in the current Cargo manifest.
     Upgrade(UpgradeArgs),
     #[command(name = "elf-audit")]
@@ -191,6 +194,12 @@ struct SimulateArgs {
     /// Run the same samples against another package's Cargo.toml.
     #[arg(long, value_name = "CARGO_TOML")]
     compare: Option<PathBuf>,
+    /// Override a derived `VescConfig` field for this simulation run (repeatable).
+    #[arg(long = "set", value_name = "KEY=VALUE")]
+    set: Vec<String>,
+    /// Override a derived `VescConfig` field on the comparison baseline run (repeatable); compares against the current manifest when `--compare` is omitted.
+    #[arg(long = "compare-set", value_name = "KEY=VALUE")]
+    compare_set: Vec<String>,
     /// Write a standalone HTML report.
     #[arg(long, value_name = "HTML")]
     html: Option<PathBuf>,
@@ -229,9 +238,21 @@ struct PreviewArgs {
     /// Write an interactive desktop HTML preview.
     #[arg(long, default_value = "settings-preview.html")]
     html_output: PathBuf,
+    /// Also generate the package's QML JavaScript message codec bundle.
+    #[arg(long, value_name = "JS")]
+    messages_output: Option<PathBuf>,
     /// Overwrite existing QML and HTML output files.
     #[arg(short = 'f', long)]
     overwrite: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct InspectArgs {
+    /// `.vescpkg` archive to inspect.
+    path: PathBuf,
+    /// Print a machine-readable JSON object.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -579,8 +600,9 @@ where
         Ok(Command::Build(args)) => packages::run_build(args),
         Ok(Command::Check(args)) => check::run(&args),
         Ok(Command::Init(args)) => init::run_init(&args),
-        Ok(Command::Simulate(args)) => simulate::run(args),
+        Ok(Command::Simulate(args)) => simulate::run(&args),
         Ok(Command::Preview(args)) => preview::run(args),
+        Ok(Command::Inspect(args)) => inspect::run(&args),
         Ok(Command::Upgrade(args)) => setup::run_upgrade(args),
         Ok(Command::ElfAudit(args)) => packages::run_elf_audit(&args),
         Ok(Command::SizeReport(args)) => packages::run_size_report(&args),

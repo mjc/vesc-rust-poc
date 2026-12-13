@@ -84,13 +84,24 @@ fn dashboard_template_runs_preview_simulation_messages_and_arm_package_build() {
         .args([
             "vescpkg",
             "preview",
+            "--overwrite",
             "--manifest-path",
             "Cargo.toml",
             "--qml-output",
             "package/ui.qml",
-            "--overwrite",
+            "--messages-output",
+            "package/messages.js",
         ])
         .env("CARGO_TARGET_DIR", &target));
+    let messages = std::fs::read_to_string(project.join("package/messages.js")).unwrap();
+    for symbol in [
+        "encodeGetStatus",
+        "decodeStatusReply",
+        "encodeSetAlert",
+        "decodeSetAlertReply",
+    ] {
+        assert!(messages.contains(symbol), "missing {symbol} in messages.js");
+    }
 
     let report = run(Command::new(cli)
         .current_dir(&project)
@@ -110,6 +121,25 @@ fn dashboard_template_runs_preview_simulation_messages_and_arm_package_build() {
     assert!(report["current"][0]["telemetry"].as_array().unwrap().len() >= 2);
     assert_eq!(report["current"][0]["telemetry"][0]["name"], "motor.erpm");
     assert_eq!(report["current"][0]["events"][0]["code"], 1);
+
+    let tuned = run(Command::new(cli)
+        .current_dir(&project)
+        .args([
+            "vescpkg",
+            "simulate",
+            "--scenario",
+            "hill-climb",
+            "--samples",
+            "2",
+            "--set",
+            "erpm_alert=1000",
+            "--compare-set",
+            "erpm_alert=5000",
+        ])
+        .env("CARGO_TARGET_DIR", &target));
+    let tuned: serde_json::Value = serde_json::from_str(&tuned).expect("A/B simulation JSON");
+    assert_eq!(tuned["same"], false);
+    assert!(!tuned["differences"].as_array().unwrap().is_empty());
 
     let thermal_report_path = temp.path().join("thermal-throttle.html");
     let thermal_report = run(Command::new(cli)
@@ -166,4 +196,17 @@ fn dashboard_template_runs_preview_simulation_messages_and_arm_package_build() {
     );
     let package = cargo_vescpkg::package_install::read_package_from_path(&archive).unwrap();
     assert_eq!(package.name, "my dashboard");
+    let inspection = run(Command::new(cli)
+        .current_dir(&project)
+        .args(["vescpkg", "inspect"])
+        .arg(&archive)
+        .arg("--json")
+        .env("CARGO_TARGET_DIR", &target));
+    let inspection: serde_json::Value =
+        serde_json::from_str(&inspection).expect("package inspection JSON");
+    assert_eq!(inspection["name"], "my dashboard");
+    assert_eq!(inspection["has_qml"], true);
+    for key in ["archive_bytes", "lisp_bytes", "qml_bytes"] {
+        assert!(inspection[key].as_u64().unwrap_or_default() > 0, "{key}");
+    }
 }

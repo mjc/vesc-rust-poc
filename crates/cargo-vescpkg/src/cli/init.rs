@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use super::{InitArgs, InitTemplate};
 
-pub(super) const SDK_REV: &str = "5efe26c735d665f07185fbc47961558a02ded295";
+pub(super) const SDK_REV: &str = "de397b14e245db55b90ddde69460a35d42f725e0";
 
 pub(super) fn run_init(args: &InitArgs) -> ExitCode {
     if args.list_templates {

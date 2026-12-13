@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::SimulateArgs;
 
-pub(super) fn run(args: SimulateArgs) -> ExitCode {
+pub(super) fn run(args: &SimulateArgs) -> ExitCode {
     if args.list_scenarios {
         for (name, description) in [
             ("hill-climb", "Uphill load with falling speed and voltage"),
@@ -23,7 +23,7 @@ pub(super) fn run(args: SimulateArgs) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    match run_checked(&args) {
+    match run_checked(args) {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS
@@ -36,6 +36,8 @@ pub(super) fn run(args: SimulateArgs) -> ExitCode {
 }
 
 fn run_checked(args: &SimulateArgs) -> Result<String, String> {
+    validate_overrides(&args.set, "--set")?;
+    validate_overrides(&args.compare_set, "--compare-set")?;
     let manifest = args
         .manifest_path
         .as_deref()
@@ -64,23 +66,30 @@ fn run_checked(args: &SimulateArgs) -> Result<String, String> {
     if args.interval_ms != 100 {
         app_args.extend(["--interval-ms".to_owned(), args.interval_ms.to_string()]);
     }
+    append_overrides(&mut app_args, &args.set);
 
     let current = run_app(&manifest, args.package.as_deref(), &app_args)?;
     let current_value = parse_snapshots(&current)?;
-    let report = if let Some(compare_manifest) = args.compare.as_ref() {
+    let report = if args.compare.is_some() || !args.compare_set.is_empty() {
+        let compare_manifest = args.compare.as_ref().unwrap_or(&manifest);
         let compare_manifest = compare_manifest.canonicalize().map_err(|error| {
             format!(
                 "cannot resolve comparison manifest {}: {error}",
                 compare_manifest.display()
             )
         })?;
-        let baseline = run_app(&compare_manifest, args.package.as_deref(), &app_args)?;
+        let mut baseline_args = app_args.clone();
+        baseline_args.retain(|arg| arg != "--set");
+        // Rebuild to preserve common simulator inputs while applying baseline-only config.
+        baseline_args = simulator_args(args, replay.as_deref());
+        append_overrides(&mut baseline_args, &args.compare_set);
+        let baseline = run_app(&compare_manifest, args.package.as_deref(), &baseline_args)?;
         let baseline_value = parse_snapshots(&baseline)?;
         let inputs_match = same_inputs(&current_value, &baseline_value);
         if !inputs_match {
             return Err("comparison apps did not receive identical timestamped inputs".to_owned());
         }
-        comparison_report(current_value, baseline_value)
+        comparison_report(&current_value, &baseline_value)
     } else {
         current_value
     };
@@ -91,6 +100,41 @@ fn run_checked(args: &SimulateArgs) -> Result<String, String> {
     }
     serde_json::to_string(&report)
         .map_err(|error| format!("cannot serialize simulator report: {error}"))
+}
+
+fn validate_overrides(values: &[String], flag: &str) -> Result<(), String> {
+    for value in values {
+        let Some((key, _)) = value.split_once('=') else {
+            return Err(format!("{flag} value {value:?} must use KEY=VALUE"));
+        };
+        if key.is_empty() {
+            return Err(format!("{flag} value {value:?} must have a non-empty key"));
+        }
+    }
+    Ok(())
+}
+
+fn append_overrides(args: &mut Vec<String>, values: &[String]) {
+    for value in values {
+        args.extend(["--set".to_owned(), value.clone()]);
+    }
+}
+
+fn simulator_args(args: &SimulateArgs, replay: Option<&Path>) -> Vec<String> {
+    let mut app_args = Vec::new();
+    if let Some(scenario) = &args.scenario {
+        app_args.extend(["--scenario".to_owned(), scenario.clone()]);
+    }
+    if let Some(replay) = replay {
+        app_args.extend(["--replay".to_owned(), replay.display().to_string()]);
+    }
+    if args.samples != 100 {
+        app_args.extend(["--samples".to_owned(), args.samples.to_string()]);
+    }
+    if args.interval_ms != 100 {
+        app_args.extend(["--interval-ms".to_owned(), args.interval_ms.to_string()]);
+    }
+    app_args
 }
 
 fn run_app(manifest: &Path, package: Option<&str>, args: &[String]) -> Result<Vec<u8>, String> {
@@ -189,7 +233,7 @@ fn same_inputs(current: &Value, baseline: &Value) -> bool {
         })
 }
 
-fn comparison_report(current: Value, baseline: Value) -> Value {
+fn comparison_report(current: &Value, baseline: &Value) -> Value {
     let mut differences = Vec::new();
     if let (Some(current_rows), Some(baseline_rows)) = (current.as_array(), baseline.as_array()) {
         for (current_row, baseline_row) in current_rows.iter().zip(baseline_rows) {
@@ -228,7 +272,7 @@ mod tests {
         let mut baseline = samples.clone();
         baseline[0]["telemetry"][0]["value"] = json!(3);
         assert!(same_inputs(&samples, &baseline));
-        let report = comparison_report(samples, baseline);
+        let report = comparison_report(&samples, &baseline);
         assert_eq!(report["same"], false);
         assert_eq!(report["differences"].as_array().map(Vec::len), Some(1));
         assert!(report_html(&report).contains("<canvas"));
@@ -252,7 +296,7 @@ mod tests {
         let samples = br#"[{"timestamp_ms":0,"delta_ms":0,"inputs":{"erpm":1,"input_voltage":50,"pitch_radians":0},"events":[{"code":7,"name":"thermal warning","value":1}],"telemetry":[{"key":1,"name":"motor.erpm","value":2500},{"key":2,"name":"battery.voltage","value":50}]}]"#;
         let parsed = parse_snapshots(samples).expect("named simulator output parses");
         assert_eq!(parsed[0]["events"][0]["name"], "thermal warning");
-        let html = report_html(&comparison_report(parsed.clone(), parsed));
+        let html = report_html(&comparison_report(&parsed, &parsed));
         assert!(html.contains("motor.erpm"));
         assert!(html.contains("battery.voltage"));
         assert!(html.contains("thermal warning"));

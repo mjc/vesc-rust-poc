@@ -50,8 +50,9 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `check` | host only | Run host tests, build the selected ARM target, and audit its ELF |
 | `init` | host only | Create a standalone Rust package for STM32 in a new or empty directory |
 | `upgrade` | host only | Update the generated Git SDK pins in the current manifest, or use `--revision` to choose a pin explicitly |
-| `simulate` | host only | Run one of five built-in scenarios or replay CSV (`timestamp_ms,erpm,input_voltage,pitch_radians`); `--samples`/`--interval-ms` set sample count and pace, `--compare` runs a second package, and `--html` saves a multi-series HTML report |
-| `preview` | host only; runs package code | Run the opted-in package executable to generate a VESC QML settings panel and interactive HTML preview; `--qml-output package/ui.qml` writes the panel to the package asset path for the next build; `--overwrite`/`-f` replaces existing output files |
+| `simulate` | host only | Run one of five built-in scenarios or replay CSV (`timestamp_ms,erpm,input_voltage,pitch_radians`); `--samples`/`--interval-ms` set sample count and pace, `--compare` runs a second package, `--set field=value` overrides config, `--compare-set field=value` compares a second config on the same app, and `--html` saves a multi-series HTML report |
+| `preview` | host only; runs package code | Run the opted-in package executable to generate a VESC QML settings panel and interactive HTML preview; `--qml-output package/ui.qml` writes the panel to the package asset path for the next build, `--messages-output package/messages.js` writes a QML message bundle; `--overwrite`/`-f` replaces existing output files |
+| `inspect` | host only | Inspect a `.vescpkg` package name, description size, Lisp/native payload sizes, and QML UI size/fullscreen metadata; `--json` emits machine-readable output |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
@@ -165,6 +166,10 @@ panel plus interactive HTML preview. Use `--qml-output` and `--html-output` to
 choose output paths. Existing files are preserved by default; pass `--overwrite`
 or `-f` to replace them.
 
+For message schemas, expose generated codecs from the package host runner with
+`run_message_bundle_cli(&[Msg::QML_JS, ...])`, then write them into the asset
+tree with `cargo vescpkg preview --messages-output package/messages.js`.
+
 ## Simulate a package
 
 `cargo vescpkg simulate --list-scenarios` lists the built-in scenarios:
@@ -173,6 +178,12 @@ or `-f` to replace them.
 samples. Use `--compare <manifest>` to run a second package against the same
 inputs. `--html <path>` writes a standalone report with separate series for
 package telemetry and comparison outputs.
+
+Pass `--set field=value` to override a `VescConfig` field for the host run.
+`--compare-set field=value` runs the same app with a second config and reports
+output differences. The host-only `VescConfig::set_field_str` helper and
+`run_simulation_cli_with_config::<App>()` runner support these overrides;
+they add no ARM32 flash cost.
 
 ## Host-only build
 
@@ -205,7 +216,12 @@ To inspect native ELF and `.vescpkg` sizes for a built Cargo package (pass `--bu
 ```console
 cargo run -p cargo-vescpkg -- size-report -p float-out-boy --build
 cargo run -p cargo-vescpkg -- size-report -p float-out-boy --compare upstream-refloat.vescpkg
+cargo vescpkg inspect target/vescpkg/example.vescpkg --json
 ```
+
+`cargo vescpkg inspect <archive.vescpkg> [--json]` reports the package name,
+description size, Lisp and native payload sizes, and QML UI size and fullscreen
+metadata.
 
 To assemble an existing external `pkgdesc.qml` tree without Cargo metadata:
 

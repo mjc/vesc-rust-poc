@@ -35,6 +35,12 @@ preview files, and `cargo vescpkg simulate --list-scenarios` lists the
 available host inputs, including `thermal-throttle` and `regen-braking`.
 Simulation can write a multi-series HTML report with `--html`.
 
+Use `cargo vescpkg simulate --set field=value` to override a configuration
+field for a host run. Add `--compare-set field=value` to compare a second
+configuration against the first on the same app. These host-only overrides use
+`VescConfig::set_field_str` through `run_simulation_cli_with_config::<App>()`
+and add no ARM32 flash cost.
+
 ## Simulate a stateful app
 
 From the SDK repository root, create a monitor that compares motor
@@ -245,6 +251,11 @@ packages.
 The full command list, selectors, side-effect classifications, and mutation
 warnings live in the
 [`cargo vescpkg` command reference](cargo-vescpkg-command.md).
+
+Inspect a built archive with `cargo vescpkg inspect <archive.vescpkg>`; add
+`--json` for machine-readable output. The report includes package name,
+description size, Lisp and native payload sizes, and QML UI size and fullscreen
+metadata.
 
 ## Repository checks
 

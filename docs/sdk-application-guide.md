@@ -73,6 +73,13 @@ by `PidConfig`, with bounded anti-windup and derivative on measurement.
 Invalid configurations return `ControlConfigError`. Use `ctx.clock().delta`
 as `dt` for time-based updates.
 
+`vescpkg_rs::ring_buffer` (also exported through `prelude`) provides
+`RingBuffer<T, N>` and `MovingAverage<N>`. Both are allocation-free and forbid
+unsafe code. A full ring buffer evicts its oldest item on push;
+`pop_oldest`, `oldest`, `latest`, and forward or reverse `iter` expose values
+in chronological order. `MovingAverage<N>` provides rolling `mean`, `min`,
+and `max`, safely ignores NaN samples, and uses hardware 32-bit math on ARM32.
+
 The simulator runs callbacks synchronously, without sleeping or requiring
 firmware. Use `advance_ms` to follow the app's `UPDATE_INTERVAL_MS` schedule;
 every completed interval runs one callback. `step_readings(timestamp_ms,
@@ -136,6 +143,12 @@ emitted telemetry and events. `--html` writes a standalone report with charts
 and output differences; it does not start a server. Simulation evaluates the
 application code and supplied input data. It does not reproduce controller
 threads, motor physics, or electrical effects.
+
+For host tuning, `VescConfig::set_field_str` applies a field override by name
+without adding ARM32 flash cost; it is host-only. Generated runners expose
+`run_simulation_cli_with_config::<App>()`. The CLI accepts `--set
+field=value` and `--compare-set field=value` to compare two parameter sets on
+the same app without editing code.
 
 ## Persist settings and application data
 
@@ -238,6 +251,13 @@ schema, and QML JavaScript helpers. Each type needs an ID. Primitive fields are
 encoded in network byte order; optional bounds validate numeric fields. The
 derive supports `VescChoice` fields and physical unit types including `Speed`,
 `Voltage`, `Current`, `Temperature`, `Angle`, `Distance`, and `Rpm`.
+
+Structs and enum variants can contain `[u8; N]` fields for `1 <= N <= 64`.
+Their schema uses `wire_type: "bytes"`; generated JavaScript encodes and
+decodes them as `Uint8Array`. A host runner can expose bidirectional QML
+message codecs with `run_message_bundle_cli(&[Msg::QML_JS, ...])`; pair it
+with `cargo vescpkg preview --messages-output package/messages.js` to write
+the bundle for package UI use.
 
 ```rust
 use vescpkg_rs::VescMessage;
