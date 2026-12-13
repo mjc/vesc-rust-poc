@@ -144,6 +144,8 @@ pub use uart::UartDuplexMode;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+#[cfg(all(feature = "test-support", not(test)))]
+pub use test_support as testing;
 
 /// Internal ABI seam. `vescpkg-rs-sys` selects the real or test implementation.
 pub(crate) mod ffi {
@@ -359,7 +361,7 @@ pub use thread::{
     Firmware, FirmwareThread, FirmwareThreadControl, FirmwareThreads, SpawnThreadSpec,
     StatefulThread, StatelessFirmwareThread, StatelessThread, StatelessThreadContext,
     ThreadContext, ThreadError, ThreadName, ThreadSpec, ThreadSpecGroup, ThreadWorkingAreaSize,
-    ThreadWorkingAreaSizeError, TypedThreadSpec,
+    ThreadWorkingAreaSizeError, TypedThreadSpec, Worker, WorkerThread,
 };
 pub use timer::{
     FixedRateLoopTiming, WrappingTimer, expire_timer_whole_seconds, timer_older,
@@ -421,7 +423,7 @@ pub mod prelude {
         SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
         StatefulLbmExtension, StatefulPackageStart, StatefulThread, StatelessFirmwareThread,
         StatelessThread, StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec,
-        ThreadWorkingAreaSize, TypedThreadSpec, VescPackage,
+        ThreadWorkingAreaSize, TypedThreadSpec, VescPackage, Worker, WorkerThread,
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleBox, VescAllocator};

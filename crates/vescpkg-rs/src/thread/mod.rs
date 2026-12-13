@@ -14,6 +14,8 @@ use core::time::Duration;
 use crate::types::ThreadPriority;
 
 mod firmware;
+mod worker;
+pub use worker::{Worker, WorkerThread};
 #[cfg(test)]
 pub mod test_support;
 #[cfg(test)]
@@ -573,6 +575,19 @@ impl<S: 'static> ThreadSpec<S> {
         name: ThreadName,
     ) -> RawThreadSpec<S> {
         RawThreadSpec::from_entry(entry, stack_size, name, ThreadArgument::None)
+    }
+}
+
+impl ThreadSpec<()> {
+    /// Build spawn settings for a bounded stateful firmware worker.
+    #[must_use]
+    pub const fn worker<W, const WORKING_AREA_BYTES: usize>(
+        name: ThreadName,
+    ) -> TypedThreadSpec<W::State, WorkerThread<W>, WORKING_AREA_BYTES, StatefulThread>
+    where
+        W: Worker,
+    {
+        ThreadSpec::<W::State>::stateful::<WorkerThread<W>, WORKING_AREA_BYTES>(name)
     }
 }
 

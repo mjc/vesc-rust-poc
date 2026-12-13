@@ -130,6 +130,23 @@ pub struct TestAppDataReply {
 }
 
 impl TestAppDataReply {
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[allow(
+        clippy::large_types_passed_by_value,
+        reason = "takes ownership of the one-shot fixed-size capture"
+    )]
+    fn from_captured(bytes: Option<([u8; crate::MAX_APP_DATA_PAYLOAD_LEN], usize)>) -> Self {
+        match bytes {
+            Some((bytes, len)) => Self {
+                bytes,
+                len: Some(len),
+            },
+            None => Self {
+                bytes: [0; crate::MAX_APP_DATA_PAYLOAD_LEN],
+                len: None,
+            },
+        }
+    }
     fn from_buffer(buffer: &crate::firmware::AppDataReplyBuffer) -> Self {
         let mut bytes = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
         let len = buffer.as_bytes().map(|slice| {
@@ -304,10 +321,139 @@ impl<P: crate::VescPackage> TestPackage<P> {
         self.with_state(|state| *C::current_config(state).as_bytes())
     }
 
+    /// Dispatch through the app-data callback registered by this package.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_app_data(&self, packet: &[u8]) -> Option<TestAppDataReply> {
+        if !crate::test_ffi::has_registered_app_data() {
+            return None;
+        }
+        crate::test_ffi::clear_captured_app_data_reply();
+        if packet.len() > crate::MAX_APP_DATA_PAYLOAD_LEN {
+            return None;
+        }
+        let len = u32::try_from(packet.len()).ok()?;
+        let mut copy = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
+        copy.get_mut(..packet.len())?.copy_from_slice(packet);
+        let _ = crate::test_ffi::invoke_registered_app_data(copy.as_mut_ptr(), len);
+        Some(TestAppDataReply::from_captured(
+            crate::test_ffi::take_captured_app_data_reply(),
+        ))
+    }
+
+    /// Dispatch through the IMU callback registered by this package.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_imu_read(&self, sample: crate::ImuReadSample) -> bool {
+        if !crate::test_ffi::has_registered_imu_read() {
+            return false;
+        }
+        let accel = sample.acceleration();
+        let gyro = sample.angular_rate();
+        let mag = sample.magnetic_field();
+        let mut accel = [accel.x().as_g(), accel.y().as_g(), accel.z().as_g()];
+        let mut gyro = [
+            gyro.roll().as_degrees_per_second(),
+            gyro.pitch().as_degrees_per_second(),
+            gyro.yaw().as_degrees_per_second(),
+        ];
+        let mut mag = [
+            mag.x().as_microteslas(),
+            mag.y().as_microteslas(),
+            mag.z().as_microteslas(),
+        ];
+        crate::test_ffi::invoke_registered_imu_read(
+            accel.as_mut_ptr(),
+            gyro.as_mut_ptr(),
+            mag.as_mut_ptr(),
+            sample.period().as_seconds(),
+        )
+    }
+
+    /// Dispatch through the registered custom-config getter.
+    #[cfg(all(feature = "test-support", not(test)))]
+    pub fn dispatch_custom_config_get(&self, is_default: bool, out: &mut [u8]) -> Option<usize> {
+        crate::test_ffi::has_registered_custom_config().then_some(())?;
+        let mut bytes = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
+        let len =
+            crate::test_ffi::invoke_registered_custom_config_get(bytes.as_mut_ptr(), is_default)?;
+        let copy_len = len.min(out.len());
+        out.get_mut(..copy_len)?
+            .copy_from_slice(bytes.get(..copy_len)?);
+        Some(len)
+    }
+
+    /// Dispatch through the registered custom-config setter.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_custom_config_set(&self, bytes: &[u8]) -> Option<bool> {
+        crate::test_ffi::has_registered_custom_config().then_some(())?;
+        if bytes.len() > crate::MAX_APP_DATA_PAYLOAD_LEN {
+            return None;
+        }
+        let mut copy = [0_u8; crate::MAX_APP_DATA_PAYLOAD_LEN];
+        copy.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        crate::test_ffi::invoke_registered_custom_config_set(copy.as_mut_ptr())
+    }
+
+    /// Construct a typed host worker only when this package spawned its adapter.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn worker<W>(&self) -> Option<TestWorker<'_, W>>
+    where
+        W: crate::Worker<State = P::State>,
+    {
+        let entry =
+            crate::thread::firmware_thread_entry::<crate::WorkerThread<W>> as *const () as usize;
+        if !crate::test_ffi::was_thread_entry_spawned(entry) {
+            return None;
+        }
+        let mut ctx = crate::ThreadContext::from_installed_state()?;
+        let worker = W::start(&mut ctx)?;
+        Some(TestWorker {
+            worker,
+            ctx,
+            _package: core::marker::PhantomData,
+        })
+    }
+
     /// Explicitly stop the package and return whether its stop hook ran.
     #[must_use]
     pub fn stop(mut self) -> bool {
         self.info.stop_for_test()
+    }
+}
+
+/// Host handle that advances one iteration of the same production worker used by firmware.
+#[cfg(all(feature = "test-support", not(test), not(target_arch = "arm")))]
+pub struct TestWorker<'a, W: crate::Worker> {
+    worker: W,
+    ctx: crate::ThreadContext<W::State>,
+    _package: core::marker::PhantomData<&'a ()>,
+}
+
+#[cfg(all(feature = "test-support", not(test), not(target_arch = "arm")))]
+impl<W: crate::Worker> TestWorker<'_, W> {
+    /// Return the worker's initial firmware delay.
+    #[must_use]
+    pub fn initial_sleep(&self) -> core::time::Duration {
+        self.worker.initial_sleep()
+    }
+
+    /// Run one bounded worker iteration.
+    pub fn step(&mut self) -> Option<core::time::Duration> {
+        self.worker.step(&mut self.ctx)
+    }
+
+    /// Borrow the worker-local state.
+    #[must_use]
+    pub const fn inner(&self) -> &W {
+        &self.worker
+    }
+
+    /// Mutably borrow the worker-local state.
+    pub fn inner_mut(&mut self) -> &mut W {
+        &mut self.worker
     }
 }
 
@@ -603,6 +749,11 @@ impl FirmwareTest {
     /// Set the fake high-resolution timer counter.
     pub fn set_timer_ticks(&self, ticks: u32) {
         crate::test_ffi::set_timer_ticks(ticks);
+    }
+
+    /// Advance the fake system clock and microsecond timer together.
+    pub fn advance_us(&self, micros: u64) {
+        crate::test_ffi::advance_us(micros);
     }
 
     /// Configure the fake CAN status duty-cycle value.

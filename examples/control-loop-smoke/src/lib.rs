@@ -161,19 +161,19 @@ pub fn handle_command(
     }
 }
 
-#[derive(Default)]
-struct ControlLoopThread;
+/// Bounded worker that advances one non-actuating control-loop tick at a time.
+pub struct ControlLoopWorker;
 
-impl FirmwareThread for ControlLoopThread {
+impl Worker for ControlLoopWorker {
     type State = ControlLoopState;
 
-    fn run(self, ctx: &mut ThreadContext<Self::State>) {
-        let firmware = ctx.firmware();
-        let threads = firmware.threads();
-        while !threads.should_terminate() {
-            let _ = ctx.with_state_mut(ControlLoopState::tick);
-            threads.sleep_for(Duration::from_millis(33));
-        }
+    fn start(_ctx: &mut ThreadContext<Self::State>) -> Option<Self> {
+        Some(Self)
+    }
+
+    fn step(&mut self, ctx: &mut ThreadContext<Self::State>) -> Option<Duration> {
+        let _ = ctx.with_state_mut(ControlLoopState::tick);
+        Some(Duration::from_millis(33))
     }
 }
 
@@ -228,7 +228,7 @@ pub fn start(
     start: &mut StatefulPackageStart<'_, ControlLoopState>,
 ) -> Result<(), PackageStartError> {
     const STACK_BYTES: usize = 1_024;
-    start.spawn_threads([ThreadSpec::stateful::<ControlLoopThread, STACK_BYTES>(
+    start.spawn_threads([ThreadSpec::worker::<ControlLoopWorker, STACK_BYTES>(
         vescpkg_rs::thread_name!("Control Loop"),
     )])?;
     start.register_app_data::<ControlLoopAppData>()
@@ -237,9 +237,12 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::{
-        CommandError, ControlLoopState, ControlLoopStatus, SETPOINT_COMMAND, STATUS_BYTES,
-        STATUS_COMMAND, encode_setpoint_command, encode_status_command, handle_command,
+        CommandError, ControlLoopPackage, ControlLoopState, ControlLoopStatus, ControlLoopWorker,
+        SETPOINT_COMMAND, STATUS_BYTES, STATUS_COMMAND, encode_setpoint_command,
+        encode_status_command, handle_command,
     };
+    use core::time::Duration;
+    use vescpkg_rs::testing::FirmwareTest;
 
     #[test]
     fn control_step_moves_sample_and_reports_error_output() {
@@ -339,5 +342,32 @@ mod tests {
         assert_eq!(outcome.reply(), Some(&[SETPOINT_COMMAND, 0][..]));
         assert_eq!(package.with_state(|state| state.setpoint()), Some(120));
         assert!(package.stop());
+    }
+
+    #[test]
+    fn firmware_test_dispatches_registered_command_and_advances_worker() {
+        let fw = FirmwareTest::new();
+        let pkg = fw.start_package::<ControlLoopPackage>().expect("start");
+        let mut worker = pkg.worker::<ControlLoopWorker>().expect("spawned worker");
+
+        let command = encode_setpoint_command(100);
+        let reply = pkg
+            .dispatch_app_data(&command)
+            .expect("registered callback");
+        assert_eq!(reply.as_bytes(), Some(&[SETPOINT_COMMAND, 0][..]));
+
+        fw.advance_us(33_000);
+        assert_eq!(worker.step(), Some(Duration::from_millis(33)));
+
+        let reply = pkg
+            .dispatch_app_data(&encode_status_command())
+            .expect("registered callback");
+        let status = ControlLoopStatus::decode(reply.as_bytes().expect("status reply"))
+            .expect("decode status");
+        assert_eq!(status.setpoint(), 100);
+        assert_eq!(status.sampled_input(), 50);
+        assert_eq!(status.output(), 100);
+        assert_eq!(status.tick_count(), 1);
+        assert!(pkg.stop());
     }
 }
