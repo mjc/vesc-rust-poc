@@ -32,23 +32,17 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use vesc_protocol::ble_loopback::{LoopbackError, MAX_LOOPBACK_FRAME_BYTES, handle_loopback_frame};
-use vescpkg_rs::prelude::*;
 
 const ALLOC_SMOKE_CANDIDATES: usize = 5;
 
-struct AllocSmokeAppData;
+#[vescpkg_rs::package(package_type = AllocSmokePackage, name = "Rust alloc smoke package")]
+mod package {
+    use super::alloc_smoke_loopback;
+    use vescpkg_rs::prelude::*;
 
-vesc_package! {
-    struct AllocSmokePackage {
-        app_data: AllocSmokeAppData,
-    }
-}
-
-impl AppDataHandler for AllocSmokeAppData {
-    type State = ();
-
+    #[raw_request]
     fn handle(
-        context: &mut StatefulCallbackContext<'_, Self::State>,
+        context: &mut StatefulCallbackContext<'_, ()>,
         packet: AppDataPacket<'_>,
         reply: &mut AppDataReply<'_>,
     ) {
@@ -100,11 +94,11 @@ mod tests {
     fn package_start_runs_alloc_smoke_and_handles_app_data() {
         let firmware = FirmwareTest::new();
         let package = firmware
-            .start_package::<super::AllocSmokePackage>()
+            .start_package::<super::package::AllocSmokePackage>()
             .expect("start alloc-smoke");
 
         let outcome = package
-            .app_data::<super::AllocSmokeAppData>(&[1, 2, 2, 9, 8])
+            .app_data::<super::package::AllocSmokePackage>(&[1, 2, 2, 9, 8])
             .expect("dispatch app data");
         assert_eq!(outcome.reply(), Some(&[1, 2, 2, 9, 8][..]));
         assert!(package.stop());

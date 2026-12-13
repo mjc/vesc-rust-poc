@@ -1,4 +1,57 @@
 //! Allocation-free typed telemetry and event sink primitives.
+#![forbid(unsafe_code)]
+
+/// Convert a supported package value into a telemetry scalar.
+pub trait MetricValue: Copy {
+    /// Return this value as a telemetry `f32`.
+    fn as_telemetry_f32(self) -> f32;
+}
+
+macro_rules! metric_value {
+    ($($type:ty => $expr:expr),* $(,)?) => {$ (
+        impl MetricValue for $type {
+            fn as_telemetry_f32(self) -> f32 { ($expr)(self) }
+        }
+    )*};
+}
+metric_value!(f32 => |v| v, bool => |v| if v { 1.0 } else { 0.0 });
+impl MetricValue for u8 {
+    fn as_telemetry_f32(self) -> f32 {
+        f32::from(self)
+    }
+}
+impl MetricValue for u16 {
+    fn as_telemetry_f32(self) -> f32 {
+        f32::from(self)
+    }
+}
+impl MetricValue for i16 {
+    fn as_telemetry_f32(self) -> f32 {
+        f32::from(self)
+    }
+}
+impl MetricValue for i32 {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "telemetry values intentionally use f32 precision"
+    )]
+    fn as_telemetry_f32(self) -> f32 {
+        self as f32
+    }
+}
+impl MetricValue for u32 {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "telemetry values intentionally use f32 precision"
+    )]
+    fn as_telemetry_f32(self) -> f32 {
+        self as f32
+    }
+}
+macro_rules! metric_getter { ($($type:ty => $getter:expr),* $(,)?) => {$ (
+    impl MetricValue for $type { fn as_telemetry_f32(self) -> f32 { ($getter)(self) } }
+)*}; }
+metric_getter!(crate::ElectricalSpeed => |v: crate::ElectricalSpeed| v.as_revolutions_per_minute(), crate::MechanicalSpeed => |v: crate::MechanicalSpeed| v.as_revolutions_per_minute(), crate::Rpm => |v: crate::Rpm| v.as_revolutions_per_minute(), crate::Voltage => |v: crate::Voltage| v.as_volts(), crate::InputVoltage => |v: crate::InputVoltage| v.voltage().as_volts(), crate::Current => |v: crate::Current| v.as_amps(), crate::TotalMotorCurrent => |v: crate::TotalMotorCurrent| v.current().as_amps(), crate::InputCurrent => |v: crate::InputCurrent| v.current().as_amps(), crate::DutyCycle => |v: crate::DutyCycle| v.as_ratio(), crate::MosfetTemperature => |v: crate::MosfetTemperature| v.as_degrees_celsius(), crate::MotorTemperature => |v: crate::MotorTemperature| v.as_degrees_celsius(), crate::Temperature => |v: crate::Temperature| v.as_degrees_celsius(), crate::BatteryLevel => |v: crate::BatteryLevel| v.as_fraction(), crate::Angle => |v: crate::Angle| v.as_radians(), crate::AngularVelocity => |v: crate::AngularVelocity| v.as_radians_per_second(), crate::Acceleration => |v: crate::Acceleration| v.as_meters_per_second_squared());
 
 /// Metadata describing one telemetry field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +79,22 @@ pub trait TelemetrySchema: Sized {
     const FIELDS: &'static [TelemetryFieldMeta];
 }
 
+/// A telemetry record that can be cleared and copied into application outputs.
+pub trait TelemetryFlush: TelemetrySchema + Default {
+    /// Clear all recorded values.
+    fn clear(&mut self);
+    /// Append recorded values to the output sink.
+    fn flush_to_outputs(&self, outputs: &mut crate::AppOutputs);
+}
+
+impl TelemetrySchema for () {
+    const FIELDS: &'static [TelemetryFieldMeta] = &[];
+}
+impl TelemetryFlush for () {
+    fn clear(&mut self) {}
+    fn flush_to_outputs(&self, _outputs: &mut crate::AppOutputs) {}
+}
+
 /// Schema for a typed event.
 pub trait EventSchema: Copy {
     /// Declared event variants.
@@ -33,6 +102,14 @@ pub trait EventSchema: Copy {
 
     /// Return this event's stable identifier.
     fn event_id(self) -> u16;
+}
+
+/// An event variant with a stable display name and scalar value.
+pub trait EventRecord: EventSchema {
+    /// Return this event's stable name.
+    fn event_name(self) -> &'static str;
+    /// Return this event's associated scalar value.
+    fn event_value(self) -> f32;
 }
 
 /// Single-value telemetry storage with no allocation.
@@ -185,5 +262,21 @@ impl<E: Copy, const N: usize> EventQueue<E, N> {
                 .copied()
                 .flatten()
         })
+    }
+
+    /// Copy queued named events into an application output sink.
+    pub fn flush_to_outputs(&self, outputs: &mut crate::AppOutputs)
+    where
+        E: EventRecord,
+    {
+        for event in self.iter() {
+            outputs.notify_named(event.event_id(), event.event_name(), event.event_value());
+        }
+    }
+}
+
+impl<E: Copy, const N: usize> Default for EventQueue<E, N> {
+    fn default() -> Self {
+        Self::new(OverflowPolicy::DropNewest)
     }
 }

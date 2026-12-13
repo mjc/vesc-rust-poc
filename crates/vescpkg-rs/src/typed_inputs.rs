@@ -179,6 +179,14 @@ pub trait TypedInputs: Sized {
     }
 }
 
+impl TypedInputs for () {
+    const REQUIREMENTS: &'static [InputRequirement] = &[];
+    fn required_abi() -> RequiredAbi {
+        RequiredAbi::empty()
+    }
+    fn sample_from<S: InputSource + ?Sized>(_source: &S) -> Self {}
+}
+
 /// Live firmware input adapter, guarded by the observed ABI presence map.
 #[derive(Clone, Copy)]
 pub struct FirmwareInputSource {

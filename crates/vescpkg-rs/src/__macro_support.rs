@@ -1,5 +1,14 @@
 //! Hidden implementation hooks for exported package macros.
 
+pub use crate::package_runtime::{
+    advance_periodic_clock, tick_from_app_clock, wait_periodic_interval,
+};
+#[cfg(not(target_arch = "arm"))]
+pub use crate::package_runtime::{
+    run_package_host_main, run_package_tooling_cli, run_raw_request_cli,
+};
+pub use crate::{PackageUpdate, Update};
+
 /// Mark a function symbol whose PIC reference may materialize through the GOT.
 #[doc(hidden)]
 #[macro_export]

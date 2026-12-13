@@ -236,8 +236,13 @@ impl VescApp for Monitor {
     )
     .unwrap();
     std::fs::write(
-        project.join("src/firmware.rs"),
-        "vescpkg_rs::vesc_app!(Package, state = crate::app::Monitor, library);",
+        project.join("src/main.rs"),
+        r#"#![no_std]
+#![no_main]
+#![forbid(unsafe_code)]
+mod app;
+vescpkg_rs::vesc_app!(Package, state = crate::app::Monitor, library);
+"#,
     )
     .unwrap();
     let path = run(Command::new(cli)

@@ -160,6 +160,8 @@ pub(crate) fn expand_event(input: &DeriveInput) -> Result<TokenStream> {
     let mut names = HashSet::new();
     let mut metadata = Vec::new();
     let mut arms = Vec::new();
+    let mut name_arms = Vec::new();
+    let mut value_arms = Vec::new();
     let mut contract_variants = Vec::new();
     for variant in &data.variants {
         let ident = &variant.ident;
@@ -203,6 +205,17 @@ pub(crate) fn expand_event(input: &DeriveInput) -> Result<TokenStream> {
             Fields::Named(_) => quote!(Self::#ident { .. }),
         };
         arms.push(quote!(#pattern => #id));
+        name_arms.push(quote!(#pattern => #event_name));
+        match &variant.fields {
+            Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+                value_arms.push(quote! {
+                    Self::#ident(value) => ::vescpkg_rs::MetricValue::as_telemetry_f32(value)
+                });
+            }
+            Fields::Unit => value_arms.push(quote!(Self::#ident => 0.0_f32)),
+            Fields::Unnamed(_) => value_arms.push(quote!(Self::#ident(..) => 0.0_f32)),
+            Fields::Named(_) => value_arms.push(quote!(Self::#ident { .. } => 0.0_f32)),
+        }
     }
     let contract = crate::contract_record(
         ContractRecordKind::Event,
@@ -217,6 +230,16 @@ pub(crate) fn expand_event(input: &DeriveInput) -> Result<TokenStream> {
             const VARIANTS: &'static [::vescpkg_rs::EventVariantMeta] = &[#(#metadata),*];
             fn event_id(self) -> u16 {
                 match self { #(#arms),* }
+            }
+        }
+
+        impl ::vescpkg_rs::EventRecord for #name {
+            fn event_name(self) -> &'static str {
+                match self { #(#name_arms),* }
+            }
+
+            fn event_value(self) -> f32 {
+                match self { #(#value_arms),* }
             }
         }
     })
@@ -317,6 +340,10 @@ mod tests {
         assert!(expanded.contains("Self :: Value (..) => 2u16"));
         assert!(expanded.contains("Self :: Changed { .. } => 3u16"));
         assert!(expanded.contains("name : \"Started\""));
+        assert!(expanded.contains("impl :: vescpkg_rs :: EventRecord for Events"));
+        assert!(expanded.contains("fn event_name"));
+        assert!(expanded.contains("fn event_value"));
+        assert!(expanded.contains("MetricValue :: as_telemetry_f32"));
     }
 
     #[test]

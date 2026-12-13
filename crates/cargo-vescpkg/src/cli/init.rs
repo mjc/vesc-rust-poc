@@ -59,7 +59,6 @@ struct ProjectSource {
     sdk_features: &'static str,
     main: &'static str,
     app: &'static str,
-    firmware: &'static str,
     readme: &'static str,
 }
 
@@ -67,11 +66,10 @@ impl InitTemplate {
     fn source(self) -> ProjectSource {
         match self {
             Self::Starter => ProjectSource {
-                dependencies: "target.thumbv7em-none-eabihf.dependencies",
-                sdk_features: "",
+                dependencies: "dependencies",
+                sdk_features: ", features = [\"config-derive\"]",
                 main: include_str!("../../templates/src/main.rs"),
                 app: include_str!("../../templates/src/app.rs"),
-                firmware: include_str!("../../templates/src/firmware.rs"),
                 readme: include_str!("../../templates/README.md.in"),
             },
             Self::Monitor => ProjectSource {
@@ -79,7 +77,6 @@ impl InitTemplate {
                 sdk_features: ", features = [\"config-derive\"]",
                 main: include_str!("../../templates/monitor/main.rs"),
                 app: include_str!("../../templates/monitor/app.rs"),
-                firmware: include_str!("../../templates/monitor/firmware.rs"),
                 readme: include_str!("../../templates/monitor/README.md.in"),
             },
             Self::Dashboard => ProjectSource {
@@ -87,7 +84,6 @@ impl InitTemplate {
                 sdk_features: ", features = [\"config-derive\"]",
                 main: include_str!("../../templates/dashboard/main.rs"),
                 app: include_str!("../../templates/dashboard/app.rs"),
-                firmware: include_str!("../../templates/dashboard/firmware.rs"),
                 readme: include_str!("../../templates/dashboard/README.md.in"),
             },
         }
@@ -165,7 +161,6 @@ fn initialize(
             include_str!("../../templates/build.rs").to_owned(),
         ),
         ("src/main.rs", source.main.to_owned()),
-        ("src/firmware.rs", source.firmware.to_owned()),
         ("src/app.rs", source.app.to_owned()),
         (
             "README.md",
@@ -303,7 +298,8 @@ mod tests {
         let manifest = fs::read_to_string(target.join("Cargo.toml")).expect("manifest");
         assert!(manifest.contains(SDK_REV));
         assert!(!manifest.contains("path = "));
-        assert!(target.join("src/firmware.rs").is_file());
+        assert!(target.join("src/app.rs").is_file());
+        assert!(!target.join("src/firmware.rs").exists());
     }
 
     #[test]
@@ -316,11 +312,13 @@ mod tests {
         let app = fs::read_to_string(target.join("src/app.rs")).expect("dashboard app");
         let main = fs::read_to_string(target.join("src/main.rs")).expect("dashboard main");
         assert!(manifest.contains("config-derive"));
-        assert!(app.contains("vescpkg_rs::VescConfig"));
-        assert!(app.contains("#[derive(Debug, PartialEq, VescMessage)]"));
-        assert!(app.contains("publish_named"));
-        assert!(main.contains("run_settings_preview_cli"));
-        assert!(main.contains("run_simulation_cli"));
+        assert!(app.contains("#[vescpkg_rs::package"));
+        assert!(app.contains("#[settings"));
+        assert!(app.contains("#[telemetry]"));
+        assert!(app.contains("#[events"));
+        assert!(app.contains("#[request"));
+        assert!(app.contains("#[handle]"));
+        assert!(main.contains("app::host_main()"));
     }
 
     #[test]

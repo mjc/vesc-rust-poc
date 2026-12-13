@@ -21,7 +21,7 @@ name = "vesc-example-control-loop-smoke"
 path = "src/main.rs"
 
 [dependencies]
-vescpkg-rs = { path = "../../crates/vescpkg-rs" }
+vescpkg-rs = { path = "../../crates/vescpkg-rs", features = ["config-derive"] }
 vesc-protocol = { path = "../../crates/vesc-protocol", features = ["control-loop"] }
 
 [dev-dependencies]

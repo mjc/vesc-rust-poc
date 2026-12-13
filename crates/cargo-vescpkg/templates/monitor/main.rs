@@ -3,23 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod app;
-mod firmware;
 
-#[cfg(not(target_arch = "arm"))]
+#[cfg(all(not(target_arch = "arm"), not(test)))]
 fn main() {
-    use vescpkg_rs::{
-        AppInputs, AppSimulator, run_settings_preview_cli, run_simulation_cli_with_config,
-    };
+    use vescpkg_rs::{AppInputs, AppSimulator};
 
-    match run_settings_preview_cli::<app::Preferences>() {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(2);
-        }
-    }
-    match run_simulation_cli_with_config::<app::Monitor>() {
+    match app::run_tooling_cli() {
         Ok(true) => return,
         Ok(false) => {}
         Err(error) => {
@@ -57,7 +46,7 @@ fn main() {
     if samples.is_empty() {
         samples = vec![1200.0, 0.0, 900.0];
     }
-    let mut simulator = AppSimulator::<app::Monitor>::new();
+    let mut simulator = AppSimulator::<app::App>::new();
     if let Err(error) = simulator.configure(preferences) {
         eprintln!("{error}. Use a threshold from 0 to 60000 ERPM.");
         std::process::exit(2);

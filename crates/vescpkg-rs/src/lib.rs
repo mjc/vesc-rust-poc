@@ -186,12 +186,21 @@ pub use application::{
     AppReadings, AppSettings, AppTelemetry, BatteryView, ConfigurableApp, ControlInputsView,
     ControllerView, ImuView, MotorView, VescApp,
 };
+pub mod package_runtime;
 pub mod telemetry;
 pub mod typed_inputs;
+pub use package_runtime::PackageUpdate;
+pub use package_runtime::PackageUpdate as Update;
+pub use package_runtime::{advance_periodic_clock, tick_from_app_clock, wait_periodic_interval};
+#[cfg(not(target_arch = "arm"))]
+pub use package_runtime::{run_package_host_main, run_package_tooling_cli, run_raw_request_cli};
 pub use telemetry::{
-    EventQueue, EventSchema, EventVariantMeta, MetricSlot, OverflowPolicy, TelemetryFieldMeta,
-    TelemetrySchema,
+    EventQueue, EventRecord, EventSchema, EventVariantMeta, MetricSlot, MetricValue,
+    OverflowPolicy, TelemetryFieldMeta, TelemetryFlush, TelemetrySchema,
 };
+#[cfg(not(target_arch = "arm"))]
+/// Error returned by host settings preview tooling.
+pub type SettingsPreviewCliError = std::io::Error;
 #[cfg(feature = "math")]
 mod ahrs;
 mod audio;
@@ -247,7 +256,7 @@ pub use typed_inputs::{
 };
 pub use uart::UartDuplexMode;
 #[cfg(feature = "config-derive")]
-pub use vescpkg_config_derive::{VescEvent, VescInputs, VescTelemetry};
+pub use vescpkg_config_derive::{VescEvent, VescInputs, VescTelemetry, package};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -544,9 +553,17 @@ pub mod prelude {
         AppSettings, AppTelemetry, BatteryView, ConfigurableApp, ControlInputsView, ControllerView,
         ImuView, MotorView, VescApp,
     };
+    pub use crate::package_runtime::{
+        PackageUpdate, PackageUpdate as Update, advance_periodic_clock, tick_from_app_clock,
+        wait_periodic_interval,
+    };
+    #[cfg(not(target_arch = "arm"))]
+    pub use crate::package_runtime::{
+        run_package_host_main, run_package_tooling_cli, run_raw_request_cli,
+    };
     pub use crate::telemetry::{
-        EventQueue, EventSchema, EventVariantMeta, MetricSlot, OverflowPolicy, TelemetryFieldMeta,
-        TelemetrySchema,
+        EventQueue, EventRecord, EventSchema, EventVariantMeta, MetricSlot, MetricValue,
+        OverflowPolicy, TelemetryFieldMeta, TelemetryFlush, TelemetrySchema,
     };
     pub use crate::typed_inputs::{
         FirmwareInputSource, HostInputSource, InputRequirement, InputSignal, InputSource,

@@ -6,6 +6,7 @@ mod image;
 mod import;
 mod inputs;
 mod message;
+mod package;
 mod telemetry;
 mod xml;
 
@@ -161,6 +162,17 @@ pub fn derive_event(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 #[proc_macro_derive(VescInputs, attributes(required, optional))]
 pub fn derive_inputs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     inputs::expand(&parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Define a VESC package from an annotated inline module.
+#[proc_macro_attribute]
+pub fn package(
+    attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    package::expand_package(attr.into(), item.into())
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
