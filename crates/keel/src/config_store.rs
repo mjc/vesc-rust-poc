@@ -283,7 +283,7 @@ mod tests {
         let cfg = super::super::Config::default();
         let image = encode_image(cfg, 0.073);
         let (decoded, resistance) = decode_image(&image).unwrap();
-        assert_eq!(decoded.drive_a, cfg.drive_a);
+        assert_eq!(decoded.drive_a.to_bits(), cfg.drive_a.to_bits());
         assert!((resistance - 0.073).abs() < f32::EPSILON);
         let mut foreign = image;
         foreign[..4].copy_from_slice(b"FOB1");
@@ -295,8 +295,8 @@ mod tests {
         let bytes = KeelCustomConfig::default_config().as_bytes();
         assert_eq!(&bytes[..4], b"KL02");
         let (config, resistance) = decode_image(bytes).expect("valid defaults");
-        assert_eq!(config.drive_a, 55.0);
-        assert_eq!(resistance, 0.05);
+        assert_eq!(config.drive_a.to_bits(), 55.0_f32.to_bits());
+        assert_eq!(resistance.to_bits(), 0.05_f32.to_bits());
     }
 
     #[test]
@@ -341,7 +341,9 @@ mod tests {
                 "missing parameter {name}"
             );
         }
-        let _schema_type_check: Option<KeelConfigSchema> = None;
+        let (): () = {
+            let _: Option<KeelConfigSchema> = None;
+        };
         assert!(xml.contains("KeelBalanceConfig"));
         assert!(xml.contains("Keel Balance"));
     }

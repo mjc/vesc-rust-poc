@@ -43,7 +43,7 @@ impl Session {
         match action {
             [0] => {}
             [3] => self.stop(0, motor),
-            [5] => return self.timing.encode(self.count, self.armed).ok(),
+            [5] => return Some(self.timing.encode(self.count, self.armed)),
             [6..=8, ..]
                 if !self.armed
                     || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3) =>

@@ -120,7 +120,7 @@ fn write_fixed<const N: usize>(log: &mut FirmwareLog<N>, value: f32) {
         log.write_bytes(b"?");
         return;
     }
-    let scaled = (value.abs() * 1000.0 + 0.5) as u32;
+    let scaled = vesc_protocol::buffer::saturating_trunc_f32_to_u32(value.abs() * 1000.0 + 0.5);
     if value.is_sign_negative() {
         log.write_bytes(b"-");
     }

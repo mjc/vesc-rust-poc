@@ -50,7 +50,7 @@ impl RtPlot {
     }
 
     /// Initialize the plot and its graphs.
-    pub(crate) fn init_graphs(&mut self, plot: &Plot) -> Result<(), PlotError> {
+    pub(crate) fn init_graphs(&mut self, plot: Plot) -> Result<(), PlotError> {
         plot.init(c"s", c"Keel")?;
         for name in [
             c"Pitch (deg)",
@@ -66,7 +66,7 @@ impl RtPlot {
     }
 
     /// Emit one frame when enabled and at least 500 system ticks have elapsed.
-    pub(crate) fn emit(&mut self, plot: &Plot, now: TimestampTicks, sample: PlotSample) -> bool {
+    pub(crate) fn emit(&mut self, plot: Plot, now: TimestampTicks, sample: PlotSample) -> bool {
         if !self.is_enabled() {
             return false;
         }
@@ -87,8 +87,14 @@ impl RtPlot {
             sample.margin,
             sample.pushback_deg,
         ];
-        for (index, value) in values.into_iter().enumerate() {
-            if plot.set_graph(index as i32).is_err()
+        for (index, value) in [
+            (0_i32, values[0]),
+            (1, values[1]),
+            (2, values[2]),
+            (3, values[3]),
+            (4, values[4]),
+        ] {
+            if plot.set_graph(index).is_err()
                 || plot
                     .send_points(self.sample_x, finite_or_zero(value))
                     .is_err()
@@ -148,9 +154,12 @@ mod tests {
 
     #[test]
     fn non_finite_values_are_sanitized() {
-        assert_eq!(finite_or_zero(f32::NAN), 0.0);
-        assert_eq!(finite_or_zero(f32::INFINITY), 0.0);
-        assert_eq!(finite_or_zero(f32::NEG_INFINITY), 0.0);
-        assert_eq!(finite_or_zero(1.25), 1.25);
+        assert_eq!(finite_or_zero(f32::NAN).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(finite_or_zero(f32::INFINITY).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(
+            finite_or_zero(f32::NEG_INFINITY).to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert_eq!(finite_or_zero(1.25).to_bits(), 1.25_f32.to_bits());
     }
 }

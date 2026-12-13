@@ -7,6 +7,10 @@ const DATA_PULSES: usize = LED_COUNT * 24;
 const MAX_PULSES: usize = DATA_PULSES + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent LED status flags"
+)]
 pub(crate) struct StatusLedSnapshot {
     pub(crate) armed: bool,
     pub(crate) driving: bool,
@@ -36,11 +40,11 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
     } else {
         0.0
     };
-    let scaled = fraction * LED_COUNT as f32;
+    let scaled = fraction * f32::from(u8::try_from(LED_COUNT).unwrap_or(u8::MAX));
     let lit = if scaled == 0.0 {
         0
     } else {
-        (scaled as usize + 1).min(LED_COUNT)
+        (vesc_protocol::buffer::saturating_trunc_f32_to_u32(scaled) as usize + 1).min(LED_COUNT)
     };
     let soc_color = if fraction >= 0.5 {
         [0, 180, 0]

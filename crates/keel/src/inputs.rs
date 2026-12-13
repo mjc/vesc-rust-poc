@@ -320,12 +320,16 @@ fn both_channels_must_cross_the_active_threshold() {
 #[test]
 fn caps_non_finite_measurements_and_respects_ceilings() {
     assert_eq!(
-        cap_current(Current::from_amps(42.0), Current::from_amps(30.0)).as_amps(),
-        30.0
+        cap_current(Current::from_amps(42.0), Current::from_amps(30.0))
+            .as_amps()
+            .to_bits(),
+        30.0_f32.to_bits()
     );
     assert_eq!(
-        cap_current(Current::from_amps(-5.0), Current::from_amps(30.0)).as_amps(),
-        -5.0
+        cap_current(Current::from_amps(-5.0), Current::from_amps(30.0))
+            .as_amps()
+            .to_bits(),
+        (-5.0_f32).to_bits()
     );
     assert_eq!(
         cap_current(Current::from_amps(f32::NAN), Current::from_amps(30.0)),
@@ -336,8 +340,9 @@ fn caps_non_finite_measurements_and_respects_ceilings() {
             Temperature::from_degrees_celsius(90.0),
             Temperature::from_degrees_celsius(75.0)
         )
-        .as_degrees_celsius(),
-        75.0
+        .as_degrees_celsius()
+        .to_bits(),
+        75.0_f32.to_bits()
     );
     assert_eq!(
         cap_temp(
@@ -375,12 +380,30 @@ fn reading_exposes_typed_units_without_changing_values() {
         unloaded: false,
         config_generation: 0,
     };
-    assert_eq!(reading.bus_voltage().as_volts(), 58.0);
-    assert_eq!(reading.wheel_speed().as_meters_per_second(), 4.25);
-    assert_eq!(reading.duty_ratio().as_ratio(), -0.25);
-    assert_eq!(reading.motor_temp().as_degrees_celsius(), 42.0);
-    assert_eq!(reading.fet_temp().as_degrees_celsius(), 51.0);
-    assert_eq!(reading.phase_current().as_amps(), -12.5);
+    assert_eq!(
+        reading.bus_voltage().as_volts().to_bits(),
+        58.0_f32.to_bits()
+    );
+    assert_eq!(
+        reading.wheel_speed().as_meters_per_second().to_bits(),
+        4.25_f32.to_bits()
+    );
+    assert_eq!(
+        reading.duty_ratio().as_ratio().to_bits(),
+        (-0.25_f32).to_bits()
+    );
+    assert_eq!(
+        reading.motor_temp().as_degrees_celsius().to_bits(),
+        42.0_f32.to_bits()
+    );
+    assert_eq!(
+        reading.fet_temp().as_degrees_celsius().to_bits(),
+        51.0_f32.to_bits()
+    );
+    assert_eq!(
+        reading.phase_current().as_amps().to_bits(),
+        (-12.5_f32).to_bits()
+    );
 }
 
 #[test]

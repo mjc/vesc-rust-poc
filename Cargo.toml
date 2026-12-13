@@ -16,7 +16,6 @@ members = [
     "crates/keel-core",
     "crates/keel-sim",
     "crates/keel",
-    "crates/keel-balance",
 ]
 default-members = [
     "crates/cargo-vescpkg",
@@ -27,7 +26,6 @@ default-members = [
     "crates/keel-core",
     "crates/keel-sim",
     "crates/keel",
-    "crates/keel-balance",
 ]
 resolver = "2"
 

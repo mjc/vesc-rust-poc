@@ -2,7 +2,6 @@
 //! the bench can expose scheduler jitter without requesting motor output.
 use super::wire::TimingReply;
 use keel_core::lifecycle::Frame;
-use vesc_protocol::buffer::CursorError;
 use vesc_protocol::buffer::saturating_trunc_f32_to_u32;
 
 #[derive(Clone, Copy, Default)]
@@ -72,8 +71,8 @@ impl Timing {
         self.superseded = self.superseded.saturating_add(u32::from(superseded));
     }
 
-    pub fn encode(&self, count: u32, armed: bool) -> Result<[u8; 64], CursorError> {
-        Ok(TimingReply {
+    pub fn encode(&self, count: u32, armed: bool) -> [u8; 64] {
+        TimingReply {
             armed,
             stop: self.stop as u8,
             count,
@@ -91,6 +90,6 @@ impl Timing {
             min_callback_gap: self.min_callback_gap.unwrap_or(0),
             max_sensor_period: self.max_sensor_period,
         }
-        .to_wire_bytes())
+        .to_wire_bytes()
     }
 }

@@ -5,136 +5,118 @@ import Vedder.vesc.vescinterface 1.0
 
 Rectangle {
     id: root
+    anchors.fill: parent
     property string tabTitle: "Keel"
     readonly property var commands: VescIf.commands()
     property bool connected: VescIf.isPortConnected()
     property bool live: false
-    property bool dirty: false
     property bool pending: false
-    property var readings: []
-    property var applied: []
-    property double lastTick: -1
-    property string status: "Looking for Keel"
+    property int pendingTargetMode: -1
+    property int pendingReplies: 0
+    property double diagTick: 0
+    property int diagMode: -1
+    property int mode: 0
+    property int stage: 0
+    property double tick: 0
+    property double sampleUs: 0
+    readonly property double sampleAgeUs: (tick - sampleUs) >>> 0
+    property double count: 0
+    property var values: []
     property string notice: ""
+    property var rideValues: []
+    property int pollCount: 0
     readonly property color ink: "#f1f5ed"
-    readonly property color muted: "#afc4c3"
     readonly property color mint: "#7be5bf"
     readonly property color amber: "#ffd08a"
-    readonly property var fields: [
-        ["Loaded radius", "mm", 30, 500],
-        ["Motor pole pairs", "pairs", 1, 128],
-        ["Torque constant", "mN·m/A", 1, 5000],
-        ["Level deck pitch", "°", -30, 30]
-    ]
+    readonly property bool disarmed: live && !pending && mode === 0
+    readonly property bool selectable: disarmed && sampleAgeUs <= 3000 && values.length >= 2 &&
+        values[0] <= 0.6 && values[1] <= 0.6 && Math.abs(values[3]) <= 70
+    readonly property var states: ["Disarmed","Waiting for level and clear pads","Ready for both pads",
+        "Checking contact","Balancing","Timing fault","Check sensors","Electrical or motion limit",
+        "Footpad released","Tilt limit","Speed limit","Output fault","Session ended"]
     color: "#0b1d23"
 
-    function disconnectPanel(message) {
-        watchdog.stop()
+    function clear() {
         live = false
         pending = false
-        dirty = false
-        lastTick = -1
-        readings = []
-        applied = []
-        status = message
+        values = []
+        tick = 0
+        sampleUs = 0
+        count = 0
         notice = ""
-        resetFields()
+        rideValues = []
+        diagMode = -1
+        diagTick = 0
+        pendingTargetMode = -1
+        expiry.stop()
     }
-
-    function resetFields() {
-        for (var i = 0; i < inputs.count; ++i)
-            inputs.itemAt(i).value = applied.length ? String(applied[i] / (i === 3 ? 10 : 1)) : ""
-        dirty = false
-    }
-
-    function draft() {
-        var values = []
-        for (var i = 0; i < fields.length; ++i) {
-            var row = inputs.itemAt(i)
-            if (!row || !(i === 3 ? /^-?\d+(\.\d)?$/ : /^\d+$/).test(row.value))
-                return []
-            var number = Number(row.value)
-            if (number < fields[i][2] || number > fields[i][3])
-                return []
-            values.push(Math.round(number * (i === 3 ? 10 : 1)))
-        }
-        return values
-    }
-
-    function send(write) {
-        if (!connected || pending || (write && (!live || !dirty)))
+    function send(op) {
+        if (!connected || ((op === 4 || op === 9) && !selectable))
             return
-        var bytes = new Uint8Array(write ? 14 : 6)
-        bytes.set([75, 69, 69, 76, 1, write ? 1 : 0])
-        if (write) {
-            var values = draft()
-            if (!values.length)
-                return
-            var view = new DataView(bytes.buffer)
-            for (var i = 0; i < 3; ++i)
-                view.setUint16(6 + 2 * i, values[i], true)
-            view.setInt16(12, values[3], true)
+        var data = new Uint8Array((op === 4 || op === 9) ? 10 : 6)
+        data.set([75,69,69,76,2,op])
+        if (data.length === 10)
+            new DataView(data.buffer).setUint32(6, tick, true)
+        if (op !== 0 && op !== 12) {
             pending = true
-            notice = "Waiting for confirmation…"
+            pendingTargetMode = op === 3 ? 0 : op === 4 ? 1 : 2
+            pendingReplies = 0
+            notice = "Waiting for the board…"
         }
-        commands.sendCustomAppData(bytes.buffer)
+        commands.sendCustomAppData(data.buffer)
     }
-
     function receive(data) {
-        if (!connected || data.byteLength !== 44)
+        if (!connected || data.byteLength !== 64)
             return
-        var view = new DataView(data)
-        if (view.getUint32(0) !== 0x4b45454c || view.getUint8(4) !== 1)
+        var v = new DataView(data)
+        if (v.getUint32(0) === 0x4b45454c && v.getUint8(4) === 2 && v.getUint8(5) === 12) {
+            var dm = v.getUint8(6), dt = v.getUint32(8,true), margin = v.getFloat32(28,true)
+            if (dm > 2 || dm !== root.mode || !isFinite(margin) || margin < 0 || margin > 1 ||
+                (diagMode === dm && diagTick !== 0 && (((dt-diagTick)>>>0) >= 0x80000000))) return
+            var d=[]
+            for (var j=12;j<48;j+=4) { var n=v.getFloat32(j,true); if (!isFinite(n)) return; d.push(n) }
+            rideValues=d
+            diagMode=dm; diagTick=dt; diagExpiry.restart()
             return
-        var kind = view.getUint8(5)
-        var state = view.getUint8(6)
-        if (state > 4 || (kind !== 128 && kind !== 129 && kind !== 130))
+        }
+        if (v.getUint32(0) !== 0x4b45454c || v.getUint8(4) !== 2 ||
+            v.getUint8(5) > 1 || v.getUint8(6) > 2 || v.getUint8(7) >= states.length)
             return
-        if (pending ? kind === 128 : kind !== 128)
+        var next = v.getUint32(8,true)
+        if (live && ((next - tick) >>> 0) >= 0x80000000)
             return
-        var tick = view.getUint32(16, true)
-        if (live && kind === 128 && ((tick - lastTick) >>> 0) >= 0x80000000)
-            return
-        if (live && kind === 128 && tick === lastTick)
-            return
-        var values = []
-        var count = state === 2 ? 6 : state === 1 ? 3 : 0
-        for (var i = 0; i < count; ++i) {
-            var value = view.getFloat32(20 + 4 * i, true)
+        var readings = []
+        for (var i=24; i<60; i+=4) {
+            var value = v.getFloat32(i,true)
             if (!isFinite(value))
                 return
-            values.push(value)
+            readings.push(value)
         }
-        var settings = [view.getUint16(8,true), view.getUint16(10,true),
-                        view.getUint16(12,true), view.getInt16(14,true)]
-        var configured = settings[0] !== 0
-        if ((state === 2 && !configured) || (state === 1 && configured))
+        var samples = v.getUint32(12,true)
+        if (samples === 0 || (live && samples === count && !pending))
             return
-        if (configured) {
-            for (var j = 0; j < fields.length; ++j) {
-                var setting = settings[j] / (j === 3 ? 10 : 1)
-                if (setting < fields[j][2] || setting > fields[j][3])
-                    return
-            }
+        var replyMode = v.getUint8(6), accepted = v.getUint8(5) !== 0
+        if (pending) {
+            pendingReplies++
+            if (!accepted) notice = "Board declined the change. Check both pads, motion and limits."
+            else if (replyMode === pendingTargetMode) notice = ""
+            else if (pendingReplies < 5) { tick=v.getUint32(8,true); return }
+            else notice = "No confirmation received. Check board readiness."
+        }
+        if (replyMode !== mode) { rideValues=[]; diagMode=-1; diagExpiry.stop() }
+        tick = next
+        sampleUs = v.getUint32(60,true)
+        count = samples
+        mode = v.getUint8(6)
+        stage = v.getUint8(7)
+        // Display roll beside pitch. Omit the solver preview from the command readout.
+        values = [readings[0], readings[1], readings[2], readings[8],
+                  readings[3], readings[4], readings[5], readings[6]]
+        if (pending && (!accepted || replyMode === pendingTargetMode || pendingReplies >= 5)) {
+            pending = false; pendingTargetMode = -1
         }
         live = true
-        lastTick = tick
-        watchdog.restart()
-        readings = values
-        status = ["Waiting for IMU", "Raw readings", "Calibrated",
-                  "Firmware fault " + (view.getUint8(7) || "unknown"), "Sample unavailable"][state]
-        applied = configured ? settings : []
-        if (pending) {
-            pending = false
-            if (kind === 129 && settings.join() === draft().join()) {
-                dirty = false
-                notice = "Applied for this session"
-            } else {
-                notice = "Keel did not confirm these settings."
-            }
-        }
-        if (!dirty)
-            resetFields()
+        expiry.restart()
     }
 
     Connections {
@@ -145,166 +127,137 @@ Rectangle {
         target: VescIf
         function onPortConnectedChanged() {
             root.connected = VescIf.isPortConnected()
-            root.disconnectPanel(root.connected ? "Looking for Keel" : "Disconnected")
+            root.clear()
         }
     }
     Timer {
-        interval: 250
+        interval: 200
         repeat: true
         triggeredOnStart: true
         running: root.connected && root.visible
-        onTriggered: root.send(false)
+        onTriggered: { root.pollCount++; root.send(root.pollCount % 5 === 0 && root.mode === 2 ? 12 : 0) }
     }
-    Timer {
-        id: watchdog
-        interval: 1500
-        onTriggered: root.disconnectPanel("No recent data")
-    }
+    Timer { id: expiry; interval: 900; onTriggered: root.clear() }
+    Timer { id: diagExpiry; interval: 1800; onTriggered: { root.rideValues=[]; root.diagMode=-1 } }
 
-    Flickable {
+    ColumnLayout {
         anchors.fill: parent
-        contentHeight: body.height + 40
-        boundsBehavior: Flickable.StopAtBounds
-        clip: true
-        ScrollBar.vertical: ScrollBar {}
-        ColumnLayout {
-            id: body
-            y: 20
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: Math.min(parent.width - 32, 580)
-            spacing: 12
-            RowLayout {
-                Layout.fillWidth: true
-                Text { text: "Keel"; color: root.ink; font.pixelSize: 30; font.bold: true }
-                Item { Layout.fillWidth: true }
+        anchors.margins: 16
+        spacing: 12
+        Text { text: root.mode === 1 ? "Keel Balance  ·  ±7 A" : root.mode === 2 ? "Keel Balance  ·  Ride" : "Keel Balance"; font.pixelSize: 24; font.bold: true; color: root.ink }
+        Text {
+            Layout.fillWidth: true
+            text: !root.live ? "Board status unknown" : root.pending ? root.notice :
+                (root.mode === 0 ? "Disarmed" : root.mode === 1 ? "Handtest  ·  ±7 A" : "Ride  ·  Rolling") +
+                "  ·  " + root.states[root.stage]
+            color: root.disarmed && root.stage === 0 ? root.mint : root.amber
+            font.pixelSize: 19; font.bold: true; wrapMode: Text.Wrap
+        }
+        RowLayout {
+        visible: root.disarmed
+        Layout.fillWidth: true
+        spacing: 8
+        Button {
+            objectName: "handtest"
+            visible: root.disarmed
+            enabled: root.selectable
+            Layout.fillWidth: true
+            Layout.preferredHeight: 54
+            text: "Arm handtest  ·  ±7 A"
+            contentItem: Text {
+                text: parent.text; color: root.color; font.bold: true; font.pixelSize: 18
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                color: !parent.enabled ? "#879da0" : parent.down ? "#46c39c" : root.mint
+                radius: 8
+            }
+            onClicked: root.send(4)
+        }
+        Button {
+            objectName: "ride"
+            visible: root.disarmed
+            enabled: root.selectable
+            Layout.fillWidth: true
+            Layout.preferredHeight: 54
+            text: "Arm Ride  ·  rolling mount"
+            contentItem: Text {
+                text: parent.text; color: root.color; font.bold: true; font.pixelSize: 18
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                color: !parent.enabled ? "#879da0" : parent.down ? "#d49a50" : root.amber
+                radius: 8
+            }
+            onClicked: root.send(9)
+        }
+        }
+        Button {
+            objectName: "stop"
+            visible: !root.disarmed
+            Layout.fillWidth: true
+            Layout.preferredHeight: 54
+            text: "Disarm"
+            enabled: root.connected
+            contentItem: Text {
+                text: parent.text; color: "#ffffff"; font.bold: true; font.pixelSize: 18
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle { color: parent.down ? "#832a2b" : "#b53838"; radius: 8 }
+            onClicked: root.send(3)
+        }
+        Flickable {
+            objectName: "telemetry"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: width
+            contentHeight: body.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ColumnLayout {
+                id: body
+                width: parent.width
+                spacing: 12
                 Text {
-                    text: root.connected ? root.status : "Disconnected"
-                    color: root.readings.length ? root.mint : root.amber
-                    font.pixelSize: 14
-                    wrapMode: Text.Wrap
-                    Layout.maximumWidth: body.width * 0.65
+                    Layout.fillWidth: true
+                    text: root.mode === 2 ? "Ride mode: rolling mount, carve, dismount, pushback + haptic warnings." : root.mode === 0 ? "Handtest (±7 A, 30 s, both pads) or Ride (rolling mount, carve, dismount)." : "Handtest uses ±7 A, low speed, both pads, for up to 30 seconds."
+                    color: root.amber; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
-            }
-            Text {
-                text: "Bench diagnostics only. No balance control."
-                color: root.amber
-                font.pixelSize: 14
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            GridLayout {
-                columns: body.width >= 420 ? 3 : 2
-                columnSpacing: 6
-                rowSpacing: 6
-                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    text: root.notice || (!root.disarmed ? "Closing this panel does not disarm the board." :
+                        root.sampleAgeUs > 3000 ? "Waiting for a fresh sample (3 ms limit)." : root.values.length < 2 ? "Waiting for pad voltage readings." : root.values[0] > 0.6 || root.values[1] > 0.6 ? "Clear both pads (each must be at or below 0.6 V)." : Math.abs(root.values[3]) > 70 ? "Wheel moving: |ERPM| must be at or below 70." : "Both pads clear; board is ready to select a mode.")
+                    color: root.ink; font.pixelSize: 15; wrapMode: Text.Wrap
+                }
                 Repeater {
-                    model: [["Electrical speed","rpm",0], ["Iq","A",2], ["IMU pitch","°",1],
-                            ["Wheel speed","m/s",2], ["Rim force","N",1], ["Deck pitch","°",1]]
-                    Rectangle {
+                    model: ["ADC 1", "ADC 2", "Pitch", "Roll", "Wheel", "Measured Iq", "Command", "Battery"]
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        implicitHeight: 72
-                        color: "#163039"
-                        radius: 8
-                        Column {
-                            anchors.verticalCenter: parent.verticalCenter
-                            x: 12
-                            width: parent.width - 24
-                            spacing: 4
-                            Text { text: modelData[0]; color: root.muted; font.pixelSize: 13 }
-                            Text {
-                                width: parent.width
-                                text: (index < root.readings.length ? root.readings[index].toFixed(modelData[2]) : "—") + " " + modelData[1]
-                                color: index < 3 ? root.ink : root.mint
-                                font.pixelSize: 20
-                                minimumPixelSize: 12
-                                fontSizeMode: Text.HorizontalFit
-                            }
+                        Text { text: modelData; color: root.ink; font.pixelSize: 16; Layout.fillWidth: true }
+                        Text {
+                            objectName: modelData.toLowerCase()
+                            text: root.live ? root.values[index].toFixed(index === 4 ? 0 : 2) +
+                                [" V"," V","°","°"," ERPM"," A"," A"," V"][index] : "—"
+                            color: index < 2 && root.live && root.values[index] >= 1.5 ? root.mint : root.ink
+                            font.pixelSize: 16; font.bold: true
                         }
                     }
                 }
-            }
-            Text {
-                Layout.topMargin: 6
-                text: "Board calibration"
-                font.bold: true
-                font.pixelSize: 20
-                color: root.ink
-            }
-            Text {
-                Layout.fillWidth: true
-                text: "Use the torque constant per amp of Iq. Settings clear when Keel unloads."
-                color: root.muted
-                font.pixelSize: 14
-                wrapMode: Text.Wrap
-            }
-            Repeater {
-                id: inputs
-                model: root.fields
-                RowLayout {
-                    property alias value: editor.text
+                Text {
+                    objectName: "rideDiagnostics"
                     Layout.fillWidth: true
-                    Text {
-                        text: modelData[0] + " (" + modelData[1] + ")"
-                        color: root.ink
-                        font.pixelSize: 14
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                    }
-                    TextField {
-                        id: editor
-                        objectName: "field" + index
-                        enabled: root.live && !root.pending
-                        Layout.preferredWidth: 108
-                        implicitHeight: 42
-                        horizontalAlignment: TextInput.AlignRight
-                        placeholderText: modelData[2] + "…" + modelData[3]
-                        placeholderTextColor: root.muted
-                        color: root.ink
-                        font.pixelSize: 15
-                        maximumLength: 6
-                        inputMethodHints: index === 3 ? Qt.ImhFormattedNumbersOnly : Qt.ImhDigitsOnly
-                        onTextEdited: { root.dirty = true; root.notice = "" }
-                        background: Rectangle {
-                            color: "#163039"
-                            radius: 6
-                            border.color: editor.activeFocus ? root.mint : "#3c565e"
-                        }
-                    }
+                    visible: root.mode === 2 && root.rideValues.length === 9
+                    text: root.rideValues.length === 9 ? "Equilibrium " + root.rideValues[1].toFixed(1) + " A  ·  Pushback " + root.rideValues[3].toFixed(1) + "°  ·  Margin " + (root.rideValues[4]*100).toFixed(0) + "%" + (root.rideValues[4] <= 0.0 ? "  ·  WARNING" : "") : ""
+                    color: root.rideValues.length === 9 && (root.rideValues[4] <= 0.05 || Math.abs(root.rideValues[3]) >= 0.2) ? root.amber : root.ink
+                    font.pixelSize: 15; wrapMode: Text.Wrap
                 }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Button {
-                    objectName: "apply"
-                    enabled: root.live && root.dirty && !root.pending && root.draft().length === 4
+                Text {
                     Layout.fillWidth: true
-                    implicitHeight: 46
-                    onClicked: root.send(true)
-                    contentItem: Text {
-                        text: "Apply for session"
-                        color: parent.enabled ? "#0b1d23" : root.muted
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        font.bold: true
-                        font.pixelSize: 15
-                    }
-                    background: Rectangle { radius: 8; color: parent.enabled ? (parent.down ? "#62bf9d" : root.mint) : "#203c44" }
+                    text: root.live ? "Sample at " + (root.sampleUs / 1000000).toFixed(4) +
+                        " s on board clock  ·  " + (root.sampleAgeUs / 1000).toFixed(1) + " ms before reply" : ""
+                    color: root.sampleAgeUs <= 3000 ? root.ink : root.amber
+                    font.pixelSize: 13; wrapMode: Text.Wrap
                 }
-                Button {
-                    enabled: root.dirty && !root.pending
-                    text: "Discard"
-                    flat: true
-                    palette.buttonText: root.ink
-                    onClicked: { root.resetFields(); root.notice = "" }
-                }
-            }
-            Text {
-                Layout.fillWidth: true
-                color: root.muted
-                font.pixelSize: 14
-                wrapMode: Text.Wrap
-                text: root.dirty && !root.draft().length ? "Enter all four values in range. Pitch accepts one decimal place." : root.notice
             }
         }
     }

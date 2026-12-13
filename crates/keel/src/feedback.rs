@@ -18,6 +18,28 @@ pub(crate) enum WarningKind {
     Current,
 }
 
+#[derive(Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent warning conditions"
+)]
+pub(crate) struct WarningInput {
+    pub driving: bool,
+    pub margin: f32,
+    pub duty: f32,
+    pub one_sided: bool,
+    pub motor_c: f32,
+    pub fet_c: f32,
+    pub volts: f32,
+    pub min_v: f32,
+    pub max_v: f32,
+    pub current_amps: f32,
+    pub current_limit_amps: f32,
+    pub bms_high_voltage: bool,
+    pub bms_low_voltage: bool,
+    pub bms_temp: bool,
+}
+
 pub(crate) struct HapticFeedback {
     player: HapticPulsePlayer<WarningKind>,
     tone_active: bool,
@@ -50,26 +72,28 @@ impl HapticFeedback {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn select_warning_full(
         &mut self,
-        driving: bool,
-        margin: f32,
-        duty: f32,
-        one_sided: bool,
-        motor_c: f32,
-        fet_c: f32,
-        volts: f32,
-        min_v: f32,
-        max_v: f32,
-        current_amps: f32,
-        current_limit_amps: f32,
-        bms_hv: bool,
-        bms_lv: bool,
-        bms_temp: bool,
+        input: WarningInput,
         now: TimestampTicks,
     ) -> Option<WarningKind> {
-        if bms_hv || bms_lv || bms_temp {
+        let WarningInput {
+            driving,
+            margin,
+            duty,
+            one_sided,
+            motor_c,
+            fet_c,
+            volts,
+            min_v,
+            max_v,
+            current_amps,
+            current_limit_amps,
+            bms_high_voltage,
+            bms_low_voltage,
+            bms_temp,
+        } = input;
+        if bms_high_voltage || bms_low_voltage || bms_temp {
             return Some(WarningKind::Voltage);
         }
         let warning = self.select_warning(
@@ -140,7 +164,7 @@ impl HapticFeedback {
         requested: Option<WarningKind>,
         speed_mps: f32,
         now: TimestampTicks,
-        audio: &vescpkg_rs::FocAudio,
+        audio: vescpkg_rs::FocAudio,
     ) {
         match self.player.update(requested, now, Self::pattern) {
             HapticPlayback::Play(kind) => {
@@ -174,7 +198,7 @@ impl HapticFeedback {
         }
     }
 
-    pub(crate) fn silence(&mut self, audio: &vescpkg_rs::FocAudio) {
+    pub(crate) fn silence(&mut self, audio: vescpkg_rs::FocAudio) {
         self.player = HapticPulsePlayer::new();
         self.hv_timer = None;
         if self.tone_active {
@@ -271,7 +295,8 @@ impl RuntimeMonitors {
 #[cfg(test)]
 mod tests {
     use super::{
-        HapticFeedback, RuntimeMonitors, TelemetrySmoother, WarningKind, worker_loop_timing,
+        HapticFeedback, RuntimeMonitors, TelemetrySmoother, WarningInput, WarningKind,
+        worker_loop_timing,
     };
     use vescpkg_rs::{
         Angle, AngularVelocity, FilteredSlewConfig, FirmwareFault, SampleRate, TimestampTicks,
@@ -312,20 +337,22 @@ mod tests {
         bms: [bool; 3],
     ) -> Option<WarningKind> {
         feedback.select_warning_full(
-            true,
-            0.5,
-            0.2,
-            false,
-            25.0,
-            25.0,
-            63.0,
-            45.0,
-            66.0,
-            current,
-            20.0,
-            bms[0],
-            bms[1],
-            bms[2],
+            WarningInput {
+                driving: true,
+                margin: 0.5,
+                duty: 0.2,
+                one_sided: false,
+                motor_c: 25.0,
+                fet_c: 25.0,
+                volts: 63.0,
+                min_v: 45.0,
+                max_v: 66.0,
+                current_amps: current,
+                current_limit_amps: 20.0,
+                bms_high_voltage: bms[0],
+                bms_low_voltage: bms[1],
+                bms_temp: bms[2],
+            },
             TimestampTicks::from_ticks(0),
         )
     }
@@ -431,7 +458,7 @@ mod tests {
         let mut feedback = HapticFeedback::new();
         let _ = select(&mut feedback, true, 0.2, 64.6, 10);
         assert!(feedback.hv_timer.is_some());
-        feedback.silence(&FirmwareTest::new().audio());
+        feedback.silence(FirmwareTest::new().audio());
         assert_eq!(feedback.hv_timer, None);
     }
 

@@ -49,6 +49,7 @@ const THRESHOLDS: BmsThresholds = BmsThresholds::new(
 );
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent BMS alert flags")]
 pub(crate) struct BmsStatus {
     pub(crate) active: bool,
     pub(crate) cell_over_voltage: bool,
@@ -151,7 +152,7 @@ impl Default for BmsGuard {
 
 #[cfg(test)]
 mod tests {
-    use super::{BmsGuard, bms_sample_from_lisp_args};
+    use super::{BmsGuard, BmsStatus, bms_sample_from_lisp_args};
     use vescpkg_rs::test_support::FirmwareTest;
     use vescpkg_rs::{BmsSample, LispArgs, LispValue, TimestampTicks, VescSeconds};
 
@@ -213,7 +214,7 @@ mod tests {
         for tick in [0, 3_000, 60_000] {
             assert_eq!(
                 guard.refresh(TimestampTicks::from_ticks(tick)),
-                Default::default()
+                BmsStatus::default()
             );
         }
     }
