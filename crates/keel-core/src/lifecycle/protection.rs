@@ -43,6 +43,13 @@ impl Envelope {
     /// directions receive only the smaller of drive and braking authority.
     #[must_use]
     pub fn check(self, e: Electrical, wheel_speed_mps: f32) -> Protection {
+        if !(e.duty.abs() < self.max_abs_duty && self.max_abs_duty <= 1.) {
+            return Protection::Blocked;
+        }
+        self.phase_limits(e, wheel_speed_mps)
+    }
+
+    fn phase_limits(self, e: Electrical, wheel_speed_mps: f32) -> Protection {
         if !(e.traction
             && !e.firmware_fault
             && wheel_speed_mps.is_finite()
@@ -57,9 +64,7 @@ impl Envelope {
             && self.max_motor_c.is_finite()
             && (-40. ..self.max_motor_c).contains(&e.motor_c)
             && self.max_fet_c.is_finite()
-            && (-40. ..self.max_fet_c).contains(&e.fet_c)
-            && e.duty.abs() < self.max_abs_duty
-            && self.max_abs_duty <= 1.)
+            && (-40. ..self.max_fet_c).contains(&e.fet_c))
         {
             return Protection::Blocked;
         }
@@ -77,5 +82,95 @@ impl Envelope {
             }
         };
         Protection::Available(caps)
+    }
+}
+
+/// Pack current allowances in positive magnitudes, after external derating.
+/// The motor model assumes direct drive, no field weakening and no auxiliaries.
+#[derive(Debug, Clone, Copy)]
+pub struct Supply {
+    /// Available discharge current in amps.
+    pub discharge_a: f32,
+    /// Available charge current in amps. Zero forbids modeled regeneration.
+    pub charge_a: f32,
+    /// Per-phase resistance in ohms.
+    pub resistance_ohm: f32,
+}
+
+impl Supply {
+    /// Intersect signed phase limits with the pack power budget. Use motor
+    /// speed relative to the stator in rad/s, before deck gyro compensation.
+    #[must_use]
+    pub fn limit(self, phase: Bounds, volts: f32, rotor: f32) -> Option<Bounds> {
+        if !(phase.usable()
+            && volts > 0.
+            && volts.is_finite()
+            && self.discharge_a > 0.
+            && self.charge_a >= 0.
+            && self.resistance_ohm > 0.
+            && self.resistance_ohm.is_finite()
+            && rotor.is_finite())
+        {
+            return None;
+        }
+        let discharge = volts * self.discharge_a;
+        let charge = volts * self.charge_a;
+        if !discharge.is_finite() || !charge.is_finite() {
+            return None;
+        }
+        let limit = |amps: f32| {
+            let emf = crate::ride::KT * rotor * amps.signum();
+            // No copper-loss credit for charging. This keeps the feasible
+            // interval connected to zero across the regen power turning point.
+            let mut hi = amps.abs();
+            if emf < 0. {
+                hi = hi.min(charge / -emf);
+            }
+            let watts = |i: f32| (emf + 1.5 * self.resistance_ohm * i) * i;
+            if watts(hi) <= discharge {
+                return hi;
+            }
+            // The discharge constraint cuts the nonnegative axis once, even
+            // in the braking quadrant. Return the feasible side within 4 mA.
+            let mut lo = 0.;
+            for _ in 0..14 {
+                let mid = (hi + lo) * 0.5;
+                if watts(mid) <= discharge {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let bounded = Bounds {
+            low: -limit(phase.low),
+            high: limit(phase.high),
+        };
+        bounded.usable().then_some(bounded)
+    }
+}
+
+impl Envelope {
+    /// Compute the constrained phase interval and remaining terrain assistance.
+    /// Input speed is relative wheel surface speed in m/s. A duty warning
+    /// suppresses assistance while preserving available feedback current.
+    #[must_use]
+    pub fn rolling(self, e: Electrical, supply: Supply, wheel: f32) -> (Protection, f32) {
+        if !(e.duty.abs() <= 1. && self.max_abs_duty > 0. && self.max_abs_duty <= 1.) {
+            return (Protection::Blocked, 0.);
+        }
+        let Protection::Available(phase) = self.phase_limits(e, wheel) else {
+            return (Protection::Blocked, 0.);
+        };
+        let Some(bounds) = supply.limit(phase, e.volts, wheel / crate::ride::RADIUS) else {
+            return (Protection::Blocked, 0.);
+        };
+        // Fade over the final 10 duty points, 2 V or 5 °C before warning.
+        let duty = (self.max_abs_duty.min(0.80) - e.duty.abs()) / 0.10;
+        let voltage = ((e.volts - self.min_v).min(self.max_v - e.volts) - 1.) / 2.;
+        let thermal = ((self.max_motor_c - e.motor_c).min(self.max_fet_c - e.fet_c) - 2.) / 5.;
+        let margin = duty.min(voltage).min(thermal).clamp(0., 1.);
+        (Protection::Available(bounds), margin)
     }
 }

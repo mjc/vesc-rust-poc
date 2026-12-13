@@ -1,5 +1,5 @@
-//! Bench-only engagement policy. Treat a missing interlock or pad as a stop.
-//! This intentionally excludes riding, moving dismounts and high-speed recovery.
+//! Acquisition, contact and output ownership. Handtest requires both zones
+//! continuously. Rolling contact has its own mount and dismount policy.
 use crate::balance::{Bounds, Controller, Observation};
 use crate::ride::Ride;
 
@@ -42,7 +42,7 @@ pub struct Frame {
     pub protection: Protection,
 }
 
-/// First cause of bench inhibition.
+/// First cause of inhibition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     /// Stale, repeated, future or discontinuous input.
@@ -53,7 +53,7 @@ pub enum Stop {
     Limits,
     /// Unexpected pad reading or loss of contact.
     Contact,
-    /// Outside the bench pitch or roll envelope.
+    /// Outside the pitch or roll envelope.
     Attitude,
     /// Outside the near-stationary bench speed envelope.
     Speed,
@@ -167,13 +167,7 @@ impl<C: Default> Fixture<C> {
         }
     }
 
-    fn advance(
-        &mut self,
-        f: Frame,
-        now: u32,
-        issued: f32,
-        solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
-    ) -> Result<Decision, Stop> {
+    fn acquire(&mut self, f: Frame, now: u32, issued: f32) -> Result<Bounds, Stop> {
         let time = f.acquired_us;
         let s = f.sample;
         if now.wrapping_sub(time) > MAX_AGE_US
@@ -195,11 +189,12 @@ impl<C: Default> Fixture<C> {
         let Protection::Available(bounds) = f.protection else {
             return Err(Stop::Limits);
         };
-        if !((-60. ..0.).contains(&bounds.low) && bounds.high > 0. && bounds.high <= 60.) {
+        if !bounds.usable() {
             return Err(Stop::Limits);
         }
         if !(s.pitch.is_finite()
             && f.roll.is_finite()
+            && f.vertical.is_finite()
             && s.speed.is_finite()
             && s.rate.abs() <= 12.
             && s.iq.abs() <= 150.
@@ -209,6 +204,22 @@ impl<C: Default> Fixture<C> {
         }
         if f.pads == Pads::Invalid {
             return Err(Stop::Contact);
+        }
+        Ok(bounds)
+    }
+
+    fn advance(
+        &mut self,
+        f: Frame,
+        now: u32,
+        issued: f32,
+        solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
+    ) -> Result<Decision, Stop> {
+        let time = f.acquired_us;
+        let s = f.sample;
+        let bounds = self.acquire(f, now, issued)?;
+        if bounds.low >= 0. || bounds.high <= 0. {
+            return Err(Stop::Limits);
         }
         if !matches!(self.phase, Phase::Engaged)
             && (s.speed.abs() > 0.1
@@ -277,8 +288,11 @@ impl<C: Default> Fixture<C> {
 #[cfg(test)]
 mod tests;
 
+mod rolling;
+pub use rolling::Rolling;
+
 mod protection;
-pub use protection::{Electrical, Envelope};
+pub use protection::{Electrical, Envelope, Supply};
 
 impl<C: Default> Fixture<C> {
     /// Check from the independent recorder clock, even if callbacks stop.

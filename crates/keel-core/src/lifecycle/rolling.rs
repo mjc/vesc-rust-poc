@@ -1,0 +1,139 @@
+//! Rolling engagement and heel lift. Has no firmware or motor access.
+use super::{Decision, Fixture, Frame, Pads, Phase, Ride, Stop};
+
+/// One acquisition stream, including release and remount after an interruption.
+#[derive(Default)]
+pub struct Rolling {
+    session: Fixture<Ride>,
+    contact_lost: Option<u32>,
+    pushback: f32,
+}
+
+// Refloat's 200 ERPM heel-lift threshold at 15 pole pairs.
+const HEEL_LIFT: f32 = 200. * core::f32::consts::TAU * crate::ride::RADIUS / (60. * 15.);
+
+impl Rolling {
+    /// The signed nose-up offset after rate limiting, in degrees.
+    #[must_use]
+    pub const fn pushback_deg(&self) -> f32 {
+        self.pushback
+    }
+
+    /// Consume a paired observation. A stop revokes the proposal and all
+    /// controller history. A new engagement needs fresh evidence of release.
+    /// Margin runs from one in ordinary riding to zero at a warning limit.
+    pub fn tick(&mut self, f: Frame, now: u32, margin: f32) -> Decision {
+        match self.advance(f, now, margin) {
+            Ok(result) => result,
+            Err(reason) => {
+                *self = Self::default();
+                Decision::Stopped(reason)
+            }
+        }
+    }
+
+    /// Independent watchdog for a completely silent acquisition stream.
+    pub fn expire(&mut self, now: u32) -> Option<Stop> {
+        let reason = self.session.expire(now)?;
+        *self = Self::default();
+        Some(reason)
+    }
+
+    fn advance(&mut self, f: Frame, now: u32, margin: f32) -> Result<Decision, Stop> {
+        let bounds = self.session.acquire(f, now, 0.)?;
+        if !(0. ..=1.).contains(&margin) {
+            return Err(Stop::Limits);
+        }
+        let s = f.sample;
+        let time = f.acquired_us;
+        let phase = &mut self.session.phase;
+        if !matches!(phase, Phase::Engaged) {
+            if bounds.low >= 0. || bounds.high <= 0. {
+                return Err(Stop::Limits);
+            }
+            // Clear pads can be observed with the tail resting on the ground.
+            // Readiness must survive the rider bringing the deck to level.
+            if (s.speed - s.rate * crate::ride::RADIUS).abs() > 0.1 {
+                *phase = Phase::Locked;
+                return Ok(Decision::Waiting);
+            }
+            if matches!(phase, Phase::Locked | Phase::Releasing(_)) {
+                if f.pads != Pads::Released {
+                    *phase = Phase::Locked;
+                    return Ok(Decision::Waiting);
+                }
+                let since = if let Phase::Releasing(t) = phase {
+                    *t
+                } else {
+                    time
+                };
+                if time.wrapping_sub(since) < 100_000 {
+                    *phase = Phase::Releasing(since);
+                    return Ok(Decision::Waiting);
+                }
+                *phase = Phase::Ready;
+            }
+            if f.pads != Pads::Both
+                || s.pitch.abs() > 4_f32.to_radians()
+                || f.roll.abs() > 45_f32.to_radians()
+                || s.rate.abs() > 0.15
+                || margin <= 0.
+            {
+                *phase = Phase::Ready;
+                return Ok(Decision::Ready);
+            }
+            let since = if let Phase::Settling(t) = phase {
+                *t
+            } else {
+                time
+            };
+            if time.wrapping_sub(since) < 150_000 {
+                *phase = Phase::Settling(since);
+                return Ok(Decision::Settling);
+            }
+            *phase = Phase::Engaged;
+        }
+        if s.pitch.abs() > 0.27 || f.roll.abs() > 60_f32.to_radians() {
+            return Err(Stop::Attitude);
+        }
+        let rotor_speed = s.speed - crate::ride::RADIUS * s.rate;
+        let slow = rotor_speed.abs() < HEEL_LIFT;
+        // Pitch is nose-down positive in Keel. A tail drop while rolling
+        // forward has the opposite sign to rotor travel.
+        if f.pads == Pads::Released
+            && slow
+            && s.pitch.abs() > 14_f32.to_radians()
+            && s.pitch * rotor_speed < 0.
+        {
+            return Err(Stop::Contact);
+        }
+        let absent = f.pads == Pads::Released || (f.pads == Pads::One && slow);
+        if absent {
+            let since = *self.contact_lost.get_or_insert(time);
+            if time.wrapping_sub(since) >= 250_000 {
+                return Err(Stop::Contact);
+            }
+        } else {
+            self.contact_lost = None;
+        }
+        // Shed optional terrain assistance before introducing a warning
+        // reference. Do not command a direction from encoder noise at rest.
+        let target = if margin <= 0. && !slow && !absent {
+            5_f32.copysign(rotor_speed)
+        } else {
+            0.
+        };
+        let step = 3. * s.dt;
+        self.pushback += (target - self.pushback).clamp(-step, step);
+        let assistance = if absent || self.pushback.abs() > f32::EPSILON {
+            0.
+        } else {
+            margin
+        };
+        self.session
+            .controller
+            .control(s, f.vertical, bounds, assistance, self.pushback)
+            .map(Decision::Request)
+            .ok_or(Stop::Sensor)
+    }
+}

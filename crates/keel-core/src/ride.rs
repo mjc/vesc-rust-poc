@@ -3,7 +3,7 @@ use crate::balance::{Bounds, Observation, relax};
 
 /// Assumed loaded radius in metres for the Pint fixture.
 pub const RADIUS: f32 = 0.1325;
-const KT: f32 = 0.62775;
+pub(crate) const KT: f32 = 0.62775;
 const MASS: f32 = (150. + 27.) * 0.453_592_37;
 const EFFECTIVE_MASS: f32 = MASS + 0.06 / (RADIUS * RADIUS);
 const WEIGHT: f32 = MASS * 9.81;
@@ -49,6 +49,17 @@ impl Ride {
     /// Return a phase-current proposal in amps. Vertical acceleration is in
     /// world m/s², gravity removed. Invalid samples discard the entire history.
     pub fn update(&mut self, s: Observation, vertical: f32, bounds: Bounds) -> Option<f32> {
+        self.control(s, vertical, bounds, 1., 0.)
+    }
+
+    pub(crate) fn control(
+        &mut self,
+        s: Observation,
+        vertical: f32,
+        bounds: Bounds,
+        assistance: f32,
+        pushback_deg: f32,
+    ) -> Option<f32> {
         const SCALE: f32 = 0.6075 / KT;
         if !(crate::lifecycle::IMU_PERIOD.contains(&s.dt)
             && s.pitch.abs() <= 0.27
@@ -74,8 +85,15 @@ impl Ride {
         // centering and soft start. The load term has no integral authority.
         let rate = (0.6 * s.rate.to_degrees() * SCALE).clamp(-self.rate_limit, self.rate_limit);
         self.rate_limit = (self.rate_limit + 100. * s.dt).min(60.);
-        let feedback = 20. * (pitch - center) * SCALE + rate;
-        let support = self.terrain(s, vertical);
+        let feedback = 20. * (pitch - center + pushback_deg) * SCALE + rate;
+        let support = if assistance > 0. {
+            self.terrain(s, vertical)
+        } else {
+            // Do not replay a load inferred during lost contact.
+            self.speed = s.speed;
+            self.load_n = 0.;
+            0.
+        };
         let alpha = relax(core::f32::consts::TAU * 25. * s.dt);
         self.filtered =
             bounds.project(self.filtered + alpha * (bounds.project(feedback) - self.filtered));
@@ -86,7 +104,7 @@ impl Ride {
         } else {
             0.
         };
-        Some(bounds.project(self.filtered + extra))
+        Some(bounds.project(self.filtered + assistance * extra))
     }
 }
 

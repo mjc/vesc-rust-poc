@@ -419,3 +419,125 @@ fn handtest_uses_ride_control_and_only_limits_current() {
         }
     }
 }
+
+#[test]
+fn rolling_mount_carve_and_heel_lift_across_clock_wrap() {
+    for direction in [-1., 1.] {
+        let mut runtime = Rolling::default();
+        let mut f = frame();
+        f.acquired_us = u32::MAX - 450_000;
+        let mut step = |mut f: Frame, ticks: u32| {
+            let mut result = Decision::Waiting;
+            for _ in 0..ticks {
+                f.acquired_us = f.acquired_us.wrapping_add(2000);
+                result = runtime.tick(f, f.acquired_us, 1.);
+            }
+            result
+        };
+        f.sample.pitch = 0.34;
+        assert_eq!(step(f, 52), Decision::Ready);
+        f.acquired_us = f.acquired_us.wrapping_add(104_000);
+        f.pads = Pads::Both;
+        f.sample.pitch = 0.;
+        assert_eq!(step(f, 76), Decision::Request(0.));
+        f.acquired_us = f.acquired_us.wrapping_add(152_000);
+        f.sample.speed = 4. * direction;
+        f.roll = 0.35;
+        f.pads = Pads::One;
+        f.sample.pitch = 0.012 * direction;
+        assert!(matches!(step(f, 220), Decision::Request(a) if a*direction > 7.));
+        f.acquired_us = f.acquired_us.wrapping_add(440_000);
+        f.sample.speed = 0.;
+        f.roll = 0.;
+        assert!(matches!(step(f, 125), Decision::Request(_)));
+        f.acquired_us = f.acquired_us.wrapping_add(250_000);
+        assert_eq!(step(f, 1), Decision::Stopped(Stop::Contact));
+        f.acquired_us = f.acquired_us.wrapping_add(2000);
+        f.pads = Pads::Both;
+        assert_eq!(step(f, 150), Decision::Waiting);
+    }
+}
+
+#[test]
+fn pack_authority_uses_relative_rotor_speed_and_preserves_signed_power_limits() {
+    let supply = Supply {
+        discharge_a: 18.,
+        charge_a: 5.,
+        resistance_ohm: 0.04,
+    };
+    for direction in [-1., 1.] {
+        for i in 0_u16..=200 {
+            let omega = direction * f32::from(i);
+            let caps = supply.limit(Bounds::symmetric(60.), 57., omega).unwrap();
+            for j in -20_i16..=20 {
+                let amps = (f32::from(j) * 3.).clamp(caps.low, caps.high);
+                let power = 0.62775 * omega * amps + 1.5 * 0.04 * amps * amps;
+                assert!((-285.001..=1026.001).contains(&power));
+            }
+            if i == 0 {
+                assert!(caps.high >= 59.99 && caps.low <= -59.99);
+            }
+            if i == 200 {
+                assert!(caps.high > 2. && caps.low < -2. && caps.high < 9. && caps.low > -9.);
+            }
+        }
+    }
+    assert!(supply.limit(Bounds::symmetric(40.), f32::NAN, 0.).is_none());
+}
+
+#[test]
+fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
+    for sign in [-1., 1.] {
+        let mut f = frame();
+        let mut runtime = Rolling::default();
+        f.sample.pitch = 0.;
+        for k in 0..=130 {
+            f.acquired_us += 2000;
+            f.pads = if k < 55 { Pads::Released } else { Pads::Both };
+            runtime.tick(f, f.acquired_us, 1.);
+        }
+        f.sample.speed = sign * 6.;
+        let envelope = Envelope {
+            drive_a: 40.,
+            brake_a: 30.,
+            min_v: 46.,
+            max_v: 63.,
+            max_motor_c: 80.,
+            max_fet_c: 75.,
+            max_abs_duty: 0.95,
+        };
+        let e = Electrical {
+            volts: 58.,
+            motor_c: 34.,
+            fet_c: 28.,
+            duty: sign * 0.81,
+            traction: true,
+            firmware_fault: false,
+        };
+        let supply = Supply {
+            discharge_a: 20.,
+            charge_a: 5.,
+            resistance_ohm: 0.04,
+        };
+        let (protection, margin) = envelope.rolling(e, supply, f.sample.speed);
+        f.protection = protection;
+        assert!(margin.abs() < f32::EPSILON);
+        for _ in 0..50 {
+            f.acquired_us += 2000;
+            let Decision::Request(amps) = runtime.tick(f, f.acquired_us, margin) else {
+                panic!()
+            };
+            assert!(amps * sign > 0.);
+        }
+        assert!((runtime.pushback_deg() - sign * 0.3).abs() < 0.001);
+        f.pads = Pads::Released;
+        f.sample.speed = sign * 0.05;
+        f.sample.pitch = -sign * 0.25;
+        f.acquired_us += 2000;
+        assert_eq!(
+            runtime.tick(f, f.acquired_us, 1.),
+            Decision::Stopped(Stop::Contact)
+        );
+        assert!(runtime.pushback_deg().abs() < f32::EPSILON);
+    }
+}
