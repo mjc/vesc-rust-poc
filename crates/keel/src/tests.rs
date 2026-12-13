@@ -109,6 +109,7 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
     let (mut config, resistance) = config_store::decode_vesc_tool_config(&default_image)
         .expect("decode installed VESC Tool config");
     config.drive_a = 54.0;
+    config.charge_a = 0.0;
     let updated = config_store::encode_vesc_tool_config(config, resistance);
     assert!(
         package
@@ -118,6 +119,10 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
     assert_eq!(
         package.current_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(),
         Some(updated)
+    );
+    assert_eq!(
+        package.with_state(|state| state.config.charge_a.to_bits()),
+        Some(0.0_f32.to_bits())
     );
     package.with_state_mut(|state| state.driving = true);
     assert!(
@@ -135,6 +140,70 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
     );
 
     assert!(package.stop());
+}
+
+#[test]
+fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel");
+    let mut worker = package.worker::<Worker>().expect("start worker");
+    fw.set_clock_ticks(20);
+    assert!(
+        package
+            .imu_read::<Sample>(pitch_rate_imu_sample())
+            .is_some()
+    );
+    assert!(worker.step().is_some());
+
+    let mut request = [0; 56];
+    request[..6].copy_from_slice(b"KEEL\x02\x0b");
+    request[6] = 0;
+    let values = [
+        0.133_f32, 0.628, 80.0, 0.015, 0.0, 41.0, 35.0, 22.0, 0.0, 45.0, 66.0,
+    ];
+    for (index, value) in values.into_iter().enumerate() {
+        request[8 + index * 4..12 + index * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    request[52..54].copy_from_slice(&15_u16.to_le_bytes());
+    let accepted_reply = package
+        .dispatch_app_data(&request)
+        .expect("production app-data callback");
+    let accepted = accepted_reply.as_bytes().expect("config reply");
+    assert_eq!(accepted[6], 1);
+    assert_eq!(accepted[8..12], 0.133_f32.to_le_bytes());
+
+    fw.set_clock_ticks(40);
+    assert!(worker.step().is_some());
+    let saved_reply = package
+        .dispatch_app_data(b"KEEL\x02\x0d")
+        .expect("persistence reply");
+    let saved = saved_reply.as_bytes().expect("status bytes");
+    assert_eq!(saved[7], ConfigPersistenceStatus::Saved as u8);
+    assert_eq!(u32::from_le_bytes(saved[8..12].try_into().unwrap()), 2);
+
+    let (persisted, _, restored) =
+        fw.with_effects(|effects| config_store::load_or_calibrate(*fw.firmware(), effects));
+    assert!(restored);
+    assert_eq!(persisted.charge_a.to_bits(), 0.0_f32.to_bits());
+    assert_eq!(persisted.drive_a.to_bits(), 41.0_f32.to_bits());
+
+    drop(worker);
+    assert!(package.stop());
+    let restarted = fw.start_package::<Keel>().expect("restart Keel");
+    let mut restarted_worker = restarted.worker::<Worker>().expect("restart worker");
+    assert_eq!(
+        restarted.with_state(|state| state.config.charge_a.to_bits()),
+        Some(0.0_f32.to_bits())
+    );
+    assert_eq!(
+        restarted.with_state(|state| state.config.drive_a.to_bits()),
+        Some(41.0_f32.to_bits())
+    );
+    restarted_worker.step();
 }
 
 #[test]

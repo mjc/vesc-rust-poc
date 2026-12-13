@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn keel_image_round_trips_zero_and_vesc_charge_limits() {
-        for charge_a in [0.0, 40.0] {
+        for charge_a in [0.0, 0.5, 40.0] {
             let config = super::super::Config {
                 charge_a,
                 drive_a: 41.0,
@@ -624,6 +624,39 @@ mod tests {
             assert_eq!(restored.charge_a.to_bits(), charge_a.to_bits());
             assert_eq!(restored.drive_a.to_bits(), 41.0_f32.to_bits());
             assert_eq!(restored.min_v.to_bits(), 46.5_f32.to_bits());
+        }
+    }
+
+    #[test]
+    fn charge_limits_reject_corrupt_nan_and_negative_values_in_both_images() {
+        let mut corrupt = encode_image(super::super::Config::default(), 0.05);
+        corrupt[60] ^= 1;
+        assert!(decode_image(&corrupt).is_none());
+
+        for charge_a in [f32::NAN, -0.5] {
+            let config = super::super::Config {
+                charge_a,
+                ..super::super::Config::default()
+            };
+            assert!(decode_image(&encode_image(config, 0.05)).is_none());
+            assert!(decode_vesc_tool_config(&encode_vesc_tool_config(config, 0.05)).is_none());
+        }
+
+        for charge_a in [0.0, 0.5] {
+            let config = super::super::Config {
+                charge_a,
+                ..super::super::Config::default()
+            };
+            let image = encode_image(config, 0.05);
+            assert_eq!(
+                decode_image(&image).unwrap().0.charge_a.to_bits(),
+                charge_a.to_bits()
+            );
+            let tool = encode_vesc_tool_config(config, 0.05);
+            assert_eq!(
+                decode_vesc_tool_config(&tool).unwrap().0.charge_a.to_bits(),
+                charge_a.to_bits()
+            );
         }
     }
 
