@@ -234,6 +234,10 @@ impl Rig {
                     adc: [0.; 2],
                     volts: 59.,
                     erpm: 0.,
+                    margin: 1.,
+                    duty: 0.,
+                    motor_c: 25.,
+                    fet_c: 25.,
                 },
                 time,
                 &self.motor,
@@ -254,6 +258,18 @@ impl Rig {
         rig.run(85, Pads::Both);
         assert!(rig.session.driving);
         rig
+    }
+
+    fn arm_ride(&mut self) {
+        let t = self.input.acquired_us.wrapping_add(500);
+        let status = self
+            .session
+            .packet(b"KEEL\x02\x00", t, &self.motor)
+            .unwrap();
+        let mut request = *b"KEEL\x02\x09\0\0\0\0";
+        request[6..10].copy_from_slice(&status[8..12]);
+        self.session.packet(&request, t, &self.motor).unwrap();
+        self.input.protection = Protection::Available(Bounds::symmetric(55.));
     }
 }
 
@@ -360,6 +376,9 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             generation: s.generation,
             count: s.count,
             issued: s.issued,
+            mode: s.mode,
+            config: s.config,
+            margin: 1.,
         };
         match cause {
             0 => s.watchdog(t.wrapping_add(3100), &rig.motor),
@@ -445,7 +464,7 @@ fn feedback_and_panel_use_current_in_command_direction() {
             let status = package.app_data::<Panel>(b"KEEL\x02\x00").unwrap();
             assert_eq!(&status.reply().unwrap()[40..44], &directional.to_le_bytes());
         } else {
-            assert_eq!(reading.reject(false), Some(6));
+            assert_eq!(reading.reject(false, false), Some(6));
         }
         assert!(package.stop());
     }
@@ -565,6 +584,9 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
             generation: rig.session.generation,
             count: rig.session.count,
             issued: rig.session.issued,
+            mode: rig.session.mode,
+            config: rig.session.config,
+            margin: 1.,
         };
         let issued = rig.motor.calls.get();
         if superseded {
@@ -601,6 +623,290 @@ fn old_panel_requests_cannot_arm_the_higher_limit() {
         assert!(rig.session.packet(&request, t, &rig.motor).is_none());
         assert!(!rig.session.armed);
     }
+}
+
+#[test]
+fn ride_arm_uses_fresh_challenge_and_reports_mode_two() {
+    let mut rig = Rig::default();
+    let t = rig.input.acquired_us.wrapping_add(500);
+    let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
+    let mut req = *b"KEEL\x02\x09\0\0\0\0";
+    req[6..10].copy_from_slice(&status[8..12]);
+    let reply = rig.session.packet(&req, t, &rig.motor).unwrap();
+    assert_eq!(&reply[..8], b"KEEL\x02\x01\x02\x01");
+    assert!(rig.session.armed);
+    assert_eq!(rig.session.packet(&req, t, &rig.motor).unwrap()[5], 0);
+}
+
+#[test]
+fn rolling_mode_accepts_speed_above_handtest_cutoff_and_one_zone_carve() {
+    let mut rig = Rig::default();
+    let t = rig.input.acquired_us.wrapping_add(500);
+    let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
+    let mut req = *b"KEEL\x02\x09\0\0\0\0";
+    req[6..10].copy_from_slice(&status[8..12]);
+    rig.session.packet(&req, t, &rig.motor).unwrap();
+    rig.run(55, Pads::Released);
+    rig.run(85, Pads::Both);
+    assert!(rig.session.armed);
+    rig.input.sample.speed = 1.2;
+    rig.run(1, Pads::One);
+    assert!(
+        rig.session.armed,
+        "rolling ride must not use handtest speed or both-pad vetoes"
+    );
+    assert_eq!(rig.session.mode as u8, 2);
+}
+
+#[test]
+fn config_read_write_is_atomic_and_ram_only() {
+    let mut rig = Rig::default();
+    let t = rig.input.acquired_us.wrapping_add(500);
+    let before = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
+    assert_eq!(&before[..7], b"KEEL\x02\x0a\x01");
+    let mut req = [0; 56];
+    req[..6].copy_from_slice(b"KEEL\x02\x0b");
+    req[6] = 0;
+    let fields = [
+        0.1325_f32,
+        0.62775,
+        177. * 0.453_592_37,
+        0.06,
+        0.,
+        55.,
+        35.,
+        22.,
+        6.,
+        45.,
+        63.,
+    ];
+    for (i, v) in fields.into_iter().enumerate() {
+        req[8 + i * 4..12 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    req[52..54].copy_from_slice(&15_u16.to_le_bytes());
+    let accepted = rig.session.packet(&req, t, &rig.motor).unwrap();
+    assert_eq!(accepted[6], 1);
+    req[32..36].copy_from_slice(&0_f32.to_le_bytes());
+    let rejected = rig.session.packet(&req, t, &rig.motor).unwrap();
+    assert_eq!(rejected[6], 0);
+    assert_eq!(&rejected[8..54], &accepted[8..54]);
+    rig.run(1, Pads::Released);
+    rig.arm();
+    let t = rig.input.acquired_us.wrapping_add(500);
+    let armed = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
+    let mut write = req;
+    write[32..36].copy_from_slice(&40_f32.to_le_bytes());
+    let rejected = rig.session.packet(&write, t, &rig.motor).unwrap();
+    assert_eq!(rejected[6], 0);
+    assert_eq!(&rejected[8..54], &armed[8..54]);
+}
+
+#[test]
+fn ride_stays_engaged_through_cruise_carving_and_slow_heel_lift() {
+    let mut rig = Rig::default();
+    rig.arm_ride();
+    rig.run(55, Pads::Released);
+    rig.run(85, Pads::Both);
+    assert!(rig.session.driving);
+
+    rig.input.sample.speed = 0.9;
+    rig.run(1, Pads::Both);
+    assert!(rig.session.driving);
+    assert!(rig.session.issued.abs() > 7.);
+    rig.run(15_050, Pads::Both);
+    assert!(
+        rig.session.armed && rig.session.driving,
+        "Ride has no 30 s timeout"
+    );
+
+    rig.run(1, Pads::One);
+    assert!(
+        rig.session.driving,
+        "one-pad carve above heel-lift speed must continue"
+    );
+    rig.input.sample.speed = 0.1;
+    rig.run(126, Pads::One);
+    assert_eq!(rig.session.stage, 8);
+    assert!(!rig.session.armed && !rig.session.driving);
+    assert_eq!(rig.motor.releases.get(), 1);
+}
+
+#[test]
+fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
+    let mut rig = Rig::default();
+    rig.arm_ride();
+    rig.run(55, Pads::Released);
+    rig.run(85, Pads::Both);
+    rig.input.sample.speed = 1.;
+    rig.run(1, Pads::Both);
+    for _ in 0..80 {
+        rig.input.acquired_us = rig.input.acquired_us.wrapping_add(2000);
+        rig.input.pads = Pads::Both;
+        rig.session.publish(
+            Reading {
+                frame: rig.input,
+                adc: [0.; 2],
+                volts: 59.,
+                erpm: 0.,
+                margin: 0.,
+                duty: 0.85,
+                motor_c: 25.,
+                fet_c: 26.,
+            },
+            rig.input.acquired_us,
+            &rig.motor,
+        );
+        let now = rig.input.acquired_us;
+        let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
+        let result = rig.worker.solve(&job, now);
+        if let Some(rolling) = rig.worker.rolling.as_ref() {
+            rig.session.diagnostics.equilibrium = rolling.equilibrium_amps();
+            rig.session.diagnostics.attitude = rolling.attitude_amps();
+            rig.session.diagnostics.pushback = rolling.pushback_deg();
+        }
+        rig.session.finish(&job, result, now + 400, 300, &rig.motor);
+    }
+    assert!(rig.session.armed);
+    assert!(rig.session.diagnostics.pushback.abs() > f32::EPSILON);
+    let reply = rig
+        .session
+        .packet(
+            b"KEEL\x02\x0c",
+            rig.input.acquired_us.wrapping_add(500),
+            &rig.motor,
+        )
+        .unwrap();
+    assert_eq!(&reply[6..8], &[2, 4]);
+    let values: [f32; 9] = core::array::from_fn(|i| {
+        f32::from_le_bytes(reply[12 + i * 4..16 + i * 4].try_into().unwrap())
+    });
+    assert!(values[0].abs() > f32::EPSILON);
+    assert!(values[3].abs() > f32::EPSILON);
+    assert!(values[4].abs() <= f32::EPSILON);
+    assert!(values[..8].iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn ride_fault_stops_release_the_motor() {
+    for fault in 0..3 {
+        let mut rig = Rig::default();
+        rig.arm_ride();
+        rig.run(55, Pads::Released);
+        rig.run(85, Pads::Both);
+        assert!(rig.session.driving);
+        match fault {
+            0 => {
+                rig.input.sample.pitch = 0.28;
+                rig.run(1, Pads::Both);
+                assert_eq!(rig.session.stage, 9);
+            }
+            1 => {
+                rig.input.protection = Protection::Blocked;
+                rig.run(1, Pads::Both);
+                assert_eq!(rig.session.stage, 7);
+            }
+            _ => {
+                let t = rig.input.acquired_us.wrapping_add(3101);
+                rig.session.watchdog(t, &rig.motor);
+                assert_eq!(rig.session.stage, 5);
+            }
+        }
+        assert!(!rig.session.armed && !rig.session.driving);
+        assert_eq!(rig.motor.releases.get(), 1);
+    }
+}
+
+#[test]
+fn handtest_rebuild_and_stop_preserve_custom_board_params() {
+    let mut rig = Rig::default();
+    let mut request = [0; 56];
+    request[..6].copy_from_slice(b"KEEL\x02\x0b");
+    let fields = [
+        0.1325_f32,
+        0.4,
+        80.5 * 0.453_592_37,
+        0.06,
+        0.,
+        55.,
+        35.,
+        22.,
+        6.,
+        45.,
+        63.,
+    ];
+    for (i, value) in fields.into_iter().enumerate() {
+        request[8 + i * 4..12 + i * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    request[52..54].copy_from_slice(&15_u16.to_le_bytes());
+    assert_eq!(
+        rig.session
+            .packet(&request, rig.input.acquired_us, &rig.motor)
+            .unwrap()[6],
+        1
+    );
+    let params = rig.session.config.board;
+    assert!((params.kt_nm_per_a - 0.4).abs() < 1e-6);
+    let mut custom = Handtest::with_params(params).unwrap();
+    let mut standard = Handtest::default();
+    let mut frame = rig.input;
+    frame.sample.pitch = 0.001;
+    frame.protection = Protection::Available(Bounds::symmetric(7.));
+    let mut custom_current = 0.;
+    let mut standard_current = 0.;
+    for _ in 0..20 {
+        custom_current = match custom.preview(frame) {
+            Decision::Request(amps) => amps,
+            other => panic!("configured Handtest preview failed: {other:?}"),
+        };
+        standard_current = match standard.preview(frame) {
+            Decision::Request(amps) => amps,
+            other => panic!("default Handtest preview failed: {other:?}"),
+        };
+    }
+    assert!(
+        (custom_current / standard_current - 0.62775 / 0.4).abs() < 0.02,
+        "custom={custom_current}, standard={standard_current}"
+    );
+
+    frame.protection = Protection::Blocked;
+    assert_eq!(custom.preview(frame), Decision::Waiting);
+    assert_eq!(standard.preview(frame), Decision::Waiting);
+    frame.protection = Protection::Available(Bounds::symmetric(7.));
+    let (mut after_invalid, mut after_invalid_standard) = (0., 0.);
+    for _ in 0..20 {
+        after_invalid = match custom.preview(frame) {
+            Decision::Request(amps) => amps,
+            other => panic!("configured Handtest did not recover after invalid preview: {other:?}"),
+        };
+        after_invalid_standard = match standard.preview(frame) {
+            Decision::Request(amps) => amps,
+            other => panic!("default Handtest did not recover after invalid preview: {other:?}"),
+        };
+    }
+    assert!((after_invalid / after_invalid_standard - 0.62775 / 0.4).abs() < 0.02);
+
+    frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+    assert!(matches!(
+        custom.tick(frame, frame.acquired_us + 5000, 0.),
+        Decision::Stopped(Stop::Timing)
+    ));
+    frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+    assert!(matches!(
+        standard.tick(frame, frame.acquired_us + 5000, 0.),
+        Decision::Stopped(Stop::Timing)
+    ));
+    let (mut after_stop, mut after_stop_standard) = (0., 0.);
+    for _ in 0..20 {
+        after_stop = match custom.preview(frame) {
+            Decision::Request(amps) => amps,
+            other => panic!("configured Handtest did not recover after stop: {other:?}"),
+        };
+        after_stop_standard = match standard.preview(frame) {
+            Decision::Request(amps) => amps,
+            other => panic!("default Handtest did not recover after stop: {other:?}"),
+        };
+    }
+    assert!((after_stop / after_stop_standard - 0.62775 / 0.4).abs() < 0.02);
 }
 
 mod trace;

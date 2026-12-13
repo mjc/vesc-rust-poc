@@ -74,12 +74,12 @@ impl Trace {
             return;
         }
         for value in [
-            s.pitch * 100_000.,
-            s.rate * 10_000.,
-            s.speed * 10_000.,
-            r.erpm * 10.,
-            s.iq * 1000.,
-            amps * 1000.,
+            s.pitch * 10_000.,
+            s.rate * 1_000.,
+            s.speed * 1_000.,
+            r.erpm,
+            s.iq * 200.,
+            amps * 200.,
             r.adc[0] * 1000.,
             r.adc[1] * 1000.,
         ] {

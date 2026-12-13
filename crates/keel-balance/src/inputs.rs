@@ -2,7 +2,7 @@ use super::{
     Firmware, Frame, HANDTEST_AMPS, Observation, Pads, Protection, Reading, Sample, Session,
     StatefulCallbackContext, now,
 };
-use keel_core::lifecycle::{Electrical, Envelope, Handtest, IMU_PERIOD};
+use keel_core::lifecycle::{Electrical, Envelope, Handtest, IMU_PERIOD, Supply};
 use vescpkg_rs::{AnalogPin, ImuReadHandler, ImuReadSample};
 
 fn pads(adc: [f32; 2]) -> Pads {
@@ -44,7 +44,8 @@ fn project([w, x, y, z]: [f32; 4], [ax, ay, az]: [f32; 3], gy: f32, gz: f32) -> 
 }
 
 impl Reading {
-    fn read(fw: Firmware, imu: ImuReadSample) -> Self {
+    #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
+    fn read(fw: Firmware, imu: ImuReadSample, config: super::Config, ride: bool) -> Self {
         let acquired_us = now(fw);
         let attitude = fw.imu();
         let pitch = -attitude.pitch().as_radians();
@@ -82,25 +83,31 @@ impl Reading {
         };
         let volts = motor.input_voltage().voltage().as_volts();
         let limits = Envelope {
-            drive_a: positive_cap(motor.drive_current_limit().as_amps(), HANDTEST_AMPS),
-            brake_a: positive_cap(motor.brake_current_limit().as_amps(), HANDTEST_AMPS),
-            min_v: 50.,
-            max_v: 62.,
+            drive_a: positive_cap(
+                motor.drive_current_limit().as_amps(),
+                if ride { config.drive_a } else { HANDTEST_AMPS },
+            ),
+            brake_a: positive_cap(
+                motor.brake_current_limit().as_amps(),
+                if ride { config.brake_a } else { HANDTEST_AMPS },
+            ),
+            min_v: if ride { config.min_v } else { 50. },
+            max_v: if ride { config.max_v } else { 62. },
             max_motor_c: positive_cap(
                 motor
                     .motor_temperature_limit_start()
                     .temperature()
                     .as_degrees_celsius(),
-                65.,
+                if ride { 85. } else { 65. },
             ),
             max_fet_c: positive_cap(
                 motor
                     .mosfet_temperature_limit_start()
                     .temperature()
                     .as_degrees_celsius(),
-                60.,
+                if ride { 75. } else { 60. },
             ),
-            max_abs_duty: 0.12,
+            max_abs_duty: if ride { 0.95 } else { 0.12 },
         };
         let electrical = Electrical {
             volts,
@@ -111,8 +118,31 @@ impl Reading {
                 .as_degrees_celsius(),
             duty: motor.duty_cycle().ratio().as_ratio(),
             // Reject abnormal vertical acceleration. This cannot prove tire contact.
-            traction: (0.7..=1.3).contains(&imu.acceleration().z().as_g()),
+            traction: if ride {
+                let a = imu.acceleration();
+                let x = a.x().as_g();
+                let y = a.y().as_g();
+                let z = a.z().as_g();
+                let n2 = x * x + y * y + z * z;
+                n2.is_finite() && n2 <= 64.
+            } else {
+                (0.7..=1.3).contains(&imu.acceleration().z().as_g())
+            },
             firmware_fault: !attitude.is_ready() || motor.firmware_fault().active_and_wire_code().0,
+        };
+        let (protection, margin) = if ride {
+            limits.rolling_with_params(
+                electrical,
+                Supply {
+                    discharge_a: config.discharge_a,
+                    charge_a: config.charge_a,
+                    resistance_ohm: 0.05,
+                },
+                sample.speed,
+                config.board,
+            )
+        } else {
+            (limits.check(electrical, sample.speed), 1.)
         };
         Self {
             frame: Frame {
@@ -121,33 +151,39 @@ impl Reading {
                 roll,
                 acquired_us,
                 pads: pads(adc),
-                protection: limits.check(electrical, sample.speed),
+                protection,
             },
             adc,
             volts,
             erpm,
+            margin,
+            duty: electrical.duty,
+            motor_c: electrical.motor_c,
+            fet_c: electrical.fet_c,
         }
     }
 
-    pub(super) fn reject(self, driving: bool) -> Option<u8> {
+    pub(super) fn reject(self, driving: bool, ride: bool) -> Option<u8> {
         let f = self.frame;
         let s = f.sample;
-        if f.pads == Pads::Invalid || (driving && f.pads != Pads::Both) {
+        if f.pads == Pads::Invalid || (!ride && driving && f.pads != Pads::Both) {
             return Some(8);
         }
         if !(s.pitch.is_finite()
             && f.vertical.is_finite()
-            && s.rate.abs() <= 3.
+            && s.rate.is_finite()
+            && s.rate.abs() <= if ride { 12. } else { 3. }
             && f.roll.is_finite()
-            && s.iq.abs() <= 9.
+            && s.iq.is_finite()
+            && s.iq.abs() <= if ride { 150. } else { 9. }
             && IMU_PERIOD.contains(&s.dt))
         {
             return Some(6);
         }
-        if !(self.erpm.abs() <= 800. && s.speed.abs() <= Handtest::SPEED_LIMIT) {
+        if !(ride || self.erpm.abs() <= 800. && s.speed.abs() <= Handtest::SPEED_LIMIT) {
             return Some(10);
         }
-        if driving && (s.pitch.abs() > 0.12 || f.roll.abs() > 0.12) {
+        if !ride && driving && (s.pitch.abs() > 0.12 || f.roll.abs() > 0.12) {
             return Some(9);
         }
         if let Protection::Blocked = f.protection {
@@ -161,7 +197,8 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let reading = Reading::read(fw, sample);
+        let (config, ride) = ctx.with_state(|s| (s.config, s.mode == super::ArmMode::Ride));
+        let reading = Reading::read(fw, sample, config, ride);
         ctx.with_state_mut(|s| s.publish(reading, now(fw), &fw.motor()));
     }
 }

@@ -40,10 +40,10 @@ fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
             assert_eq!(word(row, 0), (u32::MAX - 1_000_000).wrapping_add(k * 2000));
             assert_eq!(signed(row, 4), 2000);
             assert_eq!(signed(row, 6), -1);
-            assert_eq!(signed(row, 8), 1000);
-            assert_eq!(signed(row, 10), -2500);
-            assert_eq!(signed(row, 12), 1250);
-            assert_eq!(signed(row, 16), -1500);
+            assert_eq!(signed(row, 8), 100);
+            assert_eq!(signed(row, 10), -250);
+            assert_eq!(signed(row, 12), 125);
+            assert_eq!(signed(row, 16), -300);
             assert_eq!(signed(row, 18), 0);
         }
     }
@@ -80,6 +80,10 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
             adc: [0.125, 3.125],
             erpm: -201.5,
             volts: 59.,
+            margin: 1.,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
         },
         f.acquired_us,
         &r.motor,
@@ -93,11 +97,25 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     let last = request(&mut r, &page(&head, count - 1)).unwrap();
     assert_eq!(word(&last, 16), f.acquired_us);
     assert_eq!(signed(&last, 22), 1600);
-    assert_eq!(signed(&last, 30), -2015);
-    assert!((f32::from(signed(&last, 34)) * 0.001 - command).abs() < 0.0011);
+    assert_eq!(signed(&last, 30), -201);
+    assert!((f32::from(signed(&last, 34)) * 0.005 - command).abs() < 0.0026);
     assert_eq!(signed(&last, 36), 125);
     assert_eq!(signed(&last, 38), 3125);
     assert_eq!(r.motor.releases.get(), 1);
+}
+
+#[test]
+fn trace_high_range_keeps_rolling_speed_and_current_without_clipping() {
+    let mut r = Rig::default();
+    r.input.sample.speed = 18.5;
+    r.input.sample.iq = 48.;
+    r.run(1, Pads::Released);
+    let head = request(&mut r, b"KEEL\x02\x06").unwrap();
+    let n = u16::from_le_bytes([head[12], head[13]]);
+    let row = request(&mut r, &page(&head, n - 1)).unwrap();
+    let row = &row[16..40];
+    assert_eq!(signed(row, 12), 18_500);
+    assert_eq!(signed(row, 16), 9_600);
 }
 
 #[test]

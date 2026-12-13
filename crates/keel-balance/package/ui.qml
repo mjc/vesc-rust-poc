@@ -19,6 +19,8 @@ Rectangle {
     property double count: 0
     property var values: []
     property string notice: ""
+    property var rideValues: []
+    property int pollCount: 0
     readonly property color ink: "#f1f5ed"
     readonly property color mint: "#7be5bf"
     readonly property color amber: "#ffd08a"
@@ -38,16 +40,17 @@ Rectangle {
         sampleUs = 0
         count = 0
         notice = ""
+        rideValues = []
         expiry.stop()
     }
     function send(op) {
-        if (!connected || (op === 4 && !selectable))
+        if (!connected || ((op === 4 || op === 9) && !selectable))
             return
-        var data = new Uint8Array(op === 4 ? 10 : 6)
+        var data = new Uint8Array((op === 4 || op === 9) ? 10 : 6)
         data.set([75,69,69,76,2,op])
         if (data.length === 10)
             new DataView(data.buffer).setUint32(6, tick, true)
-        if (op !== 0) {
+        if (op !== 0 && op !== 12) {
             pending = true
             notice = "Waiting for the board…"
         }
@@ -57,8 +60,15 @@ Rectangle {
         if (!connected || data.byteLength !== 64)
             return
         var v = new DataView(data)
+        if (v.getUint32(0) === 0x4b45454c && v.getUint8(4) === 2 && v.getUint8(5) === 12) {
+            if (v.getUint8(6) > 2) return
+            var d=[]
+            for (var j=12;j<48;j+=4) { var n=v.getFloat32(j,true); if (!isFinite(n)) return; d.push(n) }
+            rideValues=d
+            return
+        }
         if (v.getUint32(0) !== 0x4b45454c || v.getUint8(4) !== 2 ||
-            v.getUint8(5) > 1 || v.getUint8(6) > 1 || v.getUint8(7) >= states.length)
+            v.getUint8(5) > 1 || v.getUint8(6) > 2 || v.getUint8(7) >= states.length)
             return
         var next = v.getUint32(8,true)
         if (live && ((next - tick) >>> 0) >= 0x80000000)
@@ -104,7 +114,7 @@ Rectangle {
         repeat: true
         triggeredOnStart: true
         running: root.connected && root.visible
-        onTriggered: root.send(0)
+        onTriggered: { root.pollCount++; root.send(root.pollCount % 5 === 0 && root.mode === 2 ? 12 : 0) }
     }
     Timer { id: expiry; interval: 900; onTriggered: root.clear() }
 
@@ -112,14 +122,19 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 12
-        Text { text: "Keel Balance  ·  ±7 A"; font.pixelSize: 24; font.bold: true; color: root.ink }
+        Text { text: root.mode === 1 ? "Keel Balance  ·  ±7 A" : root.mode === 2 ? "Keel Balance  ·  Ride" : "Keel Balance"; font.pixelSize: 24; font.bold: true; color: root.ink }
         Text {
             Layout.fillWidth: true
             text: !root.live ? "Board status unknown" : root.pending ? root.notice :
-                (root.mode === 1 ? "Armed  ·  " : "") + root.states[root.stage]
+                (root.mode === 0 ? "Disarmed" : root.mode === 1 ? "Handtest  ·  ±7 A" : "Ride  ·  Rolling") +
+                "  ·  " + root.states[root.stage]
             color: root.disarmed && root.stage === 0 ? root.mint : root.amber
             font.pixelSize: 19; font.bold: true; wrapMode: Text.Wrap
         }
+        RowLayout {
+        visible: root.disarmed
+        Layout.fillWidth: true
+        spacing: 8
         Button {
             objectName: "handtest"
             visible: root.disarmed
@@ -136,6 +151,24 @@ Rectangle {
                 radius: 8
             }
             onClicked: root.send(4)
+        }
+        Button {
+            objectName: "ride"
+            visible: root.disarmed
+            enabled: root.selectable
+            Layout.fillWidth: true
+            Layout.preferredHeight: 54
+            text: "Arm ride"
+            contentItem: Text {
+                text: parent.text; color: root.color; font.bold: true; font.pixelSize: 18
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                color: !parent.enabled ? "#879da0" : parent.down ? "#d49a50" : root.amber
+                radius: 8
+            }
+            onClicked: root.send(9)
+        }
         }
         Button {
             objectName: "stop"
@@ -165,7 +198,7 @@ Rectangle {
                 spacing: 12
                 Text {
                     Layout.fillWidth: true
-                    text: "Bench only. Do not ride. Both footpad zones must engage together. Releasing either zone stops output. Each session ends after 30 seconds."
+                    text: root.mode === 2 ? "Ride mode uses the rolling mount, carve and dismount lifecycle." : "Handtest only. ±7 A, low speed, both footpad zones together, 30 second session."
                     color: root.amber; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Text {
@@ -187,6 +220,13 @@ Rectangle {
                             font.pixelSize: 16; font.bold: true
                         }
                     }
+                }
+                Text {
+                    objectName: "rideDiagnostics"
+                    Layout.fillWidth: true
+                    visible: root.mode === 2 && root.rideValues.length === 9
+                    text: root.rideValues.length === 9 ? "Equilibrium " + root.rideValues[1].toFixed(1) + " A  ·  Pushback " + root.rideValues[3].toFixed(1) + "°  ·  Margin " + (root.rideValues[4]*100).toFixed(0) + "%" : ""
+                    color: root.ink; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Text {
                     Layout.fillWidth: true

@@ -115,11 +115,25 @@ impl Bench {
 }
 
 impl Handtest {
+    /// Create a handtest fixture using validated vehicle parameters.
+    #[must_use]
+    pub fn with_params(params: crate::ride::BoardParams) -> Option<Self> {
+        Some(Self {
+            controller: Ride::with_params(params)?,
+            ..Self::default()
+        })
+    }
+
     /// Apply the same contact and freshness checks as the rolling fixture.
     pub fn tick(&mut self, f: Frame, now_us: u32, issued: f32) -> Decision {
-        self.tick_with(f, now_us, issued, |feedback, s, _, bounds| {
+        let controller = self.controller.cleared();
+        let decision = self.tick_with(f, now_us, issued, |feedback, s, _, bounds| {
             feedback.update(s, f.vertical, Self::limit(bounds))
-        })
+        });
+        if let Decision::Stopped(_) = decision {
+            self.controller = controller;
+        }
+        decision
     }
 
     /// Compute a disarmed proposal. The owner discards this fixture on arming.
@@ -132,7 +146,7 @@ impl Handtest {
         {
             return Decision::Request(amps);
         }
-        self.controller = Ride::default();
+        self.controller = self.controller.cleared();
         Decision::Waiting
     }
 

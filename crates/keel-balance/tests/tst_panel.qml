@@ -52,6 +52,18 @@ TestCase {
         return data.buffer
     }
 
+    function rideDiagnostics(invalid = false) {
+        var data = new Uint8Array(64)
+        data.set([75,69,69,76,2,12,2,0])
+        var view = new DataView(data.buffer)
+        for (var i = 0; i < 9; i++)
+            view.setFloat32(12 + i * 4, i + 0.25, true)
+        if (invalid)
+            view.setFloat32(20, NaN, true)
+        VescIf.customAppDataReceived(data.buffer)
+        return data.buffer
+    }
+
     function test_paired_angles_and_age() {
         var reply = respond(0,0,321)
         compare(findChild(panel,"pitch").text,"0.50°")
@@ -69,11 +81,14 @@ TestCase {
         host.width = 320
         host.height = 320
         var arm = findChild(panel,"handtest")
+        var ride = findChild(panel,"ride")
         var stop = findChild(panel,"stop")
         respond(0,0,321)
         waitForRendering(panel)
         verify(arm.visible && arm.enabled)
         verify(arm.mapToItem(panel,0,arm.height).y <= panel.height, "Arm is below the viewport")
+        verify(ride.visible && ride.enabled)
+        verify(ride.mapToItem(panel,0,ride.height).y <= panel.height, "Ride is below the viewport")
         verify(!stop.visible)
         mouseClick(arm)
         compare(VescIf.writes.length,1)
@@ -109,8 +124,38 @@ TestCase {
         respond(1,4,490)
         respond(0,0,440)
         compare(panel.stage,4)
-        mouseClick(findChild(panel,"stop"))
+        var stop = findChild(panel,"stop")
+        waitForRendering(panel)
+        verify(stop.visible && stop.enabled)
+        mouseClick(stop)
         compare(VescIf.writes[1].join(),"75,69,69,76,2,3")
+    }
+
+    function test_ride_mode_and_invalid_mode_replies() {
+        var ride = findChild(panel,"ride")
+        respond(0,0,321)
+        waitForRendering(panel)
+        verify(ride.visible && ride.enabled)
+        mouseClick(ride)
+        compare(VescIf.writes[0].join(),"75,69,69,76,2,9,65,1,0,0")
+        respond(2,2,400)
+        compare(panel.mode,2)
+        var stop = findChild(panel,"stop")
+        waitForRendering(panel)
+        verify(stop.visible && stop.enabled)
+        var diagnostics = findChild(panel,"rideDiagnostics")
+        rideDiagnostics()
+        waitForRendering(panel)
+        compare(diagnostics.text, "Equilibrium 1.3 A  ·  Pushback 3.3°  ·  Margin 425%")
+        var previousDiagnostics = diagnostics.text
+        panel.receive(rideDiagnostics(true))
+        compare(diagnostics.text, previousDiagnostics)
+        mouseClick(stop)
+        var previous=panel.mode
+        var bad=respond(3,0,500)
+        compare(panel.mode,previous)
+        panel.receive(bad)
+        compare(panel.mode,previous)
     }
 
     function test_disconnect_and_timeout_inhibit_selection() {

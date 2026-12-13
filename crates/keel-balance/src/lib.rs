@@ -3,7 +3,8 @@
 #![forbid(unsafe_code)]
 
 use keel_core::balance::Observation;
-use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Stop};
+use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Rolling, Stop};
+use keel_core::ride::{BoardParams, EquilibriumMode};
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::{Current, Firmware, MotorCurrent};
 mod inputs;
@@ -22,6 +23,10 @@ struct Reading {
     adc: [f32; 2],
     volts: f32,
     erpm: f32,
+    margin: f32,
+    duty: f32,
+    motor_c: f32,
+    fet_c: f32,
 }
 
 /// The IMU callback and panel only share snapshots and output ownership.
@@ -33,7 +38,9 @@ pub struct Session {
     reading: Option<Reading>,
     count: u32,
     generation: u32,
+    mode: ArmMode,
     armed: bool,
+    config: Config,
     selected: u32,
     stage: u8,
     issued: f32,
@@ -43,6 +50,52 @@ pub struct Session {
     predicted: f32,
     processed: u32,
     challenge: Option<u32>,
+    diagnostics: Diagnostics,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+enum ArmMode {
+    #[default]
+    Disarmed = 0,
+    Handtest = 1,
+    Ride = 2,
+}
+
+#[derive(Clone, Copy)]
+struct Config {
+    board: BoardParams,
+    drive_a: f32,
+    brake_a: f32,
+    discharge_a: f32,
+    charge_a: f32,
+    min_v: f32,
+    max_v: f32,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            board: BoardParams::pint(),
+            drive_a: 55.,
+            brake_a: 35.,
+            discharge_a: 22.,
+            charge_a: 6.,
+            min_v: 45.,
+            max_v: 63.,
+        }
+    }
+}
+#[derive(Clone, Copy, Default)]
+struct Diagnostics {
+    speed: f32,
+    equilibrium: f32,
+    attitude: f32,
+    pushback: f32,
+    margin: f32,
+    duty: f32,
+    motor_c: f32,
+    fet_c: f32,
+    grade: f32,
 }
 
 trait Output {
@@ -89,6 +142,7 @@ impl Session {
         self.issued = 0.;
         self.stage = stage;
         self.armed = false;
+        self.mode = ArmMode::Disarmed;
         self.generation = self.generation.wrapping_add(1);
         self.challenge = None;
     }
@@ -106,7 +160,7 @@ impl Session {
         } else if self.driving && time.wrapping_sub(self.last_command) > 3000 {
             self.timing.stop = timing::Cause::Command;
             self.stop(5, motor);
-        } else if time.wrapping_sub(self.selected) > 30_000_000 {
+        } else if self.mode == ArmMode::Handtest && time.wrapping_sub(self.selected) > 30_000_000 {
             self.stop(12, motor);
         }
     }
@@ -122,8 +176,12 @@ impl Session {
         }
         self.count = self.count.wrapping_add(1);
         self.reading = Some(reading);
+        self.diagnostics.speed = reading.frame.sample.speed;
+        self.diagnostics.duty = reading.duty;
+        self.diagnostics.motor_c = reading.motor_c;
+        self.diagnostics.fet_c = reading.fet_c;
         if self.armed
-            && let Some(reason) = reading.reject(self.driving)
+            && let Some(reason) = reading.reject(self.driving, self.mode == ArmMode::Ride)
         {
             self.stop(reason, motor);
         }
@@ -180,8 +238,17 @@ impl Session {
                 self.stop(stop_code(reason), motor);
             }
             Decision::Request(amps) => {
-                if job.frame.pads != Pads::Both || !(-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps)
-                {
+                let allowed = match job.mode {
+                    ArmMode::Handtest => {
+                        job.frame.pads == Pads::Both
+                            && (-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps)
+                    }
+                    ArmMode::Ride => {
+                        matches!(job.frame.protection, Protection::Available(b) if (b.low..=b.high).contains(&amps))
+                    }
+                    ArmMode::Disarmed => false,
+                };
+                if !allowed {
                     self.stop(7, motor);
                     return;
                 }
@@ -217,6 +284,9 @@ struct Job {
     generation: u32,
     count: u32,
     issued: f32,
+    mode: ArmMode,
+    config: Config,
+    margin: f32,
 }
 
 #[derive(Default)]
@@ -224,6 +294,7 @@ struct Worker {
     generation: u32,
     last: u32,
     bench: Handtest,
+    rolling: Option<Rolling>,
 }
 
 impl Worker {
@@ -246,22 +317,35 @@ impl Worker {
             generation: state.generation,
             count: state.count,
             issued: state.issued,
+            mode: state.mode,
+            config: state.config,
+            margin: reading.margin,
         })
     }
 
     fn solve(&mut self, job: &Job, time: u32) -> Decision {
         if self.generation != job.generation {
-            self.bench = Handtest::default();
+            self.bench = Handtest::with_params(job.config.board).unwrap_or_default();
+            self.rolling = None;
             self.generation = job.generation;
         }
         // Firmware reports rotor travel relative to the pitching deck.
         // The callback keeps the raw wheel speed for its independent trip.
         let mut frame = job.frame;
-        frame.sample.speed += keel_core::ride::RADIUS * frame.sample.rate;
+        frame.sample.speed += job.config.board.radius_m * frame.sample.rate;
         if !job.armed {
             return self.bench.preview(frame);
         }
-        self.bench.tick(frame, time, job.issued)
+        match job.mode {
+            ArmMode::Handtest => self.bench.tick(frame, time, job.issued),
+            ArmMode::Ride => {
+                let rolling = self.rolling.get_or_insert_with(|| {
+                    Rolling::with_params(job.config.board).unwrap_or_default()
+                });
+                rolling.tick(frame, time, job.margin)
+            }
+            ArmMode::Disarmed => Decision::Waiting,
+        }
     }
 }
 
@@ -282,6 +366,13 @@ impl vescpkg_rs::FirmwareThread for Worker {
                     fw.clock().timer_elapsed_since(start).as_seconds() * 1e6,
                 );
                 let Some(driving) = ctx.with_state_mut(|s| {
+                    if let Some(r) = self.rolling.as_ref() {
+                        s.diagnostics.equilibrium = r.equilibrium_amps();
+                        s.diagnostics.attitude = r.attitude_amps();
+                        s.diagnostics.pushback = r.pushback_deg();
+                        s.diagnostics.grade = r.estimated_grade();
+                    }
+                    s.diagnostics.margin = job.margin;
                     s.finish(&job, result, now(fw), elapsed, &motor);
                     s.driving
                 }) else {
