@@ -2,7 +2,10 @@
 //! Allocation-free terminal reporting for Keel Balance.
 
 use core::ffi::CStr;
-use vescpkg_rs::{FirmwareLog, StatefulCallbackContext, StatefulTerminalHandler, TerminalArgs};
+use vescpkg_rs::{
+    FirmwareFaultWireCode, FirmwareLog, StatefulCallbackContext, StatefulTerminalHandler,
+    TerminalArgs,
+};
 
 const USAGE: &[u8] = b"keel [status|config|plot on|plot off]";
 
@@ -74,7 +77,17 @@ impl StatefulTerminalHandler for KeelTerminal {
                     persisted: s.persisted,
                     max_work_us: s.max_work_us,
                 });
-                format_status_line(&mut log, snapshot);
+                let fw = ctx.firmware();
+                let telemetry = fw.telemetry();
+                let fault_desc = telemetry.firmware_fault_description_for(
+                    FirmwareFaultWireCode::from_wire_code(snapshot.active_fault_code),
+                );
+                let abi_rev = fw
+                    .capabilities()
+                    .revision()
+                    .minimum_slot_count()
+                    .and_then(|count| u32::try_from(count).ok());
+                format_status_line(&mut log, snapshot, fault_desc, abi_rev);
             }
             Command::Config => {
                 let snapshot = ctx.with_state(|s| ConfigSnapshot {
@@ -136,7 +149,12 @@ fn write_fixed<const N: usize>(log: &mut FirmwareLog<N>, value: f32) {
     log.write_u32(fractional);
 }
 
-fn format_status_line<const N: usize>(log: &mut FirmwareLog<N>, s: Status) {
+fn format_status_line<const N: usize>(
+    log: &mut FirmwareLog<N>,
+    s: Status,
+    fault_desc: Option<&str>,
+    abi_rev: Option<u32>,
+) {
     log.write_bytes(b"mode=");
     log.write_bytes(match s.mode {
         0 => b"disarmed",
@@ -155,6 +173,15 @@ fn format_status_line<const N: usize>(log: &mut FirmwareLog<N>, s: Status) {
     log.write_u32(s.observed_hz);
     log.write_bytes(b" active_fault_code=");
     log.write_u8_decimal(s.active_fault_code);
+    if let Some(description) = fault_desc {
+        log.write_bytes(b"(");
+        log.write_bytes(description.as_bytes());
+        log.write_bytes(b")");
+    }
+    if let Some(revision) = abi_rev {
+        log.write_bytes(b" abi=");
+        log.write_u32(revision);
+    }
     log.write_bytes(b" fault_events=");
     log.write_u32(s.fault_events);
     log.write_bytes(b" persisted=");
@@ -212,8 +239,39 @@ mod tests {
                 persisted: true,
                 max_work_us: 1200,
             },
+            None,
+            None,
         );
         assert_eq!(log.as_bytes(), b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persisted=1 max_work_us=1200");
+    }
+
+    #[test]
+    fn formats_named_fault_and_abi_revision() {
+        let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+        format_status_line(
+            &mut log,
+            Status {
+                mode: 0,
+                stage: 0,
+                armed: false,
+                driving: false,
+                count: 0,
+                observed_hz: 0,
+                active_fault_code: 3,
+                fault_events: 0,
+                persisted: false,
+                max_work_us: 0,
+            },
+            Some("OVER_VOLTAGE"),
+            Some(123),
+        );
+        let named_fault = b"active_fault_code=3(OVER_VOLTAGE)";
+        assert!(
+            log.as_bytes()
+                .windows(named_fault.len())
+                .any(|w| w == named_fault)
+        );
+        assert!(log.as_bytes().windows(8).any(|w| w == b" abi=123"));
     }
 
     #[test]

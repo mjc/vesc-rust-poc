@@ -53,6 +53,28 @@ fn project(q: [f32; 4], acc: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
     vescpkg_rs::CentripetalAttitude::project_exact(q, acc, gy, gz)
 }
 
+fn ride_duty_limit(configured: f32) -> f32 {
+    if configured.is_finite() && configured > 0.0 {
+        configured.clamp(0.50, 0.95)
+    } else {
+        0.95
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CalibrationState {
+    imu_ready: bool,
+    dc_cal_ready: bool,
+}
+
+fn firmware_faulted(
+    calibration: CalibrationState,
+    fault_active: bool,
+    output_disabled: bool,
+) -> bool {
+    !calibration.imu_ready || fault_active || output_disabled || !calibration.dc_cal_ready
+}
+
 impl Reading {
     pub(super) fn bus_voltage(&self) -> Voltage {
         Voltage::from_volts(self.volts)
@@ -88,6 +110,8 @@ impl Reading {
         let firmware_fault = fw.telemetry().firmware_fault();
         let fault_active = firmware_fault.active_and_wire_code().0;
         let output_disabled = fw.inputs().output_disabled().unwrap_or(false);
+        let dc_cal_ready = fw.motor().dc_calibration_done();
+        let configured_duty = motor.duty_cycle_limit().ratio().as_ratio();
         let gpio = fw.gpio();
         let adc_typed =
             [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| gpio.sample_analog(pin).ok().flatten());
@@ -159,7 +183,11 @@ impl Reading {
                 Temperature::from_degrees_celsius(if ride { 75. } else { 60. }),
             )
             .as_degrees_celsius(),
-            max_abs_duty: if ride { 0.95 } else { 0.12 },
+            max_abs_duty: if ride {
+                ride_duty_limit(configured_duty)
+            } else {
+                0.12
+            },
         };
         let a = imu.acceleration();
         let (ax, ay, az) = (a.x().as_g(), a.y().as_g(), a.z().as_g());
@@ -178,7 +206,14 @@ impl Reading {
             } else {
                 (0.7..=1.3).contains(&imu.acceleration().z().as_g())
             },
-            firmware_fault: !imu_state.is_ready() || fault_active || output_disabled,
+            firmware_fault: firmware_faulted(
+                CalibrationState {
+                    imu_ready: imu_state.is_ready(),
+                    dc_cal_ready,
+                },
+                fault_active,
+                output_disabled,
+            ),
         };
         let (protection, margin) = if ride {
             limits.rolling_with_params(
@@ -351,6 +386,39 @@ fn caps_non_finite_measurements_and_respects_ceilings() {
         ),
         Temperature::ZERO
     );
+}
+
+#[test]
+fn ride_duty_limit_respects_the_configured_ceiling() {
+    for (configured, expected) in [
+        (0.85_f32, 0.85_f32),
+        (1.0_f32, 0.95_f32),
+        (0.3_f32, 0.50_f32),
+        (f32::NAN, 0.95_f32),
+        (0.0_f32, 0.95_f32),
+    ] {
+        assert_eq!(ride_duty_limit(configured).to_bits(), expected.to_bits());
+    }
+}
+
+#[test]
+fn incomplete_dc_calibration_is_a_firmware_fault() {
+    assert!(firmware_faulted(
+        CalibrationState {
+            imu_ready: true,
+            dc_cal_ready: false,
+        },
+        false,
+        false,
+    ));
+    assert!(!firmware_faulted(
+        CalibrationState {
+            imu_ready: true,
+            dc_cal_ready: true,
+        },
+        false,
+        false,
+    ));
 }
 
 #[test]

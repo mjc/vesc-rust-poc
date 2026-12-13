@@ -173,6 +173,41 @@ pub(crate) fn load_or_calibrate(fw: Firmware, effects: &FirmwareEffects) -> (sup
     if valid(measured_resistance, 0.005, 0.5) {
         resistance = measured_resistance;
     }
+    if let Ok(cells) = settings.battery_cell_count()
+        && (6..=32).contains(&cells.as_u16())
+    {
+        let cell_count = f32::from(cells.as_u16());
+        let mut min_v = cell_count * 3.0;
+        let cut_end_v = settings.battery_cut_end_voltage().voltage().as_volts();
+        if cut_end_v.is_finite() && cut_end_v > cell_count * 2.5 && cut_end_v <= cell_count * 3.5 {
+            min_v = cut_end_v;
+        }
+        let mut max_v = (cell_count * 4.4).min(150.0);
+        let input_max_v = settings.input_voltage_max().voltage().as_volts();
+        if input_max_v.is_finite() && input_max_v > cell_count * 4.2 {
+            max_v = max_v.min(input_max_v);
+        }
+        if valid(min_v, 1.0, 150.0) && valid(max_v, 1.0, 150.0) && min_v + 4.0 < max_v {
+            config.min_v = min_v;
+            config.max_v = max_v;
+        }
+    }
+    let drive_a = settings.motor_current_max().as_amps().abs();
+    if drive_a.is_finite() && drive_a > 5.0 {
+        config.drive_a = drive_a.min(60.0);
+    }
+    let brake_a = settings.motor_current_min().as_amps().abs();
+    if brake_a.is_finite() && brake_a > 5.0 {
+        config.brake_a = brake_a.min(60.0);
+    }
+    let discharge_a = settings.input_current_max().as_amps().abs();
+    if discharge_a.is_finite() && (2.0..=200.0).contains(&discharge_a) && discharge_a > 2.0 {
+        config.discharge_a = discharge_a;
+    }
+    let charge_a = settings.input_current_min().as_amps().abs();
+    if charge_a.is_finite() && (1.0..=200.0).contains(&charge_a) && charge_a > 1.0 {
+        config.charge_a = charge_a;
+    }
     if let Some(board) = config.board.validate() {
         config.board = board;
     } else {
@@ -274,9 +309,84 @@ fn crc32(bytes: &[u8]) -> u32 {
 mod tests {
     extern crate alloc;
 
-    use super::{KeelConfigImage, KeelConfigSchema, KeelCustomConfig, decode_image, encode_image};
+    use super::{
+        KeelConfigImage, KeelConfigSchema, KeelCustomConfig, decode_image, encode_image,
+        load_or_calibrate, persist,
+    };
     use alloc::format;
-    use vescpkg_rs::StatefulCustomConfigCallback;
+    use vescpkg_rs::{
+        BatteryCellCount, Current, InputCurrentLimit, InputVoltage, MotorCurrentLimit,
+        StatefulCustomConfigCallback, Voltage, test_support::FirmwareTest,
+    };
+
+    fn set_pack_settings(
+        fw: FirmwareTest,
+        cells: u16,
+        cut_end_v: f32,
+        input_max_v: f32,
+    ) -> FirmwareTest {
+        let fw =
+            fw.with_battery_cell_count(BatteryCellCount::try_new(cells).expect("valid cell count"));
+        fw.with_effects(|effects| {
+            let settings = fw.firmware().settings().with_effects(effects);
+            settings
+                .set_battery_cut_end_voltage(InputVoltage::new(Voltage::from_volts(cut_end_v)))
+                .expect("set cut end voltage");
+            settings
+                .set_input_voltage_max(InputVoltage::new(Voltage::from_volts(input_max_v)))
+                .expect("set input maximum voltage");
+        });
+        fw
+    }
+
+    #[test]
+    fn firmware_settings_calibrate_pack_voltage_and_current_limits() {
+        let fw = set_pack_settings(FirmwareTest::new(), 20, 62.0, 88.0)
+            .with_motor_current_limits(
+                MotorCurrentLimit::new(Current::from_amps(90.0)),
+                MotorCurrentLimit::new(Current::from_amps(-80.0)),
+            )
+            .with_input_current_limits(
+                InputCurrentLimit::new(Current::from_amps(75.0)),
+                InputCurrentLimit::new(Current::from_amps(-12.0)),
+            );
+        let (config, _) = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert!((config.min_v - 62.0).abs() < 1e-6);
+        assert!((config.max_v - 88.0).abs() < 1e-6);
+        assert!((config.drive_a - 60.0).abs() < 1e-6);
+        assert!((config.brake_a - 60.0).abs() < 1e-6);
+        assert!((config.discharge_a - 75.0).abs() < 1e-6);
+        assert!((config.charge_a - 12.0).abs() < 1e-6);
+        assert!(config.drive_a <= 60.0 && config.brake_a <= 60.0);
+    }
+
+    #[test]
+    fn firmware_settings_scale_a_15s_pack() {
+        let fw = set_pack_settings(FirmwareTest::new(), 15, 46.0, 65.0);
+        let (config, _) = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert!((config.min_v - 46.0).abs() < 1e-6);
+        assert!((config.max_v - 65.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stored_keel_image_takes_precedence_over_firmware_calibration() {
+        let fw = FirmwareTest::new();
+        let stored = super::super::Config {
+            min_v: 50.0,
+            max_v: 70.0,
+            drive_a: 30.0,
+            ..super::super::Config::default()
+        };
+        assert!(persist(*fw.firmware(), fw.effects(), stored, 0.05));
+        let fw = set_pack_settings(fw, 20, 62.0, 88.0).with_motor_current_limits(
+            MotorCurrentLimit::new(Current::from_amps(90.0)),
+            MotorCurrentLimit::new(Current::from_amps(-80.0)),
+        );
+        let (config, _) = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert!((config.min_v - 50.0).abs() < 1e-6);
+        assert!((config.max_v - 70.0).abs() < 1e-6);
+        assert!((config.drive_a - 30.0).abs() < 1e-6);
+    }
 
     #[test]
     fn keel_image_round_trips_and_foreign_images_are_ignored() {

@@ -257,10 +257,16 @@ pub(crate) struct RuntimeMonitors {
 }
 
 impl RuntimeMonitors {
-    pub(crate) fn new(now: TimestampTicks) -> Self {
+    pub(crate) fn new(now: TimestampTicks, expected_rate: SampleRate) -> Self {
+        let hertz = expected_rate.as_hertz();
+        let expected_rate = if !hertz.is_finite() || !(50.0..=5000.0).contains(&hertz) {
+            SampleRate::from_hertz(500.0)
+        } else {
+            expected_rate
+        };
         Self {
             faults: FirmwareFaultHistory::default(),
-            sample_rate: SampleRateTracker::new(SampleRate::from_hertz(500.0), now, SAMPLE_POLICY),
+            sample_rate: SampleRateTracker::new(expected_rate, now, SAMPLE_POLICY),
         }
     }
 
@@ -515,7 +521,7 @@ mod tests {
     #[test]
     fn runtime_monitors_track_fault_edges_and_sample_rate() {
         let t0 = TimestampTicks::from_ticks(10);
-        let mut monitors = RuntimeMonitors::new(t0);
+        let mut monitors = RuntimeMonitors::new(t0, SampleRate::from_hertz(500.0));
         monitors.observe_fault(FirmwareFault::Unknown, t0);
         assert_eq!(monitors.active_fault_code(), 0);
         assert_eq!(monitors.fault_record_count(), 1);

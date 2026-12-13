@@ -132,10 +132,17 @@ fn worker_ingests_bms_sample_at_firmware_clock_time() {
 }
 
 #[test]
-fn worker_led_inputs_use_live_reading_and_battery_voltage() {
+fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
     use vescpkg_rs::test_support::FirmwareTest;
 
-    let fw = FirmwareTest::new();
+    let fw = FirmwareTest::new().with_ride_totals(
+        vescpkg_rs::OdometerMeters::from_meters(0),
+        vescpkg_rs::AmpHoursDischarged::from_amp_hours(0.0),
+        vescpkg_rs::AmpHoursCharged::from_amp_hours(0.0),
+        vescpkg_rs::WattHoursDischarged::from_watt_hours(0.0),
+        vescpkg_rs::WattHoursCharged::from_watt_hours(0.0),
+        vescpkg_rs::BatteryLevel::from_fraction(0.5),
+    );
     fw.set_imu_ready(true);
     fw.set_analog_voltages(2.0, 0.2);
     let package = fw.start_package::<Keel>().expect("start package");
@@ -147,7 +154,7 @@ fn worker_led_inputs_use_live_reading_and_battery_voltage() {
     });
     let mut worker = package.worker::<Worker>().expect("start worker");
     assert!(worker.step().is_some());
-    assert!((worker.inner().battery_fraction - 0.1 * ((55.5 - 45.0) / (66.0 - 45.0))).abs() < 1e-6);
+    assert!((worker.inner().battery_fraction - 0.05).abs() < 1e-6);
 
     let mut pixels = [[0; 3]; leds::LED_COUNT];
     let snapshot = package
@@ -675,6 +682,9 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             }
             6 => {
                 s.selected = t.wrapping_sub(30_000_001);
+                s.selected_timer = Some(vescpkg_rs::WrappingTimer::started_at(
+                    vescpkg_rs::TimestampTicks::from_ticks((t / 100).wrapping_sub(300_001)),
+                ));
                 s.watchdog(t, &rig.motor);
             }
             _ => rig.run(1, Pads::Released),

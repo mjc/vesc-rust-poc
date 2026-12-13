@@ -5,41 +5,46 @@ use self::alloc::vec::Vec;
 use super::wire::{TraceRow, TraceSummaryReply};
 use super::{PackageStartError, Reading};
 use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
-use vescpkg_rs::{FirmwareDataRecorderBuffer, RingCursor};
+use vescpkg_rs::{FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
 
 const CAPACITY: usize = 448;
-type Row = [u8; 24];
 
 enum Storage {
-    Heap(Vec<Row>),
+    Heap(Vec<u8>),
     Recorder(FirmwareDataRecorderBuffer),
 }
 
-impl Storage {
-    fn capacity(&self) -> usize {
+impl FixedRecordStorage for Storage {
+    fn len(&self) -> usize {
         match self {
-            Self::Heap(rows) => rows.len(),
-            Self::Recorder(buffer) => (buffer.len() / ROW_BYTES).min(u16::MAX as usize),
+            Self::Heap(bytes) => bytes.len(),
+            Self::Recorder(buffer) => (buffer.len() / ROW_BYTES).min(u16::MAX as usize) * ROW_BYTES,
         }
     }
 
-    fn write(&mut self, slot: usize, row: &Row) -> bool {
+    fn write(&mut self, offset: usize, row: &[u8]) -> bool {
         match self {
-            Self::Heap(rows) => rows.get_mut(slot).is_some_and(|target| {
-                *target = *row;
-                true
-            }),
-            Self::Recorder(buffer) => buffer.write(slot * ROW_BYTES, row),
+            Self::Heap(bytes) => offset
+                .checked_add(row.len())
+                .and_then(|end| bytes.get_mut(offset..end))
+                .is_some_and(|target| {
+                    target.copy_from_slice(row);
+                    true
+                }),
+            Self::Recorder(buffer) => buffer.write(offset, row),
         }
     }
 
-    fn read(&self, slot: usize, row: &mut Row) -> bool {
+    fn read(&self, offset: usize, row: &mut [u8]) -> bool {
         match self {
-            Self::Heap(rows) => rows.get(slot).is_some_and(|source| {
-                *row = *source;
-                true
-            }),
-            Self::Recorder(buffer) => buffer.read(slot * ROW_BYTES, row),
+            Self::Heap(bytes) => offset
+                .checked_add(row.len())
+                .and_then(|end| bytes.get(offset..end))
+                .is_some_and(|source| {
+                    row.copy_from_slice(source);
+                    true
+                }),
+            Self::Recorder(buffer) => buffer.read(offset, row),
         }
     }
 }
@@ -48,8 +53,7 @@ const ROW_BYTES: usize = 24;
 
 #[derive(Default)]
 pub(super) struct Trace {
-    storage: Option<Storage>,
-    cursor: RingCursor,
+    records: Option<FixedRecordRing<Storage, ROW_BYTES>>,
     id: u32,
     frozen: bool,
     stop: Option<u8>,
@@ -74,21 +78,23 @@ impl Trace {
         recorder: Option<FirmwareDataRecorderBuffer>,
     ) -> Result<(), PackageStartError> {
         if recorder.as_ref().is_some_and(|buf| buf.len() >= ROW_BYTES) {
-            self.storage = recorder.map(Storage::Recorder);
+            self.records = recorder.map(|buffer| FixedRecordRing::new(Storage::Recorder(buffer)));
         } else {
             drop(recorder);
             let mut rows = Vec::new();
-            rows.try_reserve_exact(CAPACITY)
+            rows.try_reserve_exact(CAPACITY * ROW_BYTES)
                 .map_err(|_| PackageStartError::AllocationFailed)?;
-            rows.resize(CAPACITY, [0; ROW_BYTES]);
-            self.storage = Some(Storage::Heap(rows));
+            rows.resize(CAPACITY * ROW_BYTES, 0);
+            self.records = Some(FixedRecordRing::new(Storage::Heap(rows)));
         }
         self.reset();
         Ok(())
     }
 
     pub fn reset(&mut self) {
-        self.cursor.clear();
+        if let Some(records) = self.records.as_mut() {
+            records.clear();
+        }
         self.frozen = false;
         self.stop = None;
     }
@@ -106,11 +112,7 @@ impl Trace {
     }
 
     pub fn record(&mut self, r: Reading, previous: Option<(u32, f32)>) {
-        let Some(storage) = self.storage.as_mut() else {
-            return;
-        };
-        let capacity = storage.capacity();
-        let Some(slot) = self.cursor.write_slot(capacity) else {
+        let Some(records) = self.records.as_mut() else {
             return;
         };
         let s = r.frame.sample;
@@ -137,9 +139,7 @@ impl Trace {
             adc1: quantize(r.adc[1] * 1000.),
         }
         .to_wire_bytes();
-        if storage.write(slot, &row) {
-            self.cursor.commit_write(capacity);
-        }
+        let _ = records.push(&row);
     }
 
     // 06 freezes a passive snapshot or returns the existing stop. 07 reads
@@ -154,8 +154,7 @@ impl Trace {
                 if self.frozen && u32::from_le_bytes([a, b, c, d]) == self.id =>
             {
                 let offset = u16::from_le_bytes([lo, hi]);
-                let capacity = self.storage.as_ref()?.capacity();
-                if usize::from(offset) >= self.cursor.len(capacity) {
+                if usize::from(offset) >= self.records.as_ref()?.len() {
                     return None;
                 }
                 offset
@@ -169,13 +168,12 @@ impl Trace {
             }
             _ => return None,
         };
-        let storage = self.storage.as_ref()?;
-        let capacity = storage.capacity();
+        let records = self.records.as_ref()?;
         let mut rows = [0; 48];
         for i in usize::from(index)..usize::from(index) + 2 {
-            if let Some(slot) = self.cursor.slot_at(i, capacity) {
+            if i < records.len() {
                 let mut row = [0; ROW_BYTES];
-                if !storage.read(slot, &mut row) {
+                if !records.read_into(i, &mut row) {
                     return None;
                 }
                 let start = (i - usize::from(index)) * ROW_BYTES;
@@ -186,7 +184,7 @@ impl Trace {
             stopped: self.stop.is_some(),
             stop: self.stop.unwrap_or(0),
             id: self.id,
-            row_count: u16::try_from(self.cursor.len(capacity)).ok()?,
+            row_count: u16::try_from(records.len()).ok()?,
             offset: index,
             rows,
         };

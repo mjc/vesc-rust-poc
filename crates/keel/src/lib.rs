@@ -2,6 +2,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 use keel_core::balance::Observation;
 use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Rolling, Stop};
 use keel_core::ride::{BoardParams, EquilibriumMode};
@@ -54,6 +56,7 @@ pub struct Session {
     config: Config,
     config_image: config_store::KeelConfigImage,
     selected: u32,
+    selected_timer: Option<vescpkg_rs::WrappingTimer>,
     stage: u8,
     issued: f32,
     driving: bool,
@@ -62,6 +65,7 @@ pub struct Session {
     predicted: f32,
     processed: u32,
     challenge: Option<u32>,
+    challenge_timer: Option<vescpkg_rs::WrappingTimer>,
     diagnostics: Diagnostics,
     transient_timing_faults: u8,
     late_timing_faults: u8,
@@ -75,6 +79,7 @@ pub struct Session {
     fault_events: u32,
     pub(crate) plot_enabled: bool,
     bms_sample: Option<vescpkg_rs::BmsSample>,
+    imu_signal: Option<vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,6 +176,7 @@ impl Session {
                 config_store::encode_image(Config::default(), 0.05),
             ),
             selected: 0,
+            selected_timer: None,
             stage: 1,
             issued: 0.0,
             driving: false,
@@ -179,6 +185,7 @@ impl Session {
             predicted: 0.0,
             processed: 0,
             challenge: None,
+            challenge_timer: None,
             diagnostics: Diagnostics::default(),
             transient_timing_faults: 0,
             late_timing_faults: 0,
@@ -192,6 +199,7 @@ impl Session {
             fault_events: 0,
             plot_enabled: false,
             bms_sample: None,
+            imu_signal: None,
         })
     }
 
@@ -269,6 +277,7 @@ impl Session {
         self.mode = ArmMode::Disarmed;
         self.generation = self.generation.wrapping_add(1);
         self.challenge = None;
+        self.challenge_timer = None;
         self.transient_timing_faults = 0;
         self.late_timing_faults = 0;
         self.diagnostics.equilibrium = 0.;
@@ -297,7 +306,14 @@ impl Session {
         } else if self.driving && time.wrapping_sub(self.last_command) > acquisition_limit {
             self.timing.stop = timing::Cause::Command;
             self.lifecycle_stop(5, motor);
-        } else if self.mode == ArmMode::Handtest && time.wrapping_sub(self.selected) > 30_000_000 {
+        } else if self.mode == ArmMode::Handtest
+            && self.selected_timer.map_or_else(
+                || time.wrapping_sub(self.selected) > 30_000_000,
+                |timer| {
+                    timer.older_than_secs(vescpkg_rs::TimestampTicks::from_ticks(time / 100), 30)
+                },
+            )
+        {
             self.stop(12, motor);
         }
     }
@@ -323,6 +339,9 @@ impl Session {
         }
         if recording {
             self.trace.record(reading, previous);
+        }
+        if let Some(sem) = &self.imu_signal {
+            sem.signal();
         }
     }
 
@@ -459,6 +478,7 @@ struct Worker {
     terminal: Option<vescpkg_rs::StatefulTerminalRegistration<terminal_cmd::KeelTerminal>>,
     owns: bool,
     firmware: Option<Firmware>,
+    imu_signal: Option<vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>>,
 }
 
 impl Default for Worker {
@@ -479,6 +499,7 @@ impl Default for Worker {
             terminal: None,
             owns: false,
             firmware: None,
+            imu_signal: None,
         }
     }
 }
@@ -565,9 +586,9 @@ impl Worker {
             .flatten();
         if let Some(job) = job {
             let stamp = fw.clock().now();
-            let monitors = self
-                .monitors
-                .get_or_insert_with(|| feedback::RuntimeMonitors::new(stamp));
+            let monitors = self.monitors.get_or_insert_with(|| {
+                feedback::RuntimeMonitors::new(stamp, fw.settings().imu_sample_rate())
+            });
             let fault = fw.telemetry().firmware_fault();
             monitors.observe_fault(fault, stamp);
             monitors.observe_sample(stamp, job.frame.sample.dt);
@@ -629,10 +650,16 @@ impl Worker {
             )
         })?;
         let volts = reading.map_or(0.0, |r| r.volts);
-        let target_battery = if max_v > min_v {
+        let voltage_fraction = if max_v > min_v {
             ((volts - min_v) / (max_v - min_v)).clamp(0.0, 1.0)
         } else {
             0.0
+        };
+        let soc = fw.telemetry().battery_level().as_fraction();
+        let target_battery = if soc.is_finite() {
+            soc.clamp(0.0, 1.0)
+        } else {
+            voltage_fraction
         };
         self.battery_fraction += 0.1 * (target_battery - self.battery_fraction);
         let plot_sample = rt_plot::PlotSample {
@@ -677,7 +704,17 @@ impl vescpkg_rs::Worker for Worker {
             }
         });
         self_.firmware = Some(fw);
-        self_.monitors = Some(feedback::RuntimeMonitors::new(fw.clock().now()));
+        self_.monitors = Some(feedback::RuntimeMonitors::new(
+            fw.clock().now(),
+            fw.settings().imu_sample_rate(),
+        ));
+        self_.imu_signal = ctx
+            .with_state(|s| {
+                s.imu_signal
+                    .as_ref()
+                    .and_then(vescpkg_rs::FallibleArc::try_clone)
+            })
+            .flatten();
         let _ = self_
             .leds
             .open(fw, vescpkg_rs::stm32::ws2812::OutputPin::B6);
@@ -698,12 +735,17 @@ impl vescpkg_rs::Worker for Worker {
         ctx: &mut vescpkg_rs::ThreadContext<Session>,
     ) -> Option<core::time::Duration> {
         let fw = ctx.firmware();
+        if let Some(sem) = &self.imu_signal
+            && ctx.with_state(|s| s.reading.is_none() || s.count == self.last)?
+        {
+            let _ = sem.wait_timeout(vescpkg_rs::SystemTicks::from_ticks(15));
+        }
+        self.process_job(ctx, fw)?;
         let plot_enabled = ctx.with_state(|s| s.plot_enabled)?;
         self.plot.set_enabled(plot_enabled);
         if let Some(sample) = ctx.with_state_mut(|s| s.bms_sample.take()).flatten() {
             self.bms.record_sample(sample, fw.clock().now());
         }
-        self.process_job(ctx, fw)?;
         self.owns = ctx.with_state(|s| s.driving)?;
         let mut warning_active = false;
         let owns = self.owns;
@@ -780,7 +822,11 @@ impl vescpkg_rs::Worker for Worker {
             let _ = warning;
         }
         self.update_indicators(ctx, fw, warning_active)?;
-        Some(feedback::next_worker_sleep(&mut self.loop_timing, fw))
+        if self.imu_signal.is_some() {
+            Some(core::time::Duration::from_micros(100))
+        } else {
+            Some(feedback::next_worker_sleep(&mut self.loop_timing, fw))
+        }
     }
 }
 
@@ -810,12 +856,33 @@ fn install_session_state(
 ) -> Result<StatefulPackageStart<'_, Session>, PackageStartError> {
     let mut runtime = start.install_runtime_state_in_place(Session::boot_in_place())?;
     let recorder = runtime.take_data_recorder_buffer();
+    let sem = vescpkg_rs::FirmwareSemaphore::new()
+        .and_then(|sem| vescpkg_rs::FallibleArc::try_new(sem).ok());
     let mut attach_err = Ok(());
     runtime.with_runtime_state_mut(|state| {
         attach_err = state.trace.attach_recorder(recorder);
+        state.imu_signal = sem;
     });
     attach_err?;
     Ok(runtime)
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn check_capabilities(fw: Firmware) -> Result<(), PackageStartError> {
+    let capabilities = fw.capabilities();
+    capabilities
+        .motor()
+        .map_err(|_| PackageStartError::LoaderUnavailable)?;
+    capabilities
+        .motor_telemetry()
+        .map_err(|_| PackageStartError::LoaderUnavailable)?;
+    capabilities
+        .imu()
+        .map_err(|_| PackageStartError::LoaderUnavailable)?;
+    capabilities
+        .settings()
+        .map_err(|_| PackageStartError::LoaderUnavailable)?;
+    Ok(())
 }
 
 impl VescPackage for Keel {
@@ -823,6 +890,7 @@ impl VescPackage for Keel {
     fn start(
         start: PackageStart<'_>,
     ) -> Result<StatefulPackageStart<'_, Session>, PackageStartError> {
+        check_capabilities(start.firmware())?;
         let mut runtime = install_session_state(start)?;
         runtime.spawn_threads([vescpkg_rs::ThreadSpec::stateful::<
             vescpkg_rs::WorkerThread<Worker>,

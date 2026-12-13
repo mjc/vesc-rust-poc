@@ -22,6 +22,7 @@ impl Session {
         }
         self.generation = self.generation.wrapping_add(1);
         self.selected = time;
+        self.selected_timer = None;
         self.timing.stop = super::timing::Cause::None;
         self.trace.reset();
         self.armed = true;
@@ -31,10 +32,31 @@ impl Session {
         true
     }
 
+    #[cfg(test)]
     pub(super) fn packet(
         &mut self,
         data: &[u8],
         time: u32,
+        motor: &impl Output,
+    ) -> Option<[u8; 64]> {
+        self.packet_inner(data, time, None, motor)
+    }
+
+    fn packet_at(
+        &mut self,
+        data: &[u8],
+        time: u32,
+        now_ticks: vescpkg_rs::TimestampTicks,
+        motor: &impl Output,
+    ) -> Option<[u8; 64]> {
+        self.packet_inner(data, time, Some(now_ticks), motor)
+    }
+
+    fn packet_inner(
+        &mut self,
+        data: &[u8],
+        time: u32,
+        now_ticks: Option<vescpkg_rs::TimestampTicks>,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
         self.watchdog(time, motor);
@@ -63,22 +85,42 @@ impl Session {
                 let command = ArmCommand::decode(data)?;
                 let token = command.token;
                 accepted = self.challenge.take() == Some(token)
-                    && time.wrapping_sub(token) < 750_000
+                    && self.challenge_valid(token, time, now_ticks)
                     && self.arm(time, super::ArmMode::Handtest);
+                if accepted {
+                    self.selected_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
+                }
             }
             [9, ..] => {
                 let command = ArmCommand::decode(data)?;
                 let token = command.token;
                 accepted = self.challenge.take() == Some(token)
-                    && time.wrapping_sub(token) < 750_000
+                    && self.challenge_valid(token, time, now_ticks)
                     && self.arm(time, super::ArmMode::Ride);
+                if accepted {
+                    self.selected_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
+                }
             }
             _ => return None,
         }
         if !self.armed {
             self.challenge = Some(time);
+            self.challenge_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
         }
         Some(self.encode(time, accepted))
+    }
+
+    fn challenge_valid(
+        &self,
+        token: u32,
+        time: u32,
+        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+    ) -> bool {
+        if let (Some(timer), Some(now)) = (self.challenge_timer, now_ticks) {
+            !timer.older_than(now, vescpkg_rs::VescSeconds::from_seconds(0.75))
+        } else {
+            time.wrapping_sub(token) < 750_000
+        }
     }
 
     fn encode(&self, time: u32, accepted: bool) -> [u8; 64] {
@@ -242,9 +284,9 @@ impl AppDataHandler for Panel {
         reply: &mut AppDataReply<'_>,
     ) {
         let fw = ctx.firmware();
-        if let Some(bytes) =
-            ctx.with_state_mut(|s| s.packet(packet.as_bytes(), now(fw), &fw.motor()))
-        {
+        if let Some(bytes) = ctx.with_state_mut(|s| {
+            s.packet_at(packet.as_bytes(), now(fw), fw.clock().now(), &fw.motor())
+        }) {
             let _ = reply.write(&bytes);
         }
     }
