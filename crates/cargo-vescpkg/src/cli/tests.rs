@@ -139,6 +139,39 @@ fn parse_args_builds_a_fixed_audio_beep_probe() {
 }
 
 #[test]
+fn parse_args_builds_keel_host_commands() {
+    assert!(matches!(
+        parse_args(["cargo-vescpkg", "keel-status", "--device", "VESC BLE UART"]),
+        Ok(Command::KeelStatus(_))
+    ));
+    let Command::KeelConfig(config) = parse_args([
+        "cargo-vescpkg",
+        "keel-config",
+        "--mass-kg",
+        "80.3",
+        "--eq-mode",
+        "integral",
+    ])
+    .expect("parse Keel config") else {
+        panic!("expected Keel config");
+    };
+    assert_eq!(config.mass_kg, Some(80.3));
+    assert_eq!(config.eq_mode.as_deref(), Some("integral"));
+    let Command::KeelTrace(trace) = parse_args([
+        "cargo-vescpkg",
+        "keel-trace",
+        "--output",
+        "capture.csv",
+        "--resume",
+    ])
+    .expect("parse Keel trace") else {
+        panic!("expected Keel trace");
+    };
+    assert_eq!(trace.output, PathBuf::from("capture.csv"));
+    assert!(trace.resume);
+}
+
+#[test]
 fn parse_args_builds_a_read_only_lisp_stats_probe() {
     let command = parse_args(["cargo-vescpkg", "lisp-stats", "--device", "VESC BLE UART"])
         .expect("parse Lisp stats probe");

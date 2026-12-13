@@ -29,10 +29,15 @@ enum Road {
 }
 
 impl Road {
+    #[cfg(test)]
     fn model(self, sign: f64) -> Model {
+        self.model_for(sign, 177. * POUND)
+    }
+
+    fn model_for(self, sign: f64, total_mass_kg: f64) -> Model {
         let mut m = Model {
-            mass: 177. * POUND,
-            rider_mass: 150. * POUND,
+            mass: total_mass_kg,
+            rider_mass: total_mass_kg - 27. * POUND,
             ..Model::default()
         };
         match self {
@@ -208,6 +213,94 @@ fn crest_releases_equilibrium_cleanly_across_physical_integral_and_trail_feel() 
     }
 }
 
+#[test]
+fn multi_mass_climb_and_crest_converge_without_recalibration() {
+    for mass in [55., 80.3, 115.] {
+        for sign in [-1., 1.] {
+            let mut steady_pitch = 0.;
+            let mut steady_iq = 0.;
+            let climb = run_mass(
+                Trial::Ride,
+                &mut Controller::Keel,
+                sign,
+                Road::Climb,
+                mass,
+                |row| {
+                    if row.tick >= 9_000 {
+                        steady_pitch = row.state.deck.to_degrees();
+                        steady_iq = row.iq;
+                    }
+                },
+            );
+            assert_eq!(climb, Ok(Finish::Cruise), "mass={mass} sign={sign}");
+            let m = Road::Climb.model_for(sign, mass);
+            let expected = m.mass * 9.81 * m.grade.sin() * m.radius / KT;
+            assert!(
+                (steady_iq - expected).abs() < 0.15,
+                "mass={mass} sign={sign} climb={steady_iq} expected={expected}"
+            );
+            assert!(
+                steady_pitch.abs() < 0.05,
+                "mass={mass} sign={sign} pitch={steady_pitch}"
+            );
+
+            let (mut peak, mut post_eq) = (0_f64, 0_f64);
+            let crest = run_mass(
+                Trial::Ride,
+                &mut Controller::Keel,
+                sign,
+                Road::Crest,
+                mass,
+                |row| {
+                    if sign * row.state.x >= 30. {
+                        peak = peak.max(row.state.deck.to_degrees().abs());
+                    }
+                    post_eq = row.integral.abs();
+                },
+            );
+            assert_eq!(crest, Ok(Finish::Cruise), "mass={mass} sign={sign}");
+            assert!(peak.is_finite());
+            assert!(
+                post_eq < 0.35,
+                "mass={mass} sign={sign} post-crest equilibrium={post_eq}"
+            );
+        }
+    }
+}
+
+#[test]
+fn climb_into_duty_pushback_retains_equilibrium_and_lifts_nose() {
+    let (mut reached_zero_margin, mut pushback, mut equilibrium, mut lift, mut retained) =
+        (false, 0_f64, 0_f64, 0_f64, false);
+    let result = run_mass_with_duty(
+        Trial::Ride,
+        &mut Controller::Keel,
+        1.,
+        Road::Climb,
+        177. * POUND,
+        0.22,
+        |row| {
+            reached_zero_margin |= row.margin <= 0.;
+            pushback = pushback.max(row.pushback_deg);
+            equilibrium = equilibrium.max(row.integral);
+            lift = lift.max(row.state.deck.to_degrees());
+            retained |= row.margin <= 0. && row.pushback_deg > 0.2 && row.integral > 5.;
+        },
+    );
+    assert_eq!(result, Ok(Finish::Cruise));
+    assert!(reached_zero_margin, "duty margin never reached zero");
+    assert!(pushback > 0.2, "pushback was not engaged: {pushback}°");
+    assert!(
+        equilibrium > 5.,
+        "uphill equilibrium was lost: {equilibrium}A"
+    );
+    assert!(
+        retained,
+        "equilibrium torque was not retained during zero-margin pushback"
+    );
+    assert!(lift > 0., "nose did not lift under duty pushback: {lift}");
+}
+
 struct Row {
     tick: u32,
     state: State,
@@ -219,6 +312,10 @@ struct Row {
     torque_tilt: f64,
     ankle: f64,
     integral: f64,
+    #[cfg(test)]
+    margin: f32,
+    #[cfg(test)]
+    pushback_deg: f64,
 }
 
 enum Controller {
@@ -317,7 +414,14 @@ fn ankle(trial: Trial, m: Model, body: State, t: f64, sign: f64) -> f64 {
     clippy::cast_possible_truncation,
     reason = "Use the firmware's f32 sensor precision"
 )]
-fn capture(m: Model, s: State, loads: Loads, tick: u32, pads: Pads) -> (Frame, f32, Electrical) {
+fn capture(
+    m: Model,
+    s: State,
+    loads: Loads,
+    tick: u32,
+    pads: Pads,
+    max_abs_duty: f32,
+) -> (Frame, f32, Electrical) {
     let imu = m.observe(s, loads).unwrap();
     let wheel = imu.rotor_rate as f32 * keel_core::ride::RADIUS;
     let iq = loads.motor / KT;
@@ -332,7 +436,11 @@ fn capture(m: Model, s: State, loads: Loads, tick: u32, pads: Pads) -> (Frame, f
         traction: true,
         firmware_fault: false,
     };
-    let (protection, margin) = LIMITS.rolling(electrical, SUPPLY, wheel);
+    let limits = Envelope {
+        max_abs_duty,
+        ..LIMITS
+    };
+    let (protection, margin) = limits.rolling(electrical, SUPPLY, wheel);
     let vertical = imu.up * s.deck.cos() - imu.forward * s.deck.sin() - 9.81;
     let frame = Frame {
         sample: Observation {
@@ -397,9 +505,40 @@ fn run(
     controller: &mut Controller,
     sign: f64,
     road: Road,
+    emit: impl FnMut(Row),
+) -> Result<Finish, String> {
+    run_mass(trial, controller, sign, road, 177. * POUND, emit)
+}
+
+fn run_mass(
+    trial: Trial,
+    controller: &mut Controller,
+    sign: f64,
+    road: Road,
+    mass: f64,
+    emit: impl FnMut(Row),
+) -> Result<Finish, String> {
+    run_mass_with_duty(
+        trial,
+        controller,
+        sign,
+        road,
+        mass,
+        LIMITS.max_abs_duty,
+        emit,
+    )
+}
+
+fn run_mass_with_duty(
+    trial: Trial,
+    controller: &mut Controller,
+    sign: f64,
+    road: Road,
+    mass: f64,
+    max_abs_duty: f32,
     mut emit: impl FnMut(Row),
 ) -> Result<Finish, String> {
-    let model = road.model(sign);
+    let model = road.model_for(sign, mass);
     let mut session = match controller {
         Controller::Integral => Rolling::with_mode(EquilibriumMode::Integral),
         _ => Rolling::default(),
@@ -435,7 +574,7 @@ fn run(
         } else {
             Pads::Both
         };
-        let instant = capture(model, state, loads, tick, pads);
+        let instant = capture(model, state, loads, tick, pads, max_abs_duty);
         let Some(arrived) = sensors.sample(tick, Some(instant)) else {
             continue;
         };
@@ -483,6 +622,10 @@ fn run(
             iq: delivered.mean,
             vertical: frame.vertical,
             pads: frame.pads,
+            #[cfg(test)]
+            margin,
+            #[cfg(test)]
+            pushback_deg: f64::from(session.pushback_deg()),
         });
         if let Some(reason) = model.evaluate(state, loads).unwrap().exit(state, 0.8) {
             return Err(format!("{reason:?} at {t}s {state:?}"));
