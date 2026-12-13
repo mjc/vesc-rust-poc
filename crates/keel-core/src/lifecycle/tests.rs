@@ -121,6 +121,15 @@ fn run(bench: &mut Bench, frame: &mut Frame, n: usize) -> Decision {
     decision
 }
 
+fn run_rolling(rolling: &mut Rolling, frame: &mut Frame, n: usize) -> Decision {
+    let mut decision = Decision::Waiting;
+    for _ in 0..n {
+        frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+        decision = rolling.tick(*frame, frame.acquired_us, 0.);
+    }
+    decision
+}
+
 fn engaged() -> (Bench, Frame) {
     let mut bench = Bench::default();
     let mut f = frame();
@@ -130,6 +139,27 @@ fn engaged() -> (Bench, Frame) {
     assert_eq!(run(&mut bench, &mut f, 70), Decision::Settling);
     assert!(matches!(run(&mut bench,&mut f,10), Decision::Request(i) if i>0.));
     (bench, f)
+}
+
+fn rolling_engaged() -> (Rolling, Frame) {
+    let mut runtime = Rolling::default();
+    let mut f = frame();
+    for _ in 0..55 {
+        f.acquired_us = f.acquired_us.wrapping_add(2000);
+        runtime.tick(f, f.acquired_us, 1.);
+    }
+    f.pads = Pads::Both;
+    for _ in 0..76 {
+        f.acquired_us = f.acquired_us.wrapping_add(2000);
+        runtime.tick(f, f.acquired_us, 1.);
+    }
+    for _ in 0..5 {
+        f.acquired_us = f.acquired_us.wrapping_add(2000);
+        if matches!(runtime.tick(f, f.acquired_us, 1.), Decision::Request(_)) {
+            return (runtime, f);
+        }
+    }
+    panic!("rolling fixture did not engage");
 }
 
 #[test]
@@ -655,4 +685,120 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
         with_pushback > retained,
         "pushback must add over retained climb support: {with_pushback} <= {retained}"
     );
+}
+
+#[test]
+fn rolling_tolerates_two_timing_glitches_but_stops_on_third_or_long_gap() {
+    let (mut runtime, mut f) = rolling_engaged();
+    for _ in 0..2 {
+        f.acquired_us = f.acquired_us.wrapping_add(4000);
+        f.sample.dt = 0.004;
+        assert!(matches!(
+            runtime.tick(f, f.acquired_us, 1.),
+            Decision::Request(_)
+        ));
+    }
+    f.acquired_us = f.acquired_us.wrapping_add(4000);
+    assert_eq!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Stopped(Stop::Timing)
+    );
+
+    let (mut runtime, mut f) = rolling_engaged();
+    f.acquired_us = f.acquired_us.wrapping_add(12_000);
+    f.sample.dt = 0.010;
+    assert_eq!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Stopped(Stop::Timing)
+    );
+}
+
+#[test]
+fn rolling_unloaded_grace_period_does_not_disarm_until_150_ms() {
+    let (mut runtime, f) = rolling_engaged();
+    assert_eq!(runtime.tick_unloaded(f.acquired_us), Decision::Request(0.));
+    assert_eq!(
+        runtime.tick_unloaded(f.acquired_us + 149_999),
+        Decision::Request(0.)
+    );
+    assert_eq!(
+        runtime.tick_unloaded(f.acquired_us + 150_000),
+        Decision::Stopped(Stop::Limits)
+    );
+}
+
+#[test]
+fn indeterminate_pads_do_not_mount_or_reset_contact_loss_timer() {
+    let mut runtime = Rolling::default();
+    let mut f = frame();
+    f.pads = Pads::Indeterminate;
+    assert_eq!(run_rolling(&mut runtime, &mut f, 70), Decision::Waiting);
+
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.speed = 3.;
+    f.pads = Pads::Indeterminate;
+    assert!(matches!(
+        run_rolling(&mut runtime, &mut f, 100),
+        Decision::Request(_)
+    ));
+    assert_eq!(
+        run_rolling(&mut runtime, &mut f, 26),
+        Decision::Stopped(Stop::Contact)
+    );
+}
+
+#[test]
+fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
+    let (mut runtime, mut f) = rolling_engaged();
+    f.sample.speed = 3.;
+    f.protection = Protection::Available(Bounds { low: 0., high: 25. });
+    f.acquired_us += 2000;
+    assert!(matches!(
+        runtime.tick(f, f.acquired_us, 1.),
+        Decision::Request(_)
+    ));
+    assert!(runtime.one_sided_authority());
+    assert!(runtime.pushback_deg() > 0.);
+
+    let envelope = Envelope {
+        drive_a: 40.,
+        brake_a: 30.,
+        min_v: 46.,
+        max_v: 63.,
+        max_motor_c: 80.,
+        max_fet_c: 75.,
+        max_abs_duty: 0.8,
+    };
+    let supply = Supply {
+        discharge_a: 20.,
+        charge_a: 5.,
+        resistance_ohm: 0.04,
+    };
+    let electrical = Electrical {
+        volts: 58.,
+        motor_c: 30.,
+        fet_c: 30.,
+        duty: 0.65,
+        traction: true,
+        firmware_fault: false,
+    };
+    let (_, margin) = envelope.rolling_with_warn(
+        electrical,
+        supply,
+        4.,
+        crate::ride::BoardParams::pint(),
+        0.70,
+    );
+    assert!((margin - 0.5).abs() < 0.001);
+    let (blocked, _) = envelope.rolling_with_warn(
+        Electrical {
+            duty: 0.8,
+            ..electrical
+        },
+        supply,
+        4.,
+        crate::ride::BoardParams::pint(),
+        0.70,
+    );
+    assert!(matches!(blocked, Protection::Blocked));
 }

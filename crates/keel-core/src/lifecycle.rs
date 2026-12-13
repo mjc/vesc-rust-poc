@@ -12,6 +12,8 @@ pub enum Pads {
     One,
     /// Both zones are active.
     Both,
+    /// Valid ADC values that indicate neither active nor fully released pads.
+    Indeterminate,
     /// Missing, contradictory or out-of-range readings.
     Invalid,
 }

@@ -184,10 +184,32 @@ impl Envelope {
         wheel: f32,
         params: BoardParams,
     ) -> (Protection, f32) {
+        let warn_duty = if self.max_abs_duty > 0.80 {
+            self.max_abs_duty.min(0.80)
+        } else {
+            (self.max_abs_duty - 0.05).max(0.05)
+        };
+        self.rolling_with_warn(e, supply, wheel, params, warn_duty)
+    }
+
+    /// Compute rolling authority with an explicit duty warning threshold.
+    #[must_use]
+    pub fn rolling_with_warn(
+        self,
+        e: Electrical,
+        supply: Supply,
+        wheel: f32,
+        params: BoardParams,
+        warn_abs_duty: f32,
+    ) -> (Protection, f32) {
         let Some(params) = params.validate() else {
             return (Protection::Blocked, 0.);
         };
-        if !(e.duty.abs() <= 1. && self.max_abs_duty > 0. && self.max_abs_duty <= 1.) {
+        if !(e.duty.abs() < self.max_abs_duty
+            && self.max_abs_duty <= 1.
+            && warn_abs_duty > 0.
+            && warn_abs_duty <= self.max_abs_duty)
+        {
             return (Protection::Blocked, 0.);
         }
         let Protection::Available(phase) = self.phase_limits(e, wheel) else {
@@ -199,7 +221,7 @@ impl Envelope {
             return (Protection::Blocked, 0.);
         };
         // Fade over the final 10 duty points, 2 V or 5 °C before warning.
-        let duty = (self.max_abs_duty.min(0.80) - e.duty.abs()) / 0.10;
+        let duty = (warn_abs_duty - e.duty.abs()) / 0.10;
         let voltage = ((e.volts - self.min_v).min(self.max_v - e.volts) - 1.) / 2.;
         let thermal = ((self.max_motor_c - e.motor_c).min(self.max_fet_c - e.fet_c) - 2.) / 5.;
         let margin = duty.min(voltage).min(thermal).clamp(0., 1.);

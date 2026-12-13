@@ -103,6 +103,7 @@ pub struct Ride {
     speed: f32,
     load_n: f32,
     vertical_bias: f32,
+    slip_reacquire_s: f32,
     integral_a: f32,
     posture_gain_deg_per_grade: f32,
     last_equilibrium_a: f32,
@@ -135,6 +136,7 @@ impl Ride {
             speed: 0.,
             load_n: 0.,
             vertical_bias: 0.,
+            slip_reacquire_s: 0.,
             integral_a: 0.,
             posture_gain_deg_per_grade: 0.,
             last_equilibrium_a: 0.,
@@ -207,10 +209,28 @@ impl Ride {
         self.last_attitude_a
     }
 
-    /// Estimated external longitudinal load normalized by nominal weight (`sin(grade)`).
+    /// Estimated signed external longitudinal load in newtons.
+    #[must_use]
+    pub const fn estimated_load_n(&self) -> f32 {
+        self.load_n
+    }
+
+    /// Estimated load normalized by nominal weight; this is equivalent longitudinal load, not proven geometric grade.
+    #[must_use]
+    pub const fn estimated_load_ratio(&self) -> f32 {
+        self.load_n / self.params.weight()
+    }
+
+    /// Compatibility accessor for estimated longitudinal load ratio, not geometric grade.
     #[must_use]
     pub const fn estimated_grade(&self) -> f32 {
-        self.load_n / self.params.weight()
+        self.estimated_load_ratio()
+    }
+
+    /// Whether the wheel-slip reacquisition hold is active.
+    #[must_use]
+    pub const fn slip_active(&self) -> bool {
+        self.slip_reacquire_s > 0.
     }
 
     /// Estimate signed external longitudinal resistance (Newtons) and return the
@@ -227,7 +247,7 @@ impl Ride {
         vertical: f32,
         bounds: Bounds,
         lead_enabled: bool,
-    ) -> f32 {
+    ) -> (f32, f32) {
         let params = self.params;
         let weight = params.weight();
         let v = s.speed;
@@ -240,16 +260,23 @@ impl Ride {
 
         // World vertical acceleration on any constant grade at constant speed is zero.
         // Track out slow DC accelerometer/attitude bias so it cannot bias steady torque.
-        let bias_alpha = relax(s.dt / 3.0);
-        self.vertical_bias =
-            (self.vertical_bias + bias_alpha * (vertical - self.vertical_bias)).clamp(-2.0, 2.0);
+        let wheel_accel = (dv / s.dt).abs();
+        if wheel_accel > 12.0 {
+            self.slip_reacquire_s = 0.05;
+        }
+        let in_slip = self.slip_active();
+        if !in_slip && wheel_accel <= 4.0 && vertical.abs() <= 4.0 {
+            let bias_alpha = relax(s.dt / 3.0);
+            self.vertical_bias = (self.vertical_bias
+                + bias_alpha * (vertical - self.vertical_bias))
+                .clamp(-2.0, 2.0);
+        }
         let az = vertical - self.vertical_bias;
 
         // Guard against wheelslip / unloaded wheel spin: if wheel acceleration
         // exceeds physical ground acceleration (~12 m/s^2), freeze both the
         // kinematic prediction and momentum update instead of corrupting `load_n`.
-        let wheel_accel = (dv / s.dt).abs();
-        let (change, measured_n) = if wheel_accel > 12.0 {
+        let (change, measured_n) = if in_slip {
             (0., self.load_n)
         } else {
             let inv_v = if rolling > 0. { rolling / v } else { 0. };
@@ -261,6 +288,9 @@ impl Ride {
                     - params.effective_mass() * (dv / s.dt));
             (change, measured_n)
         };
+        if in_slip && wheel_accel < 6.0 {
+            self.slip_reacquire_s = (self.slip_reacquire_s - s.dt).max(0.);
+        }
         let prediction = self.load_n + change;
 
         let obs_alpha = relax(s.dt / 0.30);
@@ -277,8 +307,14 @@ impl Ride {
         } else {
             0.
         };
-        ((self.load_n + lead_n) * params.radius_m / params.kt_nm_per_a)
-            .clamp(0.70 * bounds.low, 0.70 * bounds.high)
+        let eq = (self.load_n * params.radius_m / params.kt_nm_per_a)
+            .clamp(0.70 * bounds.low, 0.70 * bounds.high);
+        let lead = if in_slip {
+            0.
+        } else {
+            lead_n * params.radius_m / params.kt_nm_per_a
+        };
+        (eq, lead)
     }
 
     /// Return a phase-current proposal in amps. Vertical acceleration is in
@@ -325,13 +361,10 @@ impl Ride {
         let eq_amps = match self.mode {
             EquilibriumMode::Physical => {
                 if contact_active {
-                    let physical =
+                    let (eq, lead) =
                         self.update_physical_equilibrium(s, vertical, bounds, assistance > 0.);
-                    if assistance > 0. {
-                        assistance * physical
-                    } else {
-                        physical
-                    }
+                    let opt = assistance.clamp(0., 1.);
+                    (eq + opt * lead).clamp(0.70 * bounds.low, 0.70 * bounds.high)
                 } else {
                     // Never replay a load after footpad contact is lost.
                     self.speed = s.speed;
@@ -362,8 +395,8 @@ impl Ride {
             }
         };
 
-        let posture_deg = if self.mode == EquilibriumMode::Physical && assistance > 0. {
-            self.posture_gain_deg_per_grade * (self.load_n / self.params.weight()) * assistance
+        let posture_deg = if self.mode == EquilibriumMode::Physical {
+            self.posture_gain_deg_per_grade * self.estimated_load_ratio() * assistance.clamp(0., 1.)
         } else {
             0.
         };
@@ -761,5 +794,67 @@ mod tests {
             "wheelslip should freeze momentum update: before={before} after={}",
             ride.equilibrium_amps()
         );
+    }
+
+    #[test]
+    fn physical_equilibrium_is_continuous_across_assistance_sweep_in_both_directions() {
+        let bounds = Bounds::symmetric(60.);
+        for direction in [-1., 1.] {
+            let mut ride = Ride::default();
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed: direction * 3.,
+                iq: 6.,
+                dt: 0.002,
+            };
+            for _ in 0..1000 {
+                ride.update(s, 0., bounds).unwrap();
+            }
+            let levels = [1., 0.75, 0.5, 0.25, 0.1, 0.01, 0., 0.01, 0.5, 1.];
+            let mut previous: Option<f32> = None;
+            for assistance in levels {
+                ride.control(s, 0., bounds, true, assistance, 0.).unwrap();
+                let equilibrium = ride.equilibrium_amps();
+                if let Some(before) = previous {
+                    assert!(
+                        (equilibrium - before).abs() < 0.05,
+                        "assistance {assistance}: {before} -> {equilibrium}"
+                    );
+                }
+                previous = Some(equilibrium);
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_impulse_and_wheelslip_do_not_corrupt_load_or_bias() {
+        let mut ride = Ride::default();
+        let bounds = Bounds::symmetric(60.);
+        let sample = |speed, iq| Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed,
+            iq,
+            dt: 0.002,
+        };
+        for _ in 0..1000 {
+            ride.update(sample(3., 5.), 0., bounds).unwrap();
+        }
+        let bias = ride.vertical_bias;
+        ride.update(sample(3., 5.), 30., bounds).unwrap();
+        assert_eq!(ride.vertical_bias, bias);
+        let load = ride.load_n;
+        ride.update(sample(3.1, 5.), 0., bounds).unwrap();
+        assert_eq!(ride.load_n, load);
+        assert!(ride.slip_active());
+        for i in 1..=25 {
+            ride.update(sample(3.1, 5.), 0., bounds).unwrap();
+            assert_eq!(
+                ride.load_n, load,
+                "load changed during reacquisition interval {i}"
+            );
+        }
+        assert!(!ride.slip_active());
     }
 }

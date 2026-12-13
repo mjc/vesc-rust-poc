@@ -28,6 +28,16 @@ pub struct Bounds {
     pub high: f32,
 }
 impl Bounds {
+    /// Whether authority is available in both current directions.
+    #[must_use]
+    pub const fn bidirectional(self) -> bool {
+        self.low >= -60.
+            && self.low <= 0.
+            && self.high >= 0.
+            && self.high <= 60.
+            && self.low < 0.
+            && self.high > 0.
+    }
     /// Equal current authority in either direction.
     #[must_use]
     pub const fn symmetric(limit: f32) -> Self {

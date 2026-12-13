@@ -1,5 +1,5 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
-use super::{Decision, Fixture, Frame, Pads, Phase, Ride, Stop};
+use super::{Decision, Fixture, Frame, Pads, Phase, Protection, Ride, Stop};
 use crate::ride::{BoardParams, EquilibriumMode};
 
 /// One acquisition stream, including release and remount after an interruption.
@@ -8,6 +8,9 @@ pub struct Rolling {
     session: Fixture<Ride>,
     contact_lost: Option<u32>,
     pushback: f32,
+    one_sided: bool,
+    timing_glitches: u8,
+    unloaded_since: Option<u32>,
 }
 
 impl Rolling {
@@ -28,6 +31,9 @@ impl Rolling {
             },
             contact_lost: None,
             pushback: 0.,
+            one_sided: false,
+            timing_glitches: 0,
+            unloaded_since: None,
         })
     }
 
@@ -47,6 +53,9 @@ impl Rolling {
             },
             contact_lost: None,
             pushback: 0.,
+            one_sided: false,
+            timing_glitches: 0,
+            unloaded_since: None,
         }
     }
 
@@ -72,6 +81,26 @@ impl Rolling {
     #[must_use]
     pub const fn estimated_grade(&self) -> f32 {
         self.session.controller.estimated_grade()
+    }
+
+    /// Whether current authority is available in only one direction.
+    #[must_use]
+    pub const fn one_sided_authority(&self) -> bool {
+        self.one_sided
+    }
+
+    /// Hold a zero-current proposal during brief unloading, stopping after 150 ms.
+    pub fn tick_unloaded(&mut self, now_us: u32) -> Decision {
+        if !matches!(self.session.phase, Phase::Engaged) {
+            return Decision::Stopped(Stop::Limits);
+        }
+        let since = *self.unloaded_since.get_or_insert(now_us);
+        if now_us.wrapping_sub(since) >= 150_000 {
+            let cleared = self.session.controller.cleared();
+            *self = Self::with_ride(cleared);
+            return Decision::Stopped(Stop::Limits);
+        }
+        Decision::Request(0.0)
     }
 
     /// Consume a paired observation. A stop revokes the proposal and all
@@ -103,12 +132,52 @@ impl Rolling {
     }
 
     fn advance(&mut self, f: Frame, now: u32, margin: f32) -> Result<Decision, Stop> {
-        let bounds = self.session.acquire(f, now, 0.)?;
+        let time = f.acquired_us;
+        let age = now.wrapping_sub(time);
+        let gap = self
+            .session
+            .last_acquired
+            .map_or(2000, |last| time.wrapping_sub(last));
+        let clean =
+            age <= 4000 && (500..=3000).contains(&gap) && (0.0005..=0.003).contains(&f.sample.dt);
+        let glitch =
+            age <= 8000 && (500..=10_000).contains(&gap) && (0.0005..=0.010).contains(&f.sample.dt);
+        if !clean {
+            if !glitch || self.timing_glitches >= 2 {
+                return Err(Stop::Timing);
+            }
+            self.timing_glitches += 1;
+        } else {
+            self.timing_glitches = 0;
+        }
+        if age > 8000 {
+            return Err(Stop::Timing);
+        }
+        self.session.last_acquired = Some(time);
+        self.session.last_arrival = Some(now);
+        let Protection::Available(bounds) = f.protection else {
+            return Err(Stop::Limits);
+        };
+        if !bounds.usable() {
+            return Err(Stop::Limits);
+        }
+        let s = f.sample;
+        if !(s.pitch.is_finite()
+            && f.roll.is_finite()
+            && f.vertical.is_finite()
+            && s.speed.is_finite()
+            && s.rate.abs() <= 12.
+            && s.iq.abs() <= 150.)
+        {
+            return Err(Stop::Sensor);
+        }
+        if f.pads == Pads::Invalid {
+            return Err(Stop::Contact);
+        }
         if !(0. ..=1.).contains(&margin) {
             return Err(Stop::Limits);
         }
         let s = f.sample;
-        let time = f.acquired_us;
         let params = self.params();
         let phase = &mut self.session.phase;
         if !matches!(phase, Phase::Engaged) {
@@ -171,7 +240,11 @@ impl Rolling {
         {
             return Err(Stop::Contact);
         }
-        let absent = f.pads == Pads::Released || (f.pads == Pads::One && slow);
+        self.unloaded_since = None;
+        self.one_sided = !bounds.bidirectional();
+        let absent = f.pads == Pads::Released
+            || f.pads == Pads::Indeterminate
+            || (f.pads == Pads::One && slow);
         if absent {
             let since = *self.contact_lost.get_or_insert(time);
             if time.wrapping_sub(since) >= 250_000 {
@@ -182,29 +255,42 @@ impl Rolling {
         }
         // Shed optional terrain assistance before introducing a warning
         // reference. Do not command a direction from encoder noise at rest.
-        let target = if margin <= 0. && !slow && !absent {
-            5_f32.copysign(rotor_speed)
-        } else {
-            0.
-        };
+        let target =
+            if (margin <= 0. || self.one_sided || self.timing_glitches > 0) && !slow && !absent {
+                5_f32.copysign(rotor_speed)
+            } else {
+                0.
+            };
         let step = 3. * s.dt;
         self.pushback += (target - self.pushback).clamp(-step, step);
-        let optional_assistance = if absent || self.pushback.abs() > f32::EPSILON {
+        let optional_assistance = if absent
+            || self.pushback.abs() > f32::EPSILON
+            || self.one_sided
+            || self.timing_glitches > 0
+        {
             0.
         } else {
             margin
         };
-        self.session
+        let mut control_sample = s;
+        if self.timing_glitches > 0 {
+            control_sample.dt = control_sample.dt.clamp(0.0005, 0.003);
+        }
+        let output = self
+            .session
             .controller
             .control(
-                s,
+                control_sample,
                 f.vertical,
                 bounds,
                 !absent,
                 optional_assistance,
                 self.pushback,
             )
-            .map(Decision::Request)
-            .ok_or(Stop::Sensor)
+            .ok_or(Stop::Sensor)?;
+        if self.timing_glitches > 0 {
+            return Ok(Decision::Request(output.clamp(-2.0, 2.0)));
+        }
+        Ok(Decision::Request(output))
     }
 }
