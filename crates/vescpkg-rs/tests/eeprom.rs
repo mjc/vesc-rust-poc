@@ -11,8 +11,11 @@ use vescpkg_rs::{
 fn deferred_persistence_reports_the_state_of_the_latest_value() {
     let mut state = DeferredPersistence::default();
     assert_eq!(state.status(), DeferredPersistenceStatus::Clean);
+    assert_eq!(state.requested_revision(), 0);
+    assert_eq!(state.stored_revision(), None);
 
     assert_eq!(state.request(1, false), None);
+    assert_eq!(state.requested_revision(), 1);
     assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
     assert_eq!(state.begin_pending(true), Some(1));
     assert_eq!(state.status(), DeferredPersistenceStatus::Writing);
@@ -23,15 +26,18 @@ fn deferred_persistence_reports_the_state_of_the_latest_value() {
         DeferredPersistenceStatus::WritingWithPending
     );
     state.finish(1, true);
+    assert_eq!(state.stored_revision(), Some(1));
     assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
     assert_eq!(state.begin_pending(true), Some(2));
     state.finish(2, false);
+    assert_eq!(state.stored_revision(), Some(1));
     assert_eq!(state.status(), DeferredPersistenceStatus::Failed);
 
     state.retry_failed();
     assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
     assert_eq!(state.begin_pending(true), Some(2));
     state.finish(2, true);
+    assert_eq!(state.stored_revision(), Some(2));
     assert_eq!(state.status(), DeferredPersistenceStatus::Clean);
 }
 
