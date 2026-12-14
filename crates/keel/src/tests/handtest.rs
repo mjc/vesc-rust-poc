@@ -297,7 +297,6 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
             mode: Some(mode),
             settings: rig.session.settings,
             margin: Ratio::FULL,
-            unloaded: false,
             speed: Speed::ZERO,
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
@@ -342,8 +341,7 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
                 .ok_or(Stop::Limits);
             assert_eq!(actual, expected);
         }
-        job.frame.protection = Protection::Blocked;
-        job.unloaded = true;
+        job.frame.protection = Protection::Unloaded;
         let JobAccess::Active(active) = rig.session.job_access(&job) else {
             panic!("expected armed job")
         };

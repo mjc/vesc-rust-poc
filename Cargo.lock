@@ -702,6 +702,7 @@ name = "keel"
 version = "0.1.0"
 dependencies = [
  "cargo-vescpkg",
+ "flate2",
  "keel-core",
  "vesc-protocol",
  "vescpkg-build-support",

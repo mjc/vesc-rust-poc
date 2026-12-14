@@ -75,19 +75,19 @@ fn fixture() -> (
 ) {
     use keel_core::lifecycle::{Electrical, Envelope, RawElectrical, RawEnvelope};
     let envelope = Envelope::parse(RawEnvelope {
-        drive_a: 25.,
-        brake_a: 18.,
-        min_v: 45.,
-        max_v: 65.,
-        max_motor_c: 85.,
-        max_fet_c: 75.,
+        drive: vesc_units::Current::from_amps(25.),
+        brake: vesc_units::Current::from_amps(18.),
+        min_voltage: vesc_units::Voltage::from_volts(45.),
+        max_voltage: vesc_units::Voltage::from_volts(65.),
+        max_motor_temp: vesc_units::Temperature::from_degrees_celsius(85.),
+        max_fet_temp: vesc_units::Temperature::from_degrees_celsius(75.),
         max_abs_duty: 0.8,
     })
     .unwrap();
     let electrical = Electrical::parse(RawElectrical {
-        volts: 59.9,
-        motor_c: 25.,
-        fet_c: 30.,
+        volts: vesc_units::Voltage::from_volts(59.9),
+        motor_temp: vesc_units::Temperature::from_degrees_celsius(25.),
+        fet_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         duty: 0.,
         traction: true,
         firmware_fault: false,

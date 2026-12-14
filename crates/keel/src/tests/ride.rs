@@ -81,7 +81,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
                 mode: Some(ArmedMode::Ride),
                 settings: rig.session.settings,
                 margin: Ratio::FULL,
-                unloaded: false,
                 speed: frame.sample.speed,
                 duty: SignedRatio::ZERO,
                 motor_temp: Temperature::from_degrees_celsius(25.),
@@ -101,7 +100,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
                 mode: Some(ArmedMode::Ride),
                 settings: rig.session.settings,
                 margin: Ratio::FULL,
-                unloaded: false,
                 speed: frame.sample.speed,
                 duty: SignedRatio::ZERO,
                 motor_temp: Temperature::from_degrees_celsius(25.),
@@ -126,7 +124,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
             mode: Some(ArmedMode::Ride),
             settings: rig.session.settings,
             margin: Ratio::FULL,
-            unloaded: false,
             speed: frame.sample.speed,
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
@@ -225,7 +222,6 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
                 duty: SignedRatio::from_ratio_const(0.85),
                 motor_temp: Temperature::from_degrees_celsius(25.),
                 fet_temp: Temperature::from_degrees_celsius(26.),
-                unloaded: false,
                 config_generation: rig.session.generation,
             },
             now,
@@ -297,7 +293,7 @@ fn ride_fault_stops_release_the_motor() {
     }
 }
 
-fn ride_step(rig: &mut Rig, pads: Pads, unloaded: bool, protection: Protection) {
+fn ride_step(rig: &mut Rig, pads: Pads, protection: Protection) {
     rig.input.acquired = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(20));
     rig.input.pads = pads;
     rig.input.protection = protection;
@@ -312,7 +308,6 @@ fn ride_step(rig: &mut Rig, pads: Pads, unloaded: bool, protection: Protection) 
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
             fet_temp: Temperature::from_degrees_celsius(25.),
-            unloaded,
             config_generation: rig.session.generation,
         },
         time,
@@ -345,7 +340,7 @@ fn armed_modes_tolerate_brief_unloaded_and_stop_on_sustained_freefall() {
         rig.run(85, Pads::Both);
         assert!(rig.session.is_driving());
         for _ in 0..25 {
-            ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
+            ride_step(&mut rig, Pads::Both, Protection::Unloaded);
         }
         assert!(rig.session.is_armed() && rig.session.is_driving());
         assert_eq!(
@@ -353,7 +348,7 @@ fn armed_modes_tolerate_brief_unloaded_and_stop_on_sustained_freefall() {
             0.0_f32.to_bits()
         );
         for _ in 0..51 {
-            ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
+            ride_step(&mut rig, Pads::Both, Protection::Unloaded);
         }
         assert_eq!(rig.session.control.stage(), 7);
         assert!(!rig.session.is_driving());
@@ -375,7 +370,6 @@ fn ride_treats_indeterminate_pads_as_absent_at_speed() {
         ride_step(
             &mut rig,
             Pads::Indeterminate,
-            false,
             Protection::Available(Bounds::try_symmetric(55.).unwrap()),
         );
     }

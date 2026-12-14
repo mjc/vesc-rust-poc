@@ -65,20 +65,16 @@ fn pads([a, b]: [Option<AdcVoltage>; 2]) -> Pads {
 }
 
 fn cap_current(measured: Current, ceiling: Current) -> Current {
-    if measured.as_amps().is_finite() {
-        Current::from_amps(measured.as_amps().min(ceiling.as_amps()))
+    if measured.is_finite() {
+        measured.min(ceiling)
     } else {
         Current::ZERO
     }
 }
 
 fn cap_temp(measured: Temperature, ceiling: Temperature) -> Temperature {
-    if measured.as_degrees_celsius().is_finite() {
-        Temperature::from_degrees_celsius(
-            measured
-                .as_degrees_celsius()
-                .min(ceiling.as_degrees_celsius()),
-        )
+    if measured.is_finite() {
+        measured.min(ceiling)
     } else {
         Temperature::ZERO
     }
@@ -127,13 +123,13 @@ impl Assessment {
         }
     }
 
-    const fn into_frame_fields(self) -> (Protection, Ratio, bool) {
+    const fn into_frame_fields(self) -> (Protection, Ratio) {
         match self.electrical {
             ElectricalAssessment::Available { bounds, margin } => {
-                (Protection::Available(bounds), margin, false)
+                (Protection::Available(bounds), margin)
             }
-            ElectricalAssessment::UnloadedSafe => (Protection::Blocked, Ratio::ZERO, true),
-            ElectricalAssessment::Blocked => (Protection::Blocked, Ratio::ZERO, false),
+            ElectricalAssessment::UnloadedSafe => (Protection::Unloaded, Ratio::ZERO),
+            ElectricalAssessment::Blocked => (Protection::Blocked, Ratio::ZERO),
         }
     }
 }
@@ -182,28 +178,18 @@ impl InertialSample {
         };
         let configured_duty = motor.duty_cycle_limit().ratio().as_ratio();
         let limits = Envelope::parse(RawEnvelope {
-            drive_a: cap_current(
-                Current::from_amps(motor.drive_current_limit().as_amps()),
-                currents.0,
-            )
-            .as_amps(),
-            brake_a: cap_current(
-                Current::from_amps(motor.brake_current_limit().as_amps()),
-                currents.1,
-            )
-            .as_amps(),
-            min_v: settings.min_voltage().as_volts(),
-            max_v: settings.max_voltage().as_volts(),
-            max_motor_c: cap_temp(
+            drive: cap_current(motor.drive_current_limit().current(), currents.0),
+            brake: cap_current(motor.brake_current_limit().current(), currents.1),
+            min_voltage: settings.min_voltage(),
+            max_voltage: settings.max_voltage(),
+            max_motor_temp: cap_temp(
                 motor.motor_temperature_limit_start().temperature(),
                 MAX_MOTOR_TEMP,
-            )
-            .as_degrees_celsius(),
-            max_fet_c: cap_temp(
+            ),
+            max_fet_temp: cap_temp(
                 motor.mosfet_temperature_limit_start().temperature(),
                 MAX_FET_TEMP,
-            )
-            .as_degrees_celsius(),
+            ),
             max_abs_duty: ride_duty_limit(configured_duty),
         });
         let [ax, ay, az] = self.accel_g;
@@ -219,9 +205,9 @@ impl InertialSample {
             ElectricalAssessment::UnloadedSafe
         } else {
             match Supply::parse(RawSupply {
-                discharge_a: settings.discharge_current().as_amps(),
-                charge_a: settings.charge_current().as_amps(),
-                resistance_ohm: settings.resistance().as_ohms(),
+                discharge: settings.discharge_current(),
+                charge: settings.charge_current(),
+                resistance: settings.resistance(),
             }) {
                 Ok(supply) => match limits.rolling_with_params(
                     electrical,
@@ -232,7 +218,9 @@ impl InertialSample {
                     (Protection::Available(bounds), margin) => {
                         ElectricalAssessment::Available { bounds, margin }
                     }
-                    (Protection::Blocked, _) => ElectricalAssessment::Blocked,
+                    (Protection::Unloaded | Protection::Blocked, _) => {
+                        ElectricalAssessment::Blocked
+                    }
                 },
                 Err(_) => ElectricalAssessment::Blocked,
             }
@@ -308,9 +296,9 @@ impl Reading {
         let fet_temp = motor.mosfet_temperature().temperature();
         let duty = motor.duty_cycle().ratio();
         let raw = RawElectrical {
-            volts: volts.as_volts(),
-            motor_c: motor_temp.as_degrees_celsius(),
-            fet_c: fet_temp.as_degrees_celsius(),
+            volts,
+            motor_temp,
+            fet_temp,
             duty: duty.as_ratio(),
             traction: false,
             firmware_fault: firmware_faulted(
@@ -326,7 +314,7 @@ impl Reading {
             ImuReadiness::Ready(ready) => inertial.ready(ready, fw, session, observer, raw),
         };
         let attitude = assessment.attitude;
-        let (protection, margin, unloaded) = assessment.into_frame_fields();
+        let (protection, margin) = assessment.into_frame_fields();
         let iq = motor.directional_motor_current().current();
         let sample = Observation {
             pitch: Angle::from_radians(attitude.pitch_rad),
@@ -353,7 +341,6 @@ impl Reading {
                 duty,
                 motor_temp,
                 fet_temp,
-                unloaded,
                 config_generation: session.generation,
             },
             firmware_fault,
@@ -370,7 +357,7 @@ impl Reading {
         check_finite(f.roll.as_radians())?;
         check_bounded_abs(s.iq.as_amps(), MAX_IQ_AMPS)?;
         check_imu_period(s.dt)?;
-        check_protection(f.protection, self.unloaded, contact)
+        check_protection(f.protection, contact)
     }
 
     pub(super) fn reject(&self, contact: super::Motion) -> Option<Stop> {
@@ -409,15 +396,10 @@ fn check_imu_period(dt: VescSeconds) -> Result<(), Stop> {
     }
 }
 
-const fn check_protection(
-    protection: Protection,
-    unloaded: bool,
-    contact: super::Motion,
-) -> Result<(), Stop> {
+const fn check_protection(protection: Protection, contact: super::Motion) -> Result<(), Stop> {
     match (protection, contact) {
-        (Protection::Available(_), _) => Ok(()),
-        (Protection::Blocked, super::Motion::Driving) if unloaded => Ok(()),
-        (Protection::Blocked, _) => Err(Stop::Limits),
+        (Protection::Available(_), _) | (Protection::Unloaded, super::Motion::Driving) => Ok(()),
+        (Protection::Unloaded, super::Motion::Idle) | (Protection::Blocked, _) => Err(Stop::Limits),
     }
 }
 

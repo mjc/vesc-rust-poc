@@ -198,22 +198,41 @@ fn worker_starts_and_steps_when_terminal_slot_is_already_owned() {
 fn worker_ingests_bms_sample_at_firmware_clock_time() {
     use vescpkg_rs::{BmsSample, TimestampTicks, test_support::FirmwareTest};
 
+    {
+        let fw = FirmwareTest::new();
+        fw.set_imu_ready(true);
+        fw.set_clock_ticks(1234);
+        let package = fw.start_package::<Keel>().expect("start package");
+        let mut worker = package.worker::<Worker>().expect("start worker");
+        let sample =
+            BmsSample::try_from_telemetry(3.2, 4.35, 20, 25, 30, 0.0).expect("valid BMS sample");
+        package.with_state_mut(|session| session.record_bms_sample(sample));
+
+        assert!(worker.step().is_some());
+        let bms = worker
+            .inner_mut()
+            .bms
+            .refresh(TimestampTicks::from_ticks(1234));
+        assert!(bms.hv_alert());
+        assert!(bms.warning_active());
+        assert!(package.stop());
+    }
+
     let fw = FirmwareTest::new();
     fw.set_imu_ready(true);
-    fw.set_clock_ticks(1234);
+    fw.set_clock_ticks(35_000);
     let package = fw.start_package::<Keel>().expect("start package");
     let mut worker = package.worker::<Worker>().expect("start worker");
-    let sample =
-        BmsSample::try_from_telemetry(3.2, 4.35, 20, 25, 30, 0.0).expect("valid BMS sample");
-    package.with_state_mut(|session| session.record_bms_sample(sample));
+    let stale_sample =
+        BmsSample::try_from_telemetry(3.5, 4.0, 20, 20, 20, 6.0).expect("valid BMS sample");
+    package.with_state_mut(|session| session.record_bms_sample(stale_sample));
 
     assert!(worker.step().is_some());
-    let bms = worker
-        .inner_mut()
-        .bms
-        .refresh(TimestampTicks::from_ticks(1234));
-    assert!(bms.hv_alert());
-    assert!(bms.warning_active());
+    assert!(!worker.inner().bms.status().connection_lost());
+
+    fw.set_clock_ticks(65_001);
+    assert!(worker.step().is_some());
+    assert!(worker.inner().bms.status().connection_lost());
     assert!(package.stop());
 }
 
@@ -244,13 +263,14 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
 
     let mut pixels = [[0; 3]; leds::LED_COUNT];
     let snapshot = package
-        .with_state_mut(|s| leds::StatusLedSnapshot {
-            activity: leds::LedActivity::ArmedIdle {
-                pad_left: s.reading.unwrap().adc[0] >= Voltage::from_volts(1.5),
-                pad_right: s.reading.unwrap().adc[1] >= Voltage::from_volts(1.5),
-            },
-            fault: false,
-            battery_fraction: worker.inner().battery_fraction,
+        .with_state(|s| {
+            crate::worker::status_led_snapshot(
+                s.control,
+                s.reading,
+                false,
+                false,
+                worker.inner().battery_fraction,
+            )
         })
         .unwrap();
     leds::encode_status_bar(snapshot, &mut pixels);
@@ -281,24 +301,22 @@ fn worker_enables_and_emits_real_plot_sample() {
     worker.inner_mut().last = package.with_state_mut(|session| session.count).unwrap();
     assert!(worker.step().is_some());
     assert!(worker.inner().plot.is_enabled());
-    assert!(
-        package
-            .with_state_mut(|session| {
-                let sample = rt_plot::PlotSample {
-                    pitch_deg: session.reading.unwrap().frame.sample.pitch.as_degrees(),
-                    eq_amps: session.diagnostics.equilibrium.as_amps(),
-                    att_amps: session.diagnostics.attitude.as_amps(),
-                    margin: session.diagnostics.margin.as_ratio(),
-                    pushback_deg: session.diagnostics.pushback.as_degrees(),
-                };
-                sample.pitch_deg != 0.0
-                    && sample.eq_amps != 0.0
-                    && sample.att_amps != 0.0
-                    && sample.margin != 0.0
-                    && sample.pushback_deg != 0.0
-            })
-            .unwrap()
-    );
+    let points = fw.plot_points();
+    let expected: [(i32, f32, f32); 5] = [
+        (0, 0.0, Angle::from_radians(0.1).as_degrees()),
+        (1, 0.0, 12.0),
+        (2, 0.0, -3.0),
+        (3, 0.0, 0.4),
+        (4, 0.0, 1.5),
+    ];
+    assert_eq!(points.len(), expected.len());
+    for ((actual_idx, actual_x, actual_y), (expected_idx, expected_x, expected_y)) in
+        points.iter().zip(expected)
+    {
+        assert_eq!(*actual_idx, expected_idx);
+        assert_eq!(actual_x.to_bits(), expected_x.to_bits());
+        assert_eq!(actual_y.to_bits(), expected_y.to_bits());
+    }
     assert!(package.stop());
 }
 
@@ -404,7 +422,6 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
         mode: rig.session.armed_mode(),
         settings: rig.session.settings,
         margin: Ratio::FULL,
-        unloaded: false,
         speed: Speed::ZERO,
         duty: SignedRatio::ZERO,
         motor_temp: Temperature::ZERO,

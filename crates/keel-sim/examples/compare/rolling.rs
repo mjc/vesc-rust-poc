@@ -132,17 +132,17 @@ enum Finish {
 
 const POUND: f64 = 0.453_592_37;
 const SUPPLY: RawSupply = RawSupply {
-    discharge_a: 22.,
-    charge_a: 6.,
-    resistance_ohm: 0.04,
+    discharge: vesc_units::Current::from_amps(22.),
+    charge: vesc_units::Current::from_amps(6.),
+    resistance: vesc_units::Resistance::from_ohms(0.04),
 };
 const LIMITS: RawEnvelope = RawEnvelope {
-    drive_a: 55.,
-    brake_a: 35.,
-    min_v: 45.,
-    max_v: 63.,
-    max_motor_c: 80.,
-    max_fet_c: 75.,
+    drive: vesc_units::Current::from_amps(55.),
+    brake: vesc_units::Current::from_amps(35.),
+    min_voltage: vesc_units::Voltage::from_volts(45.),
+    max_voltage: vesc_units::Voltage::from_volts(63.),
+    max_motor_temp: vesc_units::Temperature::from_degrees_celsius(80.),
+    max_fet_temp: vesc_units::Temperature::from_degrees_celsius(75.),
     max_abs_duty: 0.95,
 };
 
@@ -450,12 +450,12 @@ fn vescr_doc_7_locked_holdout_reverse_weak_braking_settles() {
             SimConfig {
                 plant,
                 limits: Envelope::parse(RawEnvelope {
-                    brake_a: 15.,
+                    brake: vesc_units::Current::from_amps(15.),
                     ..LIMITS
                 })
                 .expect("valid rolling fixture envelope"),
                 supply: Supply::parse(RawSupply {
-                    charge_a: 5.,
+                    charge: vesc_units::Current::from_amps(5.),
                     ..SUPPLY
                 })
                 .expect("valid rolling fixture supply"),
@@ -783,10 +783,10 @@ fn capture(
     let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
     let gyro = imu.gyro().as_radians_per_second();
     let electrical = Electrical::parse(RawElectrical {
-        volts: volts as f32,
+        volts: vesc_units::Voltage::from_volts(volts as f32),
         duty: ((KT * rotor_rate + 0.06 * iq) / volts) as f32,
-        motor_c: 30.,
-        fet_c: 30.,
+        motor_temp: vesc_units::Temperature::from_degrees_celsius(30.),
+        fet_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         traction: true,
         firmware_fault: false,
     })

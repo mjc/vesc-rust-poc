@@ -25,6 +25,8 @@ pub enum Pads {
 pub enum Protection {
     /// All required checks passed with these signed phase current limits.
     Available(Bounds),
+    /// Low normal acceleration with electrically safe readings; hold zero current briefly.
+    Unloaded,
     /// A limit is unknown, a check failed or firmware reports a fault.
     Blocked,
 }
@@ -181,7 +183,7 @@ fn parse_sample_gap(
 pub(super) fn parse_available_bounds(protection: Protection) -> Result<Bounds, Stop> {
     match protection {
         Protection::Available(bounds) => Ok(bounds),
-        Protection::Blocked => Err(Stop::Limits),
+        Protection::Unloaded | Protection::Blocked => Err(Stop::Limits),
     }
 }
 

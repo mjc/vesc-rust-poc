@@ -82,12 +82,8 @@ impl Worker {
                     warning_conditions,
                     stamp,
                 );
-                self.haptic.update(
-                    warning,
-                    reading.wheel_speed().as_meters_per_second(),
-                    stamp,
-                    fw.audio(),
-                );
+                self.haptic
+                    .update(warning, reading.wheel_speed(), stamp, fw.audio());
                 Some(warning.is_some())
             }
         }

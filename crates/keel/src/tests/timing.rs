@@ -24,6 +24,7 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
     assert_eq!(word(20), 2);
     assert_eq!(word(28), 4);
     assert_eq!(word(32), 0);
+    assert_eq!(word(60), 2000);
     assert_eq!(
         rig.session.challenge_token(),
         Some(TimestampTicks::from_ticks(u32::from_le_bytes(
@@ -146,7 +147,6 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             mode: s.armed_mode(),
             settings: s.settings,
             margin: Ratio::FULL,
-            unloaded: false,
             speed: rig.input.sample.speed,
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
@@ -207,7 +207,6 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
             mode: rig.session.armed_mode(),
             settings: rig.session.settings,
             margin: Ratio::FULL,
-            unloaded: false,
             speed: rig.input.sample.speed,
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
@@ -273,7 +272,6 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
         duty: SignedRatio::ZERO,
         motor_temp: Temperature::from_degrees_celsius(25.),
         fet_temp: Temperature::from_degrees_celsius(25.),
-        unloaded: false,
         config_generation: rig.session.generation,
     };
     rig.session.publish(reading, t, &rig.motor);
@@ -373,7 +371,6 @@ fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
             mode: rig.session.armed_mode(),
             settings: rig.session.settings,
             margin: Ratio::FULL,
-            unloaded: false,
             speed: rig.input.sample.speed,
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
@@ -403,11 +400,9 @@ fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
     }
 }
 
-fn publish_and_take_step(rig: &mut Rig, unloaded: bool) -> (Job, TimestampTicks) {
+fn publish_and_take_step(rig: &mut Rig, protection: Protection) -> (Job, TimestampTicks) {
     rig.input.acquired = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(26));
-    if unloaded {
-        rig.input.protection = Protection::Blocked;
-    }
+    rig.input.protection = protection;
     let time = rig.input.acquired;
     rig.session.publish(
         Reading {
@@ -419,7 +414,6 @@ fn publish_and_take_step(rig: &mut Rig, unloaded: bool) -> (Job, TimestampTicks)
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
             fet_temp: Temperature::from_degrees_celsius(25.),
-            unloaded,
             config_generation: rig.session.generation,
         },
         time,
@@ -441,7 +435,8 @@ fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
             .is_some_and(|amps| (amps - prior_current.as_amps()).abs() < 1e-6)
     );
 
-    let (held_job, held_time) = publish_and_take_step(&mut rig, false);
+    let protection = rig.input.protection;
+    let (held_job, held_time) = publish_and_take_step(&mut rig, protection);
     let calls_before_hold = rig.motor.calls.get();
     let delay = SystemTicks::from_ticks(25);
     let elapsed = VescSeconds::from_seconds(0.0025);
@@ -460,7 +455,7 @@ fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     );
     assert_eq!(rig.session.late_timing_faults, 1);
 
-    let (unloaded_job, unloaded_time) = publish_and_take_step(&mut rig, true);
+    let (unloaded_job, unloaded_time) = publish_and_take_step(&mut rig, Protection::Unloaded);
     let decision = rig.worker.solve(&unloaded_job, unloaded_time);
     assert!(matches!(
         decision,
@@ -488,7 +483,7 @@ fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     assert!(rig.session.is_armed() && rig.session.is_driving());
     assert_eq!(rig.session.late_timing_faults, 2);
 
-    let (third_job, third_time) = publish_and_take_step(&mut rig, true);
+    let (third_job, third_time) = publish_and_take_step(&mut rig, Protection::Unloaded);
     let third_decision = rig.worker.solve(&third_job, third_time);
     rig.session.finish(
         &third_job,

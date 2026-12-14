@@ -1,0 +1,120 @@
+use super::super::ConfigPersistenceStatus;
+use super::*;
+use vescpkg_rs::{Current, Resistance, VescSeconds, Voltage};
+
+#[test]
+fn formats_status_fields() {
+    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+    format_status_line(
+        &mut log,
+        Status {
+            mode: 2,
+            stage: 3,
+            armed: true,
+            driving: false,
+            count: 42,
+            observed_hz: 500,
+            active_fault_code: 7,
+            fault_events: 9,
+            persistence: ConfigPersistenceStatus::Saved,
+            config_revision: 0,
+            saved_config_revision: Some(0),
+            max_work: VescSeconds::from_seconds(0.0012),
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        log.as_bytes(),
+        b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 saved_revision=0 max_work_us=1200"
+    );
+}
+
+#[test]
+fn formats_named_fault_and_abi_revision() {
+    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+    format_status_line(
+        &mut log,
+        Status {
+            mode: 0,
+            stage: 0,
+            armed: false,
+            driving: false,
+            count: 0,
+            observed_hz: 0,
+            active_fault_code: 3,
+            fault_events: 0,
+            persistence: ConfigPersistenceStatus::Pending,
+            config_revision: 0,
+            saved_config_revision: None,
+            max_work: VescSeconds::ZERO,
+        },
+        Some("OVER_VOLTAGE"),
+        Some(123),
+    );
+    let named_fault = b"active_fault_code=3(OVER_VOLTAGE)";
+    assert!(
+        log.as_bytes()
+            .windows(named_fault.len())
+            .any(|w| w == named_fault)
+    );
+    assert!(log.as_bytes().windows(8).any(|w| w == b" abi=123"));
+}
+
+#[test]
+fn formats_config_fields() {
+    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+    format_config_line(
+        &mut log,
+        ConfigSnapshot {
+            board: keel_core::ride::BoardParams::pint(),
+            resistance: Resistance::from_ohms(0.05),
+            drive: Current::from_amps(55.),
+            brake: Current::from_amps(35.),
+            discharge: Current::from_amps(22.),
+            charge: Current::from_amps(6.),
+            min_voltage: Voltage::from_volts(45.),
+            max_voltage: Voltage::from_volts(66.),
+        },
+    );
+    assert!(log.as_bytes().starts_with(b"radius_m="));
+    assert!(log.as_bytes().windows(9).any(|w| w == b" drive_a="));
+    assert!(log.as_bytes().windows(7).any(|w| w == b" max_v="));
+}
+
+#[test]
+fn usage_for_help_or_unknown_argument() {
+    assert_eq!(super::USAGE, b"keel [status|config|plot on|plot off]");
+    assert_eq!(parse_command(None, None), Command::Status);
+    assert_eq!(parse_command(Some(c"config"), None), Command::Config);
+    assert_eq!(parse_command(Some(c"help"), None), Command::Usage);
+    assert_eq!(parse_command(Some(c"unknown"), None), Command::Usage);
+    assert_eq!(
+        parse_command(Some(c"plot"), Some(c"unknown")),
+        Command::Usage
+    );
+}
+
+#[test]
+fn parses_plot_toggle_and_query() {
+    assert_eq!(parse_command(Some(c"plot"), None), Command::Plot(None));
+    assert_eq!(
+        parse_command(Some(c"plot"), Some(c"on")),
+        Command::Plot(Some(true))
+    );
+    assert_eq!(
+        parse_command(Some(c"plot"), Some(c"off")),
+        Command::Plot(Some(false))
+    );
+}
+
+#[test]
+fn formats_plot_state() {
+    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+    format_plot_line(&mut log, true);
+    assert_eq!(log.as_bytes(), b"keel plot: on");
+
+    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+    format_plot_line(&mut log, false);
+    assert_eq!(log.as_bytes(), b"keel plot: off");
+}

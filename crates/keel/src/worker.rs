@@ -9,6 +9,31 @@ use vescpkg_rs::{Firmware, Speed, Voltage};
 
 const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
 
+pub(crate) fn status_led_snapshot(
+    control: ControlState,
+    reading: Option<Reading>,
+    warning_active: bool,
+    fault: bool,
+    battery_fraction: f32,
+) -> leds::StatusLedSnapshot {
+    let activity = match control {
+        ControlState::Disarmed { .. } => leds::LedActivity::Disarmed,
+        ControlState::Driving { mode, .. } => leds::LedActivity::Driving {
+            ride_mode: mode == ArmedMode::Ride,
+            warning: warning_active,
+        },
+        ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
+            pad_left: reading.is_some_and(|r| r.adc[0] >= PAD_ACTIVE),
+            pad_right: reading.is_some_and(|r| r.adc[1] >= PAD_ACTIVE),
+        },
+    };
+    leds::StatusLedSnapshot {
+        activity,
+        fault,
+        battery_fraction,
+    }
+}
+
 pub(crate) struct Worker {
     pub(crate) generation: u32,
     pub(crate) last: u32,
@@ -91,7 +116,6 @@ impl Worker {
             mode: state.armed_mode(),
             settings: state.settings,
             margin: reading.margin,
-            unloaded: reading.unloaded,
             speed: reading.frame.sample.speed,
             duty: reading.duty,
             motor_temp: reading.motor_temp,
@@ -117,11 +141,7 @@ impl Worker {
                 let rolling = self
                     .rolling
                     .get_or_insert_with(|| Rolling::with_params(job.settings.board()));
-                if job.unloaded {
-                    rolling.tick_unloaded(frame, time)
-                } else {
-                    rolling.tick(frame, time, job.margin)
-                }
+                rolling.tick(frame, time, job.margin)
             }
             None => self.bench.preview(frame),
         }
@@ -244,22 +264,13 @@ impl Worker {
             pushback_deg: diagnostics.pushback.as_degrees(),
         };
         let _ = self.plot.emit(fw.plot(), stamp, plot_sample);
-        let activity = match control {
-            ControlState::Disarmed { .. } => leds::LedActivity::Disarmed,
-            ControlState::Driving { mode, .. } => leds::LedActivity::Driving {
-                ride_mode: mode == ArmedMode::Ride,
-                warning: warning_active,
-            },
-            ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
-                pad_left: reading.is_some_and(|r| r.adc[0] >= PAD_ACTIVE),
-                pad_right: reading.is_some_and(|r| r.adc[1] >= PAD_ACTIVE),
-            },
-        };
-        let _ = self.leds.paint(leds::StatusLedSnapshot {
-            activity,
-            fault: status.led_fault(),
-            battery_fraction: self.battery_fraction,
-        });
+        let _ = self.leds.paint(status_led_snapshot(
+            control,
+            reading,
+            warning_active,
+            status.led_fault(),
+            self.battery_fraction,
+        ));
         Some(())
     }
 }

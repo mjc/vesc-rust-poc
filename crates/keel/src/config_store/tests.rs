@@ -1,12 +1,14 @@
 use super::*;
 
 extern crate alloc;
+extern crate std;
 
 use super::super::settings::{
     ConfigParseError, ElectricalLimits, KeelSettings, RawElectricalLimits, SettingsSource,
 };
-use alloc::format;
+use alloc::{format, vec::Vec};
 use keel_core::ride::BoardParams;
+use std::io::Read as _;
 use vescpkg_rs::{
     BatteryCellCount, Current, EepromWord, EepromWordOffset, InputCurrentLimit, InputVoltage,
     MotorCurrentLimit, StatefulCustomConfigCallback, Voltage, test_support::FirmwareTest,
@@ -285,11 +287,18 @@ fn compressed_config_xml_matches_source_and_vesc_tool_schema() {
     let compressed = KeelCustomConfig::config_xml();
     let bytes = compressed.as_bytes();
     let source = include_bytes!("../config_xml.xml");
+    assert!(bytes.len() >= 4);
     assert_eq!(
-        u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize,
-        source.len()
+        u32::from_be_bytes(bytes[..4].try_into().unwrap()),
+        u32::try_from(source.len()).unwrap()
     );
     assert_eq!(bytes[4], 0x78);
+
+    let mut decompressed = Vec::new();
+    flate2::read::ZlibDecoder::new(&bytes[4..])
+        .read_to_end(&mut decompressed)
+        .expect("valid zlib config_xml stream");
+    assert_eq!(decompressed, source);
 
     let xml = core::str::from_utf8(source).unwrap();
     for marker in ["<SerOrder>", "<type>4</type>", "<vTx>9</vTx>"] {

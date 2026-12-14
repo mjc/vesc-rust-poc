@@ -1,5 +1,5 @@
 use super::*;
-use vescpkg_rs_units::Ratio;
+use vescpkg_rs_units::{Ratio, Resistance, Temperature, Voltage};
 
 fn envelope(raw: RawEnvelope) -> Envelope {
     Envelope::parse(raw).unwrap()
@@ -284,18 +284,18 @@ fn stalled_stream_cancels_and_stale_arrivals_cannot_rearm() {
 #[test]
 fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
     let ok = envelope(RawEnvelope {
-        drive_a: 25.,
-        brake_a: 15.,
-        min_v: 48.,
-        max_v: 65.,
-        max_motor_c: 80.,
-        max_fet_c: 70.,
+        drive: Current::from_amps(25.),
+        brake: Current::from_amps(15.),
+        min_voltage: Voltage::from_volts(48.),
+        max_voltage: Voltage::from_volts(65.),
+        max_motor_temp: Temperature::from_degrees_celsius(80.),
+        max_fet_temp: Temperature::from_degrees_celsius(70.),
         max_abs_duty: 0.7,
     });
     let sample_raw = RawElectrical {
-        volts: 60.,
-        motor_c: 24.,
-        fet_c: 30.,
+        volts: Voltage::from_volts(60.),
+        motor_temp: Temperature::from_degrees_celsius(24.),
+        fet_temp: Temperature::from_degrees_celsius(30.),
         duty: 0.1,
         traction: true,
         firmware_fault: false,
@@ -310,19 +310,19 @@ fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
     }
     for bad in [
         electrical(RawElectrical {
-            volts: 47.,
+            volts: Voltage::from_volts(47.),
             ..sample_raw
         }),
         electrical(RawElectrical {
-            volts: 66.,
+            volts: Voltage::from_volts(66.),
             ..sample_raw
         }),
         electrical(RawElectrical {
-            motor_c: 80.,
+            motor_temp: Temperature::from_degrees_celsius(80.),
             ..sample_raw
         }),
         electrical(RawElectrical {
-            fet_c: 70.,
+            fet_temp: Temperature::from_degrees_celsius(70.),
             ..sample_raw
         }),
         electrical(RawElectrical {
@@ -345,12 +345,12 @@ fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
 #[test]
 fn envelope_parse_rejects_invalid_limits() {
     let raw = RawEnvelope {
-        drive_a: 25.0,
-        brake_a: 15.0,
-        min_v: 48.0,
-        max_v: 65.0,
-        max_motor_c: 80.0,
-        max_fet_c: 70.0,
+        drive: Current::from_amps(25.0),
+        brake: Current::from_amps(15.0),
+        min_voltage: Voltage::from_volts(48.0),
+        max_voltage: Voltage::from_volts(65.0),
+        max_motor_temp: Temperature::from_degrees_celsius(80.0),
+        max_fet_temp: Temperature::from_degrees_celsius(70.0),
         max_abs_duty: 0.7,
     };
     let parsed = Envelope::parse(raw).unwrap();
@@ -358,7 +358,7 @@ fn envelope_parse_rejects_invalid_limits() {
     assert!((parsed.brake_a() - 15.0).abs() < f32::EPSILON);
     assert_eq!(
         Envelope::parse(RawEnvelope {
-            drive_a: f32::NAN,
+            drive: Current::from_amps(f32::NAN),
             ..raw
         })
         .err(),
@@ -366,7 +366,7 @@ fn envelope_parse_rejects_invalid_limits() {
     );
     assert_eq!(
         Envelope::parse(RawEnvelope {
-            brake_a: 0.0,
+            brake: Current::ZERO,
             ..raw
         })
         .err(),
@@ -374,19 +374,23 @@ fn envelope_parse_rejects_invalid_limits() {
     );
     assert_eq!(
         Envelope::parse(RawEnvelope {
-            min_v: f32::INFINITY,
+            min_voltage: Voltage::from_volts(f32::INFINITY),
             ..raw
         })
         .err(),
         Some(EnvelopeError::VoltageBoundsOutOfRange)
     );
     assert_eq!(
-        Envelope::parse(RawEnvelope { max_v: 48.0, ..raw }).err(),
+        Envelope::parse(RawEnvelope {
+            max_voltage: Voltage::from_volts(48.0),
+            ..raw
+        })
+        .err(),
         Some(EnvelopeError::VoltageBoundsOutOfRange)
     );
     assert_eq!(
         Envelope::parse(RawEnvelope {
-            max_motor_c: -40.0,
+            max_motor_temp: Temperature::from_degrees_celsius(-40.0),
             ..raw
         })
         .err(),
@@ -394,7 +398,7 @@ fn envelope_parse_rejects_invalid_limits() {
     );
     assert_eq!(
         Envelope::parse(RawEnvelope {
-            max_fet_c: f32::INFINITY,
+            max_fet_temp: Temperature::from_degrees_celsius(f32::INFINITY),
             ..raw
         })
         .err(),
@@ -413,16 +417,16 @@ fn envelope_parse_rejects_invalid_limits() {
 #[test]
 fn supply_parse_rejects_nonfinite_currents_and_resistance() {
     let raw = RawSupply {
-        discharge_a: 18.0,
-        charge_a: 5.0,
-        resistance_ohm: 0.04,
+        discharge: Current::from_amps(18.0),
+        charge: Current::from_amps(5.0),
+        resistance: Resistance::from_ohms(0.04),
     };
     let parsed = Supply::parse(raw).unwrap();
     assert!((parsed.discharge_a() - 18.0).abs() < f32::EPSILON);
     assert!((parsed.charge_a() - 5.0).abs() < f32::EPSILON);
     assert_eq!(
         Supply::parse(RawSupply {
-            discharge_a: f32::NAN,
+            discharge: Current::from_amps(f32::NAN),
             ..raw
         })
         .err(),
@@ -430,7 +434,7 @@ fn supply_parse_rejects_nonfinite_currents_and_resistance() {
     );
     assert_eq!(
         Supply::parse(RawSupply {
-            discharge_a: f32::INFINITY,
+            discharge: Current::from_amps(f32::INFINITY),
             ..raw
         })
         .err(),
@@ -438,7 +442,7 @@ fn supply_parse_rejects_nonfinite_currents_and_resistance() {
     );
     assert_eq!(
         Supply::parse(RawSupply {
-            charge_a: f32::NAN,
+            charge: Current::from_amps(f32::NAN),
             ..raw
         })
         .err(),
@@ -446,7 +450,7 @@ fn supply_parse_rejects_nonfinite_currents_and_resistance() {
     );
     assert_eq!(
         Supply::parse(RawSupply {
-            charge_a: f32::INFINITY,
+            charge: Current::from_amps(f32::INFINITY),
             ..raw
         })
         .err(),
@@ -454,7 +458,7 @@ fn supply_parse_rejects_nonfinite_currents_and_resistance() {
     );
     assert_eq!(
         Supply::parse(RawSupply {
-            resistance_ohm: f32::NAN,
+            resistance: Resistance::from_ohms(f32::NAN),
             ..raw
         })
         .err(),
@@ -465,9 +469,9 @@ fn supply_parse_rejects_nonfinite_currents_and_resistance() {
 #[test]
 fn electrical_parse_rejects_nonfinite_telemetry() {
     let raw = RawElectrical {
-        volts: 60.0,
-        motor_c: 24.0,
-        fet_c: 30.0,
+        volts: Voltage::from_volts(60.0),
+        motor_temp: Temperature::from_degrees_celsius(24.0),
+        fet_temp: Temperature::from_degrees_celsius(30.0),
         duty: 0.1,
         traction: true,
         firmware_fault: false,
@@ -478,7 +482,7 @@ fn electrical_parse_rejects_nonfinite_telemetry() {
     assert!(!parsed.firmware_fault());
     assert_eq!(
         Electrical::parse(RawElectrical {
-            volts: f32::NAN,
+            volts: Voltage::from_volts(f32::NAN),
             ..raw
         })
         .err(),
@@ -486,7 +490,7 @@ fn electrical_parse_rejects_nonfinite_telemetry() {
     );
     assert_eq!(
         Electrical::parse(RawElectrical {
-            motor_c: f32::INFINITY,
+            motor_temp: Temperature::from_degrees_celsius(f32::INFINITY),
             ..raw
         })
         .err(),
@@ -494,7 +498,7 @@ fn electrical_parse_rejects_nonfinite_telemetry() {
     );
     assert_eq!(
         Electrical::parse(RawElectrical {
-            fet_c: f32::NAN,
+            fet_temp: Temperature::from_degrees_celsius(f32::NAN),
             ..raw
         })
         .err(),
@@ -703,9 +707,9 @@ fn rolling_mount_carve_and_heel_lift_across_clock_wrap() {
 #[test]
 fn pack_authority_uses_relative_rotor_speed_and_preserves_signed_power_limits() {
     let supply = supply(RawSupply {
-        discharge_a: 18.,
-        charge_a: 5.,
-        resistance_ohm: 0.04,
+        discharge: Current::from_amps(18.),
+        charge: Current::from_amps(5.),
+        resistance: Resistance::from_ohms(0.04),
     });
     for direction in [-1., 1.] {
         for i in 0_u16..=200 {
@@ -748,26 +752,26 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
         }
         f.sample.speed = Speed::from_meters_per_second(sign * 6.);
         let envelope = envelope(RawEnvelope {
-            drive_a: 40.,
-            brake_a: 30.,
-            min_v: 46.,
-            max_v: 63.,
-            max_motor_c: 80.,
-            max_fet_c: 75.,
+            drive: Current::from_amps(40.),
+            brake: Current::from_amps(30.),
+            min_voltage: Voltage::from_volts(46.),
+            max_voltage: Voltage::from_volts(63.),
+            max_motor_temp: Temperature::from_degrees_celsius(80.),
+            max_fet_temp: Temperature::from_degrees_celsius(75.),
             max_abs_duty: 0.95,
         });
         let e = electrical(RawElectrical {
-            volts: 58.,
-            motor_c: 34.,
-            fet_c: 28.,
+            volts: Voltage::from_volts(58.),
+            motor_temp: Temperature::from_degrees_celsius(34.),
+            fet_temp: Temperature::from_degrees_celsius(28.),
             duty: sign * 0.81,
             traction: true,
             firmware_fault: false,
         });
         let supply = supply(RawSupply {
-            discharge_a: 20.,
-            charge_a: 5.,
-            resistance_ohm: 0.04,
+            discharge: Current::from_amps(20.),
+            charge: Current::from_amps(5.),
+            resistance: Resistance::from_ohms(0.04),
         });
         let (protection, margin) = envelope.rolling(e, supply, f.sample.speed);
         f.protection = protection;
@@ -943,16 +947,17 @@ fn rolling_tolerates_two_timing_glitches_but_stops_on_third_or_long_gap() {
 fn rolling_unloaded_grace_period_does_not_disarm_until_150_ms() {
     let (mut runtime, mut f) = rolling_engaged();
     f.sample.dt = VescSeconds::from_seconds(0.001);
+    f.protection = Protection::Unloaded;
     for _ in 0..150 {
         f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(10));
         assert_eq!(
-            runtime.tick_unloaded(f, f.acquired),
+            runtime.tick(f, f.acquired, Ratio::ZERO),
             Decision::Request(Current::ZERO)
         );
     }
     f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(10));
     assert_eq!(
-        runtime.tick_unloaded(f, f.acquired),
+        runtime.tick(f, f.acquired, Ratio::ZERO),
         Decision::Stopped(Stop::Limits)
     );
 }
@@ -960,14 +965,17 @@ fn rolling_unloaded_grace_period_does_not_disarm_until_150_ms() {
 #[test]
 fn rolling_reloads_after_brief_unload_without_timing_stop() {
     let (mut runtime, mut f) = rolling_engaged();
+    let available = f.protection;
     f.sample.dt = VescSeconds::from_seconds(0.001);
+    f.protection = Protection::Unloaded;
     for _ in 0..50 {
         f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(10));
         assert_eq!(
-            runtime.tick_unloaded(f, f.acquired),
+            runtime.tick(f, f.acquired, Ratio::ZERO),
             Decision::Request(Current::ZERO)
         );
     }
+    f.protection = available;
     f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(10));
     assert!(matches!(
         runtime.tick(f, f.acquired, Ratio::FULL),
@@ -976,11 +984,27 @@ fn rolling_reloads_after_brief_unload_without_timing_stop() {
 
     let (mut runtime, mut f) = rolling_engaged();
     f.sample.dt = VescSeconds::from_seconds(0.001);
+    f.protection = Protection::Unloaded;
     f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(110));
     assert_eq!(
-        runtime.tick_unloaded(f, f.acquired),
+        runtime.tick(f, f.acquired, Ratio::ZERO),
         Decision::Stopped(Stop::Timing)
     );
+}
+
+#[test]
+fn unloaded_protection_blocks_unengaged_rolling_and_preview() {
+    let mut runtime = Rolling::default();
+    let mut f = frame();
+    f.protection = Protection::Unloaded;
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
+    assert_eq!(
+        runtime.tick(f, f.acquired, Ratio::ZERO),
+        Decision::Stopped(Stop::Limits)
+    );
+
+    let mut handtest = Handtest::default();
+    assert_eq!(handtest.preview(f), Decision::Waiting);
 }
 
 #[test]
@@ -1017,23 +1041,23 @@ fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
     assert!(runtime.pushback_deg() > 0.);
 
     let envelope = envelope(RawEnvelope {
-        drive_a: 40.,
-        brake_a: 30.,
-        min_v: 46.,
-        max_v: 63.,
-        max_motor_c: 80.,
-        max_fet_c: 75.,
+        drive: Current::from_amps(40.),
+        brake: Current::from_amps(30.),
+        min_voltage: Voltage::from_volts(46.),
+        max_voltage: Voltage::from_volts(63.),
+        max_motor_temp: Temperature::from_degrees_celsius(80.),
+        max_fet_temp: Temperature::from_degrees_celsius(75.),
         max_abs_duty: 0.8,
     });
     let supply = supply(RawSupply {
-        discharge_a: 20.,
-        charge_a: 5.,
-        resistance_ohm: 0.04,
+        discharge: Current::from_amps(20.),
+        charge: Current::from_amps(5.),
+        resistance: Resistance::from_ohms(0.04),
     });
     let electrical_raw = RawElectrical {
-        volts: 58.,
-        motor_c: 30.,
-        fet_c: 30.,
+        volts: Voltage::from_volts(58.),
+        motor_temp: Temperature::from_degrees_celsius(30.),
+        fet_temp: Temperature::from_degrees_celsius(30.),
         duty: 0.65,
         traction: true,
         firmware_fault: false,

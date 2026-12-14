@@ -52,42 +52,39 @@ fn assessment_maps_each_electrical_state_to_frame_fields() {
             margin: Ratio::from_ratio_const(0.42),
         },
     };
-    let (protection, margin, unloaded) = available.into_frame_fields();
+    let (protection, margin) = available.into_frame_fields();
     assert!(
         match protection {
             Protection::Available(_) => true,
-            Protection::Blocked => false,
+            Protection::Unloaded | Protection::Blocked => false,
         },
         "expected Protection::Available, got {protection:?}"
     );
     assert_eq!(margin.as_ratio().to_bits(), 0.42_f32.to_bits());
-    assert!(!unloaded);
 
     let unloaded_safe = Assessment {
         attitude,
         electrical: ElectricalAssessment::UnloadedSafe,
     };
-    let (protection, margin, unloaded) = unloaded_safe.into_frame_fields();
+    let (protection, margin) = unloaded_safe.into_frame_fields();
     assert!(
         match protection {
-            Protection::Blocked => true,
-            Protection::Available(_) => false,
+            Protection::Unloaded => true,
+            Protection::Available(_) | Protection::Blocked => false,
         },
-        "expected Protection::Blocked, got {protection:?}"
+        "expected Protection::Unloaded, got {protection:?}"
     );
     assert_eq!(margin.as_ratio().to_bits(), 0.0_f32.to_bits());
-    assert!(unloaded);
 
-    let (protection, margin, unloaded) = Assessment::blocked(attitude).into_frame_fields();
+    let (protection, margin) = Assessment::blocked(attitude).into_frame_fields();
     assert!(
         match protection {
             Protection::Blocked => true,
-            Protection::Available(_) => false,
+            Protection::Available(_) | Protection::Unloaded => false,
         },
         "expected Protection::Blocked, got {protection:?}"
     );
     assert_eq!(margin.as_ratio().to_bits(), 0.0_f32.to_bits());
-    assert!(!unloaded);
 }
 
 #[test]
@@ -114,7 +111,6 @@ fn reject_validates_contact_sensors_and_protection_individually() {
         duty: SignedRatio::ZERO,
         motor_temp: Temperature::from_degrees_celsius(30.0),
         fet_temp: Temperature::from_degrees_celsius(30.0),
-        unloaded: false,
         config_generation: 0,
     };
     assert_eq!(base.reject(super::super::Motion::Idle), None);
@@ -158,12 +154,13 @@ fn reject_validates_contact_sensors_and_protection_individually() {
         Some(Stop::Limits)
     );
 
-    blocked.unloaded = true;
+    let mut unloaded = base;
+    unloaded.frame.protection = Protection::Unloaded;
     assert_eq!(
-        blocked.reject(super::super::Motion::Idle),
+        unloaded.reject(super::super::Motion::Idle),
         Some(Stop::Limits)
     );
-    assert_eq!(blocked.reject(super::super::Motion::Driving), None);
+    assert_eq!(unloaded.reject(super::super::Motion::Driving), None);
 }
 
 #[test]
@@ -245,7 +242,6 @@ fn reading_exposes_typed_units_without_changing_values() {
         duty: SignedRatio::from_ratio_const(-0.25),
         motor_temp: Temperature::from_degrees_celsius(42.0),
         fet_temp: Temperature::from_degrees_celsius(51.0),
-        unloaded: false,
         config_generation: 0,
     };
     assert_eq!(

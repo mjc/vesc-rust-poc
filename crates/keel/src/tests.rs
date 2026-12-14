@@ -117,7 +117,6 @@ impl Rig {
                     duty: SignedRatio::ZERO,
                     motor_temp: Temperature::from_degrees_celsius(25.),
                     fet_temp: Temperature::from_degrees_celsius(25.),
-                    unloaded: false,
                     config_generation: self.session.generation,
                 },
                 time,

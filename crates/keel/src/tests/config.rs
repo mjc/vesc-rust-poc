@@ -40,6 +40,13 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
         .expect("second production config edit");
     assert_eq!(second_edit.as_bytes().expect("config reply")[6], 1);
 
+    let cached_config = package
+        .current_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>()
+        .expect("cached custom config");
+    let decoded =
+        config_store::decode_vesc_tool_config(&cached_config).expect("decode cached custom config");
+    assert_eq!(decoded.drive_current(), Current::from_amps(42.0));
+
     fw.set_clock_ticks(40);
     assert!(worker.step().is_some());
     let saved_reply = package
@@ -439,20 +446,20 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
     let config = settings::KeelSettings::DEFAULT;
     assert_eq!(config.max_v().to_bits(), 66.0_f32.to_bits());
     let limits = keel_core::lifecycle::Envelope::parse(keel_core::lifecycle::RawEnvelope {
-        drive_a: config.drive_a(),
-        brake_a: config.brake_a(),
-        min_v: config.min_v(),
-        max_v: config.max_v(),
-        max_motor_c: 85.,
-        max_fet_c: 75.,
+        drive: config.drive_current(),
+        brake: config.brake_current(),
+        min_voltage: config.min_voltage(),
+        max_voltage: config.max_voltage(),
+        max_motor_temp: Temperature::from_degrees_celsius(85.),
+        max_fet_temp: Temperature::from_degrees_celsius(75.),
         max_abs_duty: 0.95,
     })
     .unwrap();
     let electrical = |volts| {
         keel_core::lifecycle::Electrical::parse(keel_core::lifecycle::RawElectrical {
-            volts,
-            motor_c: 25.,
-            fet_c: 25.,
+            volts: Voltage::from_volts(volts),
+            motor_temp: Temperature::from_degrees_celsius(25.),
+            fet_temp: Temperature::from_degrees_celsius(25.),
             duty: 0.,
             traction: true,
             firmware_fault: false,
@@ -462,9 +469,9 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
     let (protection, margin) = limits.rolling_with_params(
         electrical(63.),
         keel_core::lifecycle::Supply::parse(keel_core::lifecycle::RawSupply {
-            discharge_a: config.discharge_a(),
-            charge_a: config.charge_a(),
-            resistance_ohm: config.resistance_ohm(),
+            discharge: config.discharge_current(),
+            charge: config.charge_current(),
+            resistance: config.resistance(),
         })
         .unwrap(),
         Speed::ZERO,
@@ -475,9 +482,9 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
     let (protection, _) = limits.rolling_with_params(
         electrical(66.),
         keel_core::lifecycle::Supply::parse(keel_core::lifecycle::RawSupply {
-            discharge_a: config.discharge_a(),
-            charge_a: config.charge_a(),
-            resistance_ohm: config.resistance_ohm(),
+            discharge: config.discharge_current(),
+            charge: config.charge_current(),
+            resistance: config.resistance(),
         })
         .unwrap(),
         Speed::ZERO,

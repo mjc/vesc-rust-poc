@@ -167,7 +167,7 @@ impl ActiveJob<'_> {
         match self.job.frame.protection {
             Protection::Available(bounds)
                 if (bounds.low_current()..=bounds.high_current()).contains(&requested) => {}
-            Protection::Blocked if self.job.unloaded && requested == Current::ZERO => {}
+            Protection::Unloaded if requested == Current::ZERO => {}
             _ => return Err(Stop::Limits),
         }
         match self.mode {

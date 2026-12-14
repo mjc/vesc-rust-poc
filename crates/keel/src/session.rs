@@ -6,7 +6,7 @@ use crate::{
     Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks,
     VescSeconds, Voltage, config_store, settings, timing, trace,
 };
-use keel_core::lifecycle::{Decision, Frame, Stop};
+use keel_core::lifecycle::{Decision, Frame, Protection, Stop};
 use vescpkg_rs::{MotorCurrent, PackageStartError};
 
 #[derive(Clone, Copy)]
@@ -19,7 +19,6 @@ pub(crate) struct Reading {
     pub(crate) duty: SignedRatio,
     pub(crate) motor_temp: Temperature,
     pub(crate) fet_temp: Temperature,
-    pub(crate) unloaded: bool,
     pub(crate) config_generation: u32,
 }
 
@@ -340,7 +339,7 @@ impl Session {
             JobAccess::Active(active) => active,
             JobAccess::Obsolete => return,
         };
-        match self.classify_completion(&active, age, job.unloaded) {
+        match self.classify_completion(&active, age, job.frame.protection) {
             Completion::Current => {
                 self.late_timing_faults = 0;
                 self.diagnostics = diagnostics;
@@ -366,7 +365,7 @@ impl Session {
         &mut self,
         active: &ActiveJob<'_>,
         age: SystemTicks,
-        unloaded: bool,
+        protection: Protection,
     ) -> Completion {
         let current = active.count() == self.count;
         if !current {
@@ -380,10 +379,9 @@ impl Session {
             && self.late_timing_faults < 2
         {
             self.late_timing_faults += 1;
-            if unloaded {
-                Completion::TransientlyLateUnloaded
-            } else {
-                Completion::TransientlyLateHold
+            match protection {
+                Protection::Unloaded => Completion::TransientlyLateUnloaded,
+                Protection::Available(_) | Protection::Blocked => Completion::TransientlyLateHold,
             }
         } else {
             Completion::Late
@@ -465,7 +463,6 @@ pub(crate) struct Job {
     pub(crate) mode: Option<ArmedMode>,
     pub(crate) settings: settings::KeelSettings,
     pub(crate) margin: Ratio,
-    pub(crate) unloaded: bool,
     pub(crate) speed: Speed,
     pub(crate) duty: SignedRatio,
     pub(crate) motor_temp: Temperature,

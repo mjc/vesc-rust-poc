@@ -1,8 +1,8 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
 use super::{
-    Decision, Fixture, Frame, IMU_PERIOD, MAX_IQ, Phase, Ride, Stop, TimingOutcome, ValidPads,
-    parse_available_bounds, parse_bounded_current, parse_bounded_rate, parse_finite_acceleration,
-    parse_finite_angle, parse_finite_speed,
+    Decision, Fixture, Frame, IMU_PERIOD, MAX_IQ, Phase, Protection, Ride, Stop, TimingOutcome,
+    ValidPads, parse_available_bounds, parse_bounded_current, parse_bounded_rate,
+    parse_finite_acceleration, parse_finite_angle, parse_finite_speed,
 };
 use crate::balance::{Bounds, Observation};
 use crate::ride::{Assistance, BoardParams, ContactInput, ControlContext, EquilibriumMode};
@@ -337,8 +337,24 @@ impl Rolling {
         }
     }
 
-    /// Hold a zero-current proposal during brief unloading, stopping after 150 ms.
-    pub fn tick_unloaded(&mut self, f: Frame, now: TimestampTicks) -> Decision {
+    /// Consume a paired observation. A stop revokes the proposal and all
+    /// controller history. A new engagement needs fresh evidence of release.
+    /// Margin runs from one in ordinary riding to zero at a warning limit.
+    pub fn tick(&mut self, f: Frame, now: TimestampTicks, margin: Ratio) -> Decision {
+        match f.protection {
+            Protection::Unloaded => self.advance_unloaded(f, now),
+            Protection::Available(_) | Protection::Blocked => match self.advance(f, now, margin) {
+                Ok(result) => result,
+                Err(reason) => {
+                    let cleared = self.session.controller.cleared();
+                    *self = Self::with_ride(cleared);
+                    Decision::Stopped(reason)
+                }
+            },
+        }
+    }
+
+    fn advance_unloaded(&mut self, f: Frame, now: TimestampTicks) -> Decision {
         match self.session.phase {
             Phase::Engaged => {}
             Phase::Locked | Phase::Releasing(_) | Phase::Ready | Phase::Settling(_) => {
@@ -355,20 +371,6 @@ impl Rolling {
             return Decision::Stopped(Stop::Limits);
         }
         Decision::Request(Current::ZERO)
-    }
-
-    /// Consume a paired observation. A stop revokes the proposal and all
-    /// controller history. A new engagement needs fresh evidence of release.
-    /// Margin runs from one in ordinary riding to zero at a warning limit.
-    pub fn tick(&mut self, f: Frame, now: TimestampTicks, margin: Ratio) -> Decision {
-        match self.advance(f, now, margin) {
-            Ok(result) => result,
-            Err(reason) => {
-                let cleared = self.session.controller.cleared();
-                *self = Self::with_ride(cleared);
-                Decision::Stopped(reason)
-            }
-        }
     }
 
     /// Independent watchdog for a completely silent acquisition stream.
