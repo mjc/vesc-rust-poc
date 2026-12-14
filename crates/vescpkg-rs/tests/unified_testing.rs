@@ -791,16 +791,14 @@ impl VescPackage for OptionalStartupPackage {
         let sem = started.try_optional_semaphore();
         let rec = started.try_optional_data_recorder_buffer();
         let aud = started.try_optional_audio();
-        let beep = started.try_optional_service(
-            |caps| caps.audio(),
-            |_, audio| {
+        let beep =
+            started.try_optional_service(vescpkg_rs::FirmwareCapabilities::audio, |_, audio| {
                 audio.beep(
                     vescpkg_rs::Frequency::from_hertz(440.0),
                     VescSeconds::from_seconds(0.05),
                     vescpkg_rs::Voltage::from_volts(0.2),
                 )
-            },
-        );
+            });
         let plt = started.try_optional_plot(c"Minimal", c"ch");
         let ext = started.register_optional_extensions([ExtensionDescriptor::stateful_fn(
             vescpkg_rs::extension_name!("ext-optional-probe"),
@@ -854,7 +852,7 @@ fn optional_startup_services_report_typed_active_unavailable_and_failed_outcomes
     .expect("state");
     assert_eq!(
         pkg.dispatch_extension("ext-optional-probe", &[])
-            .and_then(|value| value.decode_i32_exact()),
+            .and_then(vescpkg_rs::LispValue::decode_i32_exact),
         Some(42)
     );
     assert!(pkg.stop());
@@ -870,7 +868,7 @@ fn optional_startup_services_report_typed_active_unavailable_and_failed_outcomes
             let rec_first = started.try_optional_data_recorder_buffer();
             let rec_dup = started.try_optional_data_recorder_buffer();
             let invalid_beep = started.try_optional_service(
-                |caps| caps.audio(),
+                vescpkg_rs::FirmwareCapabilities::audio,
                 |_, audio| {
                     audio.beep(
                         vescpkg_rs::Frequency::from_hertz(0.0),
