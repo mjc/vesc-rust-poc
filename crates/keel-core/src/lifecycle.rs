@@ -249,20 +249,7 @@ impl<C: Default> Fixture<C> {
         if !bounds.bidirectional() {
             return Err(Stop::Limits);
         }
-        if !self.phase.engaged()
-            && (s.speed.abs() > 0.1
-                || s.pitch.abs() > 0.035
-                || f.roll.abs() > 0.05
-                || s.rate.abs() > 0.15)
-        {
-            self.phase = Phase::Locked;
-            return Ok(Decision::Waiting);
-        }
         match self.phase {
-            Phase::Locked => Ok(self.advance_release(f, time, time)),
-            Phase::Releasing(since) => Ok(self.advance_release(f, time, since)),
-            Phase::Ready => self.advance_settling(f, time, time, bounds, solve),
-            Phase::Settling(since) => self.advance_settling(f, time, since, bounds, solve),
             Phase::Engaged => {
                 if f.pads != Pads::Both {
                     return Err(Stop::Contact);
@@ -277,6 +264,18 @@ impl<C: Default> Fixture<C> {
                     .map(Decision::Request)
                     .ok_or(Stop::Sensor)
             }
+            _ if s.speed.abs() > 0.1
+                || s.pitch.abs() > 0.035
+                || f.roll.abs() > 0.05
+                || s.rate.abs() > 0.15 =>
+            {
+                self.phase = Phase::Locked;
+                Ok(Decision::Waiting)
+            }
+            Phase::Locked => Ok(self.advance_release(f, time, time)),
+            Phase::Releasing(since) => Ok(self.advance_release(f, time, since)),
+            Phase::Ready => self.advance_settling(f, time, time, bounds, solve),
+            Phase::Settling(since) => self.advance_settling(f, time, since, bounds, solve),
         }
     }
 

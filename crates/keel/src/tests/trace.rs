@@ -73,7 +73,7 @@ fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
 #[test]
 fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     let mut r = Rig::engaged();
-    let command = r.session.issued;
+    let command = r.session.control.issued();
     let mut f = r.input;
     f.acquired_us = f.acquired_us.wrapping_add(2000);
     f.pads = Pads::One;
@@ -93,7 +93,7 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
         f.acquired_us,
         &r.motor,
     );
-    r.session.lifecycle_stop(8, &r.motor);
+    r.session.lifecycle_stop(Stop::Contact, &r.motor);
     assert_eq!(r.motor.releases.get(), 1);
     r.run(20, Pads::Released);
     request(&mut r, b"KEEL\x02\x03").unwrap();

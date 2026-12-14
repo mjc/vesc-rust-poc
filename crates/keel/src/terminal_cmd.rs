@@ -69,7 +69,7 @@ impl StatefulTerminalHandler for KeelTerminal {
             Command::Status => {
                 let snapshot = ctx.with_state(|s| Status {
                     mode: s.mode_code(),
-                    stage: s.stage,
+                    stage: s.control.stage(),
                     armed: s.is_armed(),
                     driving: s.is_driving(),
                     count: s.count,

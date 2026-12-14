@@ -23,12 +23,6 @@ pub(crate) enum WarningKind {
     Current,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DriveContact {
-    Idle,
-    Driving { one_sided: bool },
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BmsWarningFlags {
     pub high_voltage: bool,
@@ -53,7 +47,7 @@ impl BmsWarningFlags {
 
 #[derive(Clone, Copy)]
 pub(crate) struct WarningConditions {
-    pub contact: DriveContact,
+    pub pads: crate::Pads,
     pub margin: f32,
     pub duty: Ratio,
     pub motor_temp: Temperature,
@@ -81,6 +75,9 @@ impl HapticFeedback {
         }
     }
 
+    // Keep the pattern switch out of the large ARM worker so the stack
+    // audit can resolve its jump table relative to the program counter.
+    #[cfg_attr(target_arch = "arm", inline(never))]
     pub(crate) fn pattern(kind: WarningKind) -> HapticPulsePattern {
         let (ticks, beats) = match kind {
             WarningKind::Duty => (1_200, 2),
@@ -106,41 +103,7 @@ impl HapticFeedback {
         if input.bms.any() {
             return Some(WarningKind::Voltage);
         }
-        let (driving, one_sided) = match input.contact {
-            DriveContact::Idle => (false, false),
-            DriveContact::Driving { one_sided } => (true, one_sided),
-        };
-        let warning = self.select_warning_for_contact(input, now, driving, one_sided);
-        if driving
-            && vescpkg_rs::current_limit_saturation(input.current, input.current_limit).as_ratio()
-                >= 0.90
-        {
-            Some(WarningKind::Current)
-        } else {
-            warning
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn select_warning(
-        &mut self,
-        input: WarningConditions,
-        now: TimestampTicks,
-    ) -> Option<WarningKind> {
-        let (driving, one_sided) = match input.contact {
-            DriveContact::Idle => (false, false),
-            DriveContact::Driving { one_sided } => (true, one_sided),
-        };
-        self.select_warning_for_contact(input, now, driving, one_sided)
-    }
-
-    fn select_warning_for_contact(
-        &mut self,
-        input: WarningConditions,
-        now: TimestampTicks,
-        driving: bool,
-        one_sided: bool,
-    ) -> Option<WarningKind> {
+        let saturation = vescpkg_rs::current_limit_saturation(input.current, input.current_limit);
         let duty = input.duty.as_ratio();
         let volts = input.battery_voltage.as_volts();
         let min_v = input.min_voltage.as_volts();
@@ -148,7 +111,8 @@ impl HapticFeedback {
         let low_voltage = volts <= min_v + 3.0;
         let hv_threshold = max_v - 1.5;
         let hv_immediate = max_v - 0.5;
-        let high_voltage = if driving && duty.abs() > 0.05 && volts >= hv_threshold {
+        // Update the timer even when a higher-priority drive warning wins.
+        let high_voltage = if duty.abs() > 0.05 && volts >= hv_threshold {
             let timer = self
                 .hv_timer
                 .get_or_insert_with(|| WrappingTimer::started_at(now));
@@ -157,38 +121,21 @@ impl HapticFeedback {
             self.hv_timer = None;
             false
         };
-        Self::classify_warning(input, driving, one_sided, low_voltage || high_voltage)
-    }
-
-    fn classify_warning(
-        input: WarningConditions,
-        driving: bool,
-        one_sided: bool,
-        voltage_warning: bool,
-    ) -> Option<WarningKind> {
-        let duty = input.duty.as_ratio();
-        let margin = input.margin;
-        let motor_c = input.motor_temp.as_degrees_celsius();
-        let fet_c = input.fet_temp.as_degrees_celsius();
-        let volts = input.battery_voltage.as_volts();
-        let max_v = input.max_voltage.as_volts();
-        let thermal_warning = motor_c >= 80.0 || fet_c >= 70.0;
-        if !driving {
-            return None;
-        }
-        if duty.abs() >= 0.80 {
-            Some(WarningKind::Duty)
-        } else if one_sided {
-            Some(WarningKind::OneSided)
-        } else if thermal_warning {
-            Some(WarningKind::Thermal)
-        } else if voltage_warning {
-            Some(WarningKind::Voltage)
-        } else if margin <= 0.0 && volts < max_v - 1.0 {
-            Some(WarningKind::Duty)
-        } else {
-            None
-        }
+        let thermal = input.motor_temp.as_degrees_celsius() >= 80.0
+            || input.fet_temp.as_degrees_celsius() >= 70.0;
+        [
+            (saturation.as_ratio() >= 0.90, WarningKind::Current),
+            (duty.abs() >= 0.80, WarningKind::Duty),
+            (input.pads == crate::Pads::One, WarningKind::OneSided),
+            (thermal, WarningKind::Thermal),
+            (low_voltage || high_voltage, WarningKind::Voltage),
+            (
+                input.margin <= 0.0 && volts < max_v - 1.0,
+                WarningKind::Duty,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(active, warning)| active.then_some(warning))
     }
 
     pub(crate) fn update(
@@ -334,8 +281,8 @@ impl RuntimeMonitors {
 #[cfg(test)]
 mod tests {
     use super::{
-        BmsWarningFlags, DriveContact, HapticFeedback, RuntimeMonitors, TelemetrySmoother,
-        WarningConditions, WarningKind, worker_loop_timing,
+        BmsWarningFlags, HapticFeedback, RuntimeMonitors, TelemetrySmoother, WarningConditions,
+        WarningKind, worker_loop_timing,
     };
     use vescpkg_rs::{
         Angle, AngularVelocity, Current, FilteredSlewConfig, FirmwareFault, Ratio, SampleRate,
@@ -349,13 +296,13 @@ mod tests {
         volts: f32,
         now: u32,
     ) -> Option<WarningKind> {
-        feedback.select_warning(
+        if !driving {
+            feedback.silence(FirmwareTest::new().audio());
+            return None;
+        }
+        feedback.select_warning_full(
             WarningConditions {
-                contact: if driving {
-                    DriveContact::Driving { one_sided: false }
-                } else {
-                    DriveContact::Idle
-                },
+                pads: crate::Pads::Both,
                 margin: 0.5,
                 duty: Ratio::clamped(duty),
                 motor_temp: Temperature::from_degrees_celsius(25.0),
@@ -385,7 +332,7 @@ mod tests {
     ) -> Option<WarningKind> {
         feedback.select_warning_full(
             WarningConditions {
-                contact: DriveContact::Driving { one_sided: false },
+                pads: crate::Pads::Both,
                 margin: 0.5,
                 duty: Ratio::clamped(0.2),
                 motor_temp: Temperature::from_degrees_celsius(25.0),
@@ -495,6 +442,23 @@ mod tests {
     }
 
     #[test]
+    fn idle_contact_resets_high_voltage_timer_before_driving_resumes() {
+        let mut feedback = HapticFeedback::new();
+        assert_eq!(select(&mut feedback, true, 0.2, 64.6, 10_000), None);
+        assert!(feedback.hv_timer.is_some());
+
+        assert_eq!(select(&mut feedback, false, 0.2, 64.6, 15_001), None);
+        assert_eq!(feedback.hv_timer, None);
+
+        assert_eq!(select(&mut feedback, true, 0.2, 64.6, 15_002), None);
+        assert_eq!(select(&mut feedback, true, 0.2, 64.6, 20_002), None);
+        assert_eq!(
+            select(&mut feedback, true, 0.2, 64.6, 20_003),
+            Some(WarningKind::Voltage)
+        );
+    }
+
+    #[test]
     fn immediate_high_voltage_warns_on_first_tick() {
         let mut feedback = HapticFeedback::new();
         assert_eq!(
@@ -525,9 +489,9 @@ mod tests {
     fn haptic_warning_selection_covers_duty_and_contact() {
         let mut feedback = HapticFeedback::new();
         assert_eq!(
-            feedback.select_warning(
+            feedback.select_warning_full(
                 WarningConditions {
-                    contact: DriveContact::Driving { one_sided: false },
+                    pads: crate::Pads::Both,
                     margin: 0.5,
                     duty: Ratio::clamped(0.81),
                     motor_temp: Temperature::from_degrees_celsius(25.0),
@@ -544,9 +508,9 @@ mod tests {
             Some(WarningKind::Duty)
         );
         assert_eq!(
-            feedback.select_warning(
+            feedback.select_warning_full(
                 WarningConditions {
-                    contact: DriveContact::Driving { one_sided: true },
+                    pads: crate::Pads::One,
                     margin: 0.5,
                     duty: Ratio::clamped(0.1),
                     motor_temp: Temperature::from_degrees_celsius(25.0),
@@ -562,25 +526,30 @@ mod tests {
             ),
             Some(WarningKind::OneSided)
         );
-        assert_eq!(
-            feedback.select_warning(
-                WarningConditions {
-                    contact: DriveContact::Idle,
-                    margin: -1.0,
-                    duty: Ratio::clamped(0.9),
-                    motor_temp: Temperature::from_degrees_celsius(90.0),
-                    fet_temp: Temperature::from_degrees_celsius(90.0),
-                    battery_voltage: Voltage::from_volts(40.0),
-                    min_voltage: Voltage::from_volts(45.0),
-                    max_voltage: Voltage::from_volts(66.0),
-                    current: Current::ZERO,
-                    current_limit: Current::from_amps(20.0),
-                    bms: BmsWarningFlags::none(),
-                },
-                TimestampTicks::from_ticks(2)
-            ),
-            None
+        feedback.silence(FirmwareTest::new().audio());
+        assert!(feedback.hv_timer.is_none());
+    }
+
+    #[test]
+    fn drive_warning_priority_keeps_duty_ahead_of_contact_thermal_and_voltage() {
+        let mut feedback = HapticFeedback::new();
+        let warning = feedback.select_warning_full(
+            WarningConditions {
+                pads: crate::Pads::One,
+                margin: -1.0,
+                duty: Ratio::clamped(0.81),
+                motor_temp: Temperature::from_degrees_celsius(85.0),
+                fet_temp: Temperature::from_degrees_celsius(75.0),
+                battery_voltage: Voltage::from_volts(48.0),
+                min_voltage: Voltage::from_volts(45.0),
+                max_voltage: Voltage::from_volts(66.0),
+                current: Current::ZERO,
+                current_limit: Current::from_amps(20.0),
+                bms: BmsWarningFlags::none(),
+            },
+            TimestampTicks::from_ticks(0),
         );
+        assert_eq!(warning, Some(WarningKind::Duty));
     }
 
     #[test]

@@ -21,93 +21,19 @@ use keel_core::lifecycle::{Decision, Frame, Handtest, Pads, Protection, Rolling,
 #[cfg(test)]
 use keel_core::ride::BoardParams;
 use vescpkg_rs::prelude::*;
-use vescpkg_rs::{Current, Firmware, MotorCurrent, Ratio, Temperature, Voltage};
+use vescpkg_rs::{Current, Firmware, MotorCurrent};
+#[cfg(test)]
+use vescpkg_rs::{Ratio, Temperature, Voltage};
 mod bms_guard;
 mod config_store;
+mod control;
 mod feedback;
 mod inputs;
 mod leds;
 mod panel;
-mod pdv {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum ArmedMode {
-        Handtest,
-        Ride,
-    }
-
-    impl ArmedMode {
-        pub(super) const fn mode_code(self) -> u8 {
-            match self {
-                Self::Handtest => 1,
-                Self::Ride => 2,
-            }
-        }
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) struct ArmChallenge {
-        pub(super) token: u32,
-        pub(super) timer: Option<vescpkg_rs::WrappingTimer>,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum ControlState {
-        Disarmed { challenge: Option<ArmChallenge> },
-        Armed { mode: ArmedMode, driving: bool },
-    }
-
-    impl ControlState {
-        pub(super) const fn is_armed(self) -> bool {
-            match self {
-                Self::Disarmed { .. } => false,
-                Self::Armed { .. } => true,
-            }
-        }
-
-        pub(super) const fn is_driving(self) -> bool {
-            match self {
-                Self::Disarmed { .. } => false,
-                Self::Armed { driving, .. } => driving,
-            }
-        }
-
-        pub(super) const fn is_ride(self) -> bool {
-            match self {
-                Self::Armed {
-                    mode: ArmedMode::Ride,
-                    ..
-                } => true,
-                Self::Disarmed { .. }
-                | Self::Armed {
-                    mode: ArmedMode::Handtest,
-                    ..
-                } => false,
-            }
-        }
-
-        pub(super) const fn mode_code(self) -> u8 {
-            match self {
-                Self::Disarmed { .. } => 0,
-                Self::Armed { mode, .. } => mode.mode_code(),
-            }
-        }
-
-        pub(super) const fn can_edit_or_read_trace(self) -> bool {
-            match self {
-                Self::Disarmed { .. } | Self::Armed { driving: false, .. } => true,
-                Self::Armed { .. } => false,
-            }
-        }
-    }
-
-    impl Default for ControlState {
-        fn default() -> Self {
-            Self::Disarmed { challenge: None }
-        }
-    }
-}
-use pdv::{ArmChallenge, ArmedMode, ControlState};
+use control::{ArmChallenge, ArmedMode, Command, ControlState, IdleStage, Motion, PanelAccess};
 mod rt_plot;
+mod services;
 mod settings;
 mod terminal_cmd;
 #[cfg(test)]
@@ -166,9 +92,6 @@ pub struct Session {
     control: ControlState,
     settings: settings::KeelSettings,
     pub(crate) vesc_tool_config: config_store::VescToolConfigBytes,
-    stage: u8,
-    issued: f32,
-    last_command: u32,
     max_work_us: u32,
     predicted: f32,
     processed: u32,
@@ -235,79 +158,35 @@ fn now(fw: Firmware) -> u32 {
 }
 
 impl Session {
-    pub(crate) const fn is_armed(&self) -> bool {
-        self.control.is_armed()
+    const fn is_armed(&self) -> bool {
+        self.control.mode().is_some()
     }
 
-    pub(crate) const fn is_driving(&self) -> bool {
-        self.control.is_driving()
+    const fn is_driving(&self) -> bool {
+        self.control.command().is_some()
     }
 
-    pub(crate) const fn is_ride(&self) -> bool {
-        self.control.is_ride()
+    fn mode_code(&self) -> u8 {
+        self.control.mode().map_or(0, ArmedMode::mode_code)
     }
 
-    pub(crate) const fn mode_code(&self) -> u8 {
-        self.control.mode_code()
-    }
-
-    pub(crate) const fn can_edit_or_read_trace(&self) -> bool {
-        self.control.can_edit_or_read_trace() && !(self.is_armed() && self.stage == 3)
-    }
-
-    fn set_driving(&mut self, driving: bool) {
-        if let ControlState::Armed { mode, .. } = self.control {
-            self.control = ControlState::Armed { mode, driving };
-        }
-    }
-
-    fn challenge(&self) -> Option<ArmChallenge> {
-        match self.control {
-            ControlState::Disarmed { challenge } => challenge,
-            ControlState::Armed { .. } => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn challenge_token(&self) -> Option<u32> {
-        self.challenge().map(|challenge| challenge.token)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn challenge_timer(&self) -> Option<vescpkg_rs::WrappingTimer> {
-        self.challenge().and_then(|challenge| challenge.timer)
-    }
-
-    #[cfg(test)]
-    fn set_test_control(&mut self, mode: ArmedMode, driving: bool) {
-        self.control = ControlState::Armed { mode, driving };
-    }
-
-    fn set_challenge(&mut self, challenge: Option<ArmChallenge>) {
-        if let ControlState::Disarmed { .. } = self.control {
-            self.control = ControlState::Disarmed { challenge };
-        }
-    }
-
-    fn armed_mode(&self) -> Option<ArmedMode> {
-        match self.control {
-            ControlState::Disarmed { .. } => None,
-            ControlState::Armed { mode, .. } => Some(mode),
-        }
+    const fn armed_mode(&self) -> Option<ArmedMode> {
+        self.control.mode()
     }
 
     pub(crate) fn apply_settings(
         &mut self,
         next: settings::KeelSettings,
     ) -> Result<(), settings::ConfigApplyError> {
-        if self.is_driving() {
-            return Err(settings::ConfigApplyError::Driving);
+        match &mut self.control {
+            ControlState::Driving { .. } => return Err(settings::ConfigApplyError::Driving),
+            ControlState::Disarmed { challenge } => *challenge = None,
+            ControlState::ArmedIdle { .. } => {}
         }
         self.settings = next;
         self.sync_config_image();
         self.generation = self.generation.wrapping_add(1);
         self.config_revision = self.config_revision.wrapping_add(1);
-        self.set_challenge(None);
         let _replaced = self
             .eeprom_persist
             .request((self.settings, self.config_revision), false);
@@ -344,17 +223,11 @@ impl Session {
             generation: 0,
             config_revision: 0,
             saved_config_revision: None,
-            control: ControlState::Armed {
-                mode: ArmedMode::Ride,
-                driving: false,
-            },
+            control: ControlState::waiting(ArmedMode::Ride),
             settings: settings::KeelSettings::DEFAULT,
             vesc_tool_config: config_store::VescToolConfigBytes(
                 config_store::encode_vesc_tool_config(settings::KeelSettings::DEFAULT),
             ),
-            stage: 1,
-            issued: 0.0,
-            last_command: 0,
             max_work_us: 0,
             predicted: 0.0,
             processed: 0,
@@ -388,11 +261,7 @@ impl Session {
             trace: trace::Trace::new_with_recorder(recorder)?,
             settings,
             vesc_tool_config,
-            control: ControlState::Armed {
-                mode: ArmedMode::Ride,
-                driving: false,
-            },
-            stage: 1,
+            control: ControlState::waiting(ArmedMode::Ride),
             ..Self::default()
         })
     }
@@ -402,22 +271,23 @@ impl Session {
             config_store::VescToolConfigBytes(config_store::encode_vesc_tool_config(self.settings));
     }
 
-    fn lifecycle_stop(&mut self, stage: u8, motor: &impl Output) {
-        if self.is_armed() {
-            self.disengage_armed(stage, motor);
-        } else {
-            self.stop(stage, motor);
-        }
+    fn lifecycle_stop(&mut self, reason: Stop, motor: &impl Output) {
+        let stage = IdleStage::Stopped(reason);
+        let mode = match self.control {
+            ControlState::Disarmed { .. } => return,
+            ControlState::ArmedIdle { mode, .. } => mode,
+            ControlState::Driving { mode, .. } => {
+                motor.release();
+                self.trace.freeze(Some(stage.code()));
+                mode
+            }
+        };
+        self.reset_active_state(ControlState::ArmedIdle { mode, stage });
     }
 
-    fn reset_active_state(&mut self, stage: u8, freeze_trace: bool) {
-        if freeze_trace {
-            self.trace.freeze(Some(stage));
-        }
+    fn reset_active_state(&mut self, next: ControlState) {
         self.generation = self.generation.wrapping_add(1);
-        self.set_driving(false);
-        self.issued = 0.;
-        self.stage = stage;
+        self.control = next;
         self.transient_timing_faults = 0;
         self.late_timing_faults = 0;
         self.diagnostics.equilibrium = 0.;
@@ -427,39 +297,35 @@ impl Session {
         self.diagnostics.margin = 0.;
     }
 
-    fn disengage_armed(&mut self, stage: u8, motor: &impl Output) {
-        let driving = self.is_driving();
-        if driving {
-            motor.release();
+    fn stop(&mut self, motor: &impl Output) {
+        match self.control {
+            ControlState::Driving { .. } => {
+                motor.release();
+                self.trace.freeze(Some(0));
+            }
+            ControlState::ArmedIdle { .. } => self.trace.freeze(Some(0)),
+            ControlState::Disarmed { .. } => {}
         }
-        self.reset_active_state(stage, driving);
-    }
-
-    fn stop(&mut self, stage: u8, motor: &impl Output) {
-        let driving = self.is_driving();
-        let armed = self.is_armed();
-        if driving {
-            motor.release();
-        }
-        self.reset_active_state(stage, armed);
-        self.control = ControlState::Disarmed { challenge: None };
+        self.reset_active_state(ControlState::default());
     }
 
     fn watchdog_at(&mut self, time: u32, motor: &impl Output) {
-        if !self.is_armed() {
-            return;
-        }
-        let acquisition_limit = if self.is_driving() { 10_000 } else { 3000 };
-        if self
+        let (limit, command) = match self.control {
+            ControlState::Disarmed { .. } => return,
+            ControlState::ArmedIdle { .. } => (3000, None),
+            ControlState::Driving { command, .. } => (10_000, Some(command)),
+        };
+        self.timing.stop = if self
             .reading
-            .is_none_or(|r| time.wrapping_sub(r.frame.acquired_us) > acquisition_limit)
+            .is_none_or(|r| time.wrapping_sub(r.frame.acquired_us) > limit)
         {
-            self.timing.stop = timing::Cause::Acquisition;
-            self.lifecycle_stop(5, motor);
-        } else if self.is_driving() && time.wrapping_sub(self.last_command) > acquisition_limit {
-            self.timing.stop = timing::Cause::Command;
-            self.lifecycle_stop(5, motor);
-        }
+            timing::Cause::Acquisition
+        } else if command.is_some_and(|cmd| time.wrapping_sub(cmd.time) > limit) {
+            timing::Cause::Command
+        } else {
+            return;
+        };
+        self.lifecycle_stop(Stop::Timing, motor);
     }
 
     #[cfg(test)]
@@ -474,19 +340,20 @@ impl Session {
         // Capture the command in force at acquisition. Release takes priority
         // over writing the terminal sample, including a one-zone contact loss.
         let recording = !self.trace.frozen();
-        let previous = self
-            .is_driving()
-            .then_some((self.last_command, self.issued));
+        let previous = self.control.command().map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
         if let Some(last) = self.reading {
             self.timing.acquire(last.frame.acquired_us, &reading.frame);
         }
         self.count = self.count.wrapping_add(1);
         self.reading = Some(reading);
-        if self.is_armed()
-            && let Some(reason) = reading.reject(self.is_driving())
-        {
-            self.lifecycle_stop(stop_code(reason), motor);
+        let rejection = match self.control {
+            ControlState::Disarmed { .. } => None,
+            ControlState::ArmedIdle { .. } => reading.reject(Motion::Idle),
+            ControlState::Driving { .. } => reading.reject(Motion::Driving),
+        };
+        if let Some(reason) = rejection {
+            self.lifecycle_stop(reason, motor);
         }
         if recording {
             self.trace.record(reading, previous);
@@ -512,82 +379,108 @@ impl Session {
         if job.generation != self.generation {
             return;
         }
-        if !self.is_armed() {
-            self.predicted = result.preview_amps();
-            self.processed = self.processed.wrapping_add(1);
-            return;
-        }
         self.watchdog_at(time, motor);
-        if !self.is_armed() || job.generation != self.generation {
+        // The worker released the state lock to solve. Only a result from the
+        // still-current armed session may proceed to motor authorization.
+        let active = match self.control {
+            ControlState::Disarmed { .. } => {
+                self.predicted = result.preview_amps();
+                self.processed = self.processed.wrapping_add(1);
+                return;
+            }
+            ControlState::ArmedIdle { mode, .. } => ActiveJob {
+                job,
+                mode,
+                motion: Motion::Idle,
+            },
+            ControlState::Driving { mode, .. } => ActiveJob {
+                job,
+                mode,
+                motion: Motion::Driving,
+            },
+        };
+        if job.generation != self.generation || job.mode != Some(active.mode) {
             return;
         }
-        match self.classify_completion(job, age) {
+        match self.classify_completion(&active, age) {
             Completion::Current => {}
             Completion::TransientlyLate => return,
             Completion::Superseded => {
                 self.timing.stop = timing::Cause::Superseded;
-                self.lifecycle_stop(5, motor);
+                self.lifecycle_stop(Stop::Timing, motor);
                 return;
             }
             Completion::Late => {
                 self.timing.stop = timing::Cause::Late;
-                self.lifecycle_stop(5, motor);
+                self.lifecycle_stop(Stop::Timing, motor);
                 return;
             }
         }
         self.late_timing_faults = 0;
         self.diagnostics = diagnostics;
-        self.apply_decision(job, result, time, motor);
+        self.apply_decision(&active, result, time, motor);
     }
 
-    fn classify_completion(&mut self, job: &Job, age: u32) -> Completion {
-        if job.count == self.count && age <= 1500 {
-            return Completion::Current;
-        }
-        if self.is_driving() && age <= 8000 {
-            self.late_timing_faults = self.late_timing_faults.saturating_add(1);
-            if self.late_timing_faults <= 2 {
-                return Completion::TransientlyLate;
+    fn classify_completion(&mut self, active: &ActiveJob<'_>, age: u32) -> Completion {
+        let current = active.job.count == self.count;
+        match (active.motion, age) {
+            (_, 0..=1500) if current => Completion::Current,
+            (Motion::Driving, 0..=8000) if self.late_timing_faults < 2 => {
+                self.late_timing_faults += 1;
+                Completion::TransientlyLate
             }
-        }
-        if job.count == self.count {
-            Completion::Late
-        } else {
-            Completion::Superseded
+            _ if current => Completion::Late,
+            _ => Completion::Superseded,
         }
     }
 
-    fn apply_decision(&mut self, job: &Job, result: Decision, time: u32, motor: &impl Output) {
-        match result {
-            Decision::Waiting => self.stage = 1,
-            Decision::Ready => self.stage = 2,
-            Decision::Settling => self.stage = 3,
+    fn apply_decision(
+        &mut self,
+        active: &ActiveJob<'_>,
+        result: Decision,
+        time: u32,
+        motor: &impl Output,
+    ) {
+        let mode = active.mode;
+        let stage = match result {
+            Decision::Waiting => IdleStage::Waiting,
+            Decision::Ready => IdleStage::Ready,
+            Decision::Settling => IdleStage::Settling,
             Decision::Stopped(reason) => {
                 if reason == Stop::Timing {
                     self.timing.stop = timing::Cause::Lifecycle;
                 }
-                self.lifecycle_stop(stop_code(reason), motor);
+                self.lifecycle_stop(reason, motor);
+                return;
             }
             Decision::Request(amps) => {
-                if !self.is_driving() && self.trace.frozen() {
+                if active.motion == Motion::Idle && self.trace.frozen() {
                     self.trace.reset();
                 }
-                if !job.permits_current(amps) {
-                    self.lifecycle_stop(7, motor);
+                if !active.permits_current(amps) {
+                    self.lifecycle_stop(Stop::Limits, motor);
                     return;
                 }
                 if !motor.apply(amps) {
                     motor.release();
-                    self.set_driving(false);
-                    self.lifecycle_stop(11, motor);
+                    self.reset_active_state(ControlState::ArmedIdle {
+                        mode,
+                        stage: IdleStage::OutputFailed,
+                    });
                     return;
                 }
-                self.set_driving(true);
-                self.stage = 4;
-                self.last_command = time;
-                self.issued = amps;
+                self.control = ControlState::Driving {
+                    mode,
+                    command: Command { time, issued: amps },
+                };
+                return;
             }
+        };
+        // A transition back to an idle phase must relinquish any live command.
+        if active.motion == Motion::Driving {
+            motor.release();
         }
+        self.control = ControlState::ArmedIdle { mode, stage };
     }
 }
 
@@ -612,17 +505,6 @@ impl DecisionPreview for Decision {
     }
 }
 
-fn stop_code(reason: Stop) -> u8 {
-    match reason {
-        Stop::Timing => 5,
-        Stop::Sensor => 6,
-        Stop::Limits => 7,
-        Stop::Contact => 8,
-        Stop::Attitude => 9,
-        Stop::Speed => 10,
-    }
-}
-
 struct Job {
     frame: Frame,
     generation: u32,
@@ -637,16 +519,21 @@ struct Job {
     fet_c: f32,
 }
 
-impl Job {
+struct ActiveJob<'a> {
+    job: &'a Job,
+    mode: ArmedMode,
+    motion: Motion,
+}
+
+impl ActiveJob<'_> {
     fn permits_current(&self, amps: f32) -> bool {
-        let within_protection = match self.frame.protection {
+        let within_protection = match self.job.frame.protection {
             Protection::Available(bounds) => (bounds.low()..=bounds.high()).contains(&amps),
-            Protection::Blocked => self.unloaded && amps == 0.,
+            Protection::Blocked => self.job.unloaded && amps == 0.,
         };
         let within_mode = match self.mode {
-            Some(ArmedMode::Handtest) => (-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps),
-            Some(ArmedMode::Ride) => true,
-            None => false,
+            ArmedMode::Handtest => (-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps),
+            ArmedMode::Ride => true,
         };
         within_protection && within_mode
     }
@@ -666,7 +553,7 @@ struct Worker {
     leds: leds::StatusLeds,
     battery_fraction: f32,
     terminal: Option<vescpkg_rs::StatefulTerminalRegistration<terminal_cmd::KeelTerminal>>,
-    owns: bool,
+    live_output: Option<vescpkg_rs::FirmwareMotorOutput>,
     firmware: Option<Firmware>,
     imu_signal: Option<vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>>,
 }
@@ -687,7 +574,7 @@ impl Default for Worker {
             leds: leds::StatusLeds::new(),
             battery_fraction: 0.0,
             terminal: None,
-            owns: false,
+            live_output: None,
             firmware: None,
             imu_signal: None,
         }
@@ -702,27 +589,28 @@ impl Worker {
             return None;
         }
         let skipped = state.count.wrapping_sub(self.last).wrapping_sub(1);
-        state.timing.take(time, reading.frame.acquired_us, skipped);
-        if skipped == 0 {
-            state.transient_timing_faults = 0;
-        }
-        if skipped != 0 && state.is_armed() {
-            if state.is_driving() && skipped <= 2 {
-                state.transient_timing_faults = state
-                    .transient_timing_faults
-                    .saturating_add(skipped.min(255) as u8);
-            } else {
-                state.transient_timing_faults = 3;
-            }
-            if state.transient_timing_faults > 2 {
-                state.timing.stop = timing::Cause::Skipped;
-                state.lifecycle_stop(5, motor);
-            }
-        }
         self.last = state.count;
+        // Drain the slot without giving a sample from a previous session a
+        // new mode or new limits. The next publication is consecutive.
+        if reading.config_generation != state.generation {
+            return None;
+        }
+        state.timing.take(time, reading.frame.acquired_us, skipped);
+        state.transient_timing_faults = match (skipped, state.control) {
+            (0, _) | (_, ControlState::Disarmed { .. }) => 0,
+            (1..=2, ControlState::Driving { .. }) => state
+                .transient_timing_faults
+                .saturating_add(u8::try_from(skipped).unwrap_or(u8::MAX)),
+            (_, ControlState::ArmedIdle { .. } | ControlState::Driving { .. }) => 3,
+        };
+        if state.transient_timing_faults > 2 {
+            state.timing.stop = timing::Cause::Skipped;
+            state.lifecycle_stop(Stop::Timing, motor);
+            return None;
+        }
         Some(Job {
             frame: reading.frame,
-            generation: state.generation,
+            generation: reading.config_generation,
             count: state.count,
             mode: state.armed_mode(),
             settings: state.settings,
@@ -765,53 +653,71 @@ impl Worker {
         fw: Firmware,
     ) -> Option<()> {
         let motor = fw.motor();
-        let job = ctx
-            .with_state_mut(|s| self.take(s, now(fw), &motor))
-            .flatten();
-        if let Some(job) = job {
-            let stamp = fw.clock().now();
-            let monitors = self.monitors.get_or_insert_with(|| {
-                feedback::RuntimeMonitors::new(stamp, fw.settings().imu_sample_rate())
-            });
-            let fault = fw.telemetry().firmware_fault();
+        let (job, observation) = ctx.with_state_mut(|s| {
+            let last = self.last;
+            let job = self.take(s, now(fw), &motor);
+            // A fault may invalidate the job in the callback. Still account
+            // for that acquisition once in the diagnostic monitors.
+            let observation = s
+                .reading
+                .filter(|_| last != self.last)
+                .map(|r| (r.frame.sample.dt, s.firmware_fault));
+            (job, observation)
+        })?;
+        let Some((dt, fault)) = observation else {
+            return Some(());
+        };
+        let stamp = fw.clock().now();
+        let monitors = self.monitors.get_or_insert_with(|| {
+            feedback::RuntimeMonitors::new(stamp, fw.settings().imu_sample_rate())
+        });
+        if let Some(fault) = fault {
             monitors.observe_fault(fault, stamp);
-            monitors.observe_sample(stamp, job.frame.sample.dt);
+        }
+        monitors.observe_sample(stamp, dt);
+        let observed_hz =
+            vesc_protocol::buffer::saturating_trunc_f32_to_u32(monitors.observed_hz());
+        let active_fault = monitors.active_fault_code();
+        let events = u32::try_from(monitors.fault_record_count()).unwrap_or(u32::MAX);
+
+        let solution = job.as_ref().map(|job| {
             let start = fw.clock().timer_now();
-            let result = self.solve(&job, now(fw));
+            let result = self.solve(job, now(fw));
             let elapsed = vesc_protocol::buffer::saturating_trunc_f32_to_u32(
                 fw.clock().timer_elapsed_since(start).as_seconds() * 1e6,
             );
-            let mut diagnostics = Diagnostics {
-                speed: job.speed,
-                duty: job.duty,
-                motor_c: job.motor_c,
-                fet_c: job.fet_c,
-                ..Diagnostics::default()
-            };
-            if let Some(r) = self.rolling.as_ref() {
-                diagnostics.equilibrium = r.equilibrium_amps();
-                diagnostics.attitude = r.attitude_amps();
-                diagnostics.pushback = r.pushback_deg();
-                diagnostics.grade = r.estimated_grade();
+            (job, result, elapsed, self.diagnostics(job))
+        });
+        self.live_output = ctx.with_state_mut(|s| {
+            if let Some((job, result, elapsed, diagnostics)) = solution {
+                s.finish(job, result, now(fw), elapsed, diagnostics, &motor);
             }
-            diagnostics.margin = job.margin;
-            let driving = ctx.with_state_mut(|s| {
-                s.finish(&job, result, now(fw), elapsed, diagnostics, &motor);
-                if let Some(monitors) = self.monitors.as_ref() {
-                    s.observed_hz =
-                        vesc_protocol::buffer::saturating_trunc_f32_to_u32(monitors.observed_hz());
-                    s.active_fault_code = s.firmware_fault.map_or_else(
-                        || monitors.active_fault_code(),
-                        |fault| fault.active_and_wire_code().1.wire_code(),
-                    );
-                    s.fault_events =
-                        u32::try_from(monitors.fault_record_count()).unwrap_or(u32::MAX);
-                }
-                s.is_driving()
-            })?;
-            self.owns = driving;
-        }
+            s.observed_hz = observed_hz;
+            s.active_fault_code = s.firmware_fault.map_or(active_fault, |fault| {
+                fault.active_and_wire_code().1.wire_code()
+            });
+            s.fault_events = events;
+            s.control.command().map(|_| motor)
+        })?;
         Some(())
+    }
+
+    fn diagnostics(&self, job: &Job) -> Diagnostics {
+        let mut diagnostics = Diagnostics {
+            speed: job.speed,
+            duty: job.duty,
+            motor_c: job.motor_c,
+            fet_c: job.fet_c,
+            margin: job.margin,
+            ..Diagnostics::default()
+        };
+        if let Some(r) = &self.rolling {
+            diagnostics.equilibrium = r.equilibrium_amps();
+            diagnostics.attitude = r.attitude_amps();
+            diagnostics.pushback = r.pushback_deg();
+            diagnostics.grade = r.estimated_grade();
+        }
+        diagnostics
     }
 
     fn update_indicators(
@@ -859,21 +765,11 @@ impl Worker {
         let _ = self.plot.emit(fw.plot(), stamp, plot_sample);
         let activity = match control {
             ControlState::Disarmed { .. } => leds::LedActivity::Disarmed,
-            ControlState::Armed {
-                mode: ArmedMode::Ride,
-                driving: true,
-            } => leds::LedActivity::Driving {
-                ride_mode: true,
+            ControlState::Driving { mode, .. } => leds::LedActivity::Driving {
+                ride_mode: mode == ArmedMode::Ride,
                 warning: warning_active,
             },
-            ControlState::Armed {
-                mode: ArmedMode::Handtest,
-                driving: true,
-            } => leds::LedActivity::Driving {
-                ride_mode: false,
-                warning: warning_active,
-            },
-            ControlState::Armed { driving: false, .. } => leds::LedActivity::ArmedIdle {
+            ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
                 pad_left: reading.is_some_and(|r| r.adc[0] >= 1.5),
                 pad_right: reading.is_some_and(|r| r.adc[1] >= 1.5),
             },
@@ -901,21 +797,24 @@ impl vescpkg_rs::Worker for Worker {
         let mut self_ = Self::default();
         let fw = ctx.firmware();
         let loaded = ctx.with_effects(|effects| config_store::load_or_calibrate(fw, effects));
-        let _ = ctx.with_state_mut(|s| {
-            if !s.is_driving() && !s.eeprom_persist.is_busy() && !s.eeprom_persist.has_pending() {
-                let changed = s.settings != loaded.settings;
-                s.settings = loaded.settings;
-                s.sync_config_image();
-                if changed {
-                    s.generation = s.generation.wrapping_add(1);
-                    s.config_revision = s.config_revision.wrapping_add(1);
-                }
-                s.saved_config_revision = match loaded.source {
-                    settings::SettingsSource::Persisted => Some(s.config_revision),
-                    settings::SettingsSource::Calibrated => None,
-                };
+        ctx.with_state_mut(|s| {
+            let (ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. }) = s.control else {
+                return;
+            };
+            if s.eeprom_persist.is_busy() || s.eeprom_persist.has_pending() {
+                return;
             }
-        });
+            if s.settings != loaded.settings {
+                s.generation = s.generation.wrapping_add(1);
+                s.config_revision = s.config_revision.wrapping_add(1);
+            }
+            s.settings = loaded.settings;
+            s.sync_config_image();
+            s.saved_config_revision = match loaded.source {
+                settings::SettingsSource::Persisted => Some(s.config_revision),
+                settings::SettingsSource::Calibrated => None,
+            };
+        })?;
         self_.firmware = Some(fw);
         self_.monitors = Some(feedback::RuntimeMonitors::new(
             fw.clock().now(),
@@ -956,79 +855,10 @@ impl vescpkg_rs::Worker for Worker {
         self.process_job(ctx, fw)?;
         let plot_enabled = ctx.with_state(|s| s.plot_enabled)?;
         self.plot.set_enabled(plot_enabled);
-        if let Some(sample) = ctx.with_state_mut(|s| s.bms_sample.take()).flatten() {
+        if let Some(sample) = ctx.with_state_mut(|s| s.bms_sample.take())? {
             self.bms.record_sample(sample, fw.clock().now());
         }
-        self.owns = ctx.with_state(Session::is_driving)?;
-        let mut warning_active = false;
-        let owns = self.owns;
-        if owns && self.shutdown_guard.is_none() {
-            self.shutdown_guard = fw.inputs().inhibit_shutdown().ok();
-        }
-        if !owns {
-            self.shutdown_guard = None;
-            self.haptic.silence(fw.audio());
-            let pending = ctx
-                .with_state_mut(|s| {
-                    s.eeprom_persist.retry_failed();
-                    s.eeprom_persist.begin_pending(!s.is_driving())
-                })
-                .flatten();
-            if let Some((saved_settings, saved_rev)) = pending {
-                let stored =
-                    ctx.with_effects(|effects| config_store::persist(fw, effects, saved_settings));
-                let _ = ctx.with_state_mut(|s| {
-                    s.eeprom_persist.finish((saved_settings, saved_rev), stored);
-                    if stored {
-                        s.saved_config_revision = Some(saved_rev);
-                    }
-                });
-            }
-        } else if let Some((warning_conditions, speed)) = ctx
-            .with_state(|s| {
-                s.reading.map(|r| {
-                    let bms = self.bms.refresh(fw.clock().now());
-                    let current = r.phase_current();
-                    let current_limit = fw.telemetry().drive_current_limit();
-                    let duty: Ratio = Ratio::clamped(r.duty_ratio().as_ratio().abs());
-                    let motor_temp: Temperature = r.motor_temp();
-                    let fet_temp: Temperature = r.fet_temp();
-                    (
-                        feedback::WarningConditions {
-                            contact: if s.is_driving() {
-                                feedback::DriveContact::Driving {
-                                    one_sided: r.frame.pads == Pads::One,
-                                }
-                            } else {
-                                feedback::DriveContact::Idle
-                            },
-                            margin: r.margin,
-                            duty,
-                            motor_temp,
-                            fet_temp,
-                            battery_voltage: r.bus_voltage(),
-                            min_voltage: Voltage::from_volts(s.settings.min_v()),
-                            max_voltage: Voltage::from_volts(s.settings.max_v()),
-                            current: Current::from_amps(current.as_amps()),
-                            current_limit: Current::from_amps(current_limit.as_amps()),
-                            bms: bms.warning_flags(),
-                        },
-                        r.wheel_speed().as_meters_per_second(),
-                    )
-                })
-            })
-            .flatten()
-        {
-            let stamp = fw.clock().now();
-            let warning = feedback::HapticFeedback::select_warning_full(
-                &mut self.haptic,
-                warning_conditions,
-                stamp,
-            );
-            warning_active = warning.is_some();
-            self.haptic.update(warning, speed, stamp, fw.audio());
-            let _ = warning;
-        }
+        let warning_active = self.service_output(ctx, fw)?;
         self.update_indicators(ctx, fw, warning_active)?;
         if self.imu_signal.is_some() {
             Some(core::time::Duration::from_micros(100))
@@ -1042,18 +872,17 @@ impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(fw) = self.firmware {
             self.haptic.silence(fw.audio());
-            if self.owns {
-                fw.motor().release();
-            }
         }
-        self.owns = false;
+        if let Some(motor) = self.live_output.take() {
+            motor.release();
+        }
         self.shutdown_guard = None;
         self.leds.close();
         self.terminal = None;
     }
 }
 
-/// Independent package identity keeps the passive Keel build output-free.
+/// Keel balance package.
 pub struct Keel;
 struct Panel;
 struct Sample;

@@ -44,31 +44,50 @@ impl<'a> PanelRequest<'a> {
     }
 }
 
+struct ValidatedArmRequest {
+    mode: super::ArmedMode,
+}
+
 impl Session {
-    fn arm(&mut self, time: u32, mode: super::ArmedMode) -> bool {
-        let Some(r) = self.reading else {
-            return false;
+    fn validate_arm_request(
+        &mut self,
+        time: u32,
+        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+        mode: super::ArmedMode,
+        token: u32,
+    ) -> Option<ValidatedArmRequest> {
+        let super::ControlState::Disarmed {
+            challenge: Some(challenge),
+        } = self.control
+        else {
+            return None;
         };
-        if self.is_armed()
-            || r.frame.pads != Pads::Released
-            || r.reject(false).is_some()
+
+        // An arm attempt consumes its challenge, including a rejected attempt.
+        self.control = super::ControlState::Disarmed { challenge: None };
+        if challenge.token != token || !Self::challenge_valid(challenge, time, now_ticks) {
+            return None;
+        }
+
+        let r = self.reading?;
+        if r.frame.pads != Pads::Released
+            || r.reject(super::Motion::Idle).is_some()
             || time.wrapping_sub(r.frame.acquired_us) > 3000
             || r.erpm.abs() > 70.
             || r.frame.sample.speed.abs() > 0.1
             || r.frame.sample.iq.abs() > 0.5
         {
-            return false;
+            return None;
         }
+        Some(ValidatedArmRequest { mode })
+    }
+
+    fn arm(&mut self, request: &ValidatedArmRequest) {
         self.generation = self.generation.wrapping_add(1);
         self.timing.stop = super::timing::Cause::None;
         self.trace.reset();
-        self.control = super::ControlState::Armed {
-            mode,
-            driving: false,
-        };
-        self.stage = 1;
+        self.control = super::ControlState::waiting(request.mode);
         self.predicted = 0.;
-        true
     }
 
     #[cfg(test)]
@@ -100,37 +119,46 @@ impl Session {
     ) -> Option<[u8; 64]> {
         let request = PanelRequest::parse(data)?;
         self.watchdog_at(time, motor);
-        let mut accepted = true;
-        match request {
-            PanelRequest::Status => {}
-            PanelRequest::Stop => self.stop(0, motor),
-            PanelRequest::Timing => return Some(self.timing.encode(self.count, self.is_armed())),
-            PanelRequest::Trace(trace_request) if self.can_edit_or_read_trace() => {
-                return self.trace.packet(trace_request);
+        let accepted = match request {
+            PanelRequest::Status => true,
+            PanelRequest::Stop => {
+                self.stop(motor);
+                true
             }
-            PanelRequest::Trace(_) => return None,
+            PanelRequest::Timing => return Some(self.timing.encode(self.count, self.is_armed())),
+            PanelRequest::Trace(request) => {
+                return match self.control.panel_access() {
+                    super::PanelAccess::Available => self.trace.packet(request),
+                    super::PanelAccess::Busy => None,
+                };
+            }
             PanelRequest::ConfigRead => return Some(self.encode_config(10, true)),
             PanelRequest::Persistence => return Some(self.encode_persistence(true)),
             PanelRequest::ConfigWrite { eq, payload } => {
-                let accepted = self.can_edit_or_read_trace()
-                    && self.apply_app_data_config(eq, payload).is_ok();
+                let accepted = match self.control.panel_access() {
+                    super::PanelAccess::Available => {
+                        self.apply_app_data_config(eq, payload).is_ok()
+                    }
+                    super::PanelAccess::Busy => false,
+                };
                 return Some(self.encode_config(11, accepted));
             }
             PanelRequest::Diagnostics => return Some(self.encode_diagnostics(time)),
             PanelRequest::Arm { mode, token } => {
-                let challenge = self.challenge();
-                let valid = challenge.is_some_and(|challenge| {
-                    challenge.token == token && Self::challenge_valid(challenge, time, now_ticks)
-                });
-                self.set_challenge(None);
-                accepted = valid && self.arm(time, mode);
+                match self.validate_arm_request(time, now_ticks, mode, token) {
+                    Some(request) => {
+                        self.arm(&request);
+                        true
+                    }
+                    None => false,
+                }
             }
-        }
-        if !self.is_armed() {
-            self.set_challenge(Some(super::ArmChallenge {
+        };
+        if let super::ControlState::Disarmed { challenge } = &mut self.control {
+            *challenge = Some(super::ArmChallenge {
                 token: time,
                 timer: now_ticks.map(vescpkg_rs::WrappingTimer::started_at),
-            }));
+            });
         }
         Some(self.encode(time, accepted))
     }
@@ -158,7 +186,7 @@ impl Session {
                     -s.pitch.to_degrees(),
                     r.erpm,
                     s.iq,
-                    self.issued,
+                    self.control.issued(),
                     r.volts,
                     self.predicted,
                     r.frame.roll.to_degrees(),
@@ -170,7 +198,7 @@ impl Session {
         StatusReply {
             accepted,
             mode: self.mode_code(),
-            stage: self.stage,
+            stage: self.control.stage(),
             time_us: time,
             count: self.count,
             processed: self.processed,
@@ -239,7 +267,7 @@ impl Session {
         let d = self.diagnostics;
         DiagnosticsReply {
             mode: self.mode_code(),
-            stage: self.stage,
+            stage: self.control.stage(),
             time_us: time,
             speed: d.speed,
             equilibrium: d.equilibrium,
