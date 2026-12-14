@@ -602,13 +602,27 @@ fn float_out_boy_aux_backup_threshold_matches_source_and_run_state() {
 
 #[test]
 fn failed_aux_backup_is_diagnosable_and_does_not_advance_threshold() {
+    use crate::package::state::{AuxBackupOutcome, AuxHousekeepingPlan};
+
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
-    state.record_aux_backup_result(OdometerMeters::from_meters(1_201), false);
+    let AuxHousekeepingPlan::AttemptBackup(pending) = state.plan_aux_housekeeping(
+        OdometerMeters::from_meters(1_201),
+        TimestampTicks::from_ticks(0),
+    ) else {
+        panic!("expected backup plan after threshold");
+    };
+    state.finish_aux_backup(pending, AuxBackupOutcome::Failed);
 
     assert_eq!(state.aux_backup_failures(), 1);
     assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
-    state.record_aux_backup_result(OdometerMeters::from_meters(1_201), true);
+    let AuxHousekeepingPlan::AttemptBackup(pending) = state.plan_aux_housekeeping(
+        OdometerMeters::from_meters(1_201),
+        TimestampTicks::from_ticks(60_000),
+    ) else {
+        panic!("expected retry backup plan after cooldown");
+    };
+    state.finish_aux_backup(pending, AuxBackupOutcome::Stored);
     assert!(!state.aux_backup_due(OdometerMeters::from_meters(1_201)));
 }
 
@@ -715,7 +729,15 @@ fn aux_tick_retries_a_rejected_backup_without_advancing_threshold() {
     tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
     let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_201));
-    state.record_aux_backup_result(OdometerMeters::from_meters(1_201), false);
+    let crate::package::state::AuxHousekeepingPlan::AttemptBackup(pending) = state
+        .plan_aux_housekeeping(
+            OdometerMeters::from_meters(1_201),
+            TimestampTicks::from_ticks(0),
+        )
+    else {
+        panic!("expected backup plan after threshold");
+    };
+    state.finish_aux_backup(pending, crate::package::state::AuxBackupOutcome::Failed);
 
     assert!(backup_due);
     assert_eq!(state.aux_backup_failures(), 1);
@@ -756,7 +778,10 @@ fn failed_aux_backup_cools_down_and_retries_after_expiry() {
     pkg.with_state(|state| {
         assert_eq!(state.aux_backup_failures(), 1);
         assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
-        assert!(!state.aux_backup_attempt_due(OdometerMeters::from_meters(1_201), after_failure));
+        assert!(!matches!(
+            state.plan_aux_housekeeping(OdometerMeters::from_meters(1_201), after_failure),
+            crate::package::state::AuxHousekeepingPlan::AttemptBackup(_)
+        ));
     })
     .expect("package state");
 
@@ -771,12 +796,22 @@ fn failed_aux_backup_cools_down_and_retries_after_expiry() {
     })
     .expect("package state");
 
+    // A second failure after cooldown expiry re-arms the 5 s cooldown.
+    fw.advance_us(6_000_000);
+    assert!(aux.step().is_some());
+    assert!(aux.step().is_some());
+    pkg.with_state(|state| {
+        assert_eq!(state.aux_backup_failures(), 2);
+        assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
+    })
+    .expect("package state");
+
     // Once the 5 s cooldown expires and backup becomes available, the next tick retries and succeeds.
     fw.set_backup_available(true);
     fw.advance_us(6_000_000);
     assert!(aux.step().is_some());
     pkg.with_state(|state| {
-        assert_eq!(state.aux_backup_failures(), 1);
+        assert_eq!(state.aux_backup_failures(), 2);
         assert!(!state.aux_backup_due(OdometerMeters::from_meters(1_201)));
     })
     .expect("package state");
