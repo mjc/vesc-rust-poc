@@ -681,7 +681,7 @@ fn ride_attitude_stays_level_through_a_banked_carve() {
         rig.input.sample.dt = 0.002;
         rig.input.vertical = attitude.vertical_mps2(accel);
         rig.input.roll = attitude.roll_rad();
-        rig.input.protection = Protection::Available(Bounds::symmetric(55.));
+        rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
         rig.run(1, Pads::Both);
     }
 
@@ -739,7 +739,7 @@ impl Default for Rig {
                 vertical: 0.,
                 roll: 0.,
                 pads: Pads::Released,
-                protection: Protection::Available(Bounds::symmetric(7.)),
+                protection: Protection::Available(Bounds::try_symmetric(7.).unwrap()),
             },
         };
         rig.run(2, Pads::Released);
@@ -811,7 +811,7 @@ impl Rig {
         let mut request = *b"KEEL\x02\x09\0\0\0\0";
         request[6..10].copy_from_slice(&status[8..12]);
         self.session.packet(&request, t, &self.motor).unwrap();
-        self.input.protection = Protection::Available(Bounds::symmetric(55.));
+        self.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
     }
 }
 
@@ -1746,7 +1746,7 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
     let mut standard = Handtest::default();
     let mut frame = rig.input;
     frame.sample.pitch = 0.001;
-    frame.protection = Protection::Available(Bounds::symmetric(7.));
+    frame.protection = Protection::Available(Bounds::try_symmetric(7.).unwrap());
     let mut custom_current = 0.;
     let mut standard_current = 0.;
     for _ in 0..20 {
@@ -1767,7 +1767,7 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
     frame.protection = Protection::Blocked;
     assert_eq!(custom.preview(frame), Decision::Waiting);
     assert_eq!(standard.preview(frame), Decision::Waiting);
-    frame.protection = Protection::Available(Bounds::symmetric(7.));
+    frame.protection = Protection::Available(Bounds::try_symmetric(7.).unwrap());
     let (mut after_invalid, mut after_invalid_standard) = (0., 0.);
     for _ in 0..20 {
         after_invalid = match custom.preview(frame) {
@@ -1874,7 +1874,7 @@ fn ride_treats_indeterminate_pads_as_absent_at_speed() {
             &mut rig,
             Pads::Indeterminate,
             false,
-            Protection::Available(Bounds::symmetric(55.)),
+            Protection::Available(Bounds::try_symmetric(55.).unwrap()),
         );
     }
     assert_eq!(rig.session.stage, 8);
@@ -2049,7 +2049,7 @@ fn ride_boots_armed_never_auto_disarms_and_remounts_after_dismount() {
     };
     rig.worker = Worker::default();
     rig.input.acquired_us = 30_000_001;
-    rig.input.protection = Protection::Available(Bounds::symmetric(55.));
+    rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
     assert!(rig.session.is_armed() && rig.session.is_ride() && !rig.session.is_driving());
     rig.session.watchdog(30_000_001, &rig.motor);
     assert!(rig.session.is_armed() && rig.session.is_ride());
@@ -2076,7 +2076,7 @@ fn ride_boots_armed_never_auto_disarms_and_remounts_after_dismount() {
 fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
     let config = settings::KeelSettings::DEFAULT;
     assert_eq!(config.max_v().to_bits(), 66.0_f32.to_bits());
-    let limits = keel_core::lifecycle::Envelope {
+    let limits = keel_core::lifecycle::Envelope::parse(keel_core::lifecycle::RawEnvelope {
         drive_a: config.drive_a(),
         brake_a: config.brake_a(),
         min_v: config.min_v(),
@@ -2084,22 +2084,27 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
         max_motor_c: 85.,
         max_fet_c: 75.,
         max_abs_duty: 0.95,
-    };
-    let electrical = |volts| keel_core::lifecycle::Electrical {
-        volts,
-        motor_c: 25.,
-        fet_c: 25.,
-        duty: 0.,
-        traction: true,
-        firmware_fault: false,
+    })
+    .unwrap();
+    let electrical = |volts| {
+        keel_core::lifecycle::Electrical::parse(keel_core::lifecycle::RawElectrical {
+            volts,
+            motor_c: 25.,
+            fet_c: 25.,
+            duty: 0.,
+            traction: true,
+            firmware_fault: false,
+        })
+        .unwrap()
     };
     let (protection, margin) = limits.rolling_with_params(
         electrical(63.),
-        keel_core::lifecycle::Supply {
+        keel_core::lifecycle::Supply::parse(keel_core::lifecycle::RawSupply {
             discharge_a: config.discharge_a(),
             charge_a: config.charge_a(),
             resistance_ohm: config.resistance_ohm(),
-        },
+        })
+        .unwrap(),
         0.,
         config.board(),
     );
@@ -2107,11 +2112,12 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
     assert!((margin - 1.).abs() < f32::EPSILON);
     let (protection, _) = limits.rolling_with_params(
         electrical(66.),
-        keel_core::lifecycle::Supply {
+        keel_core::lifecycle::Supply::parse(keel_core::lifecycle::RawSupply {
             discharge_a: config.discharge_a(),
             charge_a: config.charge_a(),
             resistance_ohm: config.resistance_ohm(),
-        },
+        })
+        .unwrap(),
         0.,
         config.board(),
     );

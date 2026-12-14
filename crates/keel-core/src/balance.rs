@@ -20,37 +20,91 @@ pub struct Observation {
 }
 
 /// Signed current authority in A after all independent limits.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
     /// Negative direction (zero if unavailable).
-    pub low: f32,
+    low: f32,
     /// Positive direction (zero if unavailable).
-    pub high: f32,
+    high: f32,
 }
+/// Reason current authority could not be parsed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundsError {
+    /// A limit is not finite.
+    NonFinite,
+    /// The negative limit is outside `-60..=0` A.
+    LowOutOfRange,
+    /// The positive limit is outside `0..=60` A.
+    HighOutOfRange,
+    /// The interval is empty or inverted.
+    EmptyOrInverted,
+}
+
 impl Bounds {
+    /// Parse signed current authority, enforcing current range and ordering.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoundsError`] if a limit is non-finite, out of range, or ordered incorrectly.
+    pub fn parse(low: f32, high: f32) -> Result<Self, BoundsError> {
+        if !low.is_finite() || !high.is_finite() {
+            return Err(BoundsError::NonFinite);
+        }
+        if !(-60.0..=0.0).contains(&low) {
+            return Err(BoundsError::LowOutOfRange);
+        }
+        if !(0.0..=60.0).contains(&high) {
+            return Err(BoundsError::HighOutOfRange);
+        }
+        if low >= high {
+            return Err(BoundsError::EmptyOrInverted);
+        }
+        Ok(Self { low, high })
+    }
+
+    /// Equal current authority in either direction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoundsError::NonFinite`] for a non-finite limit, or
+    /// [`BoundsError::HighOutOfRange`] unless the limit is in `(0, 60]`.
+    pub fn try_symmetric(limit: f32) -> Result<Self, BoundsError> {
+        if !limit.is_finite() {
+            return Err(BoundsError::NonFinite);
+        }
+        if !(limit > 0.0 && limit <= 60.0) {
+            return Err(BoundsError::HighOutOfRange);
+        }
+        Ok(Self {
+            low: -limit,
+            high: limit,
+        })
+    }
+
+    pub(crate) const fn from_validated(low: f32, high: f32) -> Self {
+        Self { low, high }
+    }
+
+    /// Negative current authority in amps.
+    #[must_use]
+    pub const fn low(self) -> f32 {
+        self.low
+    }
+
+    /// Positive current authority in amps.
+    #[must_use]
+    pub const fn high(self) -> f32 {
+        self.high
+    }
+
     /// Whether authority is available in both current directions.
     #[must_use]
     pub const fn bidirectional(self) -> bool {
-        self.low >= -60.
-            && self.low <= 0.
-            && self.high >= 0.
-            && self.high <= 60.
-            && self.low < 0.
-            && self.high > 0.
+        self.low < 0. && self.high > 0.
     }
     /// Equal current authority in either direction.
-    #[must_use]
-    pub const fn symmetric(limit: f32) -> Self {
-        Self {
-            low: -limit,
-            high: limit,
-        }
-    }
-    pub(crate) fn usable(self) -> bool {
-        (-60. ..=0.).contains(&self.low) && (0. ..=60.).contains(&self.high) && self.low < self.high
-    }
     pub(crate) fn project(self, x: f32) -> f32 {
-        crate::clamp_f32(x, self.low, self.high)
+        crate::clamp_f32(x, self.low(), self.high())
     }
 }
 
@@ -78,7 +132,6 @@ impl Controller {
     /// Invalid data clears the observer, delayed commands and warm start.
     pub fn update(&mut self, s: Observation, issued: f32, bounds: Bounds) -> Option<f32> {
         if !((0.0005..=0.004).contains(&s.dt)
-            && bounds.usable()
             && s.pitch.abs() <= 0.27
             && s.rate.abs() <= 12.
             && s.speed.abs() <= 40.

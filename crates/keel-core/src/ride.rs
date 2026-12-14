@@ -47,6 +47,30 @@ pub enum BoardParamsError {
     PostureGainOutOfRange,
 }
 
+/// Proven-valid posture response in degrees per unit grade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PostureGain(f32);
+
+impl PostureGain {
+    /// Parse posture gain in the supported `0..=30` degree range.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoardParamsError::PostureGainOutOfRange`] for non-finite or out-of-range values.
+    pub fn parse(deg_per_grade: f32) -> Result<Self, BoardParamsError> {
+        if !(deg_per_grade.is_finite() && (0.0..=30.0).contains(&deg_per_grade)) {
+            return Err(BoardParamsError::PostureGainOutOfRange);
+        }
+        Ok(Self(deg_per_grade))
+    }
+
+    /// Degrees of deck offset per unit grade.
+    #[must_use]
+    pub const fn deg_per_grade(self) -> f32 {
+        self.0
+    }
+}
+
 /// Proven-valid physical and posture configuration for a board and rider.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoardParams {
@@ -301,16 +325,9 @@ impl Ride {
 
     /// Configure an independent nose-up posture offset (degrees per 100% grade,
     /// i.e. per `1.0` of `sin(grade)`). Zero keeps the deck level on steady climbs.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BoardParamsError::PostureGainOutOfRange`] when `deg_per_grade`
-    /// is non-finite or outside `-30.0..=30.0`.
-    pub fn with_posture_gain(self, deg_per_grade: f32) -> Result<Self, BoardParamsError> {
-        if !(deg_per_grade.is_finite() && (-30.0..=30.0).contains(&deg_per_grade)) {
-            return Err(BoardParamsError::PostureGainOutOfRange);
-        }
-        Ok(self.with_validated_posture_gain(deg_per_grade))
+    #[must_use]
+    pub fn with_posture_gain(self, gain: PostureGain) -> Self {
+        self.with_validated_posture_gain(gain.deg_per_grade())
     }
 
     /// Equilibrium torque strategy active on this controller.
@@ -453,8 +470,9 @@ impl Ride {
         // Reserve >= 30% of live actuator authority for stabilizing attitude feedback,
         // and cap estimated load at a 25% equivalent grade.
         let phys_limit_n = weight * 0.25;
-        let low_n = (0.70 * bounds.low * params.kt_nm_per_a / params.radius_m).max(-phys_limit_n);
-        let high_n = (0.70 * bounds.high * params.kt_nm_per_a / params.radius_m).min(phys_limit_n);
+        let low_n = (0.70 * bounds.low() * params.kt_nm_per_a / params.radius_m).max(-phys_limit_n);
+        let high_n =
+            (0.70 * bounds.high() * params.kt_nm_per_a / params.radius_m).min(phys_limit_n);
         self.load_n = crate::clamp_f32(
             prediction + obs_alpha * (measured_n - prediction),
             low_n,
@@ -469,8 +487,8 @@ impl Ride {
         };
         let eq = crate::clamp_f32(
             self.load_n * params.radius_m / params.kt_nm_per_a,
-            0.70 * bounds.low,
-            0.70 * bounds.high,
+            0.70 * bounds.low(),
+            0.70 * bounds.high(),
         );
         let lead = if in_slip {
             0.
@@ -503,8 +521,7 @@ impl Ride {
             && s.rate.abs() <= 12.
             && s.iq.abs() <= 150.
             && s.speed.abs() <= 40.
-            && vertical.abs() <= 80.
-            && bounds.usable())
+            && vertical.abs() <= 80.)
         {
             *self = self.cleared();
             return None;
@@ -538,7 +555,7 @@ impl Ride {
                         roll,
                     );
                     let opt = crate::clamp_f32(assistance, 0., 1.);
-                    crate::clamp_f32(eq + opt * lead, 0.70 * bounds.low, 0.70 * bounds.high)
+                    crate::clamp_f32(eq + opt * lead, 0.70 * bounds.low(), 0.70 * bounds.high())
                 } else {
                     // Never replay a load after footpad contact is lost.
                     self.speed = s.speed;
@@ -552,8 +569,8 @@ impl Ride {
                 if contact_active && assistance > 0. {
                     let error_deg = pitch - center + pushback_deg;
                     let max_i = 30. * scale;
-                    let low_i = (0.70 * bounds.low).max(-max_i);
-                    let high_i = (0.70 * bounds.high).min(max_i);
+                    let low_i = (0.70 * bounds.low()).max(-max_i);
+                    let high_i = (0.70 * bounds.high()).min(max_i);
                     self.integral_a = crate::clamp_f32(
                         self.integral_a + error_deg * 0.005 * 720. * scale * s.dt,
                         low_i,
@@ -564,8 +581,8 @@ impl Ride {
                     if contact_active {
                         self.integral_a = crate::clamp_f32(
                             self.integral_a,
-                            0.70 * bounds.low,
-                            0.70 * bounds.high,
+                            0.70 * bounds.low(),
+                            0.70 * bounds.high(),
                         );
                     } else {
                         self.integral_a = 0.;
@@ -599,6 +616,32 @@ mod tests {
 
     const WEIGHT: f32 = 177. * 0.453_592_37 * 9.81;
     const EFFECTIVE_MASS: f32 = 177. * 0.453_592_37 + 0.06 / (0.1325 * 0.1325);
+
+    #[test]
+    fn posture_gain_parse_bounds_values_before_infallible_configuration() {
+        assert!(PostureGain::parse(0.0).unwrap().deg_per_grade().abs() < f32::EPSILON);
+        assert!((PostureGain::parse(30.0).unwrap().deg_per_grade() - 30.0).abs() < f32::EPSILON);
+        assert_eq!(
+            PostureGain::parse(-0.1),
+            Err(BoardParamsError::PostureGainOutOfRange)
+        );
+        assert_eq!(
+            PostureGain::parse(30.1),
+            Err(BoardParamsError::PostureGainOutOfRange)
+        );
+        assert_eq!(
+            PostureGain::parse(f32::NAN),
+            Err(BoardParamsError::PostureGainOutOfRange)
+        );
+        assert!(
+            (Ride::default()
+                .with_posture_gain(PostureGain::parse(20.0).unwrap())
+                .posture_gain()
+                - 20.0)
+                .abs()
+                < f32::EPSILON
+        );
+    }
 
     #[test]
     fn board_params_parse_pint_and_custom_profiles() {
@@ -731,7 +774,7 @@ mod tests {
         })
         .expect("valid board params");
         let mut ride = Ride::with_params(params);
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let expected = params.weight() * 0.05 * params.radius_m / params.kt_nm_per_a;
         let mut current = 0.;
         for _ in 0..2000 {
@@ -765,7 +808,7 @@ mod tests {
         for speed in [0., 7.] {
             let mut level = Ride::default();
             let mut rise = Ride::default();
-            let bounds = Bounds::symmetric(60.);
+            let bounds = Bounds::try_symmetric(60.).unwrap();
             let mut s = Observation {
                 speed,
                 pitch: 0.,
@@ -784,7 +827,7 @@ mod tests {
                 // Proactive vertical acceleration support acts even when attitude feedback is modest,
                 // while staying within the reserved actuator headroom.
                 assert!(loaded > base + 0.1 && rise.equilibrium_amps() > 0.1);
-                assert!(rise.equilibrium_amps() <= 0.70 * bounds.high);
+                assert!(rise.equilibrium_amps() <= 0.70 * bounds.high());
             } else {
                 assert_eq!(base.to_bits(), loaded.to_bits());
             }
@@ -797,7 +840,7 @@ mod tests {
     #[test]
     fn physical_equilibrium_holds_steady_climb_with_level_deck_and_releases_at_crest() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let grade = 0.05_f32;
         let climb_amps = WEIGHT * grade * RADIUS / KT;
 
@@ -844,7 +887,7 @@ mod tests {
     #[test]
     fn vertical_dc_bias_does_not_create_steady_state_equilibrium_offset() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let mut iq = 0_f32;
         for _ in 0..8000 {
             let s = Observation {
@@ -865,10 +908,8 @@ mod tests {
     #[test]
     fn independent_posture_gain_shifts_reference_without_fighting_equilibrium() {
         let mut level = Ride::default();
-        let mut pitched = Ride::default()
-            .with_posture_gain(20.0)
-            .expect("valid posture gain");
-        let bounds = Bounds::symmetric(60.);
+        let mut pitched = Ride::default().with_posture_gain(PostureGain::parse(20.0).unwrap());
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
         for _ in 0..1500 {
             let s = Observation {
@@ -934,7 +975,7 @@ mod tests {
 
     #[test]
     fn physical_equilibrium_converges_for_mismatched_rider_masses_without_flat_windup() {
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         for true_mass_kg in [55.0_f32, 85.0, 115.0] {
             let mut ride = Ride::default();
             let grade = 0.05_f32;
@@ -960,7 +1001,7 @@ mod tests {
     #[test]
     fn integral_baseline_holds_level_climb_but_persists_at_crest_without_pitch_error() {
         let mut integral = Ride::new(EquilibriumMode::Integral);
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         // Accumulate uphill integral from sustained nose-down pitch error.
         for _ in 0..1000 {
             let s = Observation {
@@ -996,7 +1037,7 @@ mod tests {
     #[test]
     fn wheelslip_spike_does_not_drive_equilibrium_negative() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
         for _ in 0..1000 {
             let s = Observation {
@@ -1031,7 +1072,7 @@ mod tests {
 
     #[test]
     fn physical_equilibrium_is_continuous_across_assistance_sweep_in_both_directions() {
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         for direction in [-1., 1.] {
             let mut ride = Ride::default();
             let s = Observation {
@@ -1064,7 +1105,7 @@ mod tests {
     #[test]
     fn vertical_impulse_and_wheelslip_do_not_corrupt_load_or_bias() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let sample = |speed, iq| Observation {
             pitch: 0.,
             rate: 0.,
@@ -1096,7 +1137,7 @@ mod tests {
     #[test]
     fn sustained_carve_gates_vertical_prediction_and_prevents_bias_rebound() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let s = Observation {
             pitch: 0.,
             rate: 0.,
@@ -1130,7 +1171,7 @@ mod tests {
     #[test]
     fn rapid_bank_transition_suppresses_crown_radius_dv_spike_while_steady_bank_learns_drag() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let mut s = Observation {
             pitch: 0.,
             rate: 0.,

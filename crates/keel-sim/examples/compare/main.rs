@@ -37,7 +37,7 @@ enum Mode {
 
 impl Mode {
     fn end(self, case: Case) -> u32 {
-        if matches!(self, Self::Study(..)) {
+        if let Self::Study(..) = self {
             case.end().max(2500)
         } else {
             case.end()
@@ -188,7 +188,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                 self.reference.step(pitch, rate, erpm, DT)
             }
             Mode::Predictive | Mode::Coupled => {
-                self.prediction.coupled = matches!(mode, Mode::Coupled);
+                self.prediction.coupled = matches_mode_coupled(mode);
                 assert_eq!(
                     angle.tick, speed.tick,
                     "predictive fixture requires aligned sensors"
@@ -201,6 +201,25 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             }
             Mode::Study(..) => unreachable!(),
         }
+    }
+}
+
+#[expect(
+    clippy::match_like_matches_macro,
+    reason = "matches! is restricted to tests in this fixture"
+)]
+fn matches_mode_coupled(mode: Mode) -> bool {
+    if let Mode::Coupled = mode {
+        true
+    } else {
+        false
+    }
+}
+
+fn output_supports_probe(output: Output) -> bool {
+    match output {
+        Output::Riders | Output::Momentum => true,
+        Output::Pairs | Output::Runs | Output::Trace | Output::Loads => false,
     }
 }
 
@@ -225,8 +244,12 @@ fn ride_command(
         dt: DT as f32,
     };
     f64::from(
-        ride.update(sample, vertical as f32, Bounds::symmetric(LIMIT as f32))
-            .expect("valid rolling observation"),
+        ride.update(
+            sample,
+            vertical as f32,
+            Bounds::try_symmetric(LIMIT as f32).unwrap(),
+        )
+        .expect("valid rolling observation"),
     )
 }
 
@@ -274,10 +297,12 @@ fn trial_on<const N: usize, const R: usize>(
             .map(|s| s.value)
             .unwrap_or_default();
         let mut loads = rider.loads(case, tick, body, model);
-        if matches!(mode, Mode::Study(_, momentum::Stress::Drag)) && tick >= START {
+        if let Mode::Study(_, momentum::Stress::Drag) = mode
+            && tick >= START
+        {
             loads.force = -case.direction * model.mass * 0.20;
         }
-        if matches!(mode, Mode::Ride) {
+        if let Mode::Ride = mode {
             // Sample before computing the command, with the previous interval's torque.
             loads.motor = KT * rig.delivered_mean;
             let imu = model.observe(state, loads).expect("valid rolling sample");
@@ -291,7 +316,7 @@ fn trial_on<const N: usize, const R: usize>(
         loads.motor = KT * delivered.mean;
         // Diagnostic oracle only. Add the external impulse at the plant
         // boundary so it ages with the measured current for this interval.
-        rig.bench.mean_iq = if matches!(mode, Mode::Study(momentum::Policy::KnownForce, _)) {
+        rig.bench.mean_iq = if let Mode::Study(momentum::Policy::KnownForce, _) = mode {
             delivered.mean + loads.force * model.radius / KT
         } else {
             delivered.mean
@@ -574,7 +599,7 @@ fn main() {
         Maneuver::Brake,
         Maneuver::Probe,
     ] {
-        if maneuver == Maneuver::Probe && !matches!(output, Output::Riders | Output::Momentum) {
+        if maneuver == Maneuver::Probe && !output_supports_probe(output) {
             continue;
         }
         for mass in [55.0, 85.0, 115.0] {

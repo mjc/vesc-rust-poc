@@ -35,7 +35,7 @@ fn constrained_moves_follow_the_host_solver_with_delivered_feedback() {
             sample.iq.into(),
         );
         prev = control
-            .update(sample, prev, Bounds::symmetric(60.))
+            .update(sample, prev, Bounds::try_symmetric(60.).unwrap())
             .unwrap();
         peak = peak.max((expected - f64::from(prev)).abs());
     }
@@ -48,7 +48,7 @@ fn solves_large_pitch_cases_where_the_tangent_breaks_down() {
         let s = observe(0.05 * sign, 0.5 * sign, 0., -10. * sign);
         let exact = Predictive::default().command(s.pitch.into(), s.rate.into(), 0., s.iq.into());
         let estimate = Controller::default()
-            .update(s, 0., Bounds::symmetric(60.))
+            .update(s, 0., Bounds::try_symmetric(60.).unwrap())
             .unwrap();
         assert!(
             (exact - f64::from(estimate)).abs() < 0.02,
@@ -61,8 +61,8 @@ fn fixture() -> (
     keel_core::lifecycle::Envelope,
     keel_core::lifecycle::Electrical,
 ) {
-    use keel_core::lifecycle::{Electrical, Envelope};
-    let envelope = Envelope {
+    use keel_core::lifecycle::{Electrical, Envelope, RawElectrical, RawEnvelope};
+    let envelope = Envelope::parse(RawEnvelope {
         drive_a: 25.,
         brake_a: 18.,
         min_v: 45.,
@@ -70,15 +70,17 @@ fn fixture() -> (
         max_motor_c: 85.,
         max_fet_c: 75.,
         max_abs_duty: 0.8,
-    };
-    let electrical = Electrical {
+    })
+    .unwrap();
+    let electrical = Electrical::parse(RawElectrical {
         volts: 59.9,
         motor_c: 25.,
         fet_c: 30.,
         duty: 0.,
         traction: true,
         firmware_fault: false,
-    };
+    })
+    .unwrap();
     (envelope, electrical)
 }
 

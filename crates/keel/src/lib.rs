@@ -687,7 +687,7 @@ impl Session {
                             && (-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps)
                     }
                     Some(ArmedMode::Ride) => match job.frame.protection {
-                        Protection::Available(b) => (b.low..=b.high).contains(&amps),
+                        Protection::Available(b) => (b.low()..=b.high()).contains(&amps),
                         Protection::Blocked => job.unloaded && amps == 0.,
                     },
                     None => false,

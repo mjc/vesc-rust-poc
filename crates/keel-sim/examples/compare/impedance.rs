@@ -317,20 +317,25 @@ fn sweep<const R: usize>(case: Case, setup: Option<Forward>) {
                     Maneuver::Bump,
                     Maneuver::Probe,
                 ] {
-                    if model.grade.abs() > 0.
-                        && matches!(maneuver, Maneuver::Bump | Maneuver::Probe)
-                    {
+                    if model.grade.abs() > 0. && matches_maneuver_for_grade(maneuver) {
                         continue;
                     }
                     let active = Case { maneuver, ..case };
                     let run = Trace::run::<R>(active, mode, profile, model);
                     emit(&run, active, Some(&coast));
                 }
-                if matches!(terrain, Terrain::Level) {
+                if let Terrain::Level = terrain {
                     level = Some(coast);
                 }
             }
         }
+    }
+}
+
+fn matches_maneuver_for_grade(maneuver: Maneuver) -> bool {
+    match maneuver {
+        Maneuver::Bump | Maneuver::Probe => true,
+        Maneuver::Coast | Maneuver::Accelerate | Maneuver::Brake => false,
     }
 }
 

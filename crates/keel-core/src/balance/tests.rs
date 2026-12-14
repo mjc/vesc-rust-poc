@@ -1,4 +1,28 @@
-use super::{Bounds, Controller, Observation};
+use super::{Bounds, BoundsError, Controller, Observation};
+
+#[test]
+fn bounds_parse_guarantees_ordered_ranges_and_symmetric_authority() {
+    let parsed = Bounds::parse(-12.0, 18.0).unwrap();
+    assert!((parsed.low() + 12.0).abs() < f32::EPSILON);
+    assert!((parsed.high() - 18.0).abs() < f32::EPSILON);
+    assert!(parsed.bidirectional());
+    assert!(!Bounds::parse(0.0, 3.0).unwrap().bidirectional());
+    assert!(!Bounds::parse(-3.0, 0.0).unwrap().bidirectional());
+    assert!((Bounds::try_symmetric(60.0).unwrap().low() + 60.0).abs() < f32::EPSILON);
+    assert_eq!(Bounds::try_symmetric(0.0), Err(BoundsError::HighOutOfRange));
+    assert_eq!(
+        Bounds::try_symmetric(61.0),
+        Err(BoundsError::HighOutOfRange)
+    );
+    assert_eq!(Bounds::try_symmetric(f32::NAN), Err(BoundsError::NonFinite));
+    assert_eq!(
+        Bounds::parse(f32::INFINITY, 1.0),
+        Err(BoundsError::NonFinite)
+    );
+    assert_eq!(Bounds::parse(-61.0, 1.0), Err(BoundsError::LowOutOfRange));
+    assert_eq!(Bounds::parse(-1.0, 61.0), Err(BoundsError::HighOutOfRange));
+    assert_eq!(Bounds::parse(0.0, 0.0), Err(BoundsError::EmptyOrInverted));
+}
 
 #[test]
 fn mirrored_histories_obey_changing_asymmetric_limits() {
@@ -28,18 +52,12 @@ fn mirrored_histories_obey_changing_asymmetric_limits() {
             iq: -sample.iq,
             dt: sample.dt,
         };
-        let caps = Bounds {
-            low: -30. + draw() * 29.,
-            high: 30. + draw() * 29.,
-        };
-        let opposite = Bounds {
-            low: -caps.high,
-            high: -caps.low,
-        };
+        let caps = Bounds::from_validated(-30. + draw() * 29., 30. + draw() * 29.);
+        let opposite = Bounds::from_validated(-caps.high(), -caps.low());
         let amps = forward.update(sample, last, caps).unwrap();
         let mirrored = reverse.update(mirror, -last, opposite).unwrap();
-        assert!((caps.low..=caps.high).contains(&amps));
-        assert!((opposite.low..=opposite.high).contains(&mirrored));
+        assert!((caps.low()..=caps.high()).contains(&amps));
+        assert!((opposite.low()..=opposite.high()).contains(&mirrored));
         assert!((amps + mirrored).abs() < 1e-5);
         last = amps;
     }

@@ -86,6 +86,15 @@ enum Phase {
     Engaged,
 }
 
+impl Phase {
+    const fn engaged(&self) -> bool {
+        match self {
+            Self::Engaged => true,
+            Self::Locked | Self::Releasing(_) | Self::Ready | Self::Settling(_) => false,
+        }
+    }
+}
+
 // The rig delays measurements by two 2 ms steps. Losing a callback
 // is a separate failure even if the next acquisition looks fresh.
 const MAX_AGE_US: u32 = 4000;
@@ -141,7 +150,7 @@ impl Handtest {
     /// Compute a disarmed proposal. The owner discards this fixture on arming.
     pub fn preview(&mut self, frame: Frame) -> Decision {
         if let Protection::Available(bounds) = frame.protection
-            && bounds.usable()
+            && bounds.bidirectional()
             && let Some(amps) =
                 self.controller
                     .update(frame.sample, frame.vertical, Self::limit(bounds))
@@ -153,10 +162,10 @@ impl Handtest {
     }
 
     fn limit(bounds: Bounds) -> Bounds {
-        Bounds {
-            low: bounds.low.max(-Self::CURRENT_LIMIT),
-            high: bounds.high.min(Self::CURRENT_LIMIT),
-        }
+        Bounds::from_validated(
+            bounds.low().max(-Self::CURRENT_LIMIT),
+            bounds.high().min(Self::CURRENT_LIMIT),
+        )
     }
 
     /// Refloat `MODE_HANDTEST` phase-current ceiling, in amps.
@@ -205,9 +214,6 @@ impl<C: Default> Fixture<C> {
         let Protection::Available(bounds) = f.protection else {
             return Err(Stop::Limits);
         };
-        if !bounds.usable() {
-            return Err(Stop::Limits);
-        }
         if !(s.pitch.is_finite()
             && f.roll.is_finite()
             && f.vertical.is_finite()
@@ -234,10 +240,10 @@ impl<C: Default> Fixture<C> {
         let time = f.acquired_us;
         let s = f.sample;
         let bounds = self.acquire(f, now, issued)?;
-        if bounds.low >= 0. || bounds.high <= 0. {
+        if !bounds.bidirectional() {
             return Err(Stop::Limits);
         }
-        if !matches!(self.phase, Phase::Engaged)
+        if !self.phase.engaged()
             && (s.speed.abs() > 0.1
                 || s.pitch.abs() > 0.035
                 || f.roll.abs() > 0.05
@@ -308,7 +314,10 @@ mod rolling;
 pub use rolling::Rolling;
 
 mod protection;
-pub use protection::{Electrical, Envelope, Supply};
+pub use protection::{
+    Electrical, ElectricalError, Envelope, EnvelopeError, RawElectrical, RawEnvelope, RawSupply,
+    Supply, SupplyError,
+};
 
 impl<C: Default> Fixture<C> {
     /// Check from the independent recorder clock, even if callbacks stop.

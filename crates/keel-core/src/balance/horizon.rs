@@ -162,7 +162,7 @@ impl Problem<'_> {
         }
         // Remove coordinates that satisfy the one-sided optimality condition.
         for (i, &amps) in (0..4).zip(moves) {
-            if (amps <= bounds.low && grad[i] >= 0.) || (amps >= bounds.high && grad[i] <= 0.) {
+            if (amps <= bounds.low() && grad[i] >= 0.) || (amps >= bounds.high() && grad[i] <= 0.) {
                 grad[i] = 0.;
                 h[i] = [0.; 4];
                 for row in &mut h {

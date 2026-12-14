@@ -80,7 +80,7 @@ impl Rolling {
 
     /// Hold a zero-current proposal during brief unloading, stopping after 150 ms.
     pub fn tick_unloaded(&mut self, f: Frame, now: u32) -> Decision {
-        if !matches!(self.session.phase, Phase::Engaged) {
+        if !self.session.phase.engaged() {
             return Decision::Stopped(Stop::Limits);
         }
         if let Err(reason) = self.validate_timing(f, now) {
@@ -133,9 +133,6 @@ impl Rolling {
         let Protection::Available(bounds) = f.protection else {
             return Err(Stop::Limits);
         };
-        if !bounds.usable() {
-            return Err(Stop::Limits);
-        }
         let s = f.sample;
         if !(s.pitch.is_finite()
             && f.roll.is_finite()
@@ -188,8 +185,8 @@ impl Rolling {
         let s = f.sample;
         let params = self.params();
         let phase = &mut self.session.phase;
-        if !matches!(phase, Phase::Engaged) {
-            if bounds.low >= 0. || bounds.high <= 0. {
+        if !phase.engaged() {
+            if !bounds.bidirectional() {
                 return Err(Stop::Limits);
             }
             // Clear pads can be observed with the tail resting on the ground.
@@ -198,7 +195,10 @@ impl Rolling {
                 *phase = Phase::Locked;
                 return Ok(Decision::Waiting);
             }
-            if matches!(phase, Phase::Locked | Phase::Releasing(_)) {
+            if match phase {
+                Phase::Locked | Phase::Releasing(_) => true,
+                Phase::Ready | Phase::Settling(_) | Phase::Engaged => false,
+            } {
                 if f.pads != Pads::Released {
                     *phase = Phase::Locked;
                     return Ok(Decision::Waiting);
