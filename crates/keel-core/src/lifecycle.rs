@@ -2,6 +2,7 @@
 //! continuously. Rolling contact has its own mount and dismount policy.
 use crate::balance::{Bounds, Controller, Observation};
 use crate::ride::Ride;
+use vescpkg_rs_units::{Current, Speed};
 
 /// Independent left and right zones after sensor validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +77,27 @@ pub enum Decision {
     Stopped(Stop),
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValidPads {
+    Released,
+    One,
+    Both,
+    Indeterminate,
+}
+
+impl ValidPads {
+    pub(super) const fn parse(pads: Pads) -> Result<Self, Stop> {
+        match pads {
+            Pads::Released => Ok(Self::Released),
+            Pads::One => Ok(Self::One),
+            Pads::Both => Ok(Self::Both),
+            Pads::Indeterminate => Ok(Self::Indeterminate),
+            Pads::Invalid => Err(Stop::Contact),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 enum Phase {
     #[default]
     Locked,
@@ -86,25 +107,108 @@ enum Phase {
     Engaged,
 }
 
-impl Phase {
-    const fn engaged(&self) -> bool {
-        match self {
-            Self::Engaged => true,
-            Self::Locked | Self::Releasing(_) | Self::Ready | Self::Settling(_) => false,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TimingOutcome {
     Clean,
     ToleratedGlitch,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnengagedAttitude {
+    Still,
+    Disturbed,
+}
+
 // The rig delays measurements by two 2 ms steps. Losing a callback
 // is a separate failure even if the next acquisition looks fresh.
 const MAX_AGE_US: u32 = 4000;
+const MIN_GAP_US: u32 = 500;
 const MAX_GAP_US: u32 = 3000;
+pub(super) const MAX_RATE_RAD_S: f32 = 12.0;
+pub(super) const MAX_IQ: Current = Current::from_amps(150.0);
+const MAX_ISSUED: Current = Current::from_amps(60.0);
+const RELEASE_HOLD_US: u32 = 100_000;
+const SETTLE_HOLD_US: u32 = 150_000;
+const ENGAGED_MAX_PITCH_RAD: f32 = 0.20;
+const ENGAGED_MAX_ROLL_RAD: f32 = 0.15;
+const ENGAGED_MAX_SPEED: Speed = Speed::from_meters_per_second(1.5);
+const SETTLE_MAX_PITCH_RAD: f32 = 0.035;
+const SETTLE_MAX_ROLL_RAD: f32 = 0.05;
+const SETTLE_MAX_RATE_RAD_S: f32 = 0.15;
+const UNENGAGED_MAX_SPEED: Speed = Speed::from_meters_per_second(0.1);
+
+#[derive(Clone, Copy, Debug)]
+struct ValidatedFixtureFrame {
+    bounds: Bounds,
+    pads: ValidPads,
+    sample: Observation,
+    roll: f32,
+    acquired_us: u32,
+}
+
+fn parse_fresh_timestamp(now_us: u32, acquired_us: u32) -> Result<u32, Stop> {
+    if now_us.wrapping_sub(acquired_us) <= MAX_AGE_US {
+        Ok(acquired_us)
+    } else {
+        Err(Stop::Timing)
+    }
+}
+
+fn parse_imu_period(dt: f32) -> Result<f32, Stop> {
+    if IMU_PERIOD.contains(&dt) {
+        Ok(dt)
+    } else {
+        Err(Stop::Timing)
+    }
+}
+
+fn parse_sample_gap(last_acquired: Option<u32>, acquired_us: u32) -> Result<(), Stop> {
+    match last_acquired {
+        Some(last) if !(MIN_GAP_US..=MAX_GAP_US).contains(&acquired_us.wrapping_sub(last)) => {
+            Err(Stop::Timing)
+        }
+        Some(_) | None => Ok(()),
+    }
+}
+
+pub(super) fn parse_available_bounds(protection: Protection) -> Result<Bounds, Stop> {
+    match protection {
+        Protection::Available(bounds) => Ok(bounds),
+        Protection::Blocked => Err(Stop::Limits),
+    }
+}
+
+pub(super) fn parse_finite_f32(value: f32) -> Result<f32, Stop> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Stop::Sensor)
+    }
+}
+
+pub(super) fn parse_bounded_abs(value: f32, limit: f32) -> Result<f32, Stop> {
+    if value.abs() <= limit {
+        Ok(value)
+    } else {
+        Err(Stop::Sensor)
+    }
+}
+
+fn check_unengaged_attitude(sample: Observation, roll_rad: f32) -> UnengagedAttitude {
+    if sample.speed.abs() > UNENGAGED_MAX_SPEED.as_meters_per_second() {
+        return UnengagedAttitude::Disturbed;
+    }
+    if sample.pitch.abs() > SETTLE_MAX_PITCH_RAD {
+        return UnengagedAttitude::Disturbed;
+    }
+    if roll_rad.abs() > SETTLE_MAX_ROLL_RAD {
+        return UnengagedAttitude::Disturbed;
+    }
+    if sample.rate.abs() > SETTLE_MAX_RATE_RAD_S {
+        return UnengagedAttitude::Disturbed;
+    }
+    UnengagedAttitude::Still
+}
 
 /// Firmware IMU period bounds in seconds for the bench controller.
 pub const IMU_PERIOD: core::ops::RangeInclusive<f32> = 0.0005..=0.003;
@@ -198,42 +302,39 @@ impl<C: Default> Fixture<C> {
         }
     }
 
-    fn acquire(&mut self, f: Frame, now: u32, issued: f32) -> Result<Bounds, Stop> {
-        let time = f.acquired_us;
-        let s = f.sample;
-        if now.wrapping_sub(time) > MAX_AGE_US
-            || self.expire(now).is_some()
-            || !IMU_PERIOD.contains(&s.dt)
-        {
-            return Err(Stop::Timing);
+    fn acquire(&mut self, f: Frame, now: u32, issued: f32) -> Result<ValidatedFixtureFrame, Stop> {
+        let acquired_us = parse_fresh_timestamp(now, f.acquired_us)?;
+        if let Some(reason) = self.expire(now) {
+            return Err(reason);
         }
         // Firmware measures dt before attitude processing. Callback timestamps
         // include variable dispatch latency. Bound each interval independently
         // and leave the firmware dt intact for the controller.
-        if let Some(last) = self.last_acquired
-            && !(500..=MAX_GAP_US).contains(&time.wrapping_sub(last))
-        {
-            return Err(Stop::Timing);
-        }
-        self.last_acquired = Some(time);
+        let dt = parse_imu_period(f.sample.dt)?;
+        parse_sample_gap(self.last_acquired, acquired_us)?;
+        self.last_acquired = Some(acquired_us);
         self.last_arrival = Some(now);
-        let Protection::Available(bounds) = f.protection else {
-            return Err(Stop::Limits);
+
+        let bounds = parse_available_bounds(f.protection)?;
+        let sample = Observation {
+            pitch: parse_finite_f32(f.sample.pitch)?,
+            rate: parse_bounded_abs(f.sample.rate, MAX_RATE_RAD_S)?,
+            speed: parse_finite_f32(f.sample.speed)?,
+            iq: parse_bounded_abs(f.sample.iq, MAX_IQ.as_amps())?,
+            dt,
         };
-        if !(s.pitch.is_finite()
-            && f.roll.is_finite()
-            && f.vertical.is_finite()
-            && s.speed.is_finite()
-            && s.rate.abs() <= 12.
-            && s.iq.abs() <= 150.
-            && issued.abs() <= 60.)
-        {
-            return Err(Stop::Sensor);
-        }
-        if f.pads == Pads::Invalid {
-            return Err(Stop::Contact);
-        }
-        Ok(bounds)
+        let roll = parse_finite_f32(f.roll)?;
+        let _ = parse_finite_f32(f.vertical)?;
+        let _ = parse_bounded_abs(issued, MAX_ISSUED.as_amps())?;
+        let pads = ValidPads::parse(f.pads)?;
+
+        Ok(ValidatedFixtureFrame {
+            bounds,
+            pads,
+            sample,
+            roll,
+            acquired_us,
+        })
     }
 
     fn advance(
@@ -243,48 +344,55 @@ impl<C: Default> Fixture<C> {
         issued: f32,
         solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
     ) -> Result<Decision, Stop> {
-        let time = f.acquired_us;
-        let s = f.sample;
-        let bounds = self.acquire(f, now, issued)?;
-        if !bounds.bidirectional() {
+        let frame = self.acquire(f, now, issued)?;
+        if !frame.bounds.bidirectional() {
             return Err(Stop::Limits);
         }
-        match self.phase {
-            Phase::Engaged => {
-                if f.pads != Pads::Both {
+        let s = frame.sample;
+        match (self.phase, check_unengaged_attitude(s, frame.roll)) {
+            (Phase::Engaged, _) => {
+                if frame.pads != ValidPads::Both {
                     return Err(Stop::Contact);
                 }
-                if s.pitch.abs() > 0.20 || f.roll.abs() > 0.15 {
+                if s.pitch.abs() > ENGAGED_MAX_PITCH_RAD || frame.roll.abs() > ENGAGED_MAX_ROLL_RAD
+                {
                     return Err(Stop::Attitude);
                 }
-                if s.speed.abs() > 1.5 {
+                if s.speed.abs() > ENGAGED_MAX_SPEED.as_meters_per_second() {
                     return Err(Stop::Speed);
                 }
-                solve(&mut self.controller, s, issued, bounds)
+                solve(&mut self.controller, s, issued, frame.bounds)
                     .map(Decision::Request)
                     .ok_or(Stop::Sensor)
             }
-            _ if s.speed.abs() > 0.1
-                || s.pitch.abs() > 0.035
-                || f.roll.abs() > 0.05
-                || s.rate.abs() > 0.15 =>
-            {
+            (
+                Phase::Locked | Phase::Releasing(_) | Phase::Ready | Phase::Settling(_),
+                UnengagedAttitude::Disturbed,
+            ) => {
                 self.phase = Phase::Locked;
                 Ok(Decision::Waiting)
             }
-            Phase::Locked => Ok(self.advance_release(f, time, time)),
-            Phase::Releasing(since) => Ok(self.advance_release(f, time, since)),
-            Phase::Ready => self.advance_settling(f, time, time, bounds, solve),
-            Phase::Settling(since) => self.advance_settling(f, time, since, bounds, solve),
+            (Phase::Locked, UnengagedAttitude::Still) => {
+                Ok(self.advance_release(frame.pads, frame.acquired_us, frame.acquired_us))
+            }
+            (Phase::Releasing(since), UnengagedAttitude::Still) => {
+                Ok(self.advance_release(frame.pads, frame.acquired_us, since))
+            }
+            (Phase::Ready, UnengagedAttitude::Still) => {
+                self.advance_settling(frame, frame.acquired_us, solve)
+            }
+            (Phase::Settling(since), UnengagedAttitude::Still) => {
+                self.advance_settling(frame, since, solve)
+            }
         }
     }
 
-    fn advance_release(&mut self, f: Frame, time: u32, since: u32) -> Decision {
-        if f.pads != Pads::Released {
+    fn advance_release(&mut self, pads: ValidPads, time: u32, since: u32) -> Decision {
+        if pads != ValidPads::Released {
             self.phase = Phase::Locked;
             return Decision::Waiting;
         }
-        if time.wrapping_sub(since) >= 100_000 {
+        if time.wrapping_sub(since) >= RELEASE_HOLD_US {
             self.phase = Phase::Ready;
             return Decision::Ready;
         }
@@ -294,19 +402,17 @@ impl<C: Default> Fixture<C> {
 
     fn advance_settling(
         &mut self,
-        f: Frame,
-        time: u32,
+        frame: ValidatedFixtureFrame,
         since: u32,
-        bounds: Bounds,
         solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
     ) -> Result<Decision, Stop> {
-        if f.pads != Pads::Both {
+        if frame.pads != ValidPads::Both {
             self.phase = Phase::Ready;
             return Ok(Decision::Ready);
         }
-        if time.wrapping_sub(since) >= 150_000 {
+        if frame.acquired_us.wrapping_sub(since) >= SETTLE_HOLD_US {
             self.phase = Phase::Engaged;
-            return solve(&mut self.controller, f.sample, 0., bounds)
+            return solve(&mut self.controller, frame.sample, 0., frame.bounds)
                 .map(Decision::Request)
                 .ok_or(Stop::Sensor);
         }
