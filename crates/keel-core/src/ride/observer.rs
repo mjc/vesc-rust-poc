@@ -39,7 +39,10 @@ pub(crate) enum ContactInput {
 
 /// Reason a ride sample or context value could not be parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant names the specific sample field that failed range validation"
+)]
 pub(super) enum SampleError {
     DtOutOfRange,
     PitchOutOfRange,

@@ -7,7 +7,9 @@ use crate::{
     VescSeconds, Voltage, config_store, settings, timing, trace,
 };
 use keel_core::lifecycle::{Decision, Frame, Protection, Stop};
-use vescpkg_rs::{MotorCurrent, PackageStartError};
+use vescpkg_rs::MotorCurrent;
+#[cfg(test)]
+use vescpkg_rs::PackageStartError;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reading {
@@ -62,6 +64,19 @@ pub(crate) enum ConfigPersistenceStatus {
     WritingWithPending = 3,
     Failed = 4,
     Unsaved = 5,
+}
+
+impl ConfigPersistenceStatus {
+    pub(crate) const fn wire_code(self) -> u8 {
+        match self {
+            Self::Saved => 0,
+            Self::Pending => 1,
+            Self::Writing => 2,
+            Self::WritingWithPending => 3,
+            Self::Failed => 4,
+            Self::Unsaved => 5,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -129,6 +144,74 @@ impl Session {
             .request((self.settings, self.config_revision), false);
         Ok(())
     }
+    pub(crate) fn apply_loaded_settings(&mut self, loaded: settings::LoadedSettings) {
+        let (ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. }) = self.control else {
+            return;
+        };
+        if self.eeprom_persist.is_busy() || self.eeprom_persist.has_pending() {
+            return;
+        }
+        if self.settings != loaded.settings {
+            self.generation = self.generation.wrapping_add(1);
+            self.config_revision = self.config_revision.wrapping_add(1);
+        }
+        self.settings = loaded.settings;
+        self.sync_config_image();
+        self.saved_config_revision = match loaded.source {
+            settings::SettingsSource::Persisted => Some(self.config_revision),
+            settings::SettingsSource::Calibrated => None,
+        };
+    }
+
+    pub(crate) fn record_worker_metrics(
+        &mut self,
+        observed_hz: u32,
+        active_fault: u8,
+        fault_events: u32,
+    ) {
+        self.observed_hz = observed_hz;
+        self.active_fault_code = self.firmware_fault.map_or(active_fault, |fault| {
+            fault.active_and_wire_code().1.wire_code()
+        });
+        self.fault_events = fault_events;
+    }
+
+    pub(crate) fn record_persistence_result(
+        &mut self,
+        saved_settings: settings::KeelSettings,
+        saved_revision: u32,
+        stored: bool,
+    ) {
+        self.eeprom_persist
+            .finish((saved_settings, saved_revision), stored);
+        if stored {
+            self.saved_config_revision = Some(saved_revision);
+        }
+    }
+
+    pub(crate) fn publish_imu_sample(
+        &mut self,
+        reading: Reading,
+        fault: vescpkg_rs::FirmwareFault,
+        attitude: vescpkg_rs::CentripetalAttitude,
+        now: TimestampTicks,
+        motor: &impl Output,
+    ) {
+        if self.generation != reading.config_generation {
+            return;
+        }
+        self.firmware_fault = Some(fault);
+        self.attitude = attitude;
+        self.publish_at(reading, now, motor);
+    }
+
+    pub(crate) fn install_imu_signal(
+        &mut self,
+        signal: vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>,
+    ) {
+        self.imu_signal = Some(signal);
+    }
+
     pub(crate) fn record_bms_sample(&mut self, sample: vescpkg_rs::BmsSample) {
         self.bms_sample = Some(sample);
     }
@@ -183,11 +266,12 @@ impl Session {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn new() -> Result<Self, PackageStartError> {
         Self::new_with(settings::KeelSettings::DEFAULT, None)
     }
 
+    #[cfg(test)]
     fn new_with(
         settings: settings::KeelSettings,
         recorder: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
@@ -258,7 +342,7 @@ impl Session {
         };
         self.timing.stop = if self
             .reading
-            .is_none_or(|r| time.wrapping_duration_since(r.frame.acquired) > limit)
+            .is_none_or(|reading| time.wrapping_duration_since(reading.frame.acquired) > limit)
         {
             timing::Cause::Acquisition
         } else if command.is_some_and(|cmd| time.wrapping_duration_since(cmd.time) > limit) {
@@ -378,7 +462,7 @@ impl Session {
             && age <= SystemTicks::from_ticks(80)
             && self.late_timing_faults < 2
         {
-            self.late_timing_faults += 1;
+            self.late_timing_faults = self.late_timing_faults.saturating_add(1);
             match protection {
                 Protection::Unloaded => Completion::TransientlyLateUnloaded,
                 Protection::Available(_) | Protection::Blocked => Completion::TransientlyLateHold,

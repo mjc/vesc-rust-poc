@@ -7,11 +7,13 @@ fn install_session_state(
 ) -> Result<StatefulPackageStart<'_, Session>, PackageStartError> {
     let mut runtime = start.install_runtime_state_in_place(Session::boot_in_place())?;
     let recorder = runtime.take_data_recorder_buffer();
-    let sem = vescpkg_rs::FirmwareSemaphore::new()
-        .and_then(|sem| vescpkg_rs::FallibleArc::try_new(sem).ok());
-    runtime.with_runtime_state_mut(|state| -> Result<(), PackageStartError> {
-        state.trace.attach_recorder(recorder)?;
-        state.imu_signal = sem;
+    let imu_signal = vescpkg_rs::FirmwareSemaphore::new()
+        .and_then(|semaphore| vescpkg_rs::FallibleArc::try_new(semaphore).ok());
+    runtime.with_runtime_state_mut(|session| -> Result<(), PackageStartError> {
+        session.trace.attach_recorder(recorder)?;
+        if let Some(signal) = imu_signal {
+            session.install_imu_signal(signal);
+        }
         Ok(())
     })?;
     Ok(runtime)

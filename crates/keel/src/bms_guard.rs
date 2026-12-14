@@ -113,14 +113,7 @@ impl BmsStatus {
     }
     #[cfg(test)]
     pub(crate) const fn is_available(self) -> bool {
-        #[allow(
-            clippy::match_like_matches_macro,
-            reason = "matches! is forbidden in production code"
-        )]
-        match self.availability {
-            BmsAvailability::Fresh(_) => true,
-            _ => false,
-        }
+        matches!(self.availability, BmsAvailability::Fresh(_))
     }
     #[cfg(test)]
     pub(crate) const fn warning_active(self) -> bool {
@@ -152,14 +145,7 @@ impl BmsStatus {
     }
     #[cfg(test)]
     pub(crate) const fn connection_lost(self) -> bool {
-        #[allow(
-            clippy::match_like_matches_macro,
-            reason = "matches! is forbidden in production code"
-        )]
-        match self.availability {
-            BmsAvailability::TimedOut => true,
-            _ => false,
-        }
+        matches!(self.availability, BmsAvailability::TimedOut)
     }
 }
 
@@ -194,7 +180,7 @@ impl BmsGuard {
     }
 
     /// Enable monitoring before a sample arrives, for systems requiring BMS presence.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn enable(&mut self, now: TimestampTicks) {
         self.monitor(now);
     }
@@ -203,12 +189,6 @@ impl BmsGuard {
         let enabled = self.monitor(now);
         enabled.monitor.record_sample(sample);
         enabled.samples = SampleState::Received;
-    }
-
-    /// Ingest a decoded sample received over CAN or Lisp telemetry.
-    #[allow(dead_code)]
-    pub(crate) fn ingest_sample(&mut self, sample: BmsSample, now: TimestampTicks) {
-        self.record_sample(sample, now);
     }
 
     pub(crate) fn refresh(&mut self, now: TimestampTicks) -> BmsStatus {

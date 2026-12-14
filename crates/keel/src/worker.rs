@@ -1,11 +1,10 @@
 use crate::control::{ArmedMode, ControlState};
 use crate::session::{Diagnostics, Job, Output, Reading, Session};
 use crate::{
-    TimestampTicks, bms_guard, config_store, feedback, leds, rt_plot, settings, terminal_cmd,
-    timing,
+    TimestampTicks, bms_guard, config_store, feedback, leds, rt_plot, terminal_cmd, timing,
 };
 use keel_core::lifecycle::{Decision, Handtest, Rolling, Stop};
-use vescpkg_rs::{Firmware, Speed, Voltage};
+use vescpkg_rs::{Firmware, Ratio, Speed, Voltage};
 
 const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
 
@@ -14,7 +13,7 @@ pub(crate) fn status_led_snapshot(
     reading: Option<Reading>,
     warning_active: bool,
     fault: bool,
-    battery_fraction: f32,
+    battery_fraction: Ratio,
 ) -> leds::StatusLedSnapshot {
     let activity = match control {
         ControlState::Disarmed { .. } => leds::LedActivity::Disarmed,
@@ -23,8 +22,8 @@ pub(crate) fn status_led_snapshot(
             warning: warning_active,
         },
         ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
-            pad_left: reading.is_some_and(|r| r.adc[0] >= PAD_ACTIVE),
-            pad_right: reading.is_some_and(|r| r.adc[1] >= PAD_ACTIVE),
+            pad_left: reading.is_some_and(|reading| reading.adc[0] >= PAD_ACTIVE),
+            pad_right: reading.is_some_and(|reading| reading.adc[1] >= PAD_ACTIVE),
         },
     };
     leds::StatusLedSnapshot {
@@ -46,7 +45,7 @@ pub(crate) struct Worker {
     pub(crate) bms: bms_guard::BmsGuard,
     pub(crate) plot: rt_plot::RtPlot,
     pub(crate) leds: leds::StatusLeds,
-    pub(crate) battery_fraction: f32,
+    pub(crate) battery_fraction: Ratio,
     pub(crate) terminal:
         Option<vescpkg_rs::StatefulTerminalRegistration<terminal_cmd::KeelTerminal>>,
     pub(crate) live_output: Option<vescpkg_rs::FirmwareMotorOutput>,
@@ -68,7 +67,7 @@ impl Default for Worker {
             bms: bms_guard::BmsGuard::new(),
             plot: rt_plot::RtPlot::new(),
             leds: leds::StatusLeds::new(),
-            battery_fraction: 0.0,
+            battery_fraction: Ratio::ZERO,
             terminal: None,
             live_output: None,
             firmware: None,
@@ -152,15 +151,15 @@ impl Worker {
         fw: Firmware,
     ) -> Option<()> {
         let motor = fw.motor();
-        let (job, observation) = ctx.with_state_mut(|s| {
+        let (job, observation) = ctx.with_state_mut(|session| {
             let last = self.last;
-            let job = self.take(s, fw.clock().now(), &motor);
+            let job = self.take(session, fw.clock().now(), &motor);
             // A fault may invalidate the job in the callback. Still account
             // for that acquisition once in the diagnostic monitors.
-            let observation = s
+            let observation = session
                 .reading
                 .filter(|_| last != self.last)
-                .map(|r| (r.frame.sample.dt, s.firmware_fault));
+                .map(|reading| (reading.frame.sample.dt, session.firmware_fault));
             (job, observation)
         })?;
         let Some((dt, fault)) = observation else {
@@ -185,16 +184,12 @@ impl Worker {
             let elapsed = fw.clock().timer_elapsed_since(start);
             (job, result, elapsed, self.diagnostics(job))
         });
-        self.live_output = ctx.with_state_mut(|s| {
+        self.live_output = ctx.with_state_mut(|session| {
             if let Some((job, result, elapsed, diagnostics)) = solution {
-                s.finish(job, result, fw.clock().now(), elapsed, diagnostics, &motor);
+                session.finish(job, result, fw.clock().now(), elapsed, diagnostics, &motor);
             }
-            s.observed_hz = observed_hz;
-            s.active_fault_code = s.firmware_fault.map_or(active_fault, |fault| {
-                fault.active_and_wire_code().1.wire_code()
-            });
-            s.fault_events = events;
-            s.control.command().map(|_| motor)
+            session.record_worker_metrics(observed_hz, active_fault, events);
+            session.control.command().map(|_| motor)
         })?;
         Some(())
     }
@@ -208,11 +203,11 @@ impl Worker {
             margin: job.margin,
             ..Diagnostics::default()
         };
-        if let Some(r) = &self.rolling {
-            diagnostics.equilibrium = r.equilibrium_current();
-            diagnostics.attitude = r.attitude_current();
-            diagnostics.pushback = r.pushback();
-            diagnostics.grade = r.estimated_grade();
+        if let Some(rolling) = &self.rolling {
+            diagnostics.equilibrium = rolling.equilibrium_current();
+            diagnostics.attitude = rolling.attitude_current();
+            diagnostics.pushback = rolling.pushback();
+            diagnostics.grade = rolling.estimated_grade();
         }
         diagnostics
     }
@@ -225,12 +220,12 @@ impl Worker {
     ) -> Option<()> {
         let stamp = fw.clock().now();
         let status = self.bms.refresh(stamp);
-        let snapshot = ctx.with_state(|s| IndicatorSnapshot {
-            control: s.control,
-            reading: s.reading,
-            diagnostics: s.diagnostics,
-            min_voltage: s.settings.min_voltage(),
-            max_voltage: s.settings.max_voltage(),
+        let snapshot = ctx.with_state(|session| IndicatorSnapshot {
+            control: session.control,
+            reading: session.reading,
+            diagnostics: session.diagnostics,
+            min_voltage: session.settings.min_voltage(),
+            max_voltage: session.settings.max_voltage(),
         })?;
         let IndicatorSnapshot {
             control,
@@ -239,25 +234,24 @@ impl Worker {
             min_voltage,
             max_voltage,
         } = snapshot;
-        let volts = reading.map_or(Voltage::ZERO, |r| r.volts);
+        let volts = reading.map_or(Voltage::ZERO, |reading| reading.volts);
         let voltage_fraction = if max_voltage > min_voltage {
-            crate::clamp_f32(
-                (volts - min_voltage) / (max_voltage - min_voltage),
-                0.0,
-                1.0,
+            Ratio::clamped(
+                (volts.as_volts() - min_voltage.as_volts())
+                    / (max_voltage.as_volts() - min_voltage.as_volts()),
             )
         } else {
-            0.0
+            Ratio::ZERO
         };
         let soc = fw.telemetry().battery_level().as_fraction();
         let target_battery = if soc.is_finite() {
-            crate::clamp_f32(soc, 0.0, 1.0)
+            Ratio::clamped(soc)
         } else {
             voltage_fraction
         };
-        self.battery_fraction += 0.1 * (target_battery - self.battery_fraction);
+        self.battery_fraction = self.battery_fraction.lerp(target_battery, 0.1);
         let plot_sample = rt_plot::PlotSample {
-            pitch_deg: reading.map_or(0.0, |r| r.frame.sample.pitch.as_degrees()),
+            pitch_deg: reading.map_or(0.0, |reading| reading.frame.sample.pitch.as_degrees()),
             eq_amps: diagnostics.equilibrium.as_amps(),
             att_amps: diagnostics.attitude.as_amps(),
             margin: diagnostics.margin.as_ratio(),
@@ -289,32 +283,16 @@ impl vescpkg_rs::Worker for Worker {
         let mut self_ = Self::default();
         let fw = ctx.firmware();
         let loaded = ctx.with_effects(|effects| config_store::load_or_calibrate(fw, effects));
-        ctx.with_state_mut(|s| {
-            let (ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. }) = s.control else {
-                return;
-            };
-            if s.eeprom_persist.is_busy() || s.eeprom_persist.has_pending() {
-                return;
-            }
-            if s.settings != loaded.settings {
-                s.generation = s.generation.wrapping_add(1);
-                s.config_revision = s.config_revision.wrapping_add(1);
-            }
-            s.settings = loaded.settings;
-            s.sync_config_image();
-            s.saved_config_revision = match loaded.source {
-                settings::SettingsSource::Persisted => Some(s.config_revision),
-                settings::SettingsSource::Calibrated => None,
-            };
-        })?;
+        ctx.with_state_mut(|session| session.apply_loaded_settings(loaded))?;
         self_.firmware = Some(fw);
         self_.monitors = Some(feedback::RuntimeMonitors::new(
             fw.clock().now(),
             fw.settings().imu_sample_rate(),
         ));
         self_.imu_signal = ctx
-            .with_state(|s| {
-                s.imu_signal
+            .with_state(|session| {
+                session
+                    .imu_signal
                     .as_ref()
                     .and_then(vescpkg_rs::FallibleArc::try_clone)
             })
@@ -340,14 +318,14 @@ impl vescpkg_rs::Worker for Worker {
     ) -> Option<core::time::Duration> {
         let fw = ctx.firmware();
         if let Some(sem) = &self.imu_signal
-            && ctx.with_state(|s| s.reading.is_none() || s.count == self.last)?
+            && ctx.with_state(|session| session.reading.is_none() || session.count == self.last)?
         {
             let _ = sem.wait_timeout(vescpkg_rs::SystemTicks::from_ticks(15));
         }
         self.process_job(ctx, fw)?;
-        let plot_enabled = ctx.with_state(|s| s.plot_enabled)?;
+        let plot_enabled = ctx.with_state(|session| session.plot_enabled)?;
         self.plot.set_enabled(plot_enabled);
-        if let Some(sample) = ctx.with_state_mut(|s| s.bms_sample.take())? {
+        if let Some(sample) = ctx.with_state_mut(|session| session.bms_sample.take())? {
             self.bms.record_sample(sample, fw.clock().now());
         }
         let warning_active = self.service_output(ctx, fw)?;

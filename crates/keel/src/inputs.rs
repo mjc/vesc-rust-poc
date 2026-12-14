@@ -34,21 +34,21 @@ enum PadChannel {
 }
 
 fn parse_pad_channel(adc: Option<AdcVoltage>) -> Option<PadChannel> {
-    let v = adc?.voltage();
-    if !(PAD_MIN_V..=PAD_MAX_V).contains(&v) {
+    let voltage = adc?.voltage();
+    if !(PAD_MIN_V..=PAD_MAX_V).contains(&voltage) {
         return None;
     }
-    if v >= PAD_ACTIVE {
+    if voltage >= PAD_ACTIVE {
         Some(PadChannel::Active)
-    } else if v <= PAD_RELEASED {
+    } else if voltage <= PAD_RELEASED {
         Some(PadChannel::Released)
     } else {
         Some(PadChannel::Indeterminate)
     }
 }
 
-fn pads([a, b]: [Option<AdcVoltage>; 2]) -> Pads {
-    match (parse_pad_channel(a), parse_pad_channel(b)) {
+fn pads([left, right]: [Option<AdcVoltage>; 2]) -> Pads {
+    match (parse_pad_channel(left), parse_pad_channel(right)) {
         (Some(PadChannel::Active), Some(PadChannel::Active)) => Pads::Both,
         (Some(PadChannel::Released), Some(PadChannel::Released)) => Pads::Released,
         (Some(PadChannel::Active), Some(PadChannel::Released | PadChannel::Indeterminate))
@@ -136,9 +136,12 @@ impl Assessment {
 
 impl InertialSample {
     #[cfg_attr(target_arch = "arm", inline(always))]
-    #[allow(
-        clippy::inline_always,
-        reason = "a separate diagnostic frame exceeds the 640-byte IMU stack budget on Cortex-M"
+    #[cfg_attr(
+        target_arch = "arm",
+        expect(
+            clippy::inline_always,
+            reason = "a separate diagnostic frame exceeds the 640-byte IMU stack budget on Cortex-M"
+        )
     )]
     fn diagnostic(&self, imu: FirmwareImu, observer: &mut CentripetalAttitude) -> AttitudeEstimate {
         let _ = observer.sync(self.q, self.speed.as_meters_per_second());
@@ -265,7 +268,7 @@ impl Reading {
         let gpio = fw.gpio();
         let adc_typed =
             [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| gpio.sample_analog(pin).ok().flatten());
-        let adc = adc_typed.map(|v| v.map_or(Voltage::ZERO, AdcVoltage::voltage));
+        let adc = adc_typed.map(|voltage| voltage.map_or(Voltage::ZERO, AdcVoltage::voltage));
         let erpm = motor.electrical_speed().rpm();
         let q = imu_state.orientation().quaternion();
         let q = [
@@ -348,16 +351,16 @@ impl Reading {
     }
 
     fn validate(&self, contact: super::Motion) -> Result<(), Stop> {
-        let f = self.frame;
-        let s = f.sample;
-        check_pads(f.pads)?;
-        check_finite(s.pitch.as_radians())?;
-        check_finite(f.vertical.as_meters_per_second_squared())?;
-        check_bounded_abs(s.rate.as_radians_per_second(), MAX_RATE_RAD_S)?;
-        check_finite(f.roll.as_radians())?;
-        check_bounded_abs(s.iq.as_amps(), MAX_IQ_AMPS)?;
-        check_imu_period(s.dt)?;
-        check_protection(f.protection, contact)
+        let frame = self.frame;
+        let sample = frame.sample;
+        check_pads(frame.pads)?;
+        check_finite(sample.pitch.as_radians())?;
+        check_finite(frame.vertical.as_meters_per_second_squared())?;
+        check_bounded_abs(sample.rate.as_radians_per_second(), MAX_RATE_RAD_S)?;
+        check_finite(frame.roll.as_radians())?;
+        check_bounded_abs(sample.iq.as_amps(), MAX_IQ_AMPS)?;
+        check_imu_period(sample.dt)?;
+        check_protection(frame.protection, contact)
     }
 
     pub(super) fn reject(&self, contact: super::Motion) -> Option<Stop> {
@@ -407,15 +410,11 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let mut attitude = ctx.with_state(|s| s.attitude);
-        let (reading, fault) = ctx.with_state(|s| Reading::read(fw, sample, s, &mut attitude));
-        ctx.with_state_mut(|s| {
-            if s.generation != reading.config_generation {
-                return;
-            }
-            s.firmware_fault = Some(fault);
-            s.attitude = attitude;
-            s.publish_at(reading, fw.clock().now(), &fw.motor());
+        let mut attitude = ctx.with_state(|session| session.attitude);
+        let (reading, fault) =
+            ctx.with_state(|session| Reading::read(fw, sample, session, &mut attitude));
+        ctx.with_state_mut(|session| {
+            session.publish_imu_sample(reading, fault, attitude, fw.clock().now(), &fw.motor());
         });
     }
 }

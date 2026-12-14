@@ -74,13 +74,13 @@ impl Session {
             return None;
         }
 
-        let r = self.reading?;
-        if r.frame.pads != Pads::Released
-            || r.reject(super::Motion::Idle).is_some()
-            || now.wrapping_duration_since(r.frame.acquired) > SystemTicks::from_ticks(30)
-            || r.erpm.as_revolutions_per_minute().abs() > 70.0
-            || r.frame.sample.speed.abs() > Speed::from_meters_per_second(0.1)
-            || r.frame.sample.iq.abs() > Current::from_amps(0.5)
+        let reading = self.reading?;
+        if reading.frame.pads != Pads::Released
+            || reading.reject(super::Motion::Idle).is_some()
+            || now.wrapping_duration_since(reading.frame.acquired) > SystemTicks::from_ticks(30)
+            || reading.erpm.as_revolutions_per_minute().abs() > 70.0
+            || reading.frame.sample.speed.abs() > Speed::from_meters_per_second(0.1)
+            || reading.frame.sample.iq.abs() > Current::from_amps(0.5)
         {
             return None;
         }
@@ -147,19 +147,19 @@ impl Session {
     fn encode(&self, now: TimestampTicks, accepted: bool) -> [u8; 64] {
         let fields = self.reading.as_ref().map_or_else(
             || (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
-            |r| {
-                let s = r.frame.sample;
+            |reading| {
+                let sample = reading.frame.sample;
                 (
-                    r.adc[0].as_volts(),
-                    r.adc[1].as_volts(),
-                    -s.pitch.as_degrees(),
-                    r.erpm.as_revolutions_per_minute(),
-                    s.iq.as_amps(),
+                    reading.adc[0].as_volts(),
+                    reading.adc[1].as_volts(),
+                    -sample.pitch.as_degrees(),
+                    reading.erpm.as_revolutions_per_minute(),
+                    sample.iq.as_amps(),
                     self.control.issued().as_amps(),
-                    r.volts.as_volts(),
+                    reading.volts.as_volts(),
                     self.predicted.as_amps(),
-                    r.frame.roll.as_degrees(),
-                    r.frame.acquired.as_ticks(),
+                    reading.frame.roll.as_degrees(),
+                    reading.frame.acquired.as_ticks(),
                 )
             },
         );
@@ -189,23 +189,23 @@ impl Session {
     }
 
     fn encode_config(&self, op: u8, accepted: bool) -> [u8; 64] {
-        let c = self.settings;
-        let board = c.board();
+        let settings = self.settings;
+        let board = settings.board();
         ConfigReply {
             operation: op,
             accepted,
-            mode: board.mode() as u8,
+            mode: board.mode().wire_code(),
             radius_m: board.radius_m(),
             kt_nm_per_a: board.kt_nm_per_a(),
             mass_kg: board.mass_kg(),
             wheel_inertia_kg_m2: board.wheel_inertia_kg_m2(),
             posture_gain_deg_per_grade: board.posture_gain_deg_per_grade(),
-            drive_a: c.drive_a(),
-            brake_a: c.brake_a(),
-            discharge_a: c.discharge_a(),
-            charge_a: c.charge_a(),
-            min_v: c.min_v(),
-            max_v: c.max_v(),
+            drive_a: settings.drive_a(),
+            brake_a: settings.brake_a(),
+            discharge_a: settings.discharge_a(),
+            charge_a: settings.charge_a(),
+            min_v: settings.min_v(),
+            max_v: settings.max_v(),
             pole_pairs: board.pole_pairs(),
             reserved: [0; 10],
         }
@@ -215,7 +215,7 @@ impl Session {
     fn encode_persistence(&self, accepted: bool) -> [u8; 64] {
         PersistenceReply {
             accepted,
-            status: self.config_persistence_status() as u8,
+            status: self.config_persistence_status().wire_code(),
             generation: self.config_revision,
             has_saved_generation: self.saved_config_revision.is_some(),
             saved_generation: self.saved_config_revision.unwrap_or_default(),
@@ -227,28 +227,28 @@ impl Session {
     pub(crate) fn apply_app_data_config(
         &mut self,
         eq: u8,
-        p: &[u8],
+        payload: &[u8],
     ) -> Result<(), super::settings::ConfigApplyError> {
-        let parsed = super::settings::KeelSettings::parse_app_data_edit(eq, p, self.settings)
+        let parsed = super::settings::KeelSettings::parse_app_data_edit(eq, payload, self.settings)
             .map_err(super::settings::ConfigApplyError::Parse)?;
         self.apply_settings(parsed)
     }
 
     fn encode_diagnostics(&self, now: TimestampTicks) -> [u8; 64] {
-        let d = self.diagnostics;
+        let diagnostics = self.diagnostics;
         DiagnosticsReply {
             mode: self.mode_code(),
             stage: self.control.stage(),
             time_ticks: now.as_ticks(),
-            speed: d.speed.as_meters_per_second(),
-            equilibrium: d.equilibrium.as_amps(),
-            attitude: d.attitude.as_amps(),
-            pushback: d.pushback.as_degrees(),
-            margin: d.margin.as_ratio(),
-            duty: d.duty.as_ratio(),
-            motor_c: d.motor_temp.as_degrees_celsius(),
-            fet_c: d.fet_temp.as_degrees_celsius(),
-            grade_x100: d.grade * 100.,
+            speed: diagnostics.speed.as_meters_per_second(),
+            equilibrium: diagnostics.equilibrium.as_amps(),
+            attitude: diagnostics.attitude.as_amps(),
+            pushback: diagnostics.pushback.as_degrees(),
+            margin: diagnostics.margin.as_ratio(),
+            duty: diagnostics.duty.as_ratio(),
+            motor_c: diagnostics.motor_temp.as_degrees_celsius(),
+            fet_c: diagnostics.fet_temp.as_degrees_celsius(),
+            grade_x100: diagnostics.grade * 100.,
             reserved: [0; 16],
         }
         .to_wire_bytes()
@@ -263,9 +263,9 @@ impl AppDataHandler for Panel {
         reply: &mut AppDataReply<'_>,
     ) {
         let fw = ctx.firmware();
-        if let Some(bytes) =
-            ctx.with_state_mut(|s| s.packet(packet.as_bytes(), fw.clock().now(), &fw.motor()))
-        {
+        if let Some(bytes) = ctx.with_state_mut(|session| {
+            session.packet(packet.as_bytes(), fw.clock().now(), &fw.motor())
+        }) {
             let _ = reply.write(&bytes);
         }
     }

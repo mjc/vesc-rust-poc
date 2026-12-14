@@ -5,7 +5,7 @@ const fn snapshot() -> StatusLedSnapshot {
     StatusLedSnapshot {
         activity: LedActivity::Disarmed,
         fault: false,
-        battery_fraction: 0.5,
+        battery_fraction: Ratio::from_ratio_const(0.5),
     }
 }
 
@@ -35,7 +35,7 @@ fn status_colors_cover_priority_and_modes() {
 
     encode_status_bar(
         StatusLedSnapshot {
-            battery_fraction: 0.3,
+            battery_fraction: Ratio::from_ratio_const(0.3),
             ..snapshot()
         },
         &mut pixels,

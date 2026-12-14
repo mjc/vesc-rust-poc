@@ -141,9 +141,9 @@ fn write_fixed<const N: usize>(log: &mut FirmwareLog<N>, value: f32) {
     if value.is_sign_negative() {
         log.write_bytes(b"-");
     }
-    log.write_u32(scaled / 1000);
+    let (whole, fractional) = (scaled / 1000, scaled % 1000);
+    log.write_u32(whole);
     log.write_bytes(b".");
-    let fractional = scaled % 1000;
     if fractional < 100 {
         log.write_bytes(b"0");
     }

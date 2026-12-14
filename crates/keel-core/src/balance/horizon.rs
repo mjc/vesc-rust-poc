@@ -59,14 +59,14 @@ impl Model {
             let mut tick = 0;
             while tick < TICKS[block] {
                 self.advance(moves[block]);
-                tick += 1;
+                tick = tick.saturating_add(1);
             }
             points[block] = Endpoint {
                 pitch: self.pitch,
                 rate: self.rate,
                 surge: self.surge,
             };
-            block += 1;
+            block = block.saturating_add(1);
         }
         points
     }
@@ -86,6 +86,13 @@ impl Endpoint {
     };
     // Keep the endpoint calculation in the caller's stack frame on Cortex-M.
     #[cfg_attr(target_arch = "arm", inline(always))]
+    #[cfg_attr(
+        target_arch = "arm",
+        expect(
+            clippy::inline_always,
+            reason = "Keep the endpoint calculation in the caller's stack frame on Cortex-M."
+        )
+    )]
     fn moved(mut self, block: usize, moves: &Vector) -> Self {
         for (column, &amps) in EFFECT.iter().zip(moves) {
             let e = column[block];
@@ -110,6 +117,13 @@ struct Problem<'a> {
 impl Problem<'_> {
     // Avoid stacking a second set of floating-point registers inside the solver.
     #[cfg_attr(target_arch = "arm", inline(always))]
+    #[cfg_attr(
+        target_arch = "arm",
+        expect(
+            clippy::inline_always,
+            reason = "Avoid stacking a second set of floating-point registers inside the solver."
+        )
+    )]
     fn cost(&self, moves: &Vector) -> f32 {
         let mut cost = 0.;
         let mut prev = self.issued;
@@ -125,33 +139,35 @@ impl Problem<'_> {
         }
         cost
     }
-    #[expect(
-        clippy::range_plus_one,
-        reason = "Exclusive loop bounds remove the Cortex-M panic_bounds_check branch in the triangular solve"
-    )]
+    // Exclusive loop bounds remove the Cortex-M panic_bounds_check branch in the triangular solve.
     fn direction(&self, moves: &Vector, bounds: Bounds) -> Option<Vector> {
         let mut h = [[0.; 4]; 4];
         let mut grad = [0.; 4];
-        for (i, &amps) in (0..4).zip(moves) {
-            let prev = if i == 0 { self.issued } else { moves[i - 1] };
+        for (i, &amps) in (0_usize..4).zip(moves) {
+            let prev = if i == 0 {
+                self.issued
+            } else {
+                moves[i.saturating_sub(1)]
+            };
             h[i][i] = f32::from(TICKS[i]) + SLEW;
             grad[i] = f32::from(TICKS[i]) * amps + SLEW * (amps - prev);
             if i < 3 {
-                grad[i] += SLEW * (amps - moves[i + 1]);
+                let next = i.saturating_add(1);
+                grad[i] += SLEW * (amps - moves[next]);
                 h[i][i] += SLEW;
-                h[i + 1][i] = -SLEW;
+                h[next][i] = -SLEW;
             }
         }
         for (b, &free) in (0..4).zip(self.free) {
             let e = free.moved(b, moves);
             let cubic = P4 * e.pitch * e.pitch;
-            for (i, col) in (0..b + 1).zip(&EFFECT) {
+            for (i, col) in (0..b.saturating_add(1)).zip(&EFFECT) {
                 let a = col[b];
                 grad[i] += WEIGHTS[b]
                     * ((P + cubic) * e.pitch * a.pitch
                         + RATE * e.rate * a.rate
                         + SURGE * e.surge * a.surge);
-                for (j, other) in (0..i + 1).zip(&EFFECT) {
+                for (j, other) in (0..i.saturating_add(1)).zip(&EFFECT) {
                     let c = other[b];
                     h[i][j] += WEIGHTS[b]
                         * ((P + 3. * cubic) * a.pitch * c.pitch
@@ -161,7 +177,7 @@ impl Problem<'_> {
             }
         }
         // Remove coordinates that satisfy the one-sided optimality condition.
-        for (i, &amps) in (0..4).zip(moves) {
+        for (i, &amps) in (0_usize..4).zip(moves) {
             if (amps <= bounds.low() && grad[i] >= 0.) || (amps >= bounds.high() && grad[i] <= 0.) {
                 grad[i] = 0.;
                 h[i] = [0.; 4];
@@ -183,19 +199,19 @@ fn solve(h: &mut Matrix, mut rhs: Vector) -> Option<Vector> {
         if !pivot.is_finite() || pivot <= 0. {
             return None;
         }
-        for j in i + 1..4 {
+        for j in i.saturating_add(1)..4 {
             let ratio = h[j][i] / pivot;
             rhs[j] -= ratio * rhs[i];
             let (above, below) = h.split_at_mut(j);
             let row = &mut below[0];
-            for (element, other) in row.iter_mut().zip(above.iter()).skip(i + 1) {
+            for (element, other) in row.iter_mut().zip(above.iter()).skip(i.saturating_add(1)) {
                 *element -= ratio * other[i];
             }
             row[j] -= ratio * row[i];
         }
     }
-    for i in (0..4).rev() {
-        for j in i + 1..4 {
+    for i in (0_usize..4).rev() {
+        for j in i.saturating_add(1)..4 {
             rhs[i] -= h[j][i] * rhs[j];
         }
         rhs[i] /= h[i][i];

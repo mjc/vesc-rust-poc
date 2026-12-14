@@ -1,16 +1,26 @@
 //! Keel Ride boots armed with output inactive until the rider mounts.
 #![no_std]
+#![deny(warnings, clippy::pedantic)]
 #![forbid(unsafe_code)]
+#![forbid(unused_extern_crates)]
 #![cfg_attr(
     not(test),
     deny(
-        clippy::unwrap_used,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason,
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
         clippy::expect_used,
-        clippy::panic,
         clippy::indexing_slicing,
-        clippy::unreachable,
+        clippy::mem_forget,
+        clippy::missing_safety_doc,
+        clippy::multiple_unsafe_ops_per_block,
+        clippy::panic,
         clippy::todo,
+        clippy::undocumented_unsafe_blocks,
         clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used,
     )
 )]
 
@@ -58,24 +68,6 @@ use session::Diagnostics;
 pub use session::Session;
 pub(crate) use session::{ConfigPersistenceStatus, Job, Output, Reading};
 pub(crate) use worker::Worker;
-
-#[inline]
-pub(crate) fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
-    if x < lo {
-        lo
-    } else if x > hi {
-        hi
-    } else {
-        x
-    }
-}
-
-#[inline]
-pub(crate) fn copy_bytes(dst: &mut [u8], offset: usize, src: &[u8]) {
-    for (out, &byte) in dst.iter_mut().skip(offset).zip(src) {
-        *out = byte;
-    }
-}
 
 // Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
 pub(crate) const HANDTEST_CURRENT: Current = Handtest::CURRENT_LIMIT;

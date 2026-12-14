@@ -166,7 +166,10 @@ impl Bounds {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant names the specific sample field that failed validation"
+)]
 enum BalanceSampleError {
     DtOutOfRange,
     PitchOutOfRange,

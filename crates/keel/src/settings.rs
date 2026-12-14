@@ -500,8 +500,10 @@ impl KeelSettings {
             .motor_pole_count()
             .ok()
             .map(vescpkg_rs::MotorPoleCount::as_u16)
-            .filter(|poles| poles % 2 == 0 && (4..=60).contains(&(poles / 2)))
-            .map_or(board.pole_pairs, |poles| poles / 2);
+            .filter(|poles| poles.is_multiple_of(2))
+            .and_then(|poles| poles.checked_div(2))
+            .filter(|pairs| (4..=60).contains(pairs))
+            .unwrap_or(board.pole_pairs);
         let kt = 1.5 * f32::from(board.pole_pairs) * settings.foc_motor_flux_linkage().as_webers();
         if (0.1..=3.0).contains(&kt) {
             board.kt_nm_per_a = kt;

@@ -440,7 +440,7 @@ impl Rolling {
                 if self.timing_glitches >= timing::MAX_GLITCH_STREAK {
                     return Err(Stop::Timing);
                 }
-                self.timing_glitches += 1;
+                self.timing_glitches = self.timing_glitches.saturating_add(1);
                 TimingOutcome::ToleratedGlitch
             }
         };

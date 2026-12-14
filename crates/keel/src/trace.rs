@@ -1,9 +1,8 @@
 //! Fixed storage allocated once at package start. The IMU producer never waits
 //! on BLE. Only frozen, disarmed captures can be paged out, oldest row first.
-extern crate alloc;
-use self::alloc::vec::Vec;
 use super::wire::{TraceRow, TraceSummaryReply};
 use super::{Current, PackageStartError, Reading, TimestampTicks};
+use alloc::vec::Vec;
 use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
 use vescpkg_rs::{FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
 
@@ -17,6 +16,12 @@ fn quantize_nearest(value: f32) -> i16 {
     }
 }
 
+fn copy_into(dst: &mut [u8], src: &[u8]) {
+    for (out, &byte) in dst.iter_mut().zip(src) {
+        *out = byte;
+    }
+}
+
 enum Storage {
     Heap(Vec<u8>),
     Recorder(FirmwareDataRecorderBuffer),
@@ -26,7 +31,9 @@ impl FixedRecordStorage for Storage {
     fn len(&self) -> usize {
         match self {
             Self::Heap(bytes) => bytes.len(),
-            Self::Recorder(buffer) => (buffer.len() / ROW_BYTES).min(u16::MAX as usize) * ROW_BYTES,
+            Self::Recorder(buffer) => (buffer.len() / ROW_BYTES)
+                .min(usize::from(u16::MAX))
+                .saturating_mul(ROW_BYTES),
         }
     }
 
@@ -36,7 +43,7 @@ impl FixedRecordStorage for Storage {
                 .checked_add(row.len())
                 .and_then(|end| bytes.get_mut(offset..end))
                 .is_some_and(|target| {
-                    crate::copy_bytes(target, 0, row);
+                    copy_into(target, row);
                     true
                 }),
             Self::Recorder(buffer) => buffer.write(offset, row),
@@ -49,7 +56,7 @@ impl FixedRecordStorage for Storage {
                 .checked_add(row.len())
                 .and_then(|end| bytes.get(offset..end))
                 .is_some_and(|source| {
-                    crate::copy_bytes(row, 0, source);
+                    copy_into(row, source);
                     true
                 }),
             Self::Recorder(buffer) => buffer.read(offset, row),
@@ -110,11 +117,12 @@ impl Default for Trace {
 }
 
 impl Trace {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new() -> Result<Self, PackageStartError> {
         Self::new_with_recorder(None)
     }
 
+    #[cfg(test)]
     pub(super) fn new_with_recorder(
         recorder: Option<FirmwareDataRecorderBuffer>,
     ) -> Result<Self, PackageStartError> {
@@ -133,10 +141,11 @@ impl Trace {
             }
             other => {
                 drop(other);
+                let storage_bytes = CAPACITY.saturating_mul(ROW_BYTES);
                 let mut rows = Vec::new();
-                rows.try_reserve_exact(CAPACITY * ROW_BYTES)
+                rows.try_reserve_exact(storage_bytes)
                     .map_err(|_| PackageStartError::AllocationFailed)?;
-                rows.resize(CAPACITY * ROW_BYTES, 0);
+                rows.resize(storage_bytes, 0);
                 self.records = Some(FixedRecordRing::new(Storage::Heap(rows)));
             }
         }
@@ -174,32 +183,33 @@ impl Trace {
         }
     }
 
-    pub fn record(&mut self, r: Reading, previous: Option<(TimestampTicks, Current)>) {
+    pub fn record(&mut self, reading: Reading, previous: Option<(TimestampTicks, Current)>) {
         let Some(records) = self.records.as_mut() else {
             return;
         };
-        let s = r.frame.sample;
-        let time = r.frame.acquired;
+        let sample = reading.frame.sample;
+        let time = reading.frame.acquired;
+        let max_age = u16::MAX.saturating_sub(1);
         let (age, amps) = previous.map_or((u16::MAX, Current::ZERO), |(issued, amps)| {
             (
                 u16::try_from(time.wrapping_duration_since(issued).as_ticks())
-                    .unwrap_or(u16::MAX - 1)
-                    .min(u16::MAX - 1),
+                    .unwrap_or(max_age)
+                    .min(max_age),
                 amps,
             )
         });
         let row = TraceRow {
             time_ticks: time.as_ticks(),
-            period_us: quantize(s.dt.as_seconds() * 1e6),
+            period_us: quantize(sample.dt.as_seconds() * 1e6),
             command_age_ticks: age,
-            pitch: quantize_nearest(s.pitch.as_radians() * 10_000.),
-            rate: quantize_nearest(s.rate.as_radians_per_second() * 1_000.),
-            speed: quantize(s.speed.as_meters_per_second() * 1_000.),
-            erpm: quantize(r.erpm.as_revolutions_per_minute()),
-            iq: quantize(s.iq.as_amps() * 200.),
+            pitch: quantize_nearest(sample.pitch.as_radians() * 10_000.),
+            rate: quantize_nearest(sample.rate.as_radians_per_second() * 1_000.),
+            speed: quantize(sample.speed.as_meters_per_second() * 1_000.),
+            erpm: quantize(reading.erpm.as_revolutions_per_minute()),
+            iq: quantize(sample.iq.as_amps() * 200.),
             amps: quantize(amps.as_amps() * 200.),
-            adc0: quantize(r.adc[0].as_volts() * 1000.),
-            adc1: quantize(r.adc[1].as_volts() * 1000.),
+            adc0: quantize(reading.adc[0].as_volts() * 1000.),
+            adc1: quantize(reading.adc[1].as_volts() * 1000.),
         }
         .to_wire_bytes();
         let _ = records.push(&row);
@@ -222,8 +232,10 @@ impl Trace {
             TraceRequest::Resume { id } if self.frozen_id() == Some(id) => {
                 self.reset();
                 let mut ack = [0; 64];
-                crate::copy_bytes(&mut ack, 0, b"KEEL\x02\x08");
-                crate::copy_bytes(&mut ack, 8, &id.to_le_bytes());
+                copy_into(&mut ack, b"KEEL\x02\x08");
+                if let Some(id_slot) = ack.get_mut(8..) {
+                    copy_into(id_slot, &id.to_le_bytes());
+                }
                 return Some(ack);
             }
             _ => return None,

@@ -186,7 +186,7 @@ pub(crate) fn worker_loop_timing() -> vescpkg_rs::FixedRateLoopTiming {
     vescpkg_rs::FixedRateLoopTiming::from_sample_rate(SampleRate::from_hertz(1_000.0))
 }
 
-#[allow(
+#[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "the worker retains and reuses this loop timing state"
 )]
@@ -196,7 +196,7 @@ pub(crate) fn next_worker_sleep(timing: &vescpkg_rs::FixedRateLoopTiming) -> cor
 
 const SAMPLE_POLICY: SampleRateTrackingPolicy = SampleRateTrackingPolicy::new(
     Frequency::from_hertz(2.0),
-    NonZeroU32::new(2).unwrap(),
+    NonZeroU32::MIN.saturating_add(1),
     Ratio::clamped(0.05),
 );
 
@@ -233,10 +233,10 @@ impl RuntimeMonitors {
     }
 
     pub(crate) fn fault_record_count(&self) -> usize {
-        let mut count = 0;
+        let mut count = 0_usize;
         self.faults
             .for_each_record_since(TimestampTicks::from_ticks(0), |_| {
-                count += 1;
+                count = count.saturating_add(1);
                 true
             });
         count

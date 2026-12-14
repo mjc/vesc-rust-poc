@@ -85,7 +85,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
                 warning: warning.is_some(),
             },
             fault: false,
-            battery_fraction: 0.5,
+            battery_fraction: Ratio::from_ratio_const(0.5),
         },
         &mut pixels,
     );
@@ -259,7 +259,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
     });
     let mut worker = package.worker::<Worker>().expect("start worker");
     assert!(worker.step().is_some());
-    assert!((worker.inner().battery_fraction - 0.05).abs() < 1e-6);
+    assert!((worker.inner().battery_fraction.as_ratio() - 0.05).abs() < 1e-6);
 
     let mut pixels = [[0; 3]; leds::LED_COUNT];
     let snapshot = package

@@ -1,16 +1,26 @@
 //! Keel's direct-drive wheel and deck measurements, independent of firmware I/O.
 #![no_std]
+#![deny(warnings, clippy::pedantic)]
 #![forbid(unsafe_code)]
+#![forbid(unused_extern_crates)]
 #![cfg_attr(
     not(test),
     deny(
-        clippy::unwrap_used,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason,
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
         clippy::expect_used,
-        clippy::panic,
         clippy::indexing_slicing,
-        clippy::unreachable,
+        clippy::mem_forget,
+        clippy::missing_safety_doc,
+        clippy::multiple_unsafe_ops_per_block,
+        clippy::panic,
         clippy::todo,
+        clippy::undocumented_unsafe_blocks,
         clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used,
     )
 )]
 

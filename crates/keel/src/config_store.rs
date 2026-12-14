@@ -4,7 +4,7 @@
 use super::settings::{
     ConfigParseError, KeelSettings, LoadedSettings, RawElectricalLimits, SettingsSource,
 };
-use keel_core::ride::{EquilibriumMode, RawBoardParams};
+use keel_core::ride::RawBoardParams;
 use vescpkg_rs::{
     ConfigBytes, ConfigXml, EepromWordOffset, Firmware, FirmwareEffects, StatefulCallbackContext,
     StatefulCustomConfigCallback, VescConfig,
@@ -38,38 +38,18 @@ pub(crate) const fn encode_vesc_tool_config(settings: KeelSettings) -> [u8; VESC
     let board = settings.board();
     let mut bytes = [0; VESC_TOOL_CONFIG_LEN];
     write_u32_be(&mut bytes, 0, VESC_TOOL_SIGNATURE);
-    write_byte(
-        &mut bytes,
-        4,
-        match board.mode() {
-            EquilibriumMode::Physical => 0,
-            EquilibriumMode::Integral => 1,
-        },
-    );
+    write_byte(&mut bytes, 4, board.mode().wire_code());
     write_u16_be(&mut bytes, 5, board.pole_pairs());
-    let values = [
-        board.radius_m(),
-        board.kt_nm_per_a(),
-        board.mass_kg(),
-        board.wheel_inertia_kg_m2(),
-        board.posture_gain_deg_per_grade(),
-        settings.drive_a(),
-        settings.brake_a(),
-        settings.discharge_a(),
-        settings.charge_a(),
-        settings.min_v(),
-        settings.max_v(),
-        settings.resistance_ohm(),
-    ];
-    let mut i = 0;
+    let values = config_floats(settings);
+    let mut offset = 7_usize;
     let mut remaining: &[f32] = &values;
     while let Some((&value, tail)) = remaining.split_first() {
         write_u32_be(
             &mut bytes,
-            7 + i * 4,
+            offset,
             vesc_protocol::buffer::float32_auto_bits(value),
         );
-        i += 1;
+        offset = offset.saturating_add(4);
         remaining = tail;
     }
     bytes
@@ -179,34 +159,14 @@ pub(crate) const fn encode_image(settings: KeelSettings) -> [u8; IMAGE_LEN] {
     write_byte(&mut image, 2, b'0');
     write_byte(&mut image, 3, b'2');
     write_byte(&mut image, 4, 1);
-    write_byte(
-        &mut image,
-        5,
-        match board.mode() {
-            EquilibriumMode::Physical => 0,
-            EquilibriumMode::Integral => 1,
-        },
-    );
+    write_byte(&mut image, 5, board.mode().wire_code());
     write_u16_le(&mut image, 6, board.pole_pairs());
-    let values = [
-        board.radius_m(),
-        board.kt_nm_per_a(),
-        board.mass_kg(),
-        board.wheel_inertia_kg_m2(),
-        board.posture_gain_deg_per_grade(),
-        settings.drive_a(),
-        settings.brake_a(),
-        settings.discharge_a(),
-        settings.charge_a(),
-        settings.min_v(),
-        settings.max_v(),
-        settings.resistance_ohm(),
-    ];
-    let mut index = 0;
+    let values = config_floats(settings);
+    let mut offset = 8_usize;
     let mut remaining: &[f32] = &values;
     while let Some((&value, tail)) = remaining.split_first() {
-        write_u32_le(&mut image, 8 + index * 4, value.to_bits());
-        index += 1;
+        write_u32_le(&mut image, offset, value.to_bits());
+        offset = offset.saturating_add(4);
         remaining = tail;
     }
     let crc = crc32_image_prefix(&image);
@@ -263,8 +223,11 @@ pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Result<KeelSettings, Conf
 }
 
 fn read_f32(bytes: &[u8; IMAGE_LEN], offset: usize) -> Result<f32, ConfigParseError> {
+    let end = offset
+        .checked_add(4)
+        .ok_or(ConfigParseError::TruncatedFloat)?;
     let raw: [u8; 4] = bytes
-        .get(offset..offset + 4)
+        .get(offset..end)
         .and_then(|slice| slice.try_into().ok())
         .ok_or(ConfigParseError::TruncatedFloat)?;
     Ok(f32::from_le_bytes(raw))
@@ -331,99 +294,95 @@ impl Default for KeelConfigImage {
     }
 }
 
-const fn crc32(bytes: &[u8]) -> u32 {
+const fn config_floats(settings: KeelSettings) -> [f32; 12] {
+    let board = settings.board();
+    [
+        board.radius_m(),
+        board.kt_nm_per_a(),
+        board.mass_kg(),
+        board.wheel_inertia_kg_m2(),
+        board.posture_gain_deg_per_grade(),
+        settings.drive_a(),
+        settings.brake_a(),
+        settings.discharge_a(),
+        settings.charge_a(),
+        settings.min_v(),
+        settings.max_v(),
+        settings.resistance_ohm(),
+    ]
+}
+
+const fn crc32_with_poly(bytes: &[u8], poly: u32, limit: usize) -> u32 {
     let mut crc = !0_u32;
+    let mut index = 0_usize;
     let mut remaining = bytes;
-    while let Some((&byte, tail)) = remaining.split_first() {
-        crc ^= byte as u32;
-        let mut bit = 0;
+    while index < limit {
+        let Some((&byte, tail)) = remaining.split_first() else {
+            break;
+        };
+        crc ^= u32::from_le_bytes([byte, 0, 0, 0]);
+        let mut bit = 0_u8;
         while bit < 8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
-            bit += 1;
+            crc = (crc >> 1) ^ (poly & 0_u32.wrapping_sub(crc & 1));
+            bit = bit.saturating_add(1);
         }
+        index = index.saturating_add(1);
         remaining = tail;
     }
     !crc
+}
+
+const fn crc32(bytes: &[u8]) -> u32 {
+    crc32_with_poly(bytes, 0xedb8_8320, bytes.len())
 }
 
 const fn crc32c(bytes: &[u8]) -> u32 {
-    let mut crc = !0_u32;
-    let mut remaining = bytes;
-    while let Some((&byte, tail)) = remaining.split_first() {
-        crc ^= byte as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = (crc >> 1) ^ (0x82f6_3b78 & 0_u32.wrapping_sub(crc & 1));
-            bit += 1;
-        }
-        remaining = tail;
-    }
-    !crc
+    crc32_with_poly(bytes, 0x82f6_3b78, bytes.len())
 }
 
-const fn write_byte<const N: usize>(bytes: &mut [u8; N], index: usize, value: u8) {
+const fn write_bytes_at<const N: usize>(bytes: &mut [u8; N], index: usize, encoded: &[u8]) {
     let mut remaining: &mut [u8] = bytes;
-    let mut offset = 0;
+    let mut offset = 0_usize;
     while offset < index {
         let Some((_, tail)) = remaining.split_first_mut() else {
             return;
         };
         remaining = tail;
-        offset += 1;
+        offset = offset.saturating_add(1);
     }
-    if let Some((byte, _)) = remaining.split_first_mut() {
-        *byte = value;
+    let mut src = encoded;
+    while let Some((&byte, tail)) = src.split_first() {
+        let Some((slot, dst_tail)) = remaining.split_first_mut() else {
+            return;
+        };
+        *slot = byte;
+        remaining = dst_tail;
+        src = tail;
     }
+}
+
+const fn write_byte<const N: usize>(bytes: &mut [u8; N], index: usize, value: u8) {
+    write_bytes_at(bytes, index, &[value]);
 }
 
 const fn write_u16_be<const N: usize>(bytes: &mut [u8; N], index: usize, value: u16) {
-    let [first, second] = value.to_be_bytes();
-    write_byte(bytes, index, first);
-    write_byte(bytes, index + 1, second);
+    write_bytes_at(bytes, index, &value.to_be_bytes());
 }
 
 const fn write_u16_le<const N: usize>(bytes: &mut [u8; N], index: usize, value: u16) {
-    let [first, second] = value.to_le_bytes();
-    write_byte(bytes, index, first);
-    write_byte(bytes, index + 1, second);
+    write_bytes_at(bytes, index, &value.to_le_bytes());
 }
 
 const fn write_u32_be<const N: usize>(bytes: &mut [u8; N], index: usize, value: u32) {
-    write_u32_bytes(bytes, index, value.to_be_bytes());
+    write_bytes_at(bytes, index, &value.to_be_bytes());
 }
 
 const fn write_u32_le<const N: usize>(bytes: &mut [u8; N], index: usize, value: u32) {
-    write_u32_bytes(bytes, index, value.to_le_bytes());
-}
-
-const fn write_u32_bytes<const N: usize>(bytes: &mut [u8; N], index: usize, encoded: [u8; 4]) {
-    let mut remaining: &[u8] = &encoded;
-    let mut offset = 0;
-    while let Some((&byte, tail)) = remaining.split_first() {
-        write_byte(bytes, index + offset, byte);
-        offset += 1;
-        remaining = tail;
-    }
+    write_bytes_at(bytes, index, &value.to_le_bytes());
 }
 
 const fn crc32_image_prefix(image: &[u8; IMAGE_LEN]) -> u32 {
-    let mut crc = !0_u32;
-    let mut index = 0;
-    let mut remaining: &[u8] = image;
-    while index < 60 {
-        let Some((&byte, tail)) = remaining.split_first() else {
-            break;
-        };
-        crc ^= byte as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
-            bit += 1;
-        }
-        index += 1;
-        remaining = tail;
-    }
-    !crc
+    crc32_with_poly(image, 0xedb8_8320, 60)
 }
 
 #[cfg(test)]

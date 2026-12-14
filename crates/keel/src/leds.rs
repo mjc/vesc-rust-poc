@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
+use vescpkg_rs::Ratio;
 use vescpkg_rs::stm32::ws2812::{OutputDrive, OutputPin, Ws2812Strip, encode_byte};
 
 pub(crate) const LED_COUNT: usize = 10;
-const DATA_PULSES: usize = LED_COUNT * 24;
-const MAX_PULSES: usize = DATA_PULSES + 1;
+const DATA_PULSES: usize = LED_COUNT.saturating_mul(24);
+const MAX_PULSES: usize = DATA_PULSES.saturating_add(1);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum LedActivity {
@@ -17,7 +18,7 @@ pub(crate) enum LedActivity {
 pub(crate) struct StatusLedSnapshot {
     pub(crate) activity: LedActivity,
     pub(crate) fault: bool,
-    pub(crate) battery_fraction: f32,
+    pub(crate) battery_fraction: Ratio,
 }
 
 const OFF: [u8; 3] = [0, 0, 0];
@@ -32,9 +33,8 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
         LedActivity::Disarmed => {
             let (lit, soc_color) = battery_soc_pixels(snapshot.battery_fraction);
             for pixel in out.iter_mut().take(lit) {
-                *pixel = match soc_color {
-                    [r, g, b] => [r / 4, g / 4, b / 4],
-                };
+                let [r, g, b] = soc_color;
+                *pixel = [r / 4, g / 4, b / 4];
             }
         }
         LedActivity::ArmedIdle {
@@ -51,7 +51,9 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
                     } else {
                         [0, 220, 200]
                     };
-                } else if index >= half.saturating_sub(lit / 2) && index < half + lit.div_ceil(2) {
+                } else if index >= half.saturating_sub(lit / 2)
+                    && index < half.saturating_add(lit.div_ceil(2))
+                {
                     *pixel = soc_color;
                 }
             }
@@ -71,17 +73,16 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
     }
 }
 
-fn battery_soc_pixels(battery_fraction: f32) -> (usize, [u8; 3]) {
-    let fraction = if battery_fraction.is_finite() {
-        crate::clamp_f32(battery_fraction, 0.0, 1.0)
-    } else {
-        0.0
-    };
-    let scaled = fraction * f32::from(u8::try_from(LED_COUNT).unwrap_or(u8::MAX));
-    let lit = if scaled == 0.0 {
+fn battery_soc_pixels(battery_fraction: Ratio) -> (usize, [u8; 3]) {
+    let fraction = battery_fraction.as_ratio();
+    let lit = if battery_fraction.is_zero() {
         0
     } else {
-        (vesc_protocol::buffer::saturating_trunc_f32_to_u32(scaled) as usize + 1).min(LED_COUNT)
+        let scaled = fraction * f32::from(u8::try_from(LED_COUNT).unwrap_or(u8::MAX));
+        usize::try_from(vesc_protocol::buffer::saturating_trunc_f32_to_u32(scaled))
+            .unwrap_or(LED_COUNT)
+            .saturating_add(1)
+            .min(LED_COUNT)
     };
     let color = if fraction >= 0.5 {
         [0, 180, 0]

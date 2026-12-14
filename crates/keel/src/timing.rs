@@ -23,6 +23,20 @@ pub(super) enum Cause {
     Lifecycle = 6,
 }
 
+impl Cause {
+    pub(super) const fn wire_code(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Acquisition => 1,
+            Self::Command => 2,
+            Self::Skipped => 3,
+            Self::Superseded => 4,
+            Self::Late => 5,
+            Self::Lifecycle => 6,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Timing {
     pub stop: Cause,
@@ -87,7 +101,7 @@ impl Timing {
     pub fn encode(&self, count: u32, armed: bool) -> [u8; 64] {
         TimingReply {
             armed,
-            stop: self.stop as u8,
+            stop: self.stop.wire_code(),
             count,
             max_callback_gap_ticks: self.max_callback_gap.as_ticks(),
             max_period_error_us: self.max_period_error_us,

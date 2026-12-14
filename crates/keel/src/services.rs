@@ -41,12 +41,7 @@ impl Worker {
                     let stored = ctx
                         .with_effects(|effects| config_store::persist(fw, effects, saved_settings));
                     ctx.with_state_mut(|state| {
-                        state
-                            .eeprom_persist
-                            .finish((saved_settings, saved_rev), stored);
-                        if stored {
-                            state.saved_config_revision = Some(saved_rev);
-                        }
+                        state.record_persistence_result(saved_settings, saved_rev, stored);
                     })?;
                 }
                 Some(false)
