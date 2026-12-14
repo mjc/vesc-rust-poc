@@ -22,12 +22,14 @@ use keel_core::lifecycle::{Decision, Stop};
 use keel_core::lifecycle::{Frame, Handtest, Pads, Protection};
 #[cfg(test)]
 use keel_core::ride::BoardParams;
-use keel_core::{Micros, TimestampUs};
 use vescpkg_rs::Firmware;
 use vescpkg_rs::prelude::*;
 #[cfg(test)]
-use vescpkg_rs::{Acceleration, AngularVelocity, VescSeconds};
-use vescpkg_rs::{Angle, Current, Ratio, Rpm, SignedRatio, Speed, Temperature, Voltage};
+use vescpkg_rs::{Acceleration, AngularVelocity};
+use vescpkg_rs::{
+    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks,
+    VescSeconds, Voltage, WrappingTimer,
+};
 mod bms_guard;
 mod config_store;
 mod control;
@@ -35,7 +37,7 @@ mod feedback;
 mod inputs;
 mod leds;
 mod panel;
-use control::{ArmChallenge, ArmedMode, ControlState, Motion, PanelAccess};
+use control::{ArmedMode, ControlState, Motion, PanelAccess};
 #[cfg(test)]
 use control::{AuthorizedCurrent, IdleStage, JobAccess, OutputFailed};
 mod rt_plot;
@@ -77,10 +79,6 @@ pub(crate) fn copy_bytes(dst: &mut [u8], offset: usize, src: &[u8]) {
 
 // Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
 pub(crate) const HANDTEST_CURRENT: Current = Handtest::CURRENT_LIMIT;
-
-pub(crate) fn now(fw: Firmware) -> TimestampUs {
-    TimestampUs::from_system_ticks(fw.clock().now())
-}
 
 /// Keel balance package.
 pub struct Keel;

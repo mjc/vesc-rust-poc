@@ -12,8 +12,8 @@ pub struct StatusReply {
     pub mode: u8,
     /// Current state-machine stage.
     pub stage: u8,
-    /// Reply challenge time.
-    pub time_us: u32,
+    /// Reply challenge time in system ticks.
+    pub time_ticks: u32,
     /// Completed control count.
     pub count: u32,
     /// Processed frame count.
@@ -38,8 +38,8 @@ pub struct StatusReply {
     pub predicted: f32,
     /// Roll in radians.
     pub roll: f32,
-    /// Sample acquisition timestamp.
-    pub acquired_us: u32,
+    /// Sample acquisition timestamp in system ticks.
+    pub acquired_ticks: u32,
 }
 
 /// Configuration response (`KEEL\x02`, operation 10 or 11).
@@ -140,8 +140,8 @@ pub struct DiagnosticsReply {
     pub mode: u8,
     /// Current state-machine stage.
     pub stage: u8,
-    /// Diagnostic timestamp.
-    pub time_us: u32,
+    /// Diagnostic timestamp in system ticks.
+    pub time_ticks: u32,
     /// Speed.
     pub speed: f32,
     /// Equilibrium estimate.
@@ -174,44 +174,44 @@ pub struct TimingReply {
     pub stop: u8,
     /// Completed count.
     pub count: u32,
-    /// Maximum callback gap.
-    pub max_callback_gap: u32,
-    /// Maximum period error.
-    pub max_period_error: u32,
+    /// Maximum callback gap in system ticks.
+    pub max_callback_gap_ticks: u32,
+    /// Maximum period error in microseconds.
+    pub max_period_error_us: u32,
     /// Period error count.
     pub period_errors: u32,
-    /// Maximum acquisition wait.
-    pub max_wait: u32,
-    /// Maximum frame age.
-    pub max_age: u32,
+    /// Maximum acquisition wait in system ticks.
+    pub max_wait_ticks: u32,
+    /// Maximum frame age in system ticks.
+    pub max_age_ticks: u32,
     /// Late frame count.
     pub late: u32,
     /// Skipped frame count.
     pub skipped: u32,
     /// Superseded frame count.
     pub superseded: u32,
-    /// Maximum worker gap.
-    pub max_worker_gap: u32,
+    /// Maximum worker gap in system ticks.
+    pub max_worker_gap_ticks: u32,
     /// Worker gap count.
     pub worker_gaps: u32,
     /// Callback gap count.
     pub callback_gaps: u32,
-    /// Minimum callback gap.
-    pub min_callback_gap: u32,
-    /// Maximum sensor period.
-    pub max_sensor_period: u32,
+    /// Minimum callback gap in system ticks.
+    pub min_callback_gap_ticks: u32,
+    /// Maximum sensor period in microseconds.
+    pub max_sensor_period_us: u32,
 }
 
 /// One 24 byte trace record.
 #[derive(Debug, Clone, Copy, PartialEq, vescpkg_rs::VescMessage)]
 #[vesc_message(endian = "le")]
 pub struct TraceRow {
-    /// Acquisition timestamp.
-    pub time_us: u32,
+    /// Acquisition timestamp in system ticks.
+    pub time_ticks: u32,
     /// Sample period in microseconds, rounded and saturated to signed 16 bit.
     pub period_us: i16,
-    /// Age of the previous issued command, or `u16::MAX` when absent.
-    pub command_age_us: u16,
+    /// Age of the previous issued command in system ticks, or `u16::MAX` when absent.
+    pub command_age_ticks: u16,
     /// Quantized pitch.
     pub pitch: i16,
     /// Quantized angular rate.
@@ -302,9 +302,9 @@ mod tests {
     #[test]
     fn trace_row_round_trips_little_endian_bytes() {
         let row = TraceRow {
-            time_us: 0x1234_5678,
+            time_ticks: 0x1234_5678,
             period_us: -2,
-            command_age_us: u16::MAX,
+            command_age_ticks: u16::MAX,
             pitch: 1,
             rate: -1,
             speed: 2,
@@ -328,19 +328,19 @@ mod tests {
             armed: true,
             stop: 5,
             count: 0,
-            max_callback_gap: 0,
-            max_period_error: 0,
+            max_callback_gap_ticks: 0,
+            max_period_error_us: 0,
             period_errors: 0,
-            max_wait: 0,
-            max_age: 0,
+            max_wait_ticks: 0,
+            max_age_ticks: 0,
             late: 0,
             skipped: 0,
             superseded: 0,
-            max_worker_gap: 0,
+            max_worker_gap_ticks: 0,
             worker_gaps: 0,
             callback_gaps: 0,
-            min_callback_gap: 0,
-            max_sensor_period: 0,
+            min_callback_gap_ticks: 0,
+            max_sensor_period_us: 0,
         };
         let mut expected = [0; 64];
         expected[..8].copy_from_slice(b"KEEL\x02\x05\x01\x05");
@@ -350,7 +350,7 @@ mod tests {
         let diagnostics = DiagnosticsReply {
             mode: 1,
             stage: 2,
-            time_us: 0x1234_5678,
+            time_ticks: 0x1234_5678,
             speed: 0.0,
             equilibrium: 0.0,
             attitude: 0.0,

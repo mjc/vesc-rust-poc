@@ -1,6 +1,6 @@
 use super::{
     Firmware, Frame, HANDTEST_CURRENT, Observation, Pads, Protection, Reading, Sample, Session,
-    StatefulCallbackContext, now,
+    StatefulCallbackContext,
 };
 use keel_core::balance::Bounds;
 use keel_core::lifecycle::{
@@ -269,7 +269,7 @@ impl Reading {
         session: &Session,
         observer: &mut CentripetalAttitude,
     ) -> (Self, FirmwareFault) {
-        let acquired = now(fw);
+        let acquired = fw.clock().now();
         let imu_state = fw.imu();
         let readiness = imu_state.readiness();
         let motor = fw.telemetry();
@@ -433,7 +433,7 @@ impl ImuReadHandler for Sample {
             }
             s.firmware_fault = Some(fault);
             s.attitude = attitude;
-            s.publish_at(reading, now(fw), &fw.motor());
+            s.publish_at(reading, fw.clock().now(), &fw.motor());
         });
     }
 }

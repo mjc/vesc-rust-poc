@@ -118,7 +118,7 @@ fn deferred_eeprom_persist_waits_until_stationary_and_retries_failures() {
 #[test]
 fn config_read_write_is_atomic_and_ram_only() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired.wrapping_add(Micros::from_micros(500));
+    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
     let before = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
     assert_eq!(&before[..7], b"KEEL\x02\x0a\x01");
     let mut req = [0; 56];
@@ -158,7 +158,7 @@ fn config_read_write_is_atomic_and_ram_only() {
     rig.arm();
     rig.run(55, Pads::Released);
     rig.run(85, Pads::Both);
-    let t = rig.input.acquired.wrapping_add(Micros::from_micros(500));
+    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
     let armed = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
     assert_eq!(&armed[54..], &[0; 10]);
     let mut write = req;
@@ -380,7 +380,11 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
         ConfigPersistenceStatus::Pending
     );
     let reply = session
-        .packet(b"KEEL\x02\x0d", TimestampUs::ZERO, &Recorder::default())
+        .packet(
+            b"KEEL\x02\x0d",
+            TimestampTicks::from_ticks(0),
+            &Recorder::default(),
+        )
         .expect("persistence status reply");
     assert_eq!(reply[7], ConfigPersistenceStatus::Pending as u8);
     assert_eq!(u32::from_le_bytes(reply[8..12].try_into().unwrap()), 1);
@@ -391,7 +395,7 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
 #[test]
 fn config_write_invalidates_challenge_and_reload_resets_defaults() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired.wrapping_add(Micros::from_micros(500));
+    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
     let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
     let mut write = [0; 56];
     write[..6].copy_from_slice(b"KEEL\x02\x0b");

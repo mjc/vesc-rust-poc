@@ -38,7 +38,7 @@ TestCase {
         }
     }
 
-    function respond(mode, stage, tick, age = 500) {
+    function respond(mode, stage, tick, age = 5) {
         var data = new Uint8Array(64)
         data.set([75,69,69,76,2,1,mode,stage])
         var v = new DataView(data.buffer)
@@ -69,9 +69,9 @@ TestCase {
         var reply = respond(0,0,321)
         compare(findChild(panel,"pitch").text,"0.50°")
         compare(findChild(panel,"roll").text,"-1.25°")
-        compare(panel.sampleAgeUs,500)
+        compare(panel.sampleAgeTicks,5)
         verify(panel.selectable)
-        respond(0,0,5000,3100)
+        respond(0,0,5000,31)
         verify(!panel.selectable)
         panel.clear()
         VescIf.customAppDataReceived(reply.slice(0,56))

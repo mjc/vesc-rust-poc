@@ -3,7 +3,7 @@
 extern crate alloc;
 use self::alloc::vec::Vec;
 use super::wire::{TraceRow, TraceSummaryReply};
-use super::{Current, PackageStartError, Reading, TimestampUs};
+use super::{Current, PackageStartError, Reading, TimestampTicks};
 use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
 use vescpkg_rs::{FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
 
@@ -174,7 +174,7 @@ impl Trace {
         }
     }
 
-    pub fn record(&mut self, r: Reading, previous: Option<(TimestampUs, Current)>) {
+    pub fn record(&mut self, r: Reading, previous: Option<(TimestampTicks, Current)>) {
         let Some(records) = self.records.as_mut() else {
             return;
         };
@@ -182,16 +182,16 @@ impl Trace {
         let time = r.frame.acquired;
         let (age, amps) = previous.map_or((u16::MAX, Current::ZERO), |(issued, amps)| {
             (
-                u16::try_from(time.elapsed_since(issued).as_micros())
+                u16::try_from(time.wrapping_duration_since(issued).as_ticks())
                     .unwrap_or(u16::MAX - 1)
                     .min(u16::MAX - 1),
                 amps,
             )
         });
         let row = TraceRow {
-            time_us: time.as_micros(),
+            time_ticks: time.as_ticks(),
             period_us: quantize(s.dt.as_seconds() * 1e6),
-            command_age_us: age,
+            command_age_ticks: age,
             pitch: quantize_nearest(s.pitch.as_radians() * 10_000.),
             rate: quantize_nearest(s.rate.as_radians_per_second() * 1_000.),
             speed: quantize(s.speed.as_meters_per_second() * 1_000.),

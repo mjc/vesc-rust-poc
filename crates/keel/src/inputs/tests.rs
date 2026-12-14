@@ -1,6 +1,5 @@
 use super::*;
-use keel_core::TimestampUs;
-use vescpkg_rs::Rpm;
+use vescpkg_rs::{Rpm, TimestampTicks};
 
 #[test]
 fn both_channels_must_cross_the_active_threshold() {
@@ -104,7 +103,7 @@ fn reject_validates_contact_sensors_and_protection_individually() {
             },
             vertical: Acceleration::ZERO,
             roll: Angle::ZERO,
-            acquired: TimestampUs::ZERO,
+            acquired: TimestampTicks::from_ticks(0),
             pads: Pads::Both,
             protection: Protection::Available(Bounds::try_symmetric(10.0).unwrap()),
         },
@@ -235,7 +234,7 @@ fn reading_exposes_typed_units_without_changing_values() {
             },
             vertical: Acceleration::ZERO,
             roll: Angle::ZERO,
-            acquired: TimestampUs::ZERO,
+            acquired: TimestampTicks::from_ticks(0),
             pads: Pads::Both,
             protection: Protection::Blocked,
         },

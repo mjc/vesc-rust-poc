@@ -13,7 +13,7 @@ struct Status {
     accepted: bool,
     mode: u8,
     stage: u8,
-    time_us: u32,
+    time_ticks: u32,
     count: u32,
     processed: u32,
     max_work_us: u32,
@@ -26,14 +26,14 @@ struct Status {
     battery_v: f32,
     preview_a: f32,
     roll_deg: f32,
-    acquired_us: u32,
+    acquired_ticks: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Diagnostics {
     mode: u8,
     stage: u8,
-    time_us: u32,
+    time_ticks: u32,
     speed_mps: f32,
     equilibrium_a: f32,
     attitude_a: f32,
@@ -64,9 +64,9 @@ struct Config {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TraceRow {
-    time_us: u32,
+    time_ticks: u32,
     dt_s: f32,
-    cmd_age_us: Option<u16>,
+    cmd_age_ticks: Option<u16>,
     pitch_rad: f32,
     rate_rad_s: f32,
     speed_mps: f32,
@@ -139,11 +139,11 @@ impl Diagnostics {
 
 fn format_status(status: &Status, diagnostics: &Diagnostics) -> String {
     format!(
-        "Keel: accepted={} mode={} stage={} time={}us\nfootpads adc0={:.3}V adc1={:.3}V pitch={:.2}° roll={:.2}° speed={:.2}m/s erpm={:.1}\ncurrents iq={:.2}A issued={:.2}A equilibrium={:.2}A preview={:.2}A attitude={:.2}A pushback={:.2}° margin={:.3} duty={:.3}\nbattery={:.2}V motor={:.1}°C FET={:.1}°C load={:.2}%",
+        "Keel: accepted={} mode={} stage={} time={}ticks\nfootpads adc0={:.3}V adc1={:.3}V pitch={:.2}° roll={:.2}° speed={:.2}m/s erpm={:.1}\ncurrents iq={:.2}A issued={:.2}A equilibrium={:.2}A preview={:.2}A attitude={:.2}A pushback={:.2}° margin={:.3} duty={:.3}\nbattery={:.2}V motor={:.1}°C FET={:.1}°C load={:.2}%",
         status.accepted,
         status.mode,
         status.stage,
-        status.time_us,
+        status.time_ticks,
         status.adc0(),
         status.adc1(),
         status.pitch_deg(),
@@ -321,7 +321,7 @@ fn decode_status(bytes: &[u8]) -> Result<Status, DecodeError> {
         accepted: bytes[5] == 1,
         mode: bytes[6],
         stage: bytes[7],
-        time_us: u32_at(&bytes, 8),
+        time_ticks: u32_at(&bytes, 8),
         count: u32_at(&bytes, 12),
         processed: u32_at(&bytes, 16),
         max_work_us: u32_at(&bytes, 20),
@@ -334,7 +334,7 @@ fn decode_status(bytes: &[u8]) -> Result<Status, DecodeError> {
         battery_v: checked_float(&bytes, 48)?,
         preview_a: checked_float(&bytes, 52)?,
         roll_deg: checked_float(&bytes, 56)?,
-        acquired_us: u32_at(&bytes, 60),
+        acquired_ticks: u32_at(&bytes, 60),
     })
 }
 
@@ -346,7 +346,7 @@ fn decode_diagnostics(bytes: &[u8]) -> Result<Diagnostics, DecodeError> {
     Ok(Diagnostics {
         mode: bytes[6],
         stage: bytes[7],
-        time_us: u32_at(&bytes, 8),
+        time_ticks: u32_at(&bytes, 8),
         speed_mps: checked_float(&bytes, 12)?,
         equilibrium_a: checked_float(&bytes, 16)?,
         attitude_a: checked_float(&bytes, 20)?,
@@ -447,9 +447,9 @@ fn decode_trace_row(bytes: &[u8]) -> Result<TraceRow, DecodeError> {
     let signed = |offset| i16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
     let age = u16::from_le_bytes([bytes[6], bytes[7]]);
     Ok(TraceRow {
-        time_us: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        time_ticks: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
         dt_s: f32::from(signed(4)) / 1_000_000.0,
-        cmd_age_us: (age != u16::MAX).then_some(age),
+        cmd_age_ticks: (age != u16::MAX).then_some(age),
         pitch_rad: f32::from(signed(8)) / 10_000.0,
         rate_rad_s: f32::from(signed(10)) / 1_000.0,
         speed_mps: f32::from(signed(12)) / 1_000.0,
@@ -666,16 +666,16 @@ fn write_trace_csv(
     .map_err(|e| e.to_string())?;
     writeln!(
         out,
-        "time_us,dt_s,cmd_age_us,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v"
+        "time_ticks,dt_s,cmd_age_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v"
     )
     .map_err(|e| e.to_string())?;
     for r in rows {
         writeln!(
             out,
             "{},{:.6},{},{:.6},{:.6},{:.6},{:.3},{:.3},{:.3},{:.3},{:.3}",
-            r.time_us,
+            r.time_ticks,
             r.dt_s,
-            r.cmd_age_us.map_or(String::new(), |v| v.to_string()),
+            r.cmd_age_ticks.map_or(String::new(), |v| v.to_string()),
             r.pitch_rad,
             r.rate_rad_s,
             r.speed_mps,
@@ -831,7 +831,7 @@ mod tests {
         raw[10..12].copy_from_slice(&1000i16.to_le_bytes());
         let row = decode_trace_row(&raw).unwrap();
         assert_eq!(row.dt_s, 0.002);
-        assert_eq!(row.cmd_age_us, None);
+        assert_eq!(row.cmd_age_ticks, None);
         assert_eq!(row.pitch_rad, -0.05);
         assert_eq!(row.rate_rad_s, 1.0);
     }
@@ -1118,7 +1118,7 @@ mod tests {
         download_trace(&controller, &output, false).unwrap();
         let csv = std::fs::read_to_string(&output).unwrap();
         assert!(csv.starts_with(
-            "# snapshot_id=7 count=1 stop_stage=false stop_reason=0\ntime_us,dt_s,cmd_age_us,"
+            "# snapshot_id=7 count=1 stop_stage=false stop_reason=0\ntime_ticks,dt_s,cmd_age_ticks,"
         ));
         std::fs::remove_file(output).unwrap();
         assert!(exchange(&controller, b"FOB\0\0\0").is_err());
@@ -1158,7 +1158,7 @@ mod tests {
         let mut diagnostics = Diagnostics {
             mode: 0,
             stage: 0,
-            time_us: 0,
+            time_ticks: 0,
             speed_mps: 0.,
             equilibrium_a: 0.,
             attitude_a: 0.,

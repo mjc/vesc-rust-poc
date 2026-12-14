@@ -2,10 +2,9 @@
 //! Allocation-free terminal reporting for Keel Balance.
 
 use core::ffi::CStr;
-use keel_core::Micros;
 use vescpkg_rs::{
     Current, FirmwareFaultWireCode, FirmwareLog, Resistance, StatefulCallbackContext,
-    StatefulTerminalHandler, TerminalArgs, Voltage,
+    StatefulTerminalHandler, TerminalArgs, VescSeconds, Voltage,
 };
 
 const USAGE: &[u8] = b"keel [status|config|plot on|plot off]";
@@ -44,7 +43,7 @@ struct Status {
     persistence: super::ConfigPersistenceStatus,
     config_revision: u32,
     saved_config_revision: Option<u32>,
-    max_work: Micros,
+    max_work: VescSeconds,
 }
 
 #[derive(Clone, Copy)]
@@ -209,7 +208,9 @@ fn format_status_line<const N: usize>(
         log.write_bytes(b"unknown");
     }
     log.write_bytes(b" max_work_us=");
-    log.write_u32(s.max_work.as_micros());
+    log.write_u32(vesc_protocol::buffer::saturating_trunc_f32_to_u32(
+        s.max_work.as_seconds() * 1e6,
+    ));
 }
 
 fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapshot) {
@@ -244,8 +245,7 @@ mod tests {
         Command, ConfigSnapshot, Status, format_config_line, format_plot_line, format_status_line,
         parse_command,
     };
-    use keel_core::Micros;
-    use vescpkg_rs::{Current, Resistance, Voltage};
+    use vescpkg_rs::{Current, Resistance, VescSeconds, Voltage};
 
     #[test]
     fn formats_status_fields() {
@@ -264,7 +264,7 @@ mod tests {
                 persistence: ConfigPersistenceStatus::Saved,
                 config_revision: 0,
                 saved_config_revision: Some(0),
-                max_work: Micros::from_micros(1200),
+                max_work: VescSeconds::from_seconds(0.0012),
             },
             None,
             None,
@@ -289,7 +289,7 @@ mod tests {
                 persistence: ConfigPersistenceStatus::Pending,
                 config_revision: 0,
                 saved_config_revision: None,
-                max_work: Micros::ZERO,
+                max_work: VescSeconds::ZERO,
             },
             Some("OVER_VOLTAGE"),
             Some(123),

@@ -1,10 +1,10 @@
 use crate::control::{ArmedMode, ControlState};
 use crate::session::{Diagnostics, Job, Output, Reading, Session};
 use crate::{
-    bms_guard, config_store, feedback, leds, now, rt_plot, settings, terminal_cmd, timing,
+    TimestampTicks, bms_guard, config_store, feedback, leds, rt_plot, settings, terminal_cmd,
+    timing,
 };
 use keel_core::lifecycle::{Decision, Handtest, Rolling, Stop};
-use keel_core::{Micros, TimestampUs};
 use vescpkg_rs::{Firmware, Speed, Voltage};
 
 const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
@@ -56,7 +56,7 @@ impl Worker {
     pub(crate) fn take(
         &mut self,
         state: &mut Session,
-        time: TimestampUs,
+        time: TimestampTicks,
         motor: &impl Output,
     ) -> Option<Job> {
         state.watchdog_at(time, motor);
@@ -99,7 +99,7 @@ impl Worker {
         })
     }
 
-    pub(crate) fn solve(&mut self, job: &Job, time: TimestampUs) -> Decision {
+    pub(crate) fn solve(&mut self, job: &Job, time: TimestampTicks) -> Decision {
         if self.generation != job.generation {
             self.bench = Handtest::with_params(job.settings.board());
             self.rolling = None;
@@ -134,7 +134,7 @@ impl Worker {
         let motor = fw.motor();
         let (job, observation) = ctx.with_state_mut(|s| {
             let last = self.last;
-            let job = self.take(s, now(fw), &motor);
+            let job = self.take(s, fw.clock().now(), &motor);
             // A fault may invalidate the job in the callback. Still account
             // for that acquisition once in the diagnostic monitors.
             let observation = s
@@ -161,15 +161,13 @@ impl Worker {
 
         let solution = job.as_ref().map(|job| {
             let start = fw.clock().timer_now();
-            let result = self.solve(job, now(fw));
-            let elapsed = Micros::from_micros(vesc_protocol::buffer::saturating_trunc_f32_to_u32(
-                fw.clock().timer_elapsed_since(start).as_seconds() * 1e6,
-            ));
+            let result = self.solve(job, fw.clock().now());
+            let elapsed = fw.clock().timer_elapsed_since(start);
             (job, result, elapsed, self.diagnostics(job))
         });
         self.live_output = ctx.with_state_mut(|s| {
             if let Some((job, result, elapsed, diagnostics)) = solution {
-                s.finish(job, result, now(fw), elapsed, diagnostics, &motor);
+                s.finish(job, result, fw.clock().now(), elapsed, diagnostics, &motor);
             }
             s.observed_hz = observed_hz;
             s.active_fault_code = s.firmware_fault.map_or(active_fault, |fault| {

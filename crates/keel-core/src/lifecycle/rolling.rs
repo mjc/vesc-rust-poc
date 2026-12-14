@@ -6,35 +6,35 @@ use super::{
 };
 use crate::balance::{Bounds, Observation};
 use crate::ride::{Assistance, BoardParams, ContactInput, ControlContext, EquilibriumMode};
-use crate::{Micros, TimestampUs};
+use crate::{SystemTicks, TimestampTicks};
 use vescpkg_rs_units::{Acceleration, Angle, Current, Ratio, Speed, VescSeconds};
 
 mod timing {
     use core::ops::RangeInclusive;
 
-    use crate::Micros;
+    use crate::SystemTicks;
     use vescpkg_rs_units::{Current, VescSeconds};
 
-    pub(super) const INITIAL_GAP: Micros = Micros::from_micros(2_000);
-    pub(super) const MAX_CLEAN_AGE: Micros = Micros::from_micros(4_000);
-    pub(super) const MIN_GAP: Micros = Micros::from_micros(500);
-    pub(super) const MAX_CLEAN_GAP: Micros = Micros::from_micros(3_000);
-    pub(super) const MAX_GLITCH_AGE: Micros = Micros::from_micros(8_000);
-    pub(super) const MAX_GLITCH_GAP: Micros = Micros::from_micros(10_000);
+    pub(super) const INITIAL_GAP: SystemTicks = SystemTicks::from_ticks(20);
+    pub(super) const MAX_CLEAN_AGE: SystemTicks = SystemTicks::from_ticks(40);
+    pub(super) const MIN_GAP: SystemTicks = SystemTicks::from_ticks(5);
+    pub(super) const MAX_CLEAN_GAP: SystemTicks = SystemTicks::from_ticks(30);
+    pub(super) const MAX_GLITCH_AGE: SystemTicks = SystemTicks::from_ticks(80);
+    pub(super) const MAX_GLITCH_GAP: SystemTicks = SystemTicks::from_ticks(100);
     pub(super) const GLITCH_DT_RANGE: RangeInclusive<VescSeconds> =
         VescSeconds::from_seconds(0.0005)..=VescSeconds::from_seconds(0.010);
     pub(super) const MAX_GLITCH_STREAK: u8 = 2;
     pub(super) const GLITCH_MAX_CURRENT: Current = Current::from_amps(2.0);
-    pub(super) const UNLOADED_HOLD: Micros = Micros::from_micros(150_000);
+    pub(super) const UNLOADED_HOLD: SystemTicks = SystemTicks::from_ticks(1_500);
 }
 
 mod engagement {
-    use crate::Micros;
+    use crate::SystemTicks;
     use vescpkg_rs_units::{Angle, Speed};
 
-    pub(super) const RELEASE_HOLD: Micros = Micros::from_micros(100_000);
-    pub(super) const SETTLE_HOLD: Micros = Micros::from_micros(150_000);
-    pub(super) const CONTACT_LOSS_HOLD: Micros = Micros::from_micros(250_000);
+    pub(super) const RELEASE_HOLD: SystemTicks = SystemTicks::from_ticks(1_000);
+    pub(super) const SETTLE_HOLD: SystemTicks = SystemTicks::from_ticks(1_500);
+    pub(super) const CONTACT_LOSS_HOLD: SystemTicks = SystemTicks::from_ticks(2_500);
     pub(super) const MAX_UNENGAGED_ROTOR_SPEED: Speed = Speed::from_meters_per_second(0.1);
     pub(super) const MAX_SETTLE_PITCH: Angle = Angle::from_degrees(4.0);
     pub(super) const MAX_SETTLE_ROLL: Angle = Angle::from_degrees(45.0);
@@ -132,14 +132,18 @@ struct ValidatedRollingFrame {
     sample: Observation,
     vertical: Acceleration,
     roll: Angle,
-    acquired: TimestampUs,
+    acquired: TimestampTicks,
     pads: ValidPads,
     bounds: Bounds,
     margin: Ratio,
     timing: TimingOutcome,
 }
 
-fn classify_timing(age: Micros, gap: Micros, dt: VescSeconds) -> Result<TimingOutcome, Stop> {
+fn classify_timing(
+    age: SystemTicks,
+    gap: SystemTicks,
+    dt: VescSeconds,
+) -> Result<TimingOutcome, Stop> {
     if age > timing::MAX_GLITCH_AGE {
         return Err(Stop::Timing);
     }
@@ -240,11 +244,11 @@ fn contact_input(
 #[derive(Default)]
 pub struct Rolling {
     session: Fixture<Ride>,
-    contact_lost: Option<TimestampUs>,
+    contact_lost: Option<TimestampTicks>,
     pushback: Angle,
     authority: AuthorityState,
     timing_glitches: u8,
-    unloaded_since: Option<TimestampUs>,
+    unloaded_since: Option<TimestampTicks>,
 }
 
 impl Rolling {
@@ -334,7 +338,7 @@ impl Rolling {
     }
 
     /// Hold a zero-current proposal during brief unloading, stopping after 150 ms.
-    pub fn tick_unloaded(&mut self, f: Frame, now: TimestampUs) -> Decision {
+    pub fn tick_unloaded(&mut self, f: Frame, now: TimestampTicks) -> Decision {
         match self.session.phase {
             Phase::Engaged => {}
             Phase::Locked | Phase::Releasing(_) | Phase::Ready | Phase::Settling(_) => {
@@ -346,7 +350,7 @@ impl Rolling {
             return Decision::Stopped(reason);
         }
         let since = *self.unloaded_since.get_or_insert(now);
-        if now.elapsed_since(since) >= timing::UNLOADED_HOLD {
+        if now.wrapping_duration_since(since) >= timing::UNLOADED_HOLD {
             *self = Self::with_ride(self.session.controller.cleared());
             return Decision::Stopped(Stop::Limits);
         }
@@ -356,7 +360,7 @@ impl Rolling {
     /// Consume a paired observation. A stop revokes the proposal and all
     /// controller history. A new engagement needs fresh evidence of release.
     /// Margin runs from one in ordinary riding to zero at a warning limit.
-    pub fn tick(&mut self, f: Frame, now: TimestampUs, margin: Ratio) -> Decision {
+    pub fn tick(&mut self, f: Frame, now: TimestampTicks, margin: Ratio) -> Decision {
         match self.advance(f, now, margin) {
             Ok(result) => result,
             Err(reason) => {
@@ -368,7 +372,7 @@ impl Rolling {
     }
 
     /// Independent watchdog for a completely silent acquisition stream.
-    pub fn expire(&mut self, now: TimestampUs) -> Option<Stop> {
+    pub fn expire(&mut self, now: TimestampTicks) -> Option<Stop> {
         let cleared = self.session.controller.cleared();
         let reason = self.session.expire(now)?;
         *self = Self::with_ride(cleared);
@@ -384,7 +388,7 @@ impl Rolling {
     fn parse_frame(
         &mut self,
         f: Frame,
-        now: TimestampUs,
+        now: TimestampTicks,
         margin: Ratio,
     ) -> Result<ValidatedRollingFrame, Stop> {
         let timing = self.validate_timing(f.acquired, f.sample.dt, now)?;
@@ -414,15 +418,17 @@ impl Rolling {
 
     fn validate_timing(
         &mut self,
-        acquired: TimestampUs,
+        acquired: TimestampTicks,
         dt: VescSeconds,
-        now: TimestampUs,
+        now: TimestampTicks,
     ) -> Result<TimingOutcome, Stop> {
-        let age = now.elapsed_since(acquired);
+        let age = now.wrapping_duration_since(acquired);
         let gap = self
             .session
             .last_acquired
-            .map_or(timing::INITIAL_GAP, |last| acquired.elapsed_since(last));
+            .map_or(timing::INITIAL_GAP, |last| {
+                acquired.wrapping_duration_since(last)
+            });
         let outcome = match classify_timing(age, gap, dt)? {
             TimingOutcome::Clean => {
                 self.timing_glitches = 0;
@@ -441,7 +447,7 @@ impl Rolling {
         Ok(outcome)
     }
 
-    fn advance(&mut self, f: Frame, now: TimestampUs, margin: Ratio) -> Result<Decision, Stop> {
+    fn advance(&mut self, f: Frame, now: TimestampTicks, margin: Ratio) -> Result<Decision, Stop> {
         let frame = self.parse_frame(f, now, margin)?;
         match self.session.phase {
             Phase::Locked => self.advance_locked(frame),
@@ -459,7 +465,7 @@ impl Rolling {
     fn advance_releasing(
         &mut self,
         frame: ValidatedRollingFrame,
-        since: TimestampUs,
+        since: TimestampTicks,
     ) -> Result<Decision, Stop> {
         let UnengagedReady::Ready = self.check_unengaged(frame.sample, frame.bounds)? else {
             return Ok(Decision::Waiting);
@@ -468,7 +474,7 @@ impl Rolling {
             self.session.phase = Phase::Locked;
             return Ok(Decision::Waiting);
         }
-        if frame.acquired.elapsed_since(since) < engagement::RELEASE_HOLD {
+        if frame.acquired.wrapping_duration_since(since) < engagement::RELEASE_HOLD {
             self.session.phase = Phase::Releasing(since);
             return Ok(Decision::Waiting);
         }
@@ -483,7 +489,7 @@ impl Rolling {
     fn advance_settling(
         &mut self,
         frame: ValidatedRollingFrame,
-        since: TimestampUs,
+        since: TimestampTicks,
     ) -> Result<Decision, Stop> {
         let UnengagedReady::Ready = self.check_unengaged(frame.sample, frame.bounds)? else {
             return Ok(Decision::Waiting);
@@ -492,7 +498,7 @@ impl Rolling {
             self.session.phase = Phase::Ready;
             return Ok(Decision::Ready);
         };
-        if frame.acquired.elapsed_since(since) < engagement::SETTLE_HOLD {
+        if frame.acquired.wrapping_duration_since(since) < engagement::SETTLE_HOLD {
             self.session.phase = Phase::Settling(since);
             return Ok(Decision::Settling);
         }
@@ -539,7 +545,7 @@ impl Rolling {
             RollingContact::TailDrop => return Err(Stop::Contact),
             RollingContact::Absent => {
                 let since = *self.contact_lost.get_or_insert(frame.acquired);
-                if frame.acquired.elapsed_since(since) >= engagement::CONTACT_LOSS_HOLD {
+                if frame.acquired.wrapping_duration_since(since) >= engagement::CONTACT_LOSS_HOLD {
                     return Err(Stop::Contact);
                 }
             }

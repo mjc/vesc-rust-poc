@@ -3,7 +3,7 @@ use super::*;
 fn request(r: &mut Rig, op: &[u8]) -> Option<[u8; 64]> {
     r.session.packet(
         op,
-        r.input.acquired.wrapping_add(Micros::from_micros(600)),
+        r.input.acquired.wrapping_add(SystemTicks::from_ticks(6)),
         &r.motor,
     )
 }
@@ -23,7 +23,7 @@ fn signed(b: &[u8], i: usize) -> i16 {
 #[test]
 fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
     let mut r = Rig::default();
-    r.input.acquired = TimestampUs::from_micros(u32::MAX - 1_000_000);
+    r.input.acquired = TimestampTicks::from_ticks(u32::MAX - 10_000);
     r.input.sample.rate = AngularVelocity::from_radians_per_second(-0.25);
     r.input.sample.speed = Speed::from_meters_per_second(0.125);
     r.input.sample.iq = Current::from_amps(-1.5);
@@ -40,7 +40,7 @@ fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
         for j in 0..2 {
             let row = &bytes[16 + 24 * j..];
             let k = 641 - u32::from(count) + 1 + u32::from(index) + u32::try_from(j).unwrap();
-            assert_eq!(word(row, 0), (u32::MAX - 1_000_000).wrapping_add(k * 2000));
+            assert_eq!(word(row, 0), (u32::MAX - 10_000).wrapping_add(k * 20));
             assert_eq!(signed(row, 4), 2000);
             assert_eq!(signed(row, 6), -1);
             assert_eq!(signed(row, 8), 100);
@@ -78,7 +78,7 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     let mut r = Rig::engaged();
     let command = r.session.control.issued();
     let mut f = r.input;
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
     f.pads = Pads::One;
     r.session.publish(
         Reading {
@@ -104,8 +104,8 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     assert_eq!(&head[6..8], &[1, 8]);
     let count = u16::from_le_bytes([head[12], head[13]]);
     let last = request(&mut r, &page(&head, count - 1)).unwrap();
-    assert_eq!(word(&last, 16), f.acquired.as_micros());
-    assert_eq!(signed(&last, 22), 1600);
+    assert_eq!(word(&last, 16), f.acquired.as_ticks());
+    assert_eq!(signed(&last, 22), 16);
     assert_eq!(signed(&last, 30), -201);
     assert!((f32::from(signed(&last, 34)) * 0.005 - command.as_amps()).abs() < 0.0026);
     assert_eq!(signed(&last, 36), 125);
@@ -163,7 +163,7 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
     let rig = Rig::default();
     for index in 0..capacity + 3 {
         let mut frame = rig.input;
-        frame.acquired = TimestampUs::from_micros(u32::try_from(index).unwrap());
+        frame.acquired = TimestampTicks::from_ticks(u32::try_from(index).unwrap());
         trace.record(
             Reading {
                 frame,
@@ -209,7 +209,7 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
 
     let mut fallback = super::super::trace::Trace::new_with_recorder(None).unwrap();
     let mut frame = rig.input;
-    frame.acquired = TimestampUs::from_micros(99);
+    frame.acquired = TimestampTicks::from_ticks(99);
     fallback.record(
         Reading {
             frame,

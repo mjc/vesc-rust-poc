@@ -28,9 +28,8 @@ pub(crate) fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
 pub mod balance;
 pub mod lifecycle;
 pub mod ride;
-pub mod time;
 
-pub use time::{Micros, TimestampUs};
+pub use vescpkg_rs_units::{SystemTicks, TimestampTicks};
 
 /// Local first move in amps for a fresh predictive solve about upright.
 /// Pitch and pitch rate are nose-down positive in rad and rad/s. The third

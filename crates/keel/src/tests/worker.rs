@@ -19,7 +19,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     session.control = ControlState::Driving {
         mode: ArmedMode::Ride,
         command: Command {
-            time: TimestampUs::from_micros(1024),
+            time: TimestampTicks::from_ticks(1024),
             issued: Current::from_amps(2.),
         },
     };
@@ -29,10 +29,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     session.control = ControlState::waiting(ArmedMode::Ride);
     assert!(session.can_edit_or_read_trace());
     session.control = ControlState::Disarmed {
-        challenge: Some(ArmChallenge {
-            token: TimestampUs::from_micros(99),
-            timer: None,
-        }),
+        challenge: Some(WrappingTimer::started_at(TimestampTicks::from_ticks(99))),
     };
     assert!(!session.is_armed() && !session.is_driving() && !session.is_ride());
     assert_eq!(session.mode_code(), 0);
@@ -156,7 +153,7 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
         state.control = ControlState::Driving {
             mode: ArmedMode::Ride,
             command: Command {
-                time: TimestampUs::ZERO,
+                time: TimestampTicks::from_ticks(0),
                 issued: Current::ZERO,
             },
         };
@@ -362,7 +359,7 @@ fn worker_cannot_relabel_a_pending_preview_as_armed() {
 fn idle_decision_releases_the_live_command_once() {
     for decision in [Decision::Waiting, Decision::Ready, Decision::Settling] {
         let mut rig = Rig::engaged();
-        let now = rig.input.acquired.wrapping_add(Micros::from_micros(500));
+        let now = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
         rig.session
             .publish(rig.session.reading.unwrap(), now, &rig.motor);
         let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
@@ -370,7 +367,7 @@ fn idle_decision_releases_the_live_command_once() {
             &job,
             decision,
             now,
-            Micros::ZERO,
+            VescSeconds::ZERO,
             Diagnostics::default(),
             &rig.motor,
         );
@@ -417,7 +414,7 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
         &job,
         Decision::Request(Current::from_amps(2.)),
         rig.input.acquired,
-        Micros::from_micros(10),
+        VescSeconds::from_seconds(0.000_01),
         Diagnostics::default(),
         &rig.motor,
     );

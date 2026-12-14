@@ -3,8 +3,8 @@ use crate::control::{
     OutputFailed,
 };
 use crate::{
-    Angle, Current, Micros, Ratio, Rpm, SignedRatio, Speed, Temperature, TimestampUs, Voltage,
-    config_store, settings, timing, trace,
+    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks,
+    VescSeconds, Voltage, config_store, settings, timing, trace,
 };
 use keel_core::lifecycle::{Decision, Frame, Stop};
 use vescpkg_rs::{MotorCurrent, PackageStartError};
@@ -38,7 +38,7 @@ pub struct Session {
     pub(crate) control: ControlState,
     pub(crate) settings: settings::KeelSettings,
     pub(crate) vesc_tool_config: config_store::VescToolConfigBytes,
-    pub(crate) max_work: Micros,
+    pub(crate) max_work: VescSeconds,
     pub(crate) predicted: Current,
     pub(crate) processed: u32,
     pub(crate) diagnostics: Diagnostics,
@@ -167,7 +167,7 @@ impl Session {
             vesc_tool_config: config_store::VescToolConfigBytes(
                 config_store::encode_vesc_tool_config(settings::KeelSettings::DEFAULT),
             ),
-            max_work: Micros::ZERO,
+            max_work: VescSeconds::ZERO,
             predicted: Current::ZERO,
             processed: 0,
             diagnostics: Diagnostics::default(),
@@ -251,18 +251,18 @@ impl Session {
         self.reset_active_state(ControlState::default());
     }
 
-    pub(crate) fn watchdog_at(&mut self, time: TimestampUs, motor: &impl Output) {
+    pub(crate) fn watchdog_at(&mut self, time: TimestampTicks, motor: &impl Output) {
         let (limit, command) = match self.control {
             ControlState::Disarmed { .. } => return,
-            ControlState::ArmedIdle { .. } => (Micros::from_millis(3), None),
-            ControlState::Driving { command, .. } => (Micros::from_millis(10), Some(command)),
+            ControlState::ArmedIdle { .. } => (SystemTicks::from_ticks(30), None),
+            ControlState::Driving { command, .. } => (SystemTicks::from_ticks(100), Some(command)),
         };
         self.timing.stop = if self
             .reading
-            .is_none_or(|r| time.elapsed_since(r.frame.acquired) > limit)
+            .is_none_or(|r| time.wrapping_duration_since(r.frame.acquired) > limit)
         {
             timing::Cause::Acquisition
-        } else if command.is_some_and(|cmd| time.elapsed_since(cmd.time) > limit) {
+        } else if command.is_some_and(|cmd| time.wrapping_duration_since(cmd.time) > limit) {
             timing::Cause::Command
         } else {
             return;
@@ -271,11 +271,16 @@ impl Session {
     }
 
     #[cfg(test)]
-    pub(crate) fn publish(&mut self, reading: Reading, time: TimestampUs, motor: &impl Output) {
+    pub(crate) fn publish(&mut self, reading: Reading, time: TimestampTicks, motor: &impl Output) {
         self.publish_at(reading, time, motor);
     }
 
-    pub(crate) fn publish_at(&mut self, reading: Reading, time: TimestampUs, motor: &impl Output) {
+    pub(crate) fn publish_at(
+        &mut self,
+        reading: Reading,
+        time: TimestampTicks,
+        motor: &impl Output,
+    ) {
         if reading.config_generation != self.generation {
             return;
         }
@@ -310,13 +315,15 @@ impl Session {
         &mut self,
         job: &Job,
         result: Decision,
-        time: TimestampUs,
-        elapsed: Micros,
+        time: TimestampTicks,
+        elapsed: VescSeconds,
         diagnostics: Diagnostics,
         motor: &impl Output,
     ) {
-        self.max_work = self.max_work.max(elapsed);
-        let age = time.elapsed_since(job.frame.acquired);
+        if elapsed > self.max_work {
+            self.max_work = elapsed;
+        }
+        let age = time.wrapping_duration_since(job.frame.acquired);
         self.timing.finish(age, job.count != self.count);
         if job.generation != self.generation {
             return;
@@ -358,18 +365,18 @@ impl Session {
     fn classify_completion(
         &mut self,
         active: &ActiveJob<'_>,
-        age: Micros,
+        age: SystemTicks,
         unloaded: bool,
     ) -> Completion {
         let current = active.count() == self.count;
         if !current {
             return Completion::Superseded;
         }
-        if age <= Micros::from_micros(1500) {
+        if age <= SystemTicks::from_ticks(15) {
             return Completion::Current;
         }
         if active.motion == Motion::Driving
-            && age <= Micros::from_millis(8)
+            && age <= SystemTicks::from_ticks(80)
             && self.late_timing_faults < 2
         {
             self.late_timing_faults += 1;
@@ -387,7 +394,7 @@ impl Session {
         &mut self,
         active: &ActiveJob<'_>,
         result: Decision,
-        time: TimestampUs,
+        time: TimestampTicks,
         motor: &impl Output,
     ) {
         let mode = active.mode;

@@ -54,7 +54,7 @@ fn free_deck_returns_to_level_and_centering_resets_on_contact_loss() {
         let mut first = None;
         for k in 0..500 {
             f.pads = if k < 55 { Pads::Released } else { Pads::Both };
-            f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+            f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
             match handtest.tick(f, f.acquired, issued) {
                 Decision::Request(a) => {
                     first.get_or_insert(a);
@@ -90,7 +90,7 @@ fn free_deck_returns_to_level_and_centering_resets_on_contact_loss() {
         f.sample.pitch = Angle::from_radians(sign * 0.01);
         f.sample.iq = Current::from_amps(sign * 5.);
         for _ in 0..40 {
-            f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+            f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
             let Decision::Request(a) = handtest.tick(f, f.acquired, issued) else {
                 panic!("lost engagement");
             };
@@ -98,7 +98,7 @@ fn free_deck_returns_to_level_and_centering_resets_on_contact_loss() {
         }
         assert!(issued.as_amps() * sign > 6.99);
         f.pads = Pads::One;
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         assert_eq!(
             handtest.tick(f, f.acquired, issued),
             Decision::Stopped(Stop::Contact)
@@ -108,7 +108,7 @@ fn free_deck_returns_to_level_and_centering_resets_on_contact_loss() {
         f.sample.speed = Speed::ZERO;
         for k in 0..=130 {
             f.pads = if k < 55 { Pads::Released } else { Pads::Both };
-            f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+            f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
             let result = handtest.tick(f, f.acquired, Current::ZERO);
             if k == 130 {
                 assert_eq!(result, Decision::Request(first.unwrap()));
@@ -128,7 +128,7 @@ fn frame() -> Frame {
         },
         vertical: Acceleration::ZERO,
         roll: Angle::ZERO,
-        acquired: TimestampUs::ZERO,
+        acquired: TimestampTicks::from_ticks(0),
         pads: Pads::Released,
         protection: Protection::Available(Bounds::parse(-15., 25.).unwrap()),
     }
@@ -137,7 +137,7 @@ fn frame() -> Frame {
 fn run(bench: &mut Bench, frame: &mut Frame, n: usize) -> Decision {
     let mut decision = Decision::Waiting;
     for _ in 0..n {
-        frame.acquired = frame.acquired.wrapping_add(Micros::from_micros(2000));
+        frame.acquired = frame.acquired.wrapping_add(SystemTicks::from_ticks(20));
         decision = bench.tick(*frame, frame.acquired, Current::ZERO);
     }
     decision
@@ -146,7 +146,7 @@ fn run(bench: &mut Bench, frame: &mut Frame, n: usize) -> Decision {
 fn run_rolling(rolling: &mut Rolling, frame: &mut Frame, n: usize) -> Decision {
     let mut decision = Decision::Waiting;
     for _ in 0..n {
-        frame.acquired = frame.acquired.wrapping_add(Micros::from_micros(2000));
+        frame.acquired = frame.acquired.wrapping_add(SystemTicks::from_ticks(20));
         decision = rolling.tick(*frame, frame.acquired, Ratio::ZERO);
     }
     decision
@@ -155,7 +155,7 @@ fn run_rolling(rolling: &mut Rolling, frame: &mut Frame, n: usize) -> Decision {
 fn engaged() -> (Bench, Frame) {
     let mut bench = Bench::default();
     let mut f = frame();
-    f.acquired = TimestampUs::from_micros(u32::MAX - 200_000);
+    f.acquired = TimestampTicks::from_ticks(u32::MAX - 2_000);
     assert_eq!(run(&mut bench, &mut f, 55), Decision::Ready);
     f.pads = Pads::Both;
     assert_eq!(run(&mut bench, &mut f, 70), Decision::Settling);
@@ -170,16 +170,16 @@ fn rolling_engaged() -> (Rolling, Frame) {
     let mut runtime = Rolling::default();
     let mut f = frame();
     for _ in 0..55 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         runtime.tick(f, f.acquired, Ratio::FULL);
     }
     f.pads = Pads::Both;
     for _ in 0..76 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         runtime.tick(f, f.acquired, Ratio::FULL);
     }
     for _ in 0..5 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         if matches!(
             runtime.tick(f, f.acquired, Ratio::FULL),
             Decision::Request(_)
@@ -229,18 +229,18 @@ fn every_rejection_requires_a_new_release() {
     ] {
         let (mut bench, mut f) = engaged();
         let mut bad = f;
-        bad.acquired = bad.acquired.wrapping_add(Micros::from_micros(2000));
+        bad.acquired = bad.acquired.wrapping_add(SystemTicks::from_ticks(20));
         let mut now = bad.acquired;
         match fault {
             0 => bad.acquired = f.acquired,
-            1 => now = now.wrapping_add(Micros::from_micros(6000)),
+            1 => now = now.wrapping_add(SystemTicks::from_ticks(60)),
             2 | 6 => bad.protection = Protection::Blocked,
             3 => bad.roll = Angle::from_radians(0.5),
             4 => bad.pads = Pads::Invalid,
             5 => bad.sample.rate = AngularVelocity::from_radians_per_second(f32::NAN),
             7 => bad.sample.speed = Speed::from_meters_per_second(3.),
             8 => bad.sample.dt = VescSeconds::ZERO,
-            9 => bad.acquired = bad.acquired.wrapping_add(Micros::from_micros(1)),
+            9 => bad.acquired = bad.acquired.wrapping_add(SystemTicks::from_ticks(1)),
             _ => bad.sample.iq = Current::from_amps(f32::INFINITY),
         }
         assert_eq!(
@@ -270,11 +270,11 @@ fn asymmetric_limits_follow_each_sample_and_drop_out_on_lost_authority() {
 fn stalled_stream_cancels_and_stale_arrivals_cannot_rearm() {
     let (mut bench, f) = engaged();
     assert_eq!(
-        bench.expire(f.acquired.wrapping_add(Micros::from_micros(3000))),
+        bench.expire(f.acquired.wrapping_add(SystemTicks::from_ticks(30))),
         None
     );
     assert_eq!(
-        bench.expire(f.acquired.wrapping_add(Micros::from_micros(3001))),
+        bench.expire(f.acquired.wrapping_add(SystemTicks::from_ticks(31))),
         Some(Stop::Timing)
     );
     let mut next = f;
@@ -514,32 +514,32 @@ fn electrical_parse_rejects_nonfinite_telemetry() {
 fn acquisition_age_and_callback_expiry_use_separate_clocks() {
     let mut bench = Bench::default();
     let mut f = frame();
-    f.acquired = TimestampUs::from_micros(u32::MAX - 2000);
-    let arrival = f.acquired.wrapping_add(Micros::from_micros(4000));
+    f.acquired = TimestampTicks::from_ticks(u32::MAX - 20);
+    let arrival = f.acquired.wrapping_add(SystemTicks::from_ticks(40));
     assert_eq!(bench.tick(f, arrival, Current::ZERO), Decision::Waiting);
     assert_eq!(
-        bench.expire(arrival.wrapping_add(Micros::from_micros(3000))),
+        bench.expire(arrival.wrapping_add(SystemTicks::from_ticks(30))),
         None
     );
     assert_eq!(
-        bench.expire(arrival.wrapping_add(Micros::from_micros(3001))),
+        bench.expire(arrival.wrapping_add(SystemTicks::from_ticks(31))),
         Some(Stop::Timing)
     );
     assert_eq!(
         bench.tick(
             f,
-            arrival.wrapping_add(Micros::from_micros(1)),
+            arrival.wrapping_add(SystemTicks::from_ticks(1)),
             Current::ZERO
         ),
         Decision::Stopped(Stop::Timing)
     );
 
     let (mut bench, mut f) = engaged();
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
     assert_eq!(
         bench.tick(
             f,
-            f.acquired.wrapping_add(Micros::from_micros(1001)),
+            f.acquired.wrapping_add(SystemTicks::from_ticks(11)),
             Current::ZERO
         ),
         Decision::Stopped(Stop::Timing)
@@ -550,21 +550,21 @@ fn acquisition_age_and_callback_expiry_use_separate_clocks() {
 fn pintv_callback_jitter_preserves_the_solver_input() {
     let (mut jittered, mut f) = engaged();
     let (mut aligned, mut reference) = engaged();
-    // IMU periods and callback gaps from the end of handtest 4. The
-    // fifth pair is a synthetic catch-up to avoid clock drift on repeats.
+    // IMU periods (us) and quantized 100 us callback arrival gaps from the end of
+    // handtest 4. The fifth pair is a synthetic catch-up to avoid clock drift on repeats.
     let intervals = [
-        (1718_u16, 1700_u32),
-        (1826, 1800),
-        (1847, 1900),
-        (1688, 2000),
-        (2121, 1800),
+        (1718_u16, 17_u32),
+        (1826, 18),
+        (1847, 19),
+        (1688, 20),
+        (2121, 18),
     ];
     let mut issued = Current::ZERO;
-    for (period, gap) in intervals.into_iter().cycle().take(160) {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(gap));
+    for (period, gap_ticks) in intervals.into_iter().cycle().take(160) {
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(gap_ticks));
         reference.acquired = reference
             .acquired
-            .wrapping_add(Micros::from_micros(u32::from(period)));
+            .wrapping_add(SystemTicks::from_ticks((u32::from(period) + 50) / 100));
         f.sample.dt = VescSeconds::from_seconds(f32::from(period) / 1e6);
         reference.sample.dt = f.sample.dt;
         let actual = jittered.tick(f, f.acquired, issued);
@@ -579,20 +579,20 @@ fn pintv_callback_jitter_preserves_the_solver_input() {
 #[test]
 fn individual_sensor_callback_and_worker_deadlines_remain_mandatory() {
     for (dt, gap, wait) in [
-        (f32::NAN, 2000, 0),
-        (0.000_499, 2000, 0),
-        (0.003_001, 2000, 0),
-        (0.002, 499, 0),
-        (0.002, 3001, 0),
-        (0.002, 2000, 1001),
+        (f32::NAN, 20, 0),
+        (0.000_499, 20, 0),
+        (0.003_001, 20, 0),
+        (0.002, 4, 0),
+        (0.002, 31, 0),
+        (0.002, 20, 11),
     ] {
         let (mut bench, mut f) = engaged();
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(gap));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(gap));
         f.sample.dt = VescSeconds::from_seconds(dt);
         assert_eq!(
             bench.tick(
                 f,
-                f.acquired.wrapping_add(Micros::from_micros(wait)),
+                f.acquired.wrapping_add(SystemTicks::from_ticks(wait)),
                 Current::from_amps(1.)
             ),
             Decision::Stopped(Stop::Timing)
@@ -605,15 +605,15 @@ fn individual_sensor_callback_and_worker_deadlines_remain_mandatory() {
 #[test]
 fn delayed_worker_on_previous_tick_cannot_mask_a_callback_gap() {
     let (mut bench, mut f) = engaged();
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
-    let arrival = f.acquired.wrapping_add(Micros::from_micros(500));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
+    let arrival = f.acquired.wrapping_add(SystemTicks::from_ticks(5));
     assert!(matches!(
         bench.tick(f, arrival, Current::ZERO),
         Decision::Request(_)
     ));
-    // The worker sees only 2501 us between jobs. The package missed its
-    // independent 3000 us acquisition deadline.
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(3001));
+    // The worker sees only 26 ticks (2.6 ms) between jobs. The package missed its
+    // independent 30-tick (3 ms) acquisition deadline.
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(31));
     assert_eq!(
         bench.tick(f, f.acquired, Current::ZERO),
         Decision::Stopped(Stop::Timing)
@@ -630,7 +630,7 @@ fn handtest_uses_ride_control_and_only_limits_current() {
         let mut ride = Ride::default();
         let mut issued = Current::ZERO;
         for k in 0..=190 {
-            f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+            f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
             f.pads = if k < 55 { Pads::Released } else { Pads::Both };
             if k > 130 {
                 f.sample.pitch = Angle::from_radians(sign * if k < 160 { 0.002 } else { 0.02 });
@@ -664,22 +664,22 @@ fn rolling_mount_carve_and_heel_lift_across_clock_wrap() {
     for direction in [-1., 1.] {
         let mut runtime = Rolling::default();
         let mut f = frame();
-        f.acquired = TimestampUs::from_micros(u32::MAX - 450_000);
-        let mut step = |mut f: Frame, ticks: u32| {
+        f.acquired = TimestampTicks::from_ticks(u32::MAX - 4_500);
+        let mut step = |mut f: Frame, steps: u32| {
             let mut result = Decision::Waiting;
-            for _ in 0..ticks {
-                f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+            for _ in 0..steps {
+                f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
                 result = runtime.tick(f, f.acquired, Ratio::FULL);
             }
             result
         };
         f.sample.pitch = Angle::from_radians(0.34);
         assert_eq!(step(f, 52), Decision::Ready);
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(104_000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(1_040));
         f.pads = Pads::Both;
         f.sample.pitch = Angle::ZERO;
         assert_eq!(step(f, 76), Decision::Request(Current::ZERO));
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(152_000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(1_520));
         f.sample.speed = Speed::from_meters_per_second(4. * direction);
         f.roll = Angle::from_radians(0.35);
         f.pads = Pads::One;
@@ -688,13 +688,13 @@ fn rolling_mount_carve_and_heel_lift_across_clock_wrap() {
             step(f, 220),
             Decision::Request(a) if a.as_amps() * direction > 7.
         ));
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(440_000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(4_400));
         f.sample.speed = Speed::ZERO;
         f.roll = Angle::ZERO;
         assert!(matches!(step(f, 125), Decision::Request(_)));
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(250_000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(2_500));
         assert_eq!(step(f, 1), Decision::Stopped(Stop::Contact));
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         f.pads = Pads::Both;
         assert_eq!(step(f, 150), Decision::Waiting);
     }
@@ -742,7 +742,7 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
         let mut runtime = Rolling::default();
         f.sample.pitch = Angle::ZERO;
         for k in 0..=130 {
-            f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+            f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
             f.pads = if k < 55 { Pads::Released } else { Pads::Both };
             runtime.tick(f, f.acquired, Ratio::FULL);
         }
@@ -773,7 +773,7 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
         f.protection = protection;
         assert!(margin.as_ratio().abs() < f32::EPSILON);
         for _ in 0..50 {
-            f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+            f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
             let Decision::Request(amps) = runtime.tick(f, f.acquired, margin) else {
                 panic!()
             };
@@ -783,7 +783,7 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
         f.pads = Pads::Released;
         f.sample.speed = Speed::from_meters_per_second(sign * 0.05);
         f.sample.pitch = Angle::from_radians(-sign * 0.25);
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         assert_eq!(
             runtime.tick(f, f.acquired, Ratio::FULL),
             Decision::Stopped(Stop::Contact)
@@ -809,13 +809,13 @@ fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
     let mut f = frame();
     f.sample.pitch = Angle::ZERO;
     for k in 0..=130 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         f.pads = if k < 55 { Pads::Released } else { Pads::Both };
         runtime.tick(f, f.acquired, Ratio::FULL);
     }
     f.sample.pitch = Angle::from_radians(0.02);
     for _ in 0..100 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         assert!(matches!(
             runtime.tick(f, f.acquired, Ratio::FULL),
             Decision::Request(_)
@@ -825,7 +825,7 @@ fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
 
     // Stop via attitude limit must clear dynamic state while keeping Integral mode and posture gain.
     f.sample.pitch = Angle::from_radians(0.35);
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
     assert_eq!(
         runtime.tick(f, f.acquired, Ratio::FULL),
         Decision::Stopped(Stop::Attitude)
@@ -838,10 +838,10 @@ fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
     // Watchdog expiry after receiving a fresh frame must also preserve configuration.
     f.sample.pitch = Angle::ZERO;
     f.pads = Pads::Released;
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
     assert_eq!(runtime.tick(f, f.acquired, Ratio::FULL), Decision::Waiting);
     assert_eq!(
-        runtime.expire(f.acquired.wrapping_add(Micros::from_micros(5000))),
+        runtime.expire(f.acquired.wrapping_add(SystemTicks::from_ticks(50))),
         Some(Stop::Timing)
     );
     assert_eq!(runtime.ride().mode(), EquilibriumMode::Integral);
@@ -870,7 +870,7 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
     let mut f = frame();
     f.sample.pitch = Angle::ZERO;
     for k in 0..=130 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         f.pads = if k < 55 { Pads::Released } else { Pads::Both };
         runtime.tick(f, f.acquired, Ratio::FULL);
     }
@@ -878,7 +878,7 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
     f.sample.speed = Speed::from_meters_per_second(3.);
     f.sample.iq = Current::from_amps(climb);
     for _ in 0..1500 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
         assert!(matches!(
             runtime.tick(f, f.acquired, Ratio::FULL),
             Decision::Request(_)
@@ -889,7 +889,7 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
         (retained - climb).abs() < 0.1,
         "climb equilibrium {retained}, expected {climb}"
     );
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
     let Decision::Request(with_pushback) = runtime.tick(f, f.acquired, Ratio::ZERO) else {
         panic!()
     };
@@ -917,21 +917,21 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
 fn rolling_tolerates_two_timing_glitches_but_stops_on_third_or_long_gap() {
     let (mut runtime, mut f) = rolling_engaged();
     for _ in 0..2 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(4000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(40));
         f.sample.dt = VescSeconds::from_seconds(0.004);
         assert!(matches!(
             runtime.tick(f, f.acquired, Ratio::FULL),
             Decision::Request(_)
         ));
     }
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(4000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(40));
     assert_eq!(
         runtime.tick(f, f.acquired, Ratio::FULL),
         Decision::Stopped(Stop::Timing)
     );
 
     let (mut runtime, mut f) = rolling_engaged();
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(12_000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(120));
     f.sample.dt = VescSeconds::from_seconds(0.010);
     assert_eq!(
         runtime.tick(f, f.acquired, Ratio::FULL),
@@ -944,13 +944,13 @@ fn rolling_unloaded_grace_period_does_not_disarm_until_150_ms() {
     let (mut runtime, mut f) = rolling_engaged();
     f.sample.dt = VescSeconds::from_seconds(0.001);
     for _ in 0..150 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(1000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(10));
         assert_eq!(
             runtime.tick_unloaded(f, f.acquired),
             Decision::Request(Current::ZERO)
         );
     }
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(1000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(10));
     assert_eq!(
         runtime.tick_unloaded(f, f.acquired),
         Decision::Stopped(Stop::Limits)
@@ -962,13 +962,13 @@ fn rolling_reloads_after_brief_unload_without_timing_stop() {
     let (mut runtime, mut f) = rolling_engaged();
     f.sample.dt = VescSeconds::from_seconds(0.001);
     for _ in 0..50 {
-        f.acquired = f.acquired.wrapping_add(Micros::from_micros(1000));
+        f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(10));
         assert_eq!(
             runtime.tick_unloaded(f, f.acquired),
             Decision::Request(Current::ZERO)
         );
     }
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(1000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(10));
     assert!(matches!(
         runtime.tick(f, f.acquired, Ratio::FULL),
         Decision::Request(_)
@@ -976,7 +976,7 @@ fn rolling_reloads_after_brief_unload_without_timing_stop() {
 
     let (mut runtime, mut f) = rolling_engaged();
     f.sample.dt = VescSeconds::from_seconds(0.001);
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(11_000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(110));
     assert_eq!(
         runtime.tick_unloaded(f, f.acquired),
         Decision::Stopped(Stop::Timing)
@@ -1008,7 +1008,7 @@ fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
     let (mut runtime, mut f) = rolling_engaged();
     f.sample.speed = Speed::from_meters_per_second(3.);
     f.protection = Protection::Available(Bounds::parse(0., 25.).unwrap());
-    f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
+    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
     assert!(matches!(
         runtime.tick(f, f.acquired, Ratio::FULL),
         Decision::Request(_)

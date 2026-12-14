@@ -1,13 +1,13 @@
 //! Read-only timing history. Record the same events during disarmed previews so
 //! the bench can expose scheduler jitter without requesting motor output.
 use super::wire::TimingReply;
-use super::{Micros, TimestampUs};
+use super::{SystemTicks, TimestampTicks};
 use keel_core::lifecycle::Frame;
 use vesc_protocol::buffer::saturating_trunc_f32_to_u32;
 
-const MAX_CALLBACK_GAP: Micros = Micros::from_millis(3);
-const MAX_WORKER_GAP: Micros = Micros::from_millis(3);
-const MAX_CLEAN_AGE: Micros = Micros::from_micros(1500);
+const MAX_CALLBACK_GAP: SystemTicks = SystemTicks::from_ticks(30);
+const MAX_WORKER_GAP: SystemTicks = SystemTicks::from_ticks(30);
+const MAX_CLEAN_AGE: SystemTicks = SystemTicks::from_ticks(15);
 const PERIOD_ERROR_THRESHOLD_US: f32 = 250.0;
 
 #[derive(Clone, Copy, Default)]
@@ -26,37 +26,38 @@ pub(super) enum Cause {
 #[derive(Default)]
 pub(super) struct Timing {
     pub stop: Cause,
-    max_callback_gap: Micros,
-    max_period_error: Micros,
+    max_callback_gap: SystemTicks,
+    max_period_error_us: u32,
     period_errors: u32,
-    max_wait: Micros,
-    max_age: Micros,
+    max_wait: SystemTicks,
+    max_age: SystemTicks,
     late: u32,
     skipped: u32,
     superseded: u32,
-    max_worker_gap: Micros,
+    max_worker_gap: SystemTicks,
     worker_gaps: u32,
     callback_gaps: u32,
-    min_callback_gap: Option<Micros>,
-    max_sensor_period: Micros,
-    last_take: Option<TimestampUs>,
+    min_callback_gap: Option<SystemTicks>,
+    max_sensor_period_us: u32,
+    last_take: Option<TimestampTicks>,
 }
 
 impl Timing {
-    pub fn acquire(&mut self, last: TimestampUs, frame: &Frame) {
-        let gap = frame.acquired.elapsed_since(last);
-        let period = frame.sample.dt.as_seconds() * 1e6;
+    pub fn acquire(&mut self, last: TimestampTicks, frame: &Frame) {
+        let gap = frame.acquired.wrapping_duration_since(last);
+        let period_us = frame.sample.dt.as_seconds() * 1e6;
         // This includes dispatch jitter and 100 us timestamp quantization.
         // Keep the 250 us threshold as a diagnostic, never a stop condition.
-        let error = (period - f32::from(u16::try_from(gap.as_micros()).unwrap_or(u16::MAX))).abs();
+        let gap_us = gap.as_ticks().saturating_mul(100);
+        let error = (period_us - f32::from(u16::try_from(gap_us).unwrap_or(u16::MAX))).abs();
         self.max_callback_gap = self.max_callback_gap.max(gap);
         self.min_callback_gap = Some(self.min_callback_gap.unwrap_or(gap).min(gap));
-        self.max_sensor_period = self
-            .max_sensor_period
-            .max(Micros::from_micros(saturating_trunc_f32_to_u32(period)));
-        self.max_period_error = self
-            .max_period_error
-            .max(Micros::from_micros(saturating_trunc_f32_to_u32(error)));
+        self.max_sensor_period_us = self
+            .max_sensor_period_us
+            .max(saturating_trunc_f32_to_u32(period_us));
+        self.max_period_error_us = self
+            .max_period_error_us
+            .max(saturating_trunc_f32_to_u32(error));
         self.period_errors = self
             .period_errors
             .saturating_add(u32::from(error > PERIOD_ERROR_THRESHOLD_US));
@@ -65,11 +66,11 @@ impl Timing {
             .saturating_add(u32::from(gap > MAX_CALLBACK_GAP));
     }
 
-    pub fn take(&mut self, now: TimestampUs, acquired: TimestampUs, skipped: u32) {
+    pub fn take(&mut self, now: TimestampTicks, acquired: TimestampTicks, skipped: u32) {
         self.skipped = self.skipped.saturating_add(skipped);
-        self.max_wait = self.max_wait.max(now.elapsed_since(acquired));
+        self.max_wait = self.max_wait.max(now.wrapping_duration_since(acquired));
         if let Some(last) = self.last_take.replace(now) {
-            let gap = now.elapsed_since(last);
+            let gap = now.wrapping_duration_since(last);
             self.max_worker_gap = self.max_worker_gap.max(gap);
             self.worker_gaps = self
                 .worker_gaps
@@ -77,7 +78,7 @@ impl Timing {
         }
     }
 
-    pub fn finish(&mut self, age: Micros, superseded: bool) {
+    pub fn finish(&mut self, age: SystemTicks, superseded: bool) {
         self.max_age = self.max_age.max(age);
         self.late = self.late.saturating_add(u32::from(age > MAX_CLEAN_AGE));
         self.superseded = self.superseded.saturating_add(u32::from(superseded));
@@ -88,19 +89,22 @@ impl Timing {
             armed,
             stop: self.stop as u8,
             count,
-            max_callback_gap: self.max_callback_gap.as_micros(),
-            max_period_error: self.max_period_error.as_micros(),
+            max_callback_gap_ticks: self.max_callback_gap.as_ticks(),
+            max_period_error_us: self.max_period_error_us,
             period_errors: self.period_errors,
-            max_wait: self.max_wait.as_micros(),
-            max_age: self.max_age.as_micros(),
+            max_wait_ticks: self.max_wait.as_ticks(),
+            max_age_ticks: self.max_age.as_ticks(),
             late: self.late,
             skipped: self.skipped,
             superseded: self.superseded,
-            max_worker_gap: self.max_worker_gap.as_micros(),
+            max_worker_gap_ticks: self.max_worker_gap.as_ticks(),
             worker_gaps: self.worker_gaps,
             callback_gaps: self.callback_gaps,
-            min_callback_gap: self.min_callback_gap.unwrap_or(Micros::ZERO).as_micros(),
-            max_sensor_period: self.max_sensor_period.as_micros(),
+            min_callback_gap_ticks: self
+                .min_callback_gap
+                .unwrap_or(SystemTicks::ZERO)
+                .as_ticks(),
+            max_sensor_period_us: self.max_sensor_period_us,
         }
         .to_wire_bytes()
     }
