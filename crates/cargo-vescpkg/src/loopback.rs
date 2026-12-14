@@ -9,6 +9,7 @@ pub struct LoopbackTarget {
     device_name_hint: String,
     service_name_hint: String,
     address: Option<String>,
+    require_name_and_address: bool,
     require_explicit_match: bool,
     serial_port: Option<String>,
     usb_auto: bool,
@@ -21,6 +22,7 @@ impl LoopbackTarget {
             device_name_hint: device_name_hint.into(),
             service_name_hint: service_name_hint.into(),
             address: None,
+            require_name_and_address: false,
             require_explicit_match: false,
             serial_port: None,
             usb_auto: false,
@@ -33,6 +35,7 @@ impl LoopbackTarget {
             device_name_hint: device_name.into(),
             service_name_hint: "vesc-loopback-service".to_owned(),
             address: None,
+            require_name_and_address: false,
             require_explicit_match: true,
             serial_port: None,
             usb_auto: false,
@@ -45,7 +48,21 @@ impl LoopbackTarget {
             device_name_hint: "vesc-loopback-test".to_owned(),
             service_name_hint: "vesc-loopback-service".to_owned(),
             address: Some(address.into()),
+            require_name_and_address: false,
             require_explicit_match: true,
+            serial_port: None,
+            usb_auto: false,
+        }
+    }
+
+    /// Creates a target that must match both the BLE device name and address.
+    pub fn named_and_addressed(name: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            device_name_hint: name.into(),
+            service_name_hint: "vesc-loopback-service".to_owned(),
+            address: Some(address.into()),
+            require_explicit_match: true,
+            require_name_and_address: true,
             serial_port: None,
             usb_auto: false,
         }
@@ -57,6 +74,7 @@ impl LoopbackTarget {
             device_name_hint: "vesc-loopback-test".to_owned(),
             service_name_hint: "vesc-loopback-service".to_owned(),
             address: None,
+            require_name_and_address: false,
             require_explicit_match: false,
             serial_port: Some(port.into()),
             usb_auto: false,
@@ -70,6 +88,7 @@ impl LoopbackTarget {
             device_name_hint: "vesc-loopback-test".to_owned(),
             service_name_hint: "vesc-loopback-service".to_owned(),
             address: None,
+            require_name_and_address: false,
             require_explicit_match: false,
             serial_port: None,
             usb_auto: true,
@@ -92,6 +111,12 @@ impl LoopbackTarget {
     #[must_use]
     pub fn address(&self) -> Option<&str> {
         self.address.as_deref()
+    }
+
+    /// Returns whether the selected BLE device must match both name and address.
+    #[must_use]
+    pub const fn requires_name_and_address(&self) -> bool {
+        self.require_name_and_address
     }
 
     /// Returns whether discovery must match the provided name or address exactly.

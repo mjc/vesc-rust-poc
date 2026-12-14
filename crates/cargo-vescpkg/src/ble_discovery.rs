@@ -145,7 +145,11 @@ fn target_matches_properties(
     let service_matches =
         !target.requires_explicit_match() && services.contains(&VESC_BLE_UART_SERVICE_UUID);
 
-    address_matches || name_matches || service_matches
+    if target.requires_name_and_address() {
+        address_matches && name_matches
+    } else {
+        address_matches || name_matches || service_matches
+    }
 }
 
 pub(crate) fn is_vesc_service(services: &[Uuid]) -> bool {
@@ -193,6 +197,27 @@ mod tests {
             Some("aa:bb:cc:dd:ee:ff"),
             Some("something-else"),
             &[]
+        ));
+
+        let named_and_addressed =
+            LoopbackTarget::named_and_addressed("VESC BLE UART", "AA:BB:CC:DD:EE:FF");
+        assert!(target_matches_properties(
+            &named_and_addressed,
+            Some("aa:bb:cc:dd:ee:ff"),
+            Some("vesc ble uart"),
+            &[]
+        ));
+        assert!(!target_matches_properties(
+            &named_and_addressed,
+            Some("AA:BB:CC:DD:EE:FF"),
+            Some("another controller"),
+            &[service_uuid]
+        ));
+        assert!(!target_matches_properties(
+            &named_and_addressed,
+            Some("00:11:22:33:44:55"),
+            Some("VESC BLE UART"),
+            &[service_uuid]
         ));
 
         let default_target = LoopbackTarget::default();

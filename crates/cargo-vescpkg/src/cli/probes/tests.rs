@@ -75,6 +75,23 @@ fn parse_args_maps_serial_port_and_usb_flags_and_rejects_ble_conflicts() {
         ],
         vec!["cargo-vescpkg", "loopback", "--usb", "--device", "VESC"],
         vec!["cargo-vescpkg", "loopback", "--usb", "--address", "AA:BB"],
+        vec!["cargo-vescpkg", "loopback", "--device", "VESC", "--usb"],
+        vec![
+            "cargo-vescpkg",
+            "loopback",
+            "--device",
+            "VESC",
+            "--port",
+            "/dev/ttyUSB0",
+        ],
+        vec![
+            "cargo-vescpkg",
+            "loopback",
+            "--address",
+            "AA:BB",
+            "--port",
+            "/dev/ttyUSB0",
+        ],
     ] {
         assert_eq!(
             parse_args(conflicting)

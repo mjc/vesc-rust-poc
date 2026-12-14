@@ -164,8 +164,11 @@ impl DeviceTarget {
             Self::SerialPort(path) => crate::loopback::LoopbackTarget::serial_port(path),
             Self::Ble(selector) => match selector {
                 BleSelector::Name(name) => crate::loopback::LoopbackTarget::named(name),
-                BleSelector::Address(address) | BleSelector::NameAndAddress { address, .. } => {
+                BleSelector::Address(address) => {
                     crate::loopback::LoopbackTarget::addressed(address)
+                }
+                BleSelector::NameAndAddress { name, address } => {
+                    crate::loopback::LoopbackTarget::named_and_addressed(name, address)
                 }
             },
         }

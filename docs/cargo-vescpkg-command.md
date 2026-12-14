@@ -18,13 +18,16 @@ Every device command accepts the same selectors:
   UART service or one of the loopback compatibility names;
 - `--device <name>`: require a case-insensitive BLE local-name match;
 - `--address <address>`: require a case-insensitive address match;
+- `--device <name> --address <address>`: require both the case-insensitive
+  BLE local-name and address to match;
 - `--usb`: auto-detect an attached USB VESC serial port;
 - `--port <path>`: open the specified serial device path directly (for example
   `/dev/cu.usbmodem303` or `/dev/ttyACM0`).
 
-`--address` wins when paired with `--device`. `--usb` and `--port` conflict
-with each other and with `--device` and `--address`. Prefer an explicit
-selector whenever more than one controller is nearby.
+`--device` and `--address` can be combined to disambiguate devices that share a
+name. `--usb` and `--port` conflict with each other and with either BLE
+selector. Prefer an explicit selector whenever more than one controller is
+nearby.
 
 ## Command inventory
 

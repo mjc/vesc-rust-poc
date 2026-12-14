@@ -700,12 +700,18 @@ fn device_args_parse_to_explicit_routes() {
         panic!("expected loopback command");
     };
     assert_eq!(
-        named.try_into_target().expect("valid BLE selector"),
+        named.clone().try_into_target().expect("valid BLE selector"),
         DeviceTarget::Ble(BleSelector::NameAndAddress {
             name: "VESC BLE UART".to_owned(),
             address: "AA:BB".to_owned(),
         })
     );
+    let loopback_target = named
+        .try_into_loopback_target()
+        .expect("convert combined BLE selector");
+    assert_eq!(loopback_target.device_name_hint(), "VESC BLE UART");
+    assert_eq!(loopback_target.address(), Some("AA:BB"));
+    assert!(loopback_target.requires_name_and_address());
 
     let Command::Probe(port) = parse_args(["cargo-vescpkg", "loopback", "--port", "/dev/ttyUSB0"])
         .expect("parse serial route")
