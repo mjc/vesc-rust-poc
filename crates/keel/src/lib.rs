@@ -31,7 +31,10 @@ mod feedback;
 mod inputs;
 mod leds;
 mod panel;
-use control::{ArmChallenge, ArmedMode, Command, ControlState, IdleStage, Motion, PanelAccess};
+use control::{
+    ActiveJob, ArmChallenge, ArmedMode, AuthorizedCurrent, ControlState, IdleStage, JobAccess,
+    Motion, OutputFailed, PanelAccess,
+};
 mod rt_plot;
 mod services;
 mod settings;
@@ -133,20 +136,16 @@ struct Diagnostics {
 }
 
 trait Output {
-    fn apply(&self, amps: f32) -> bool;
+    fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed>;
     fn release(&self);
 }
 
 impl Output for vescpkg_rs::FirmwareMotorOutput {
-    fn apply(&self, amps: f32) -> bool {
-        if self
-            .set_current(MotorCurrent::new(Current::from_amps(amps)))
-            .is_err()
-        {
-            return false;
-        }
+    fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed> {
+        self.set_current(MotorCurrent::new(Current::from_amps(current.amps())))
+            .map_err(|_| OutputFailed)?;
         self.reset_timeout();
-        true
+        Ok(())
     }
     fn release(&self) {
         self.release_motor();
@@ -382,26 +381,15 @@ impl Session {
         self.watchdog_at(time, motor);
         // The worker released the state lock to solve. Only a result from the
         // still-current armed session may proceed to motor authorization.
-        let active = match self.control {
-            ControlState::Disarmed { .. } => {
+        let active = match self.job_access(job) {
+            JobAccess::Preview => {
                 self.predicted = result.preview_amps();
                 self.processed = self.processed.wrapping_add(1);
                 return;
             }
-            ControlState::ArmedIdle { mode, .. } => ActiveJob {
-                job,
-                mode,
-                motion: Motion::Idle,
-            },
-            ControlState::Driving { mode, .. } => ActiveJob {
-                job,
-                mode,
-                motion: Motion::Driving,
-            },
+            JobAccess::Active(active) => active,
+            JobAccess::Obsolete => return,
         };
-        if job.generation != self.generation || job.mode != Some(active.mode) {
-            return;
-        }
         match self.classify_completion(&active, age) {
             Completion::Current => {}
             Completion::TransientlyLate => return,
@@ -422,7 +410,7 @@ impl Session {
     }
 
     fn classify_completion(&mut self, active: &ActiveJob<'_>, age: u32) -> Completion {
-        let current = active.job.count == self.count;
+        let current = active.count() == self.count;
         match (active.motion, age) {
             (_, 0..=1500) if current => Completion::Current,
             (Motion::Driving, 0..=8000) if self.late_timing_faults < 2 => {
@@ -457,22 +445,18 @@ impl Session {
                 if active.motion == Motion::Idle && self.trace.frozen() {
                     self.trace.reset();
                 }
-                if !active.permits_current(amps) {
-                    self.lifecycle_stop(Stop::Limits, motor);
-                    return;
-                }
-                if !motor.apply(amps) {
+                let current = match active.authorize(amps) {
+                    Ok(current) => current,
+                    Err(reason) => return self.lifecycle_stop(reason, motor),
+                };
+                let Ok(command) = current.apply(motor, time) else {
                     motor.release();
-                    self.reset_active_state(ControlState::ArmedIdle {
+                    return self.reset_active_state(ControlState::ArmedIdle {
                         mode,
                         stage: IdleStage::OutputFailed,
                     });
-                    return;
-                }
-                self.control = ControlState::Driving {
-                    mode,
-                    command: Command { time, issued: amps },
                 };
+                self.control = ControlState::Driving { mode, command };
                 return;
             }
         };
@@ -517,26 +501,6 @@ struct Job {
     duty: f32,
     motor_c: f32,
     fet_c: f32,
-}
-
-struct ActiveJob<'a> {
-    job: &'a Job,
-    mode: ArmedMode,
-    motion: Motion,
-}
-
-impl ActiveJob<'_> {
-    fn permits_current(&self, amps: f32) -> bool {
-        let within_protection = match self.job.frame.protection {
-            Protection::Available(bounds) => (bounds.low()..=bounds.high()).contains(&amps),
-            Protection::Blocked => self.job.unloaded && amps == 0.,
-        };
-        let within_mode = match self.mode {
-            ArmedMode::Handtest => (-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps),
-            ArmedMode::Ride => true,
-        };
-        within_protection && within_mode
-    }
 }
 
 struct Worker {

@@ -1,3 +1,6 @@
+use super::{HANDTEST_AMPS, Job, Protection};
+use keel_core::lifecycle::Stop;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ArmedMode {
     Handtest,
@@ -36,7 +39,7 @@ pub(super) enum IdleStage {
     Waiting,
     Ready,
     Settling,
-    Stopped(keel_core::lifecycle::Stop),
+    Stopped(Stop),
     OutputFailed,
 }
 
@@ -106,7 +109,6 @@ pub(super) enum PanelAccess {
 
 impl IdleStage {
     pub(super) const fn code(self) -> u8 {
-        use keel_core::lifecycle::Stop;
         match self {
             Self::Waiting => 1,
             Self::Ready => 2,
@@ -121,3 +123,84 @@ impl IdleStage {
         }
     }
 }
+
+/// Only a result paired with the current armed mode can be authorized.
+pub(super) struct ActiveJob<'a> {
+    job: &'a Job,
+    pub(super) mode: ArmedMode,
+    pub(super) motion: Motion,
+}
+
+pub(super) enum JobAccess<'a> {
+    Obsolete,
+    Preview,
+    Active(ActiveJob<'a>),
+}
+
+impl super::Session {
+    pub(super) fn job_access<'a>(&self, job: &'a Job) -> JobAccess<'a> {
+        if self.generation != job.generation {
+            return JobAccess::Obsolete;
+        }
+        match (self.control, job.mode) {
+            (ControlState::Disarmed { .. }, None) => JobAccess::Preview,
+            (ControlState::ArmedIdle { mode, .. }, Some(requested)) if mode == requested => {
+                JobAccess::Active(ActiveJob {
+                    job,
+                    mode,
+                    motion: Motion::Idle,
+                })
+            }
+            (ControlState::Driving { mode, .. }, Some(requested)) if mode == requested => {
+                JobAccess::Active(ActiveJob {
+                    job,
+                    mode,
+                    motion: Motion::Driving,
+                })
+            }
+            _ => JobAccess::Obsolete,
+        }
+    }
+}
+
+impl ActiveJob<'_> {
+    pub(super) fn count(&self) -> u32 {
+        self.job.count
+    }
+
+    pub(super) fn authorize(&self, amps: f32) -> Result<AuthorizedCurrent, Stop> {
+        match self.job.frame.protection {
+            Protection::Available(bounds) if (bounds.low()..=bounds.high()).contains(&amps) => {}
+            Protection::Blocked if self.job.unloaded && amps == 0. => {}
+            _ => return Err(Stop::Limits),
+        }
+        match self.mode {
+            ArmedMode::Handtest if !(-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps) => {
+                Err(Stop::Limits)
+            }
+            ArmedMode::Handtest | ArmedMode::Ride => Ok(AuthorizedCurrent(amps)),
+        }
+    }
+}
+
+/// The output boundary accepts only requests checked against both sets of limits.
+#[derive(Debug)]
+pub(super) struct AuthorizedCurrent(f32);
+
+impl AuthorizedCurrent {
+    pub(super) fn amps(&self) -> f32 {
+        self.0
+    }
+
+    pub(super) fn apply(
+        self,
+        motor: &impl super::Output,
+        time: u32,
+    ) -> Result<Command, OutputFailed> {
+        let issued = self.0;
+        motor.apply(self)?;
+        Ok(Command { time, issued })
+    }
+}
+
+pub(super) struct OutputFailed;

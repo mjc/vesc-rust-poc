@@ -1,3 +1,4 @@
+use super::control::Command;
 use super::*;
 
 impl Session {
@@ -21,17 +22,6 @@ impl Session {
             ControlState::Disarmed { challenge } => challenge.and_then(|c| c.timer),
             _ => None,
         }
-    }
-}
-
-impl Job {
-    fn permits_current(&self, amps: f32) -> bool {
-        ActiveJob {
-            job: self,
-            mode: self.mode.unwrap(),
-            motion: Motion::Driving,
-        }
-        .permits_current(amps)
     }
 }
 
@@ -693,10 +683,14 @@ struct Recorder {
     fail: Cell<bool>,
 }
 impl Output for Recorder {
-    fn apply(&self, amps: f32) -> bool {
+    fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed> {
         self.calls.set(self.calls.get() + 1);
-        self.peak.set(self.peak.get().max(amps.abs()));
-        !self.fail.get()
+        self.peak.set(self.peak.get().max(current.amps().abs()));
+        if self.fail.get() {
+            Err(OutputFailed)
+        } else {
+            Ok(())
+        }
     }
     fn release(&self) {
         self.releases.set(self.releases.get() + 1);
@@ -1233,40 +1227,82 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
 
 #[test]
 fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
-    let rig = Rig::default();
-    let mut handtest = Job {
-        frame: rig.input,
-        generation: 0,
-        count: 0,
-        mode: Some(ArmedMode::Handtest),
-        settings: rig.session.settings,
-        margin: 1.,
-        unloaded: false,
-        speed: 0.,
-        duty: 0.,
-        motor_c: 25.,
-        fet_c: 25.,
-    };
-    let mut ride = Job {
-        mode: Some(ArmedMode::Ride),
-        ..handtest
-    };
-    handtest.frame.pads = Pads::One;
-    handtest.frame.protection = Protection::Available(Bounds::try_symmetric(10.).unwrap());
-    ride.frame = handtest.frame;
-    for amps in [-10., -8., -7., 0., 7., 8., 10.] {
-        assert!(ride.permits_current(amps));
-        assert_eq!(handtest.permits_current(amps), (-7.0..=7.0).contains(&amps));
+    let mut rig = Rig::default();
+    for mode in [ArmedMode::Handtest, ArmedMode::Ride] {
+        let mut job = Job {
+            frame: rig.input,
+            generation: 0,
+            count: 0,
+            mode: Some(mode),
+            settings: rig.session.settings,
+            margin: 1.,
+            unloaded: false,
+            speed: 0.,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
+        };
+        job.frame.pads = Pads::One;
+        job.frame.protection = Protection::Available(Bounds::try_symmetric(10.).unwrap());
+        rig.session.control = ControlState::Driving {
+            mode,
+            command: Command {
+                time: 0,
+                issued: 1.,
+            },
+        };
+        let JobAccess::Active(active) = rig.session.job_access(&job) else {
+            panic!("expected armed job")
+        };
+        let limit = match mode {
+            ArmedMode::Handtest => 7.,
+            ArmedMode::Ride => 10.,
+        };
+        for amps in [
+            f32::NEG_INFINITY,
+            -11.,
+            -10.,
+            -8.,
+            -7.,
+            0.,
+            7.,
+            8.,
+            10.,
+            11.,
+            f32::INFINITY,
+            f32::NAN,
+        ] {
+            let actual = active
+                .authorize(amps)
+                .map(|current| current.amps().to_bits());
+            let expected = (-limit..=limit)
+                .contains(&amps)
+                .then(|| amps.to_bits())
+                .ok_or(Stop::Limits);
+            assert_eq!(actual, expected);
+        }
+        job.frame.protection = Protection::Blocked;
+        job.unloaded = true;
+        let JobAccess::Active(active) = rig.session.job_access(&job) else {
+            panic!("expected armed job")
+        };
+        assert!(active.authorize(0.).is_ok());
+        assert!(active.authorize(1.).is_err());
+        assert!(matches!(
+            Session::default().job_access(&job),
+            JobAccess::Obsolete
+        ));
+        job.generation += 1;
+        assert!(matches!(rig.session.job_access(&job), JobAccess::Obsolete));
+        job.generation -= 1;
+        job.mode = None;
+        assert!(matches!(rig.session.job_access(&job), JobAccess::Obsolete));
+        job.mode = Some(match mode {
+            ArmedMode::Handtest => ArmedMode::Ride,
+            ArmedMode::Ride => ArmedMode::Handtest,
+        });
+        assert!(matches!(rig.session.job_access(&job), JobAccess::Obsolete));
     }
-
-    handtest.frame.protection = Protection::Blocked;
-    handtest.unloaded = true;
-    ride.frame.protection = Protection::Blocked;
-    ride.unloaded = true;
-    assert!(handtest.permits_current(0.));
-    assert!(ride.permits_current(0.));
-    assert!(!handtest.permits_current(1.));
-    assert!(!ride.permits_current(1.));
 }
 
 #[test]
