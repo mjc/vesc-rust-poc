@@ -202,9 +202,6 @@ impl Envelope {
         params: BoardParams,
         warn_abs_duty: f32,
     ) -> (Protection, f32) {
-        let Some(params) = params.validate() else {
-            return (Protection::Blocked, 0.);
-        };
         if !(e.duty.abs() < self.max_abs_duty
             && self.max_abs_duty <= 1.
             && warn_abs_duty > 0.
@@ -215,9 +212,12 @@ impl Envelope {
         let Protection::Available(phase) = self.phase_limits(e, wheel) else {
             return (Protection::Blocked, 0.);
         };
-        let Some(bounds) =
-            supply.limit_with_kt(phase, e.volts, wheel / params.radius_m, params.kt_nm_per_a)
-        else {
+        let Some(bounds) = supply.limit_with_kt(
+            phase,
+            e.volts,
+            wheel / params.radius_m(),
+            params.kt_nm_per_a(),
+        ) else {
             return (Protection::Blocked, 0.);
         };
         // Fade over the final 10 duty points, 2 V or 5 °C before warning.

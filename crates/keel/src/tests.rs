@@ -109,7 +109,7 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
     let mut settings = config_store::decode_vesc_tool_config(&default_image)
         .expect("decode installed VESC Tool config");
     settings = settings::KeelSettings::parse_stored(
-        settings.board(),
+        settings.board().to_raw(),
         settings::RawElectricalLimits {
             drive_a: 54.0,
             brake_a: settings.brake_a(),
@@ -1266,7 +1266,7 @@ fn config_read_write_is_atomic_and_ram_only() {
 fn app_data_config_edit_preserves_a_vesc_charge_limit_above_panel_range() {
     let mut rig = Rig::default();
     rig.session.settings = settings::KeelSettings::parse_stored(
-        settings::KeelSettings::DEFAULT.board(),
+        settings::KeelSettings::DEFAULT.board().to_raw(),
         settings::RawElectricalLimits {
             drive_a: 55.0,
             brake_a: 35.0,
@@ -1635,8 +1635,8 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
         1
     );
     let params = rig.session.settings.board();
-    assert!((params.kt_nm_per_a - 0.4).abs() < 1e-6);
-    let mut custom = Handtest::with_params(params).unwrap();
+    assert!((params.kt_nm_per_a() - 0.4).abs() < 1e-6);
+    let mut custom = Handtest::with_params(params);
     let mut standard = Handtest::default();
     let mut frame = rig.input;
     frame.sample.pitch = 0.001;
@@ -1926,12 +1926,12 @@ fn config_write_invalidates_challenge_and_reload_resets_defaults() {
     let reloaded = Session::new().unwrap();
     assert!(reloaded.armed && reloaded.mode == ArmMode::Ride);
     assert_eq!(
-        reloaded.settings.board().radius_m.to_bits(),
-        BoardParams::pint().radius_m.to_bits()
+        reloaded.settings.board().radius_m().to_bits(),
+        BoardParams::pint().radius_m().to_bits()
     );
     assert_eq!(
-        reloaded.settings.board().kt_nm_per_a.to_bits(),
-        BoardParams::pint().kt_nm_per_a.to_bits()
+        reloaded.settings.board().kt_nm_per_a().to_bits(),
+        BoardParams::pint().kt_nm_per_a().to_bits()
     );
 }
 

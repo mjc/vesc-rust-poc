@@ -620,23 +620,23 @@ impl Worker {
 
     fn solve(&mut self, job: &Job, time: u32) -> Decision {
         if self.generation != job.generation {
-            self.bench = Handtest::with_params(job.settings.board()).unwrap_or_default();
+            self.bench = Handtest::with_params(job.settings.board());
             self.rolling = None;
             self.generation = job.generation;
         }
         // Firmware reports rotor travel relative to the pitching deck.
         // The callback keeps the raw wheel speed for its independent trip.
         let mut frame = job.frame;
-        frame.sample.speed += job.settings.board().radius_m * frame.sample.rate;
+        frame.sample.speed += job.settings.board().radius_m() * frame.sample.rate;
         if !job.armed {
             return self.bench.preview(frame);
         }
         match job.mode {
             ArmMode::Handtest => self.bench.tick(frame, time, job.issued),
             ArmMode::Ride => {
-                let rolling = self.rolling.get_or_insert_with(|| {
-                    Rolling::with_params(job.settings.board()).unwrap_or_default()
-                });
+                let rolling = self
+                    .rolling
+                    .get_or_insert_with(|| Rolling::with_params(job.settings.board()));
                 if job.unloaded {
                     rolling.tick_unloaded(frame, time)
                 } else {

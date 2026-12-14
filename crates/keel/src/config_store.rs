@@ -4,7 +4,7 @@
 use super::settings::{
     ConfigParseError, KeelSettings, LoadedSettings, RawElectricalLimits, SettingsSource,
 };
-use keel_core::ride::{BoardParams, EquilibriumMode};
+use keel_core::ride::{EquilibriumMode, RawBoardParams};
 use vescpkg_rs::{
     ConfigBytes, ConfigXml, EepromWordOffset, Firmware, FirmwareEffects, StatefulCallbackContext,
     StatefulCustomConfigCallback, VescConfig,
@@ -41,18 +41,18 @@ pub(crate) const fn encode_vesc_tool_config(settings: KeelSettings) -> [u8; VESC
     write_byte(
         &mut bytes,
         4,
-        match board.mode {
+        match board.mode() {
             EquilibriumMode::Physical => 0,
             EquilibriumMode::Integral => 1,
         },
     );
-    write_u16_be(&mut bytes, 5, board.pole_pairs);
+    write_u16_be(&mut bytes, 5, board.pole_pairs());
     let values = [
-        board.radius_m,
-        board.kt_nm_per_a,
-        board.mass_kg,
-        board.wheel_inertia_kg_m2,
-        board.posture_gain_deg_per_grade,
+        board.radius_m(),
+        board.kt_nm_per_a(),
+        board.mass_kg(),
+        board.wheel_inertia_kg_m2(),
+        board.posture_gain_deg_per_grade(),
         settings.drive_a(),
         settings.brake_a(),
         settings.discharge_a(),
@@ -112,7 +112,7 @@ pub(crate) fn decode_vesc_tool_config(
         max_v,
         resistance_ohm,
     ] = values;
-    let board = BoardParams {
+    let board = RawBoardParams {
         radius_m,
         kt_nm_per_a,
         mass_kg,
@@ -182,18 +182,18 @@ pub(crate) const fn encode_image(settings: KeelSettings) -> [u8; IMAGE_LEN] {
     write_byte(
         &mut image,
         5,
-        match board.mode {
+        match board.mode() {
             EquilibriumMode::Physical => 0,
             EquilibriumMode::Integral => 1,
         },
     );
-    write_u16_le(&mut image, 6, board.pole_pairs);
+    write_u16_le(&mut image, 6, board.pole_pairs());
     let values = [
-        board.radius_m,
-        board.kt_nm_per_a,
-        board.mass_kg,
-        board.wheel_inertia_kg_m2,
-        board.posture_gain_deg_per_grade,
+        board.radius_m(),
+        board.kt_nm_per_a(),
+        board.mass_kg(),
+        board.wheel_inertia_kg_m2(),
+        board.posture_gain_deg_per_grade(),
         settings.drive_a(),
         settings.brake_a(),
         settings.discharge_a(),
@@ -239,7 +239,7 @@ pub(crate) fn decode_image(bytes: &[u8; IMAGE_LEN]) -> Result<KeelSettings, Conf
         .and_then(|slice| slice.try_into().ok())
         .ok_or(ConfigParseError::InvalidLength)?;
     let pole_pairs = u16::from_le_bytes(pole_bytes);
-    let board = BoardParams {
+    let board = RawBoardParams {
         radius_m: read_f32(bytes, 8)?,
         kt_nm_per_a: read_f32(bytes, 12)?,
         mass_kg: read_f32(bytes, 16)?,
@@ -457,7 +457,7 @@ mod tests {
     }
 
     fn settings_with(electrical: RawElectricalLimits, resistance_ohm: f32) -> KeelSettings {
-        KeelSettings::parse_stored(BoardParams::pint(), electrical, resistance_ohm)
+        KeelSettings::parse_stored(BoardParams::pint().to_raw(), electrical, resistance_ohm)
             .expect("valid test settings")
     }
 

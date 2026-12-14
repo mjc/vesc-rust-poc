@@ -574,17 +574,18 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
 
 #[test]
 fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
-    use crate::ride::{BoardParams, EquilibriumMode};
+    use crate::ride::{BoardParams, EquilibriumMode, RawBoardParams};
 
-    let params = BoardParams {
+    let params = BoardParams::parse(RawBoardParams {
         mode: EquilibriumMode::Integral,
         posture_gain_deg_per_grade: 15.,
         radius_m: 0.15,
         kt_nm_per_a: 0.72,
         mass_kg: 95.,
-        ..BoardParams::pint()
-    };
-    let mut runtime = Rolling::with_params(params).unwrap();
+        ..BoardParams::pint().to_raw()
+    })
+    .expect("valid board params");
+    let mut runtime = Rolling::with_params(params);
     let mut f = frame();
     f.sample.pitch = 0.;
     for k in 0..=130 {
@@ -627,16 +628,17 @@ fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
 
 #[test]
 fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
-    use crate::ride::BoardParams;
+    use crate::ride::{BoardParams, RawBoardParams};
 
-    let params = BoardParams {
+    let params = BoardParams::parse(RawBoardParams {
         radius_m: 0.15,
         kt_nm_per_a: 0.72,
         mass_kg: 95.,
         posture_gain_deg_per_grade: 20.,
-        ..BoardParams::pint()
-    };
-    let mut runtime = Rolling::with_params(params).unwrap();
+        ..BoardParams::pint().to_raw()
+    })
+    .expect("valid board params");
+    let mut runtime = Rolling::with_params(params);
     assert!(
         (runtime.params().heel_lift_mps() - BoardParams::pint().heel_lift_mps() * 0.15 / 0.1325)
             .abs()
@@ -649,7 +651,7 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
         f.pads = if k < 55 { Pads::Released } else { Pads::Both };
         runtime.tick(f, f.acquired_us, 1.);
     }
-    let climb = params.weight() * 0.05 * params.radius_m / params.kt_nm_per_a;
+    let climb = params.weight() * 0.05 * params.radius_m() / params.kt_nm_per_a();
     f.sample.speed = 3.;
     f.sample.iq = climb;
     for _ in 0..1500 {
@@ -675,7 +677,7 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
         runtime.attitude_amps() > 0.,
         "nose-up pushback should add positive nose-down-frame feedback"
     );
-    let expected_attitude = 20. * runtime.pushback_deg() * (0.6075 / params.kt_nm_per_a);
+    let expected_attitude = 20. * runtime.pushback_deg() * (0.6075 / params.kt_nm_per_a());
     assert!(
         (runtime.attitude_amps() - expected_attitude).abs() < 1e-5,
         "optional posture must be shed while pushback is active: {} vs {expected_attitude}",

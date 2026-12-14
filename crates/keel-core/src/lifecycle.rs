@@ -117,13 +117,13 @@ impl Bench {
 }
 
 impl Handtest {
-    /// Create a handtest fixture using validated vehicle parameters.
+    /// Create a handtest fixture using proven-valid vehicle parameters.
     #[must_use]
-    pub fn with_params(params: crate::ride::BoardParams) -> Option<Self> {
-        Some(Self {
-            controller: Ride::with_params(params)?,
+    pub fn with_params(params: crate::ride::BoardParams) -> Self {
+        Self {
+            controller: Ride::with_params(params),
             ..Self::default()
-        })
+        }
     }
 
     /// Apply the same contact and freshness checks as the rolling fixture.

@@ -5,7 +5,7 @@
 //! into [`KeelSettings`] at its boundary so runtime code and encoders operate
 //! exclusively on proven-valid settings.
 
-use keel_core::ride::{BoardParams, EquilibriumMode};
+use keel_core::ride::{BoardParams, BoardParamsError, EquilibriumMode, RawBoardParams};
 use vescpkg_rs::FirmwareSettings;
 
 /// Reason why a raw configuration payload could not be parsed into [`KeelSettings`].
@@ -18,7 +18,7 @@ pub(crate) enum ConfigParseError {
     ChecksumMismatch,
     InvalidEquilibriumMode,
     TruncatedFloat,
-    InvalidBoardParams,
+    InvalidBoardParams(BoardParamsError),
     DriveCurrentOutOfRange,
     BrakeCurrentOutOfRange,
     DischargeCurrentOutOfRange,
@@ -176,7 +176,14 @@ impl ElectricalLimits {
         if raw.min_v >= raw.max_v - 4.0 {
             return Err(ConfigParseError::VoltageSpanTooNarrow);
         }
-        Self::parse_stored(raw)
+        Ok(Self {
+            drive_a: raw.drive_a,
+            brake_a: raw.brake_a,
+            discharge_a: raw.discharge_a,
+            charge_a: raw.charge_a,
+            min_v: raw.min_v,
+            max_v: raw.max_v,
+        })
     }
 }
 
@@ -278,13 +285,11 @@ impl KeelSettings {
 
     /// Parse raw fields from stored (`KL02` or VESC Tool) representations.
     pub(crate) fn parse_stored(
-        board: BoardParams,
+        board: RawBoardParams,
         electrical: RawElectricalLimits,
         resistance_ohm: f32,
     ) -> Result<Self, ConfigParseError> {
-        let board = board
-            .validate()
-            .ok_or(ConfigParseError::InvalidBoardParams)?;
+        let board = BoardParams::parse(board).map_err(ConfigParseError::InvalidBoardParams)?;
         let electrical = ElectricalLimits::parse_stored(electrical)?;
         let resistance = MotorResistance::parse(resistance_ohm)?;
         Ok(Self {
@@ -316,7 +321,7 @@ impl KeelSettings {
         if decoded.reserved != [0; 2] {
             return Err(ConfigParseError::NonZeroReserved);
         }
-        let board = BoardParams {
+        let board = BoardParams::parse(RawBoardParams {
             radius_m: decoded.radius_m,
             kt_nm_per_a: decoded.kt_nm_per_a,
             mass_kg: decoded.mass_kg,
@@ -324,9 +329,8 @@ impl KeelSettings {
             posture_gain_deg_per_grade: decoded.posture_gain_deg_per_grade,
             pole_pairs: decoded.pole_pairs,
             mode,
-        }
-        .validate()
-        .ok_or(ConfigParseError::InvalidBoardParams)?;
+        })
+        .map_err(ConfigParseError::InvalidBoardParams)?;
         let electrical = ElectricalLimits::parse_app_data_edit(
             RawElectricalLimits {
                 drive_a: decoded.drive_a,
@@ -348,7 +352,7 @@ impl KeelSettings {
     /// Derive a proven-valid [`KeelSettings`] from VESC `FirmwareSettings`, falling
     /// back per field to [`Self::DEFAULT`] when firmware values are absent or invalid.
     pub(crate) fn calibrate_from_firmware(settings: FirmwareSettings) -> Self {
-        let mut board = BoardParams::pint();
+        let mut board = BoardParams::pint().to_raw();
         let radius = settings.wheel_diameter().as_meters() * 0.5;
         if in_range(radius, 0.05, 0.50) {
             board.radius_m = radius;
@@ -363,7 +367,7 @@ impl KeelSettings {
         if in_range(kt, 0.1, 3.0) {
             board.kt_nm_per_a = kt;
         }
-        let board = board.validate().unwrap_or(BoardParams::pint());
+        let board = BoardParams::parse(board).unwrap_or(BoardParams::pint());
 
         let resistance = MotorResistance::parse(settings.foc_motor_resistance().as_ohms())
             .unwrap_or(MotorResistance::DEFAULT);
@@ -432,7 +436,7 @@ mod tests {
     use super::{
         ConfigParseError, ElectricalLimits, KeelSettings, MotorResistance, RawElectricalLimits,
     };
-    use keel_core::ride::{BoardParams, EquilibriumMode};
+    use keel_core::ride::{BoardParams, BoardParamsError, EquilibriumMode, RawBoardParams};
 
     fn default_raw() -> RawElectricalLimits {
         RawElectricalLimits {
@@ -602,13 +606,15 @@ mod tests {
             KeelSettings::parse_equilibrium_mode(2),
             Err(ConfigParseError::InvalidEquilibriumMode)
         );
-        let invalid_board = BoardParams {
+        let invalid_board = RawBoardParams {
             radius_m: 0.0,
-            ..BoardParams::pint()
+            ..BoardParams::pint().to_raw()
         };
         assert_eq!(
             KeelSettings::parse_stored(invalid_board, default_raw(), 0.05),
-            Err(ConfigParseError::InvalidBoardParams)
+            Err(ConfigParseError::InvalidBoardParams(
+                BoardParamsError::RadiusOutOfRange
+            ))
         );
     }
 }

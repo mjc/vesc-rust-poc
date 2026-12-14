@@ -213,13 +213,13 @@ fn format_status_line<const N: usize>(
 
 fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapshot) {
     log.write_bytes(b"radius_m=");
-    write_fixed(log, c.board.radius_m);
+    write_fixed(log, c.board.radius_m());
     log.write_bytes(b" kt_nm_per_a=");
-    write_fixed(log, c.board.kt_nm_per_a);
+    write_fixed(log, c.board.kt_nm_per_a());
     log.write_bytes(b" mass_kg=");
-    write_fixed(log, c.board.mass_kg);
+    write_fixed(log, c.board.mass_kg());
     log.write_bytes(b" pole_pairs=");
-    log.write_u32(u32::from(c.board.pole_pairs));
+    log.write_u32(u32::from(c.board.pole_pairs()));
     log.write_bytes(b" resistance_ohm=");
     write_fixed(log, c.resistance_ohm);
     log.write_bytes(b" drive_a=");
