@@ -55,16 +55,19 @@ fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
     r.run(1, Pads::Released);
     r.arm();
     assert!(r.session.is_armed());
-    assert!(request(&mut r, b"KEEL\x02\x06").is_none());
-    assert!(request(&mut r, &page(&head, 0)).is_none());
-    r.run(5, Pads::Released);
+    assert!(request(&mut r, b"KEEL\x02\x06").is_some());
+    assert!(r.session.trace.frozen());
+    r.run(55, Pads::Released);
+    r.run(85, Pads::Both);
+    assert!(r.session.is_driving());
+    assert!(!r.session.trace.frozen());
     request(&mut r, b"KEEL\x02\x03").unwrap();
     assert!(request(&mut r, &page(&head, 0)).is_none());
     let new = request(&mut r, b"KEEL\x02\x06").unwrap();
     assert_eq!(&new[6..8], &[1, 0]);
-    assert_eq!(signed(&new, 12), 5);
-    let odd = request(&mut r, &page(&new, 4)).unwrap();
-    assert_eq!(&odd[40..], &[0; 24]);
+    assert!(signed(&new, 12) > 0);
+    let new_count = u16::from_le_bytes([new[12], new[13]]);
+    assert!(request(&mut r, &page(&new, new_count)).is_none());
 }
 
 #[test]
@@ -90,6 +93,7 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
         f.acquired_us,
         &r.motor,
     );
+    r.session.lifecycle_stop(8, &r.motor);
     assert_eq!(r.motor.releases.get(), 1);
     r.run(20, Pads::Released);
     request(&mut r, b"KEEL\x02\x03").unwrap();

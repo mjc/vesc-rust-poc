@@ -220,7 +220,7 @@ Rectangle {
                 spacing: 12
                 Text {
                     Layout.fillWidth: true
-                    text: root.mode === 2 ? "Ride mode: rolling mount, carve, dismount, pushback + haptic warnings." : root.mode === 0 ? "Handtest (±7 A, 30 s, both pads) or Ride (rolling mount, carve, dismount)." : "Handtest uses ±7 A, low speed, both pads, for up to 30 seconds."
+                    text: root.mode === 2 ? "Ride mode: rolling mount, carve, dismount, pushback + haptic warnings." : root.mode === 0 ? "Handtest (Ride controller capped at ±7 A) or Ride (rolling mount, carve, dismount)." : "Handtest is the Ride controller capped at ±7 A."
                     color: root.amber; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Text {

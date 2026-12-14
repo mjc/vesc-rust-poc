@@ -3,7 +3,7 @@ use super::{
     StatefulCallbackContext, now,
 };
 use keel_core::lifecycle::{
-    Electrical, Envelope, Handtest, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Supply,
+    Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Supply,
 };
 use vescpkg_rs::{
     AdcVoltage, AnalogPin, Current, ImuReadHandler, ImuReadSample, Temperature, Voltage,
@@ -136,7 +136,7 @@ impl Reading {
         let speed = motor.vehicle_speed().speed().as_meters_per_second();
         let dt = imu.period().as_seconds();
         let (pitch, roll, vertical, rate) =
-            if ride && imu_state.is_ready() && attitude_obs.update(gyro, accel_g, speed, dt, q) {
+            if imu_state.is_ready() && attitude_obs.update(gyro, accel_g, speed, dt, q) {
                 (
                     attitude_obs.pitch_rad(),
                     attitude_obs.roll_rad(),
@@ -180,23 +180,19 @@ impl Reading {
                 }),
             )
             .as_amps(),
-            min_v: if ride { settings.min_v() } else { 50. },
-            max_v: if ride { settings.max_v() } else { 65. },
+            min_v: settings.min_v(),
+            max_v: settings.max_v(),
             max_motor_c: cap_temp(
                 motor.motor_temperature_limit_start().temperature(),
-                Temperature::from_degrees_celsius(if ride { 85. } else { 65. }),
+                Temperature::from_degrees_celsius(85.),
             )
             .as_degrees_celsius(),
             max_fet_c: cap_temp(
                 motor.mosfet_temperature_limit_start().temperature(),
-                Temperature::from_degrees_celsius(if ride { 75. } else { 60. }),
+                Temperature::from_degrees_celsius(75.),
             )
             .as_degrees_celsius(),
-            max_abs_duty: if ride {
-                ride_duty_limit(configured_duty)
-            } else {
-                0.12
-            },
+            max_abs_duty: ride_duty_limit(configured_duty),
         });
         let a = imu.acceleration();
         let (ax, ay, az) = (a.x().as_g(), a.y().as_g(), a.z().as_g());
@@ -210,11 +206,7 @@ impl Reading {
                 .as_degrees_celsius(),
             duty: motor.duty_cycle().ratio().as_ratio(),
             // Reject abnormal vertical acceleration. This cannot prove tire contact.
-            traction: if ride {
-                n2.is_finite() && (0.25..=64.).contains(&n2)
-            } else {
-                (0.7..=1.3).contains(&imu.acceleration().z().as_g())
-            },
+            traction: n2.is_finite() && (0.25..=64.).contains(&n2),
             firmware_fault: firmware_faulted(
                 CalibrationState {
                     imu_ready: imu_state.is_ready(),
@@ -237,22 +229,15 @@ impl Reading {
             _ => false,
         };
         let (protection, margin) = if let (Ok(limits), Ok(electrical)) = (limits, electrical) {
-            if ride {
-                match Supply::parse(RawSupply {
-                    discharge_a: settings.discharge_a(),
-                    charge_a: settings.charge_a(),
-                    resistance_ohm: settings.resistance_ohm(),
-                }) {
-                    Ok(supply) => limits.rolling_with_params(
-                        electrical,
-                        supply,
-                        sample.speed,
-                        settings.board(),
-                    ),
-                    Err(_) => (super::Protection::Blocked, 0.0),
+            match Supply::parse(RawSupply {
+                discharge_a: settings.discharge_a(),
+                charge_a: settings.charge_a(),
+                resistance_ohm: settings.resistance_ohm(),
+            }) {
+                Ok(supply) => {
+                    limits.rolling_with_params(electrical, supply, sample.speed, settings.board())
                 }
-            } else {
-                (limits.check(electrical, sample.speed), 1.)
+                Err(_) => (super::Protection::Blocked, 0.0),
             }
         } else {
             (super::Protection::Blocked, 0.0)
@@ -276,36 +261,30 @@ impl Reading {
                 .mosfet_temperature()
                 .temperature()
                 .as_degrees_celsius(),
-            unloaded: ride && n2.is_finite() && n2 < 0.25 && volts.is_finite() && unloaded_safe,
+            unloaded: n2.is_finite() && n2 < 0.25 && volts.is_finite() && unloaded_safe,
             config_generation,
         }
     }
 
-    pub(super) fn reject(&self, driving: bool, ride: bool) -> Option<u8> {
+    pub(super) fn reject(&self, driving: bool) -> Option<u8> {
         let f = self.frame;
         let s = f.sample;
-        if f.pads == Pads::Invalid || (!ride && driving && f.pads != Pads::Both) {
+        if f.pads == Pads::Invalid {
             return Some(8);
         }
         if !(s.pitch.is_finite()
             && f.vertical.is_finite()
             && s.rate.is_finite()
-            && s.rate.abs() <= if ride { 12. } else { 3. }
+            && s.rate.abs() <= 12.
             && f.roll.is_finite()
             && s.iq.is_finite()
-            && s.iq.abs() <= if ride { 150. } else { 9. }
+            && s.iq.abs() <= 150.
             && IMU_PERIOD.contains(&s.dt))
         {
             return Some(6);
         }
-        if !(ride || self.erpm.abs() <= 800. && s.speed.abs() <= Handtest::SPEED_LIMIT) {
-            return Some(10);
-        }
-        if !ride && driving && (s.pitch.abs() > 0.12 || f.roll.abs() > 0.12) {
-            return Some(9);
-        }
         if let Protection::Blocked = f.protection {
-            if ride && driving && self.unloaded {
+            if driving && self.unloaded {
                 return None;
             }
             return Some(7);
@@ -328,7 +307,7 @@ impl ImuReadHandler for Sample {
             s.firmware_fault = Some(fault);
             s.firmware_fault_code = fault.active_and_wire_code().1.wire_code();
             s.attitude = attitude;
-            s.publish_at(reading, now(fw), Some(fw.clock().now()), &fw.motor());
+            s.publish_at(reading, now(fw), &fw.motor());
         });
     }
 }

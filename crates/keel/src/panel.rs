@@ -45,18 +45,13 @@ impl<'a> PanelRequest<'a> {
 }
 
 impl Session {
-    fn arm(
-        &mut self,
-        time: u32,
-        mode: super::ArmedMode,
-        now_ticks: Option<vescpkg_rs::TimestampTicks>,
-    ) -> bool {
+    fn arm(&mut self, time: u32, mode: super::ArmedMode) -> bool {
         let Some(r) = self.reading else {
             return false;
         };
         if self.is_armed()
             || r.frame.pads != Pads::Released
-            || r.reject(false, mode == super::ArmedMode::Ride).is_some()
+            || r.reject(false).is_some()
             || time.wrapping_sub(r.frame.acquired_us) > 3000
             || r.erpm.abs() > 70.
             || r.frame.sample.speed.abs() > 0.1
@@ -70,8 +65,6 @@ impl Session {
         self.control = super::ControlState::Armed {
             mode,
             driving: false,
-            selected_us: time,
-            selected_timer: now_ticks.map(vescpkg_rs::WrappingTimer::started_at),
         };
         self.stage = 1;
         self.predicted = 0.;
@@ -106,7 +99,7 @@ impl Session {
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
         let request = PanelRequest::parse(data)?;
-        self.watchdog_at(time, now_ticks, motor);
+        self.watchdog_at(time, motor);
         let mut accepted = true;
         match request {
             PanelRequest::Status => {}
@@ -129,7 +122,7 @@ impl Session {
                     challenge.token == token && Self::challenge_valid(challenge, time, now_ticks)
                 });
                 self.set_challenge(None);
-                accepted = valid && self.arm(time, mode, now_ticks);
+                accepted = valid && self.arm(time, mode);
             }
         }
         if !self.is_armed() {
