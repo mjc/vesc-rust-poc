@@ -243,6 +243,15 @@ impl Envelope {
         self.max_abs_duty
     }
 
+    /// Whether electrical measurements are safe while the board is unloaded.
+    #[must_use]
+    pub fn unloaded_safe(self, electrical: Electrical) -> bool {
+        electrical.motor_c() <= self.max_motor_c()
+            && electrical.fet_c() <= self.max_fet_c()
+            && electrical.duty().abs() <= self.max_abs_duty()
+            && !electrical.firmware_fault()
+    }
+
     /// Inhibit outside the fixture envelope. Near zero wheel speed both
     /// directions receive only the smaller of drive and braking authority.
     #[must_use]
@@ -435,7 +444,7 @@ impl Envelope {
         params: BoardParams,
     ) -> (Protection, f32) {
         let warn_duty = if self.max_abs_duty > 0.80 {
-            self.max_abs_duty.min(0.80)
+            0.80
         } else {
             (self.max_abs_duty - 0.05).max(0.05)
         };
@@ -452,25 +461,35 @@ impl Envelope {
         params: BoardParams,
         warn_abs_duty: f32,
     ) -> (Protection, f32) {
+        match self.rolling_authority(e, supply, wheel, params, warn_abs_duty) {
+            Some((bounds, margin)) => (Protection::Available(bounds), margin),
+            None => (Protection::Blocked, 0.),
+        }
+    }
+
+    fn rolling_authority(
+        self,
+        e: Electrical,
+        supply: Supply,
+        wheel: f32,
+        params: BoardParams,
+        warn_abs_duty: f32,
+    ) -> Option<(Bounds, f32)> {
         if !(e.duty.abs() < self.max_abs_duty
             && warn_abs_duty > 0.
             && warn_abs_duty <= self.max_abs_duty)
         {
-            return (Protection::Blocked, 0.);
+            return None;
         }
         let Protection::Available(phase) = self.phase_limits(e, wheel) else {
-            return (Protection::Blocked, 0.);
+            return None;
         };
-        let Some(bounds) =
-            supply.limit_with_params(phase, e.volts, wheel / params.radius_m(), params)
-        else {
-            return (Protection::Blocked, 0.);
-        };
+        let bounds = supply.limit_with_params(phase, e.volts, wheel / params.radius_m(), params)?;
         // Fade over the final 10 duty points, 2 V or 5 °C before warning.
         let duty = (warn_abs_duty - e.duty.abs()) / 0.10;
         let voltage = ((e.volts - self.min_v).min(self.max_v - e.volts) - 1.) / 2.;
         let thermal = ((self.max_motor_c - e.motor_c).min(self.max_fet_c - e.fet_c) - 2.) / 5.;
         let margin = crate::clamp_f32(duty.min(voltage).min(thermal), 0., 1.);
-        (Protection::Available(bounds), margin)
+        Some((bounds, margin))
     }
 }

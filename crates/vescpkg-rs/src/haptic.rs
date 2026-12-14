@@ -99,15 +99,15 @@ impl<T: Copy + Eq> HapticPulsePlayer<T> {
             self.timer.restart(now);
         }
 
-        let should_play = match self.active {
+        let next_playing = match self.active {
             None => {
                 self.can_change_pattern = true;
-                false
+                None
             }
             Some(active) => match pattern_for(active) {
                 HapticPulsePattern::Continuous => {
                     self.can_change_pattern = true;
-                    true
+                    Some(active)
                 }
                 HapticPulsePattern::Repeating { beat, beats } => {
                     let beat_ticks = beat.as_ticks();
@@ -121,20 +121,23 @@ impl<T: Copy + Eq> HapticPulsePlayer<T> {
                     let current_beat = tone_ticks / beat_ticks;
                     let omitted_off_beat = beats.get().saturating_sub(2);
                     self.can_change_pattern = !self.is_playing && current_beat == 0;
-                    current_beat.is_multiple_of(2)
+                    if current_beat.is_multiple_of(2)
                         && (omitted_off_beat == 0 || current_beat != omitted_off_beat)
+                    {
+                        Some(active)
+                    } else {
+                        None
+                    }
                 }
             },
         };
 
-        let playback = if self.is_playing && !should_play {
-            HapticPlayback::Stop
-        } else if let (true, Some(kind)) = (should_play, self.active) {
-            HapticPlayback::Play(kind)
-        } else {
-            HapticPlayback::Silent
+        let playback = match (self.is_playing, next_playing) {
+            (_, Some(kind)) => HapticPlayback::Play(kind),
+            (true, None) => HapticPlayback::Stop,
+            (false, None) => HapticPlayback::Silent,
         };
-        self.is_playing = should_play;
+        self.is_playing = next_playing.is_some();
         playback
     }
 }

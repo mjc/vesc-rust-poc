@@ -309,16 +309,9 @@ impl KeelSettings {
             return Err(ConfigParseError::InvalidLength);
         }
         let mode = Self::parse_equilibrium_mode(eq)?;
-        if payload.first() != Some(&0)
-            || payload
-                .get(47..)
-                .is_none_or(|reserved| reserved.iter().any(|byte| *byte != 0))
-        {
-            return Err(ConfigParseError::NonZeroReserved);
-        }
         let decoded = super::wire::ConfigWritePayload::decode(payload)
             .ok_or(ConfigParseError::InvalidLength)?;
-        if decoded.reserved != [0; 2] {
+        if decoded.reserved_mode != 0 || decoded.reserved != [0; 2] {
             return Err(ConfigParseError::NonZeroReserved);
         }
         let board = BoardParams::parse(RawBoardParams {

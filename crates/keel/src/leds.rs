@@ -28,13 +28,52 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
         out.fill([255, 0, 0]);
         return;
     }
-    if let LedActivity::Driving { warning: true, .. } = snapshot.activity {
-        out.fill([255, 72, 0]);
-        return;
+    match snapshot.activity {
+        LedActivity::Disarmed => {
+            let (lit, soc_color) = battery_soc_pixels(snapshot.battery_fraction);
+            for pixel in out.iter_mut().take(lit) {
+                *pixel = match soc_color {
+                    [r, g, b] => [r / 4, g / 4, b / 4],
+                };
+            }
+        }
+        LedActivity::ArmedIdle {
+            pad_left,
+            pad_right,
+        } => {
+            let (lit, soc_color) = battery_soc_pixels(snapshot.battery_fraction);
+            let half = LED_COUNT / 2;
+            for (index, pixel) in out.iter_mut().enumerate() {
+                let engaged = if index < half { pad_left } else { pad_right };
+                if engaged {
+                    *pixel = if index < half {
+                        [0, 90, 255]
+                    } else {
+                        [0, 220, 200]
+                    };
+                } else if index >= half.saturating_sub(lit / 2) && index < half + lit.div_ceil(2) {
+                    *pixel = soc_color;
+                }
+            }
+        }
+        LedActivity::Driving { warning: true, .. } => out.fill([255, 72, 0]),
+        LedActivity::Driving {
+            warning: false,
+            ride_mode,
+        } => {
+            // Low-current mint indicator; ride mode slightly shifts the hue.
+            out.fill(if ride_mode {
+                [42, 89, 65]
+            } else {
+                [48, 80, 64]
+            });
+        }
     }
+}
 
-    let fraction = if snapshot.battery_fraction.is_finite() {
-        crate::clamp_f32(snapshot.battery_fraction, 0.0, 1.0)
+fn battery_soc_pixels(battery_fraction: f32) -> (usize, [u8; 3]) {
+    let fraction = if battery_fraction.is_finite() {
+        crate::clamp_f32(battery_fraction, 0.0, 1.0)
     } else {
         0.0
     };
@@ -44,47 +83,14 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
     } else {
         (vesc_protocol::buffer::saturating_trunc_f32_to_u32(scaled) as usize + 1).min(LED_COUNT)
     };
-    let soc_color = if fraction >= 0.5 {
+    let color = if fraction >= 0.5 {
         [0, 180, 0]
     } else if fraction >= 0.2 {
         [220, 150, 0]
     } else {
         [220, 0, 0]
     };
-
-    if let LedActivity::ArmedIdle {
-        pad_left,
-        pad_right,
-    } = snapshot.activity
-    {
-        let half = LED_COUNT / 2;
-        for (index, pixel) in out.iter_mut().enumerate() {
-            let engaged = if index < half { pad_left } else { pad_right };
-            if engaged {
-                *pixel = if index < half {
-                    [0, 90, 255]
-                } else {
-                    [0, 220, 200]
-                };
-            } else if index >= half.saturating_sub(lit / 2) && index < half + lit.div_ceil(2) {
-                *pixel = soc_color;
-            }
-        }
-    } else if let LedActivity::Driving { ride_mode, .. } = snapshot.activity {
-        // Low-current mint indicator; ride mode slightly shifts the hue.
-        let color = if ride_mode {
-            [42, 89, 65]
-        } else {
-            [48, 80, 64]
-        };
-        out.fill(color);
-    } else {
-        for pixel in out.iter_mut().take(lit) {
-            *pixel = match soc_color {
-                [r, g, b] => [r / 4, g / 4, b / 4],
-            };
-        }
-    }
+    (lit, color)
 }
 
 pub(crate) struct StatusLeds {
@@ -157,25 +163,25 @@ impl StatusLeds {
 }
 
 fn encode_pulses(snapshot: StatusLedSnapshot, pulses: &mut [u16]) -> bool {
-    if pulses.len() != DATA_PULSES {
+    if pulses.len() != MAX_PULSES {
         return false;
     }
     let mut pixels = [[0; 3]; LED_COUNT];
     encode_status_bar(snapshot, &mut pixels);
-    let mut offset = 0;
-    for [red, green, blue] in pixels {
-        // WS2812 uses GRB channel order, most significant bit first.
-        for channel in [green, red, blue] {
-            for pulse in encode_byte(channel) {
-                let Some(slot) = pulses.get_mut(offset) else {
-                    return false;
-                };
-                *slot = pulse;
-                offset += 1;
-            }
-        }
+    // WS2812 uses GRB channel order, most significant bit first.
+    let mut encoded = pixels
+        .into_iter()
+        .flat_map(|[red, green, blue]| [green, red, blue])
+        .flat_map(encode_byte)
+        .zip(pulses.iter_mut().take(DATA_PULSES));
+    for (pulse, slot) in &mut encoded {
+        *slot = pulse;
     }
-    offset == pulses.len()
+    let Some(reset_pulse) = pulses.get_mut(DATA_PULSES) else {
+        return false;
+    };
+    *reset_pulse = 0;
+    true
 }
 
 #[cfg(test)]
@@ -281,13 +287,14 @@ mod tests {
 
     #[test]
     fn pulse_encoding_uses_expected_length_and_timings() {
-        let mut pulses = [0; DATA_PULSES];
+        let mut pulses = [0; MAX_PULSES];
         let snapshot = StatusLedSnapshot {
             fault: true,
             ..snapshot()
         };
         assert!(encode_pulses(snapshot, &mut pulses));
-        assert_eq!(pulses.len(), LED_COUNT * 24);
+        assert_eq!(pulses.len(), LED_COUNT * 24 + 1);
+        assert_eq!(pulses[DATA_PULSES], 0);
         assert_eq!(ZERO_PULSE, 31);
         assert_eq!(ONE_PULSE, 72);
         const { assert!(ONE_PULSE > ZERO_PULSE * 2) };

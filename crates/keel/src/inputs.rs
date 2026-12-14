@@ -3,7 +3,7 @@ use super::{
     StatefulCallbackContext, now,
 };
 use keel_core::lifecycle::{
-    Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Supply,
+    Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Stop, Supply,
 };
 use vescpkg_rs::{
     AdcVoltage, AnalogPin, Current, ImuReadHandler, ImuReadSample, Temperature, Voltage,
@@ -145,11 +145,12 @@ impl Reading {
                 )
             } else {
                 let _ = attitude_obs.sync(q, speed);
+                let (vertical, rate) = project(q, accel_g, gyro[1], gyro[2]);
                 (
                     -imu_state.pitch().as_radians(),
                     imu_state.roll().as_radians(),
-                    project(q, accel_g, gyro[1], gyro[2]).0,
-                    project(q, accel_g, gyro[1], gyro[2]).1,
+                    vertical,
+                    rate,
                 )
             };
         let sample = Observation {
@@ -194,19 +195,21 @@ impl Reading {
             .as_degrees_celsius(),
             max_abs_duty: ride_duty_limit(configured_duty),
         });
-        let a = imu.acceleration();
-        let (ax, ay, az) = (a.x().as_g(), a.y().as_g(), a.z().as_g());
+        let [ax, ay, az] = accel_g;
         let n2 = ax * ax + ay * ay + az * az;
+        let motor_c = motor.motor_temperature().temperature().as_degrees_celsius();
+        let fet_c = motor
+            .mosfet_temperature()
+            .temperature()
+            .as_degrees_celsius();
+        let duty = motor.duty_cycle().ratio().as_ratio();
         let electrical = Electrical::parse(RawElectrical {
             volts,
-            motor_c: motor.motor_temperature().temperature().as_degrees_celsius(),
-            fet_c: motor
-                .mosfet_temperature()
-                .temperature()
-                .as_degrees_celsius(),
-            duty: motor.duty_cycle().ratio().as_ratio(),
+            motor_c,
+            fet_c,
+            duty,
             // Reject abnormal vertical acceleration. This cannot prove tire contact.
-            traction: n2.is_finite() && (0.25..=64.).contains(&n2),
+            traction: (0.25..=64.).contains(&n2),
             firmware_fault: firmware_faulted(
                 CalibrationState {
                     imu_ready: imu_state.is_ready(),
@@ -216,31 +219,25 @@ impl Reading {
                 output_disabled,
             ),
         });
-        let unloaded_safe = match (&limits, &electrical) {
+        let ((protection, margin), unloaded_safe) = match (limits, electrical) {
             (Ok(limits), Ok(electrical)) => {
-                electrical.motor_c().is_finite()
-                    && electrical.motor_c() <= limits.max_motor_c()
-                    && electrical.fet_c().is_finite()
-                    && electrical.fet_c() <= limits.max_fet_c()
-                    && electrical.duty().is_finite()
-                    && electrical.duty().abs() <= limits.max_abs_duty()
-                    && !electrical.firmware_fault()
+                let unloaded_safe = limits.unloaded_safe(electrical);
+                let (protection, margin) = match Supply::parse(RawSupply {
+                    discharge_a: settings.discharge_a(),
+                    charge_a: settings.charge_a(),
+                    resistance_ohm: settings.resistance_ohm(),
+                }) {
+                    Ok(supply) => limits.rolling_with_params(
+                        electrical,
+                        supply,
+                        sample.speed,
+                        settings.board(),
+                    ),
+                    Err(_) => (Protection::Blocked, 0.0),
+                };
+                ((protection, margin), unloaded_safe)
             }
-            _ => false,
-        };
-        let (protection, margin) = if let (Ok(limits), Ok(electrical)) = (limits, electrical) {
-            match Supply::parse(RawSupply {
-                discharge_a: settings.discharge_a(),
-                charge_a: settings.charge_a(),
-                resistance_ohm: settings.resistance_ohm(),
-            }) {
-                Ok(supply) => {
-                    limits.rolling_with_params(electrical, supply, sample.speed, settings.board())
-                }
-                Err(_) => (super::Protection::Blocked, 0.0),
-            }
-        } else {
-            (super::Protection::Blocked, 0.0)
+            (Ok(_) | Err(_), Err(_)) | (Err(_), Ok(_)) => ((Protection::Blocked, 0.0), false),
         };
         Self {
             frame: Frame {
@@ -255,22 +252,19 @@ impl Reading {
             volts,
             erpm,
             margin,
-            duty: motor.duty_cycle().ratio().as_ratio(),
-            motor_c: motor.motor_temperature().temperature().as_degrees_celsius(),
-            fet_c: motor
-                .mosfet_temperature()
-                .temperature()
-                .as_degrees_celsius(),
-            unloaded: n2.is_finite() && n2 < 0.25 && volts.is_finite() && unloaded_safe,
+            duty,
+            motor_c,
+            fet_c,
+            unloaded: n2 < 0.25 && unloaded_safe,
             config_generation,
         }
     }
 
-    pub(super) fn reject(&self, driving: bool) -> Option<u8> {
+    pub(super) fn reject(&self, driving: bool) -> Option<Stop> {
         let f = self.frame;
         let s = f.sample;
         if f.pads == Pads::Invalid {
-            return Some(8);
+            return Some(Stop::Contact);
         }
         if !(s.pitch.is_finite()
             && f.vertical.is_finite()
@@ -281,13 +275,13 @@ impl Reading {
             && s.iq.abs() <= 150.
             && IMU_PERIOD.contains(&s.dt))
         {
-            return Some(6);
+            return Some(Stop::Sensor);
         }
         if let Protection::Blocked = f.protection {
             if driving && self.unloaded {
                 return None;
             }
-            return Some(7);
+            return Some(Stop::Limits);
         }
         None
     }
@@ -305,7 +299,6 @@ impl ImuReadHandler for Sample {
         ctx.with_state_mut(|s| {
             let fault = fw.telemetry().firmware_fault();
             s.firmware_fault = Some(fault);
-            s.firmware_fault_code = fault.active_and_wire_code().1.wire_code();
             s.attitude = attitude;
             s.publish_at(reading, now(fw), &fw.motor());
         });

@@ -112,7 +112,8 @@ impl Session {
             PanelRequest::ConfigRead => return Some(self.encode_config(10, true)),
             PanelRequest::Persistence => return Some(self.encode_persistence(true)),
             PanelRequest::ConfigWrite { eq, payload } => {
-                let accepted = self.can_edit_or_read_trace() && self.decode_config(eq, payload);
+                let accepted = self.can_edit_or_read_trace()
+                    && self.apply_app_data_config(eq, payload).is_ok();
                 return Some(self.encode_config(11, accepted));
             }
             PanelRequest::Diagnostics => return Some(self.encode_diagnostics(time)),
@@ -147,29 +148,25 @@ impl Session {
     }
 
     fn encode(&self, time: u32, accepted: bool) -> [u8; 64] {
-        let Some(r) = self.reading else {
-            return StatusReply {
-                accepted,
-                mode: self.mode_code(),
-                stage: self.stage,
-                time_us: time,
-                count: self.count,
-                processed: self.processed,
-                max_work_us: self.max_work_us,
-                adc0: 0.,
-                adc1: 0.,
-                pitch: 0.,
-                erpm: 0.,
-                iq: 0.,
-                issued: 0.,
-                volts: 0.,
-                predicted: 0.,
-                roll: 0.,
-                acquired_us: 0,
-            }
-            .to_wire_bytes();
-        };
-        let s = r.frame.sample;
+        let fields = self.reading.as_ref().map_or_else(
+            || (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
+            |r| {
+                let s = r.frame.sample;
+                (
+                    r.adc[0],
+                    r.adc[1],
+                    -s.pitch.to_degrees(),
+                    r.erpm,
+                    s.iq,
+                    self.issued,
+                    r.volts,
+                    self.predicted,
+                    r.frame.roll.to_degrees(),
+                    r.frame.acquired_us,
+                )
+            },
+        );
+        let (adc0, adc1, pitch, erpm, iq, issued, volts, predicted, roll, acquired_us) = fields;
         StatusReply {
             accepted,
             mode: self.mode_code(),
@@ -178,16 +175,16 @@ impl Session {
             count: self.count,
             processed: self.processed,
             max_work_us: self.max_work_us,
-            adc0: r.adc[0],
-            adc1: r.adc[1],
-            pitch: -s.pitch.to_degrees(),
-            erpm: r.erpm,
-            iq: s.iq,
-            issued: self.issued,
-            volts: r.volts,
-            predicted: self.predicted,
-            roll: r.frame.roll.to_degrees(),
-            acquired_us: r.frame.acquired_us,
+            adc0,
+            adc1,
+            pitch,
+            erpm,
+            iq,
+            issued,
+            volts,
+            predicted,
+            roll,
+            acquired_us,
         }
         .to_wire_bytes()
     }
@@ -238,9 +235,6 @@ impl Session {
         self.apply_settings(parsed)
     }
 
-    fn decode_config(&mut self, eq: u8, p: &[u8]) -> bool {
-        self.apply_app_data_config(eq, p).is_ok()
-    }
     fn encode_diagnostics(&self, time: u32) -> [u8; 64] {
         let d = self.diagnostics;
         DiagnosticsReply {

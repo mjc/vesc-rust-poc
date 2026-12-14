@@ -84,9 +84,34 @@ pub(crate) struct BmsStatus {
 }
 
 impl BmsStatus {
+    pub(crate) const fn warning_flags(self) -> super::feedback::BmsWarningFlags {
+        match self.availability {
+            BmsAvailability::Fresh(alerts) => super::feedback::BmsWarningFlags {
+                high_voltage: alerts.cell_over_voltage(),
+                low_voltage: alerts.cell_under_voltage(),
+                over_temp: alerts.over_temp(),
+            },
+            BmsAvailability::Disabled | BmsAvailability::Grace | BmsAvailability::TimedOut => {
+                super::feedback::BmsWarningFlags {
+                    high_voltage: false,
+                    low_voltage: false,
+                    over_temp: false,
+                }
+            }
+        }
+    }
+    pub(crate) const fn led_fault(self) -> bool {
+        match self.availability {
+            BmsAvailability::TimedOut => true,
+            BmsAvailability::Fresh(alerts) => !alerts.is_empty(),
+            BmsAvailability::Disabled | BmsAvailability::Grace => false,
+        }
+    }
+    #[cfg(test)]
     pub(crate) const fn availability(self) -> BmsAvailability {
         self.availability
     }
+    #[cfg(test)]
     pub(crate) const fn is_available(self) -> bool {
         #[allow(
             clippy::match_like_matches_macro,
@@ -97,30 +122,35 @@ impl BmsStatus {
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn warning_active(self) -> bool {
         match self.availability {
             BmsAvailability::Fresh(alerts) => !alerts.is_empty(),
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn hv_alert(self) -> bool {
         match self.availability {
             BmsAvailability::Fresh(alerts) => alerts.cell_over_voltage(),
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn lv_alert(self) -> bool {
         match self.availability {
             BmsAvailability::Fresh(alerts) => alerts.cell_under_voltage(),
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn over_temp(self) -> bool {
         match self.availability {
             BmsAvailability::Fresh(alerts) => alerts.over_temp(),
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn connection_lost(self) -> bool {
         #[allow(
             clippy::match_like_matches_macro,

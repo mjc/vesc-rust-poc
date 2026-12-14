@@ -102,13 +102,7 @@ impl RtPlot {
             sample.margin,
             sample.pushback_deg,
         ];
-        for (index, value) in [
-            (0_i32, values[0]),
-            (1, values[1]),
-            (2, values[2]),
-            (3, values[3]),
-            (4, values[4]),
-        ] {
+        for (index, value) in (0_i32..).zip(values) {
             if plot.set_graph(index).is_err()
                 || plot
                     .send_points(self.sample_x, finite_or_zero(value))

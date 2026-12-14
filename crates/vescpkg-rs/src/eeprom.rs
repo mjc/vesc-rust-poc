@@ -300,15 +300,13 @@ impl<T> DeferredPersistence<T> {
                 if stored {
                     self.stored_revision = Some(active_revision);
                 }
-                if let Some((value, revision)) = pending {
-                    WriteState::Pending { value, revision }
-                } else if stored {
-                    WriteState::Clean
-                } else {
-                    WriteState::Failed {
+                match (pending, stored) {
+                    (Some((value, revision)), _) => WriteState::Pending { value, revision },
+                    (None, true) => WriteState::Clean,
+                    (None, false) => WriteState::Failed {
                         value: attempted,
                         revision: active_revision,
-                    }
+                    },
                 }
             }
             state => state,

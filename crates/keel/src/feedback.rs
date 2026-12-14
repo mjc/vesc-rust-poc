@@ -3,11 +3,15 @@
 use core::num::NonZeroU32;
 
 use vescpkg_rs::{
-    Angle, AngularVelocity, AudioChannel, Current, FilteredSlew, FilteredSlewConfig,
-    FilteredSlewMultiplier, Firmware, FirmwareFault, FirmwareFaultHistory, Frequency,
-    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Ratio, SampleRate,
-    SampleRateTracker, SampleRateTrackingPolicy, Speed, Temperature, TimestampTicks, VescSeconds,
-    Voltage, WrappingTimer,
+    AudioChannel, Current, FirmwareFault, FirmwareFaultHistory, Frequency, HapticBeatDuration,
+    HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Ratio, SampleRate, SampleRateTracker,
+    SampleRateTrackingPolicy, Speed, Temperature, TimestampTicks, VescSeconds, Voltage,
+    WrappingTimer,
+};
+
+#[cfg(test)]
+use vescpkg_rs::{
+    Angle, AngularVelocity, FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,11 +106,11 @@ impl HapticFeedback {
         if input.bms.any() {
             return Some(WarningKind::Voltage);
         }
-        let driving = match input.contact {
-            DriveContact::Idle => false,
-            DriveContact::Driving { .. } => true,
+        let (driving, one_sided) = match input.contact {
+            DriveContact::Idle => (false, false),
+            DriveContact::Driving { one_sided } => (true, one_sided),
         };
-        let warning = self.select_warning(input, now);
+        let warning = self.select_warning_for_contact(input, now, driving, one_sided);
         if driving
             && vescpkg_rs::current_limit_saturation(input.current, input.current_limit).as_ratio()
                 >= 0.90
@@ -117,23 +121,27 @@ impl HapticFeedback {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn select_warning(
         &mut self,
         input: WarningConditions,
         now: TimestampTicks,
     ) -> Option<WarningKind> {
-        let driving = match input.contact {
-            DriveContact::Idle => false,
-            DriveContact::Driving { .. } => true,
+        let (driving, one_sided) = match input.contact {
+            DriveContact::Idle => (false, false),
+            DriveContact::Driving { one_sided } => (true, one_sided),
         };
-        let one_sided = match input.contact {
-            DriveContact::Idle => false,
-            DriveContact::Driving { one_sided } => one_sided,
-        };
+        self.select_warning_for_contact(input, now, driving, one_sided)
+    }
+
+    fn select_warning_for_contact(
+        &mut self,
+        input: WarningConditions,
+        now: TimestampTicks,
+        driving: bool,
+        one_sided: bool,
+    ) -> Option<WarningKind> {
         let duty = input.duty.as_ratio();
-        let margin = input.margin;
-        let motor_c = input.motor_temp.as_degrees_celsius();
-        let fet_c = input.fet_temp.as_degrees_celsius();
         let volts = input.battery_voltage.as_volts();
         let min_v = input.min_voltage.as_volts();
         let max_v = input.max_voltage.as_volts();
@@ -149,7 +157,21 @@ impl HapticFeedback {
             self.hv_timer = None;
             false
         };
-        let voltage_warning = low_voltage || high_voltage;
+        Self::classify_warning(input, driving, one_sided, low_voltage || high_voltage)
+    }
+
+    fn classify_warning(
+        input: WarningConditions,
+        driving: bool,
+        one_sided: bool,
+        voltage_warning: bool,
+    ) -> Option<WarningKind> {
+        let duty = input.duty.as_ratio();
+        let margin = input.margin;
+        let motor_c = input.motor_temp.as_degrees_celsius();
+        let fet_c = input.fet_temp.as_degrees_celsius();
+        let volts = input.battery_voltage.as_volts();
+        let max_v = input.max_voltage.as_volts();
         let thermal_warning = motor_c >= 80.0 || fet_c >= 70.0;
         if !driving {
             return None;
@@ -222,17 +244,18 @@ pub(crate) fn worker_loop_timing() -> vescpkg_rs::FixedRateLoopTiming {
     vescpkg_rs::FixedRateLoopTiming::from_sample_rate(SampleRate::from_hertz(1_000.0))
 }
 
-pub(crate) fn next_worker_sleep(
-    timing: &mut vescpkg_rs::FixedRateLoopTiming,
-    _fw: Firmware,
-) -> core::time::Duration {
-    (*timing).nominal_sleep()
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the worker retains and reuses this loop timing state"
+)]
+pub(crate) fn next_worker_sleep(timing: &vescpkg_rs::FixedRateLoopTiming) -> core::time::Duration {
+    timing.nominal_sleep()
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) struct TelemetrySmoother(FilteredSlew);
 
-#[allow(dead_code)]
+#[cfg(test)]
 impl TelemetrySmoother {
     pub(crate) fn new(config: FilteredSlewConfig, rate: SampleRate) -> Self {
         let mut inner = FilteredSlew::default();

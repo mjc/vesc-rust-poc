@@ -95,6 +95,12 @@ impl Phase {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimingOutcome {
+    Clean,
+    ToleratedGlitch,
+}
+
 // The rig delays measurements by two 2 ms steps. Losing a callback
 // is a separate failure even if the next acquisition looks fresh.
 const MAX_AGE_US: u32 = 4000;
@@ -171,7 +177,7 @@ impl Handtest {
     /// Refloat `MODE_HANDTEST` phase-current ceiling, in amps.
     pub const CURRENT_LIMIT: f32 = 7.;
 
-    /// Wheel surface speed limit in m/s, also enforced by the IMU callback.
+    /// Wheel surface speed limit in m/s for the handtest fixture.
     pub const SPEED_LIMIT: f32 = 0.75;
 }
 
@@ -253,42 +259,10 @@ impl<C: Default> Fixture<C> {
             return Ok(Decision::Waiting);
         }
         match self.phase {
-            Phase::Locked | Phase::Releasing(_) => {
-                if f.pads != Pads::Released {
-                    self.phase = Phase::Locked;
-                    return Ok(Decision::Waiting);
-                }
-                let since = if let Phase::Releasing(start) = self.phase {
-                    start
-                } else {
-                    time
-                };
-                if time.wrapping_sub(since) >= 100_000 {
-                    self.phase = Phase::Ready;
-                    return Ok(Decision::Ready);
-                }
-                self.phase = Phase::Releasing(since);
-                Ok(Decision::Waiting)
-            }
-            Phase::Ready | Phase::Settling(_) => {
-                if f.pads != Pads::Both {
-                    self.phase = Phase::Ready;
-                    return Ok(Decision::Ready);
-                }
-                let since = if let Phase::Settling(start) = self.phase {
-                    start
-                } else {
-                    time
-                };
-                if time.wrapping_sub(since) >= 150_000 {
-                    self.phase = Phase::Engaged;
-                    return solve(&mut self.controller, s, 0., bounds)
-                        .map(Decision::Request)
-                        .ok_or(Stop::Sensor);
-                }
-                self.phase = Phase::Settling(since);
-                Ok(Decision::Settling)
-            }
+            Phase::Locked => Ok(self.advance_release(f, time, time)),
+            Phase::Releasing(since) => Ok(self.advance_release(f, time, since)),
+            Phase::Ready => self.advance_settling(f, time, time, bounds, solve),
+            Phase::Settling(since) => self.advance_settling(f, time, since, bounds, solve),
             Phase::Engaged => {
                 if f.pads != Pads::Both {
                     return Err(Stop::Contact);
@@ -304,6 +278,41 @@ impl<C: Default> Fixture<C> {
                     .ok_or(Stop::Sensor)
             }
         }
+    }
+
+    fn advance_release(&mut self, f: Frame, time: u32, since: u32) -> Decision {
+        if f.pads != Pads::Released {
+            self.phase = Phase::Locked;
+            return Decision::Waiting;
+        }
+        if time.wrapping_sub(since) >= 100_000 {
+            self.phase = Phase::Ready;
+            return Decision::Ready;
+        }
+        self.phase = Phase::Releasing(since);
+        Decision::Waiting
+    }
+
+    fn advance_settling(
+        &mut self,
+        f: Frame,
+        time: u32,
+        since: u32,
+        bounds: Bounds,
+        solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
+    ) -> Result<Decision, Stop> {
+        if f.pads != Pads::Both {
+            self.phase = Phase::Ready;
+            return Ok(Decision::Ready);
+        }
+        if time.wrapping_sub(since) >= 150_000 {
+            self.phase = Phase::Engaged;
+            return solve(&mut self.controller, f.sample, 0., bounds)
+                .map(Decision::Request)
+                .ok_or(Stop::Sensor);
+        }
+        self.phase = Phase::Settling(since);
+        Ok(Decision::Settling)
     }
 }
 

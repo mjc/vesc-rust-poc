@@ -500,8 +500,8 @@ fn callback_jitter_is_reported_without_interrupting_the_handtest() {
     assert_eq!(&report[6..8], &[1, 0]);
     assert_eq!(u32::from_le_bytes(report[20..24].try_into().unwrap()), 2);
     rig.run(1, Pads::One);
-    assert_eq!(rig.motor.releases.get(), 1);
-    assert!(rig.session.is_armed() && !rig.session.is_driving());
+    assert_eq!(rig.motor.releases.get(), 0);
+    assert!(rig.session.is_armed() && rig.session.is_driving());
     assert_eq!(rig.session.mode_code(), 1);
 }
 
@@ -801,7 +801,7 @@ fn handtest_uses_rolling_at_seven_degrees_and_one_meter_per_second_without_timeo
     if let Some(reading) = rig.session.reading.as_mut() {
         reading.frame.acquired_us = time;
     }
-    rig.session.watchdog(time, &rig.motor);
+    rig.session.watchdog_at(time, &rig.motor);
     assert!(rig.session.is_armed());
     assert_eq!(rig.session.mode_code(), 1);
     rig.session
@@ -831,7 +831,6 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
         let t = rig.input.acquired_us.wrapping_add(500);
         let old = Job {
             frame: rig.input,
-            armed: s.is_armed(),
             generation: s.generation,
             count: s.count,
             mode: s.armed_mode(),
@@ -844,7 +843,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             fet_c: 25.,
         };
         match cause {
-            0 => s.watchdog(t.wrapping_add(10_001), &rig.motor),
+            0 => s.watchdog_at(t.wrapping_add(10_001), &rig.motor),
             1 => {
                 s.packet(b"KEEL\x02\x03", t, &rig.motor).unwrap();
             }
@@ -934,7 +933,10 @@ fn feedback_and_panel_use_current_in_command_direction() {
             let status = package.app_data::<Panel>(b"KEEL\x02\x00").unwrap();
             assert_eq!(&status.reply().unwrap()[40..44], &directional.to_le_bytes());
         } else {
-            assert_eq!(reading.reject(false), Some(6));
+            assert_eq!(
+                reading.reject(false),
+                Some(keel_core::lifecycle::Stop::Sensor)
+            );
         }
         assert!(package.stop());
     }
@@ -1007,7 +1009,7 @@ fn assert_handtest_input_safety_stop(
 }
 
 #[test]
-fn package_requires_both_physical_zones_and_releases_on_either_edge() {
+fn handtest_current_authorization_does_not_add_a_pad_gate() {
     for (drive, brake, expected) in [(20., 20., 7.), (4., 20., 4.), (20., 3., 3.)] {
         exercise_footpad(drive, brake, expected);
     }
@@ -1084,8 +1086,8 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
         assert!((issued.abs() - expected).abs() < 1e-4);
         assert!(issued.abs() <= HANDTEST_AMPS);
         simulate(a, b, 1);
-        assert_eq!(fw.motor_release_count(), releases + 1);
-        assert!(!package.with_state_mut(|s| s.is_driving()).unwrap());
+        assert_eq!(fw.motor_release_count(), releases);
+        assert!(package.with_state_mut(|s| s.is_driving()).unwrap());
         package.app_data::<Panel>(b"KEEL\x02\x03").unwrap();
     }
     assert!(package.stop());
@@ -1113,7 +1115,7 @@ fn arming_needs_a_fresh_board_reply_and_cannot_restart_an_active_session() {
     assert!(rig.session.is_armed());
     assert_eq!(rig.session.mode_code(), 1);
     rig.run(1, Pads::One);
-    assert!(rig.session.is_armed() && !rig.session.is_driving());
+    assert!(rig.session.is_armed() && rig.session.is_driving());
     assert_eq!(rig.session.mode_code(), 1);
 }
 
@@ -1124,7 +1126,6 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
         let now = rig.input.acquired_us;
         let job = Job {
             frame: rig.input,
-            armed: rig.session.is_armed(),
             generation: rig.session.generation,
             count: rig.session.count,
             mode: rig.session.armed_mode(),
@@ -1170,6 +1171,44 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
 }
 
 #[test]
+fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
+    let rig = Rig::default();
+    let mut handtest = Job {
+        frame: rig.input,
+        generation: 0,
+        count: 0,
+        mode: Some(ArmedMode::Handtest),
+        settings: rig.session.settings,
+        margin: 1.,
+        unloaded: false,
+        speed: 0.,
+        duty: 0.,
+        motor_c: 25.,
+        fet_c: 25.,
+    };
+    let mut ride = Job {
+        mode: Some(ArmedMode::Ride),
+        ..handtest
+    };
+    handtest.frame.pads = Pads::One;
+    handtest.frame.protection = Protection::Available(Bounds::try_symmetric(10.).unwrap());
+    ride.frame = handtest.frame;
+    for amps in [-10., -8., -7., 0., 7., 8., 10.] {
+        assert!(ride.permits_current(amps));
+        assert_eq!(handtest.permits_current(amps), (-7.0..=7.0).contains(&amps));
+    }
+
+    handtest.frame.protection = Protection::Blocked;
+    handtest.unloaded = true;
+    ride.frame.protection = Protection::Blocked;
+    ride.unloaded = true;
+    assert!(handtest.permits_current(0.));
+    assert!(ride.permits_current(0.));
+    assert!(!handtest.permits_current(1.));
+    assert!(!ride.permits_current(1.));
+}
+
+#[test]
 fn ride_stop_before_first_command_resets_rolling_proposals() {
     let mut rig = Rig::default();
     let mut worker = Worker::default();
@@ -1181,7 +1220,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
         decision = worker.solve(
             &Job {
                 frame,
-                armed: true,
                 generation: rig.session.generation,
                 count: 0,
                 mode: Some(ArmedMode::Ride),
@@ -1202,7 +1240,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
         decision = worker.solve(
             &Job {
                 frame,
-                armed: true,
                 generation: rig.session.generation,
                 count: 0,
                 mode: Some(ArmedMode::Ride),
@@ -1228,7 +1265,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
     let after_stop = worker.solve(
         &Job {
             frame,
-            armed: true,
             generation: rig.session.generation,
             count: 0,
             mode: Some(ArmedMode::Ride),
@@ -1681,7 +1717,7 @@ fn ride_fault_stops_release_the_motor() {
             }
             _ => {
                 let t = rig.input.acquired_us.wrapping_add(10_001);
-                rig.session.watchdog(t, &rig.motor);
+                rig.session.watchdog_at(t, &rig.motor);
                 assert_eq!(rig.session.stage, 5);
             }
         }
@@ -1946,7 +1982,6 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
     };
     let job = Job {
         frame: rig.input,
-        armed: true,
         generation: rig.session.generation.wrapping_sub(1),
         count,
         mode: rig.session.armed_mode(),
@@ -2030,7 +2065,7 @@ fn ride_boots_armed_never_auto_disarms_and_remounts_after_dismount() {
     rig.input.acquired_us = 30_000_001;
     rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
     assert!(rig.session.is_armed() && rig.session.is_ride() && !rig.session.is_driving());
-    rig.session.watchdog(30_000_001, &rig.motor);
+    rig.session.watchdog_at(30_000_001, &rig.motor);
     assert!(rig.session.is_armed() && rig.session.is_ride());
     // A held pad at startup cannot satisfy the released then both-pad mount sequence.
     rig.run(160, Pads::Both);

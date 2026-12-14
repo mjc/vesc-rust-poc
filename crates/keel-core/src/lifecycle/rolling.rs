@@ -1,6 +1,25 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
-use super::{Decision, Fixture, Frame, Pads, Phase, Protection, Ride, Stop};
-use crate::ride::{BoardParams, EquilibriumMode};
+use super::{Decision, Fixture, Frame, Pads, Phase, Protection, Ride, Stop, TimingOutcome};
+use crate::balance::Bounds;
+use crate::ride::{BoardParams, ControlContext, EquilibriumMode};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RollingContact {
+    Present,
+    Absent,
+    TailDrop,
+}
+
+fn classify_contact(pads: Pads, slow: bool, pitch: f32, rotor_speed: f32) -> RollingContact {
+    match pads {
+        Pads::One if slow => RollingContact::Absent,
+        Pads::Both | Pads::One => RollingContact::Present,
+        Pads::Released if slow && pitch.abs() > 14_f32.to_radians() && pitch * rotor_speed < 0. => {
+            RollingContact::TailDrop
+        }
+        Pads::Released | Pads::Indeterminate | Pads::Invalid => RollingContact::Absent,
+    }
+}
 
 /// One acquisition stream, including release and remount after an interruption.
 #[derive(Default)]
@@ -128,8 +147,8 @@ impl Rolling {
         f: Frame,
         now: u32,
         margin: f32,
-    ) -> Result<crate::balance::Bounds, Stop> {
-        self.validate_timing(f, now)?;
+    ) -> Result<(Bounds, TimingOutcome), Stop> {
+        let timing = self.validate_timing(f, now)?;
         let Protection::Available(bounds) = f.protection else {
             return Err(Stop::Limits);
         };
@@ -149,10 +168,10 @@ impl Rolling {
         if !(0. ..=1.).contains(&margin) {
             return Err(Stop::Limits);
         }
-        Ok(bounds)
+        Ok((bounds, timing))
     }
 
-    fn validate_timing(&mut self, f: Frame, now: u32) -> Result<(), Stop> {
+    fn validate_timing(&mut self, f: Frame, now: u32) -> Result<TimingOutcome, Stop> {
         let time = f.acquired_us;
         let age = now.wrapping_sub(time);
         let gap = self
@@ -163,78 +182,124 @@ impl Rolling {
             age <= 4000 && (500..=3000).contains(&gap) && (0.0005..=0.003).contains(&f.sample.dt);
         let glitch =
             age <= 8000 && (500..=10_000).contains(&gap) && (0.0005..=0.010).contains(&f.sample.dt);
-        if clean {
+        let outcome = if clean {
             self.timing_glitches = 0;
+            TimingOutcome::Clean
         } else {
             if !glitch || self.timing_glitches >= 2 {
                 return Err(Stop::Timing);
             }
             self.timing_glitches += 1;
-        }
-        if age > 8000 {
-            return Err(Stop::Timing);
-        }
+            TimingOutcome::ToleratedGlitch
+        };
         self.session.last_acquired = Some(time);
         self.session.last_arrival = Some(now);
-        Ok(())
+        Ok(outcome)
     }
 
     fn advance(&mut self, f: Frame, now: u32, margin: f32) -> Result<Decision, Stop> {
         let time = f.acquired_us;
-        let bounds = self.validate_frame(f, now, margin)?;
-        let s = f.sample;
-        let params = self.params();
-        let phase = &mut self.session.phase;
-        if !phase.engaged() {
-            if !bounds.bidirectional() {
-                return Err(Stop::Limits);
+        let (bounds, timing) = self.validate_frame(f, now, margin)?;
+        match self.session.phase {
+            Phase::Locked => self.advance_locked(f, time, margin, bounds, timing),
+            Phase::Releasing(since) => {
+                self.advance_releasing(f, time, since, margin, bounds, timing)
             }
-            // Clear pads can be observed with the tail resting on the ground.
-            // Readiness must survive the rider bringing the deck to level.
-            if (s.speed - s.rate * params.radius_m()).abs() > 0.1 {
-                *phase = Phase::Locked;
-                return Ok(Decision::Waiting);
-            }
-            if match phase {
-                Phase::Locked | Phase::Releasing(_) => true,
-                Phase::Ready | Phase::Settling(_) | Phase::Engaged => false,
-            } {
-                if f.pads != Pads::Released {
-                    *phase = Phase::Locked;
-                    return Ok(Decision::Waiting);
-                }
-                let since = if let Phase::Releasing(t) = phase {
-                    *t
-                } else {
-                    time
-                };
-                if time.wrapping_sub(since) < 100_000 {
-                    *phase = Phase::Releasing(since);
-                    return Ok(Decision::Waiting);
-                }
-                *phase = Phase::Ready;
-            }
-            if f.pads != Pads::Both
-                || s.pitch.abs() > 4_f32.to_radians()
-                || f.roll.abs() > 45_f32.to_radians()
-                || s.rate.abs() > 0.15
-                || margin <= 0.
-            {
-                *phase = Phase::Ready;
-                return Ok(Decision::Ready);
-            }
-            let since = if let Phase::Settling(t) = phase {
-                *t
-            } else {
-                time
-            };
-            if time.wrapping_sub(since) < 150_000 {
-                *phase = Phase::Settling(since);
-                return Ok(Decision::Settling);
-            }
-            *phase = Phase::Engaged;
+            Phase::Ready => self.advance_ready(f, time, margin, bounds, timing),
+            Phase::Settling(since) => self.advance_settling(f, time, since, margin, bounds, timing),
+            Phase::Engaged => self.advance_engaged(f, time, margin, bounds, timing),
         }
-        self.advance_engaged(f, time, margin, bounds)
+    }
+
+    fn advance_locked(
+        &mut self,
+        f: Frame,
+        time: u32,
+        margin: f32,
+        bounds: Bounds,
+        timing: TimingOutcome,
+    ) -> Result<Decision, Stop> {
+        self.advance_releasing(f, time, time, margin, bounds, timing)
+    }
+
+    fn advance_releasing(
+        &mut self,
+        f: Frame,
+        time: u32,
+        since: u32,
+        margin: f32,
+        bounds: Bounds,
+        timing: TimingOutcome,
+    ) -> Result<Decision, Stop> {
+        if !self.check_unengaged(f, bounds)? {
+            return Ok(Decision::Waiting);
+        }
+        if f.pads != Pads::Released {
+            self.session.phase = Phase::Locked;
+            return Ok(Decision::Waiting);
+        }
+        if time.wrapping_sub(since) < 100_000 {
+            self.session.phase = Phase::Releasing(since);
+            return Ok(Decision::Waiting);
+        }
+        self.session.phase = Phase::Ready;
+        self.advance_ready(f, time, margin, bounds, timing)
+    }
+
+    fn advance_ready(
+        &mut self,
+        f: Frame,
+        time: u32,
+        margin: f32,
+        bounds: Bounds,
+        timing: TimingOutcome,
+    ) -> Result<Decision, Stop> {
+        self.advance_settling(f, time, time, margin, bounds, timing)
+    }
+
+    fn advance_settling(
+        &mut self,
+        f: Frame,
+        time: u32,
+        since: u32,
+        margin: f32,
+        bounds: Bounds,
+        timing: TimingOutcome,
+    ) -> Result<Decision, Stop> {
+        if !self.check_unengaged(f, bounds)? {
+            return Ok(Decision::Waiting);
+        }
+        if !Self::ready_to_engage(f, margin) {
+            self.session.phase = Phase::Ready;
+            return Ok(Decision::Ready);
+        }
+        if time.wrapping_sub(since) < 150_000 {
+            self.session.phase = Phase::Settling(since);
+            return Ok(Decision::Settling);
+        }
+        self.session.phase = Phase::Engaged;
+        self.advance_engaged(f, time, margin, bounds, timing)
+    }
+
+    fn check_unengaged(&mut self, f: Frame, bounds: Bounds) -> Result<bool, Stop> {
+        if !bounds.bidirectional() {
+            return Err(Stop::Limits);
+        }
+        let params = self.params();
+        if (f.sample.speed - f.sample.rate * params.radius_m()).abs() > 0.1 {
+            self.session.phase = Phase::Locked;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn ready_to_engage(f: Frame, margin: f32) -> bool {
+        let s = f.sample;
+        f.pads == Pads::Both
+            && s.pitch.abs() <= 4_f32.to_radians()
+            && f.roll.abs() <= 45_f32.to_radians()
+            && s.rate.abs() <= 0.15
+            && margin > 0.
     }
 
     fn advance_engaged(
@@ -243,6 +308,7 @@ impl Rolling {
         time: u32,
         margin: f32,
         bounds: crate::balance::Bounds,
+        timing: TimingOutcome,
     ) -> Result<Decision, Stop> {
         let s = f.sample;
         let params = self.params();
@@ -253,18 +319,13 @@ impl Rolling {
         let slow = rotor_speed.abs() < params.heel_lift_mps();
         // Pitch is nose-down positive in Keel. A tail drop while rolling
         // forward has the opposite sign to rotor travel.
-        if f.pads == Pads::Released
-            && slow
-            && s.pitch.abs() > 14_f32.to_radians()
-            && s.pitch * rotor_speed < 0.
-        {
+        let contact = classify_contact(f.pads, slow, s.pitch, rotor_speed);
+        if contact == RollingContact::TailDrop {
             return Err(Stop::Contact);
         }
         self.unloaded_since = None;
         self.one_sided = !bounds.bidirectional();
-        let absent = f.pads == Pads::Released
-            || f.pads == Pads::Indeterminate
-            || (f.pads == Pads::One && slow);
+        let absent = contact == RollingContact::Absent;
         if absent {
             let since = *self.contact_lost.get_or_insert(time);
             if time.wrapping_sub(since) >= 250_000 {
@@ -275,25 +336,27 @@ impl Rolling {
         }
         // Shed optional terrain assistance before introducing a warning
         // reference. Do not command a direction from encoder noise at rest.
-        let target =
-            if (margin <= 0. || self.one_sided || self.timing_glitches > 0) && !slow && !absent {
-                5_f32.copysign(rotor_speed)
-            } else {
-                0.
-            };
+        let target = if (margin <= 0. || self.one_sided || timing == TimingOutcome::ToleratedGlitch)
+            && !slow
+            && !absent
+        {
+            5_f32.copysign(rotor_speed)
+        } else {
+            0.
+        };
         let step = 3. * s.dt;
         self.pushback += crate::clamp_f32(target - self.pushback, -step, step);
         let optional_assistance = if absent
             || self.pushback.abs() > f32::EPSILON
             || self.one_sided
-            || self.timing_glitches > 0
+            || timing == TimingOutcome::ToleratedGlitch
         {
             0.
         } else {
             margin
         };
         let mut control_sample = s;
-        if self.timing_glitches > 0 {
+        if timing == TimingOutcome::ToleratedGlitch {
             control_sample.dt = crate::clamp_f32(control_sample.dt, 0.0005, 0.003);
         }
         let output = self
@@ -301,15 +364,17 @@ impl Rolling {
             .controller
             .control(
                 control_sample,
-                f.vertical,
-                bounds,
-                !absent,
-                optional_assistance,
-                self.pushback,
-                f.roll,
+                ControlContext {
+                    vertical: f.vertical,
+                    bounds,
+                    contact_active: !absent,
+                    assistance: optional_assistance,
+                    pushback_deg: self.pushback,
+                    roll: f.roll,
+                },
             )
             .ok_or(Stop::Sensor)?;
-        if self.timing_glitches > 0 {
+        if timing == TimingOutcome::ToleratedGlitch {
             return Ok(Decision::Request(crate::clamp_f32(output, -2.0, 2.0)));
         }
         Ok(Decision::Request(output))

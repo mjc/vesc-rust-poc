@@ -244,11 +244,25 @@ pub enum EquilibriumMode {
     Integral,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ControlContext {
+    pub vertical: f32,
+    pub bounds: Bounds,
+    pub contact_active: bool,
+    pub assistance: f32,
+    pub pushback_deg: f32,
+    pub roll: f32,
+}
+
+struct EquilibriumOutput {
+    amps: f32,
+    posture_deg: f32,
+}
+
 /// One continuous engagement. All observations use the nose-down positive frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Ride {
     params: BoardParams,
-    mode: EquilibriumMode,
     center: Option<f32>,
     rate_limit: f32,
     filtered: f32,
@@ -257,7 +271,6 @@ pub struct Ride {
     vertical_bias: f32,
     slip_reacquire_s: f32,
     integral_a: f32,
-    posture_gain_deg_per_grade: f32,
     last_equilibrium_a: f32,
     last_attitude_a: f32,
     last_roll: Option<f32>,
@@ -278,11 +291,14 @@ impl Ride {
     /// Create a fresh controller using the chosen equilibrium torque strategy.
     #[must_use]
     pub const fn new(mode: EquilibriumMode) -> Self {
-        let mut params = BoardParams::pint();
-        params.mode = mode;
+        Self::with_params(BoardParams::pint().with_mode(mode))
+    }
+
+    /// Create a controller using a proven-valid board profile.
+    #[must_use]
+    pub const fn with_params(params: BoardParams) -> Self {
         Self {
             params,
-            mode,
             center: None,
             rate_limit: 0.,
             filtered: 0.,
@@ -291,30 +307,10 @@ impl Ride {
             vertical_bias: 0.,
             slip_reacquire_s: 0.,
             integral_a: 0.,
-            posture_gain_deg_per_grade: 0.,
             last_equilibrium_a: 0.,
             last_attitude_a: 0.,
             last_roll: None,
         }
-    }
-
-    /// Create a controller using a proven-valid board profile.
-    #[must_use]
-    pub const fn with_params(params: BoardParams) -> Self {
-        Self::new(params.mode)
-            .with_validated_posture_gain(params.posture_gain_deg_per_grade)
-            .with_full_params(params)
-    }
-
-    const fn with_full_params(mut self, params: BoardParams) -> Self {
-        self.params = params;
-        self
-    }
-
-    const fn with_validated_posture_gain(mut self, deg_per_grade: f32) -> Self {
-        self.posture_gain_deg_per_grade = deg_per_grade;
-        self.params.posture_gain_deg_per_grade = deg_per_grade;
-        self
     }
 
     /// Static physical configuration.
@@ -327,28 +323,32 @@ impl Ride {
     /// i.e. per `1.0` of `sin(grade)`). Zero keeps the deck level on steady climbs.
     #[must_use]
     pub fn with_posture_gain(self, gain: PostureGain) -> Self {
-        self.with_validated_posture_gain(gain.deg_per_grade())
+        Self {
+            params: BoardParams {
+                posture_gain_deg_per_grade: gain.deg_per_grade(),
+                ..self.params
+            },
+            ..self
+        }
     }
 
     /// Equilibrium torque strategy active on this controller.
     #[must_use]
     pub const fn mode(&self) -> EquilibriumMode {
-        self.mode
+        self.params.mode()
     }
 
     /// Configured posture gain in degrees per unit grade (`sin(grade)`).
     #[must_use]
     pub const fn posture_gain(&self) -> f32 {
-        self.posture_gain_deg_per_grade
+        self.params.posture_gain_deg_per_grade()
     }
 
     /// Return a fresh controller with identical static configuration (`mode`
     /// and `posture_gain`) and all dynamic history cleared.
     #[must_use]
     pub const fn cleared(&self) -> Self {
-        Self::new(self.mode)
-            .with_validated_posture_gain(self.posture_gain_deg_per_grade)
-            .with_full_params(self.params)
+        Self::with_params(self.params)
     }
 
     /// Last equilibrium current contribution in amps (physical load estimate or
@@ -501,20 +501,28 @@ impl Ride {
     /// Return a phase-current proposal in amps. Vertical acceleration is in
     /// world m/s², gravity removed. Invalid samples discard the entire history.
     pub fn update(&mut self, s: Observation, vertical: f32, bounds: Bounds) -> Option<f32> {
-        self.control(s, vertical, bounds, true, 1., 0., 0.)
+        self.control(
+            s,
+            ControlContext {
+                vertical,
+                bounds,
+                contact_active: true,
+                assistance: 1.,
+                pushback_deg: 0.,
+                roll: 0.,
+            },
+        )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn control(
-        &mut self,
-        s: Observation,
-        vertical: f32,
-        bounds: Bounds,
-        contact_active: bool,
-        assistance: f32,
-        pushback_deg: f32,
-        roll: f32,
-    ) -> Option<f32> {
+    pub(crate) fn control(&mut self, s: Observation, context: ControlContext) -> Option<f32> {
+        let ControlContext {
+            vertical,
+            bounds,
+            contact_active,
+            assistance,
+            pushback_deg,
+            roll,
+        } = context;
         let scale = 0.6075 / self.params.kt_nm_per_a;
         if !(crate::lifecycle::IMU_PERIOD.contains(&s.dt)
             && s.pitch.abs() <= 0.27
@@ -544,9 +552,9 @@ impl Ride {
         );
         self.rate_limit = (self.rate_limit + 100. * s.dt).min(60.);
 
-        let eq_amps = match self.mode {
+        let equilibrium = match self.params.mode() {
             EquilibriumMode::Physical => {
-                if contact_active {
+                let amps = if contact_active {
                     let (eq, lead) = self.update_physical_equilibrium(
                         s,
                         vertical,
@@ -561,50 +569,52 @@ impl Ride {
                     self.speed = s.speed;
                     self.load_n = 0.;
                     0.
-                }
+                };
+                let posture_deg = self.params.posture_gain_deg_per_grade()
+                    * self.estimated_load_ratio()
+                    * crate::clamp_f32(assistance, 0., 1.);
+                EquilibriumOutput { amps, posture_deg }
             }
             EquilibriumMode::Integral => {
                 self.speed = s.speed;
                 self.load_n = 0.;
-                if contact_active && assistance > 0. {
-                    let error_deg = pitch - center + pushback_deg;
-                    let max_i = 30. * scale;
-                    let low_i = (0.70 * bounds.low()).max(-max_i);
-                    let high_i = (0.70 * bounds.high()).min(max_i);
-                    self.integral_a = crate::clamp_f32(
-                        self.integral_a + error_deg * 0.005 * 720. * scale * s.dt,
-                        low_i,
-                        high_i,
-                    );
-                    assistance * self.integral_a
-                } else {
-                    if contact_active {
+                let amps = if contact_active {
+                    if assistance > 0. {
+                        let error_deg = pitch - center + pushback_deg;
+                        let max_i = 30. * scale;
+                        let low_i = (0.70 * bounds.low()).max(-max_i);
+                        let high_i = (0.70 * bounds.high()).min(max_i);
+                        self.integral_a = crate::clamp_f32(
+                            self.integral_a + error_deg * 0.005 * 720. * scale * s.dt,
+                            low_i,
+                            high_i,
+                        );
+                        assistance * self.integral_a
+                    } else {
                         self.integral_a = crate::clamp_f32(
                             self.integral_a,
                             0.70 * bounds.low(),
                             0.70 * bounds.high(),
                         );
-                    } else {
-                        self.integral_a = 0.;
+                        0.
                     }
+                } else {
+                    self.integral_a = 0.;
                     0.
+                };
+                EquilibriumOutput {
+                    amps,
+                    posture_deg: 0.,
                 }
             }
         };
-
-        let posture_deg = if self.mode == EquilibriumMode::Physical {
-            self.posture_gain_deg_per_grade
-                * self.estimated_load_ratio()
-                * crate::clamp_f32(assistance, 0., 1.)
-        } else {
-            0.
-        };
-        let attitude = 20. * (pitch - center + pushback_deg + posture_deg) * scale + rate;
+        let attitude =
+            20. * (pitch - center + pushback_deg + equilibrium.posture_deg) * scale + rate;
         self.last_attitude_a = attitude;
-        self.last_equilibrium_a = eq_amps;
+        self.last_equilibrium_a = equilibrium.amps;
 
         let alpha = relax(core::f32::consts::TAU * 25. * s.dt);
-        let target = bounds.project(attitude + eq_amps);
+        let target = bounds.project(attitude + equilibrium.amps);
         self.filtered = bounds.project(self.filtered + alpha * (target - self.filtered));
         Some(self.filtered)
     }
@@ -616,6 +626,17 @@ mod tests {
 
     const WEIGHT: f32 = 177. * 0.453_592_37 * 9.81;
     const EFFECTIVE_MASS: f32 = 177. * 0.453_592_37 + 0.06 / (0.1325 * 0.1325);
+
+    fn context(bounds: Bounds, assistance: f32, vertical: f32, roll: f32) -> ControlContext {
+        ControlContext {
+            vertical,
+            bounds,
+            contact_active: true,
+            assistance,
+            pushback_deg: 0.,
+            roll,
+        }
+    }
 
     #[test]
     fn posture_gain_parse_bounds_values_before_infallible_configuration() {
@@ -1088,7 +1109,7 @@ mod tests {
             let levels = [1., 0.75, 0.5, 0.25, 0.1, 0.01, 0., 0.01, 0.5, 1.];
             let mut previous: Option<f32> = None;
             for assistance in levels {
-                ride.control(s, 0., bounds, true, assistance, 0., 0.)
+                ride.control(s, context(bounds, assistance, 0., 0.))
                     .unwrap();
                 let equilibrium = ride.equilibrium_amps();
                 if let Some(before) = previous {
@@ -1147,14 +1168,14 @@ mod tests {
         };
         for i in 0..1000 {
             let roll = 25_f32.to_radians();
-            ride.control(s, 0.4, bounds, true, 1., 0., roll).unwrap();
+            ride.control(s, context(bounds, 1., 0.4, roll)).unwrap();
             if i > 10 {
                 assert!(ride.equilibrium_amps().abs() < 0.3);
             }
         }
         for i in 0_u16..1000 {
             let roll = (25.0 * (1.0 - (f32::from(i) / 999.0))).to_radians();
-            ride.control(s, 0.0, bounds, true, 1., 0., roll).unwrap();
+            ride.control(s, context(bounds, 1., 0., roll)).unwrap();
         }
         assert!(
             ride.equilibrium_amps().abs() < 0.3,
@@ -1180,12 +1201,12 @@ mod tests {
             dt: 0.002,
         };
         for _ in 0..100 {
-            ride.control(s, 0., bounds, true, 1., 0., 0.).unwrap();
+            ride.control(s, context(bounds, 1., 0., 0.)).unwrap();
         }
         for i in 0_u16..250 {
             s.speed += 0.4 / 250.0;
             let roll = (30.0 * (f32::from(i) + 1.0) / 250.0).to_radians();
-            ride.control(s, 0., bounds, true, 1., 0., roll).unwrap();
+            ride.control(s, context(bounds, 1., 0., roll)).unwrap();
         }
         assert!(
             ride.equilibrium_amps().abs() < 1.5,
@@ -1195,7 +1216,7 @@ mod tests {
         // A persistent 2.5 A resisting scrub force is visible to the settled observer.
         s.iq = 2.5;
         for _ in 0..1200 {
-            ride.control(s, 0., bounds, true, 1., 0., 30_f32.to_radians())
+            ride.control(s, context(bounds, 1., 0., 30_f32.to_radians()))
                 .unwrap();
         }
         assert!(

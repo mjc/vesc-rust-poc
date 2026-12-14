@@ -119,15 +119,18 @@ impl Trace {
         &mut self,
         recorder: Option<FirmwareDataRecorderBuffer>,
     ) -> Result<(), PackageStartError> {
-        if recorder.as_ref().is_some_and(|buf| buf.len() >= ROW_BYTES) {
-            self.records = recorder.map(|buffer| FixedRecordRing::new(Storage::Recorder(buffer)));
-        } else {
-            drop(recorder);
-            let mut rows = Vec::new();
-            rows.try_reserve_exact(CAPACITY * ROW_BYTES)
-                .map_err(|_| PackageStartError::AllocationFailed)?;
-            rows.resize(CAPACITY * ROW_BYTES, 0);
-            self.records = Some(FixedRecordRing::new(Storage::Heap(rows)));
+        match recorder {
+            Some(buffer) if buffer.len() >= ROW_BYTES => {
+                self.records = Some(FixedRecordRing::new(Storage::Recorder(buffer)));
+            }
+            other => {
+                drop(other);
+                let mut rows = Vec::new();
+                rows.try_reserve_exact(CAPACITY * ROW_BYTES)
+                    .map_err(|_| PackageStartError::AllocationFailed)?;
+                rows.resize(CAPACITY * ROW_BYTES, 0);
+                self.records = Some(FixedRecordRing::new(Storage::Heap(rows)));
+            }
         }
         self.reset();
         Ok(())
@@ -219,14 +222,13 @@ impl Trace {
         };
         let records = self.records.as_ref()?;
         let mut rows = [0; 48];
-        for i in usize::from(index)..usize::from(index) + row_count {
-            if i < records.len() {
-                let mut row = [0; ROW_BYTES];
-                if !records.read_into(i, &mut row) {
-                    return None;
-                }
-                let start = (i - usize::from(index)) * ROW_BYTES;
-                crate::copy_bytes(&mut rows, start, &row);
+        for (i, chunk) in (usize::from(index)..records.len())
+            .take(row_count)
+            .zip(rows.chunks_exact_mut(ROW_BYTES))
+        {
+            let dest: &mut [u8; ROW_BYTES] = chunk.try_into().ok()?;
+            if !records.read_into(i, dest) {
+                return None;
             }
         }
         let CaptureState::Frozen { id, stop } = self.state else {
