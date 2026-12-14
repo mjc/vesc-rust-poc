@@ -237,6 +237,200 @@ impl From<crate::ThreadWorkingAreaSizeError> for PackageStartError {
     }
 }
 
+/// Explicit startup outcome for an optional package resource or handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceStatus<T, E> {
+    /// The optional service was acquired or registered and is active.
+    Active(T),
+    /// Firmware or package configuration does not expose this optional service.
+    Unavailable,
+    /// Startup attempted the optional service and firmware or allocation failed.
+    Failed(E),
+}
+
+impl<T, E> ServiceStatus<T, E> {
+    /// Return whether the optional service is active.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        match self {
+            Self::Active(_) => true,
+            Self::Unavailable | Self::Failed(_) => false,
+        }
+    }
+
+    /// Return whether the optional service was unavailable on this firmware.
+    #[must_use]
+    pub const fn is_unavailable(&self) -> bool {
+        match self {
+            Self::Unavailable => true,
+            Self::Active(_) | Self::Failed(_) => false,
+        }
+    }
+
+    /// Return whether starting the optional service failed with an error.
+    #[must_use]
+    pub const fn is_failed(&self) -> bool {
+        match self {
+            Self::Failed(_) => true,
+            Self::Active(_) | Self::Unavailable => false,
+        }
+    }
+
+    /// Extract the active value when the optional service succeeded.
+    #[must_use]
+    pub fn active(self) -> Option<T> {
+        match self {
+            Self::Active(value) => Some(value),
+            Self::Unavailable | Self::Failed(_) => None,
+        }
+    }
+
+    /// Extract the startup error when the optional service failed.
+    #[must_use]
+    pub fn error(self) -> Option<E> {
+        match self {
+            Self::Failed(error) => Some(error),
+            Self::Active(_) | Self::Unavailable => None,
+        }
+    }
+
+    /// Borrow the active value or startup error by reference.
+    #[must_use]
+    pub const fn as_ref(&self) -> ServiceStatus<&T, &E> {
+        match self {
+            Self::Active(value) => ServiceStatus::Active(value),
+            Self::Unavailable => ServiceStatus::Unavailable,
+            Self::Failed(error) => ServiceStatus::Failed(error),
+        }
+    }
+
+    /// Transform the active value while preserving `Unavailable` and `Failed`.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> ServiceStatus<U, E> {
+        match self {
+            Self::Active(value) => ServiceStatus::Active(f(value)),
+            Self::Unavailable => ServiceStatus::Unavailable,
+            Self::Failed(error) => ServiceStatus::Failed(error),
+        }
+    }
+
+    /// Transform the failure value while preserving `Active` and `Unavailable`.
+    pub fn map_err<F>(self, f: impl FnOnce(E) -> F) -> ServiceStatus<T, F> {
+        match self {
+            Self::Active(value) => ServiceStatus::Active(value),
+            Self::Unavailable => ServiceStatus::Unavailable,
+            Self::Failed(error) => ServiceStatus::Failed(f(error)),
+        }
+    }
+
+    /// Chain a fallible optional-service step on an active value.
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> ServiceStatus<U, E>) -> ServiceStatus<U, E> {
+        match self {
+            Self::Active(value) => f(value),
+            Self::Unavailable => ServiceStatus::Unavailable,
+            Self::Failed(error) => ServiceStatus::Failed(error),
+        }
+    }
+
+    /// Convert an optional capability into `Active` or `Unavailable`.
+    #[must_use]
+    pub fn from_option(value: Option<T>) -> Self {
+        match value {
+            Some(value) => Self::Active(value),
+            None => Self::Unavailable,
+        }
+    }
+
+    /// Convert a fallible startup result into `Active` or `Failed`.
+    #[must_use]
+    pub fn from_result(result: Result<T, E>) -> Self {
+        match result {
+            Ok(value) => Self::Active(value),
+            Err(error) => Self::Failed(error),
+        }
+    }
+
+    /// Convert an optional fallible startup result into `Active`, `Unavailable`, or `Failed`.
+    #[must_use]
+    pub fn from_optional_result(result: Option<Result<T, E>>) -> Self {
+        match result {
+            Some(Ok(value)) => Self::Active(value),
+            Some(Err(error)) => Self::Failed(error),
+            None => Self::Unavailable,
+        }
+    }
+
+    /// Promote this optional service outcome into a required `Result`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original error on `Failed`, or `unavailable()` on `Unavailable`.
+    pub fn into_result(self, unavailable: impl FnOnce() -> E) -> Result<T, E> {
+        match self {
+            Self::Active(value) => Ok(value),
+            Self::Unavailable => Err(unavailable()),
+            Self::Failed(error) => Err(error),
+        }
+    }
+}
+
+fn try_optional_service_with<Ctx, C, T, E>(
+    ctx: &mut Ctx,
+    capabilities: crate::FirmwareCapabilities,
+    probe: impl FnOnce(crate::FirmwareCapabilities) -> Result<C, crate::AbiError>,
+    init: impl FnOnce(&mut Ctx, C) -> Result<T, E>,
+) -> ServiceStatus<T, E> {
+    match probe(capabilities) {
+        Ok(capability) => ServiceStatus::from_result(init(ctx, capability)),
+        Err(_) => ServiceStatus::Unavailable,
+    }
+}
+
+fn try_optional_semaphore_with(
+    capabilities: crate::FirmwareCapabilities,
+) -> ServiceStatus<crate::FirmwareSemaphore, PackageStartError> {
+    if !capabilities
+        .presence()
+        .contains(vescpkg_rs_sys::VescIfAbi::SEM_CREATE)
+    {
+        return ServiceStatus::Unavailable;
+    }
+    match crate::FirmwareSemaphore::new() {
+        Some(semaphore) => ServiceStatus::Active(semaphore),
+        None => ServiceStatus::Failed(PackageStartError::AllocationFailed),
+    }
+}
+
+fn try_optional_audio_with(
+    capabilities: crate::FirmwareCapabilities,
+) -> ServiceStatus<crate::FocAudio, core::convert::Infallible> {
+    match capabilities.audio() {
+        Ok(audio) => ServiceStatus::Active(audio),
+        Err(_) => ServiceStatus::Unavailable,
+    }
+}
+
+fn try_optional_plot_with(
+    firmware: crate::Firmware,
+    title: &core::ffi::CStr,
+    channel: &core::ffi::CStr,
+) -> ServiceStatus<crate::InitializedPlot, crate::PlotError> {
+    match firmware.plot().init(title, channel) {
+        Ok(plot) => ServiceStatus::Active(plot),
+        Err(crate::PlotError::Unavailable) => ServiceStatus::Unavailable,
+        Err(error) => ServiceStatus::Failed(error),
+    }
+}
+
+fn optional_extensions_outcome(
+    result: Result<crate::ExtensionRegistration, PackageStartError>,
+) -> ServiceStatus<crate::ExtensionRegistration, PackageStartError> {
+    match result {
+        Ok(registration) if registration.is_complete() => ServiceStatus::Active(registration),
+        Ok(_) => ServiceStatus::Failed(PackageStartError::ExtensionRegistrationIncomplete),
+        Err(error) => ServiceStatus::Failed(error),
+    }
+}
+
 /// Safe startup context for package authors before runtime state is installed.
 ///
 /// Transition into [`StatefulPackageStart`] with [`Self::install_runtime_state`],
@@ -668,6 +862,80 @@ impl<'info> PackageStart<'info> {
             .ok_or(PackageStartError::ExtensionRegistrationIncomplete)
     }
 
+    /// Run an optional startup probe without aborting package initialization on failure.
+    pub fn try_optional_resource<T, E>(
+        &mut self,
+        init: impl FnOnce(&mut Self) -> ServiceStatus<T, E>,
+    ) -> ServiceStatus<T, E> {
+        init(self)
+    }
+
+    /// Probe an optional firmware capability and run its startup initializer when present.
+    pub fn try_optional_service<C, T, E>(
+        &mut self,
+        probe: impl FnOnce(crate::FirmwareCapabilities) -> Result<C, crate::AbiError>,
+        init: impl FnOnce(&mut Self, C) -> Result<T, E>,
+    ) -> ServiceStatus<T, E> {
+        let capabilities = self.firmware().capabilities();
+        try_optional_service_with(self, capabilities, probe, init)
+    }
+
+    /// Acquire an optional [`crate::FirmwareSemaphore`], distinguishing absence from allocation failure.
+    #[must_use]
+    pub fn try_optional_semaphore(
+        &mut self,
+    ) -> ServiceStatus<crate::FirmwareSemaphore, PackageStartError> {
+        try_optional_semaphore_with(self.firmware().capabilities())
+    }
+
+    /// Probe the optional FOC audio subsystem without failing startup when absent.
+    #[must_use]
+    pub fn try_optional_audio(
+        &mut self,
+    ) -> ServiceStatus<crate::FocAudio, core::convert::Infallible> {
+        try_optional_audio_with(self.firmware().capabilities())
+    }
+
+    /// Initialize an optional firmware plot channel without failing startup when absent.
+    #[must_use]
+    pub fn try_optional_plot(
+        &mut self,
+        title: &core::ffi::CStr,
+        channel: &core::ffi::CStr,
+    ) -> ServiceStatus<crate::InitializedPlot, crate::PlotError> {
+        try_optional_plot_with(self.firmware(), title, channel)
+    }
+
+    /// Register optional stateless `LispBM` extensions and report a typed status instead of failing startup.
+    #[must_use]
+    pub fn register_optional_extensions<const N: usize>(
+        &mut self,
+        descriptors: [crate::ExtensionDescriptor; N],
+    ) -> ServiceStatus<crate::ExtensionRegistration, PackageStartError> {
+        if !self
+            .firmware()
+            .capabilities()
+            .presence()
+            .contains(vescpkg_rs_sys::VescIfAbi::LBM_ADD_EXTENSION)
+        {
+            return ServiceStatus::Unavailable;
+        }
+        optional_extensions_outcome(self.register_extensions_partial(descriptors))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code, reason = "used by init lifecycle unit tests")]
+    pub(crate) fn register_optional_extensions_with<B, const N: usize>(
+        &mut self,
+        lifecycle: &crate::lifecycle_core::PackageLifecycle<B>,
+        descriptors: [crate::ExtensionDescriptor; N],
+    ) -> ServiceStatus<crate::ExtensionRegistration, PackageStartError>
+    where
+        B: crate::bindings::LbmBindings,
+    {
+        optional_extensions_outcome(self.register_extensions_partial_with(lifecycle, descriptors))
+    }
+
     fn finish_inner(&mut self, started: bool) -> bool {
         self.finished = true;
         let running = started || self.extension_image_pinned;
@@ -732,6 +1000,61 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
     fn raw_info_mut(&mut self) -> Option<&mut ffi::LibInfo> {
         // SAFETY: `StatefulPackageStart` owns the exclusive loader borrow for `'info`.
         unsafe { crate::loader_info_mut(self.info.cast()) }
+    }
+
+    /// Take this lifecycle's recorder buffer and distinguish unavailable hardware from duplicate claims.
+    #[must_use]
+    pub fn try_optional_data_recorder_buffer(
+        &mut self,
+    ) -> ServiceStatus<crate::FirmwareDataRecorderBuffer, PackageStartError> {
+        if self.data_recorder_buffer_taken {
+            return ServiceStatus::Failed(PackageStartError::StateAlreadyInstalled);
+        }
+        ServiceStatus::from_option(self.take_data_recorder_buffer())
+    }
+
+    /// Run an optional startup probe without aborting package initialization on failure.
+    pub fn try_optional_resource<T, E>(
+        &mut self,
+        init: impl FnOnce(&mut Self) -> ServiceStatus<T, E>,
+    ) -> ServiceStatus<T, E> {
+        init(self)
+    }
+
+    /// Probe an optional firmware capability and run its startup initializer when present.
+    pub fn try_optional_service<C, T, E>(
+        &mut self,
+        probe: impl FnOnce(crate::FirmwareCapabilities) -> Result<C, crate::AbiError>,
+        init: impl FnOnce(&mut Self, C) -> Result<T, E>,
+    ) -> ServiceStatus<T, E> {
+        let capabilities = self.firmware().capabilities();
+        try_optional_service_with(self, capabilities, probe, init)
+    }
+
+    /// Acquire an optional [`crate::FirmwareSemaphore`], distinguishing absence from allocation failure.
+    #[must_use]
+    pub fn try_optional_semaphore(
+        &mut self,
+    ) -> ServiceStatus<crate::FirmwareSemaphore, PackageStartError> {
+        try_optional_semaphore_with(self.firmware().capabilities())
+    }
+
+    /// Probe the optional FOC audio subsystem without failing startup when absent.
+    #[must_use]
+    pub fn try_optional_audio(
+        &mut self,
+    ) -> ServiceStatus<crate::FocAudio, core::convert::Infallible> {
+        try_optional_audio_with(self.firmware().capabilities())
+    }
+
+    /// Initialize an optional firmware plot channel without failing startup when absent.
+    #[must_use]
+    pub fn try_optional_plot(
+        &mut self,
+        title: &core::ffi::CStr,
+        channel: &core::ffi::CStr,
+    ) -> ServiceStatus<crate::InitializedPlot, crate::PlotError> {
+        try_optional_plot_with(self.firmware(), title, channel)
     }
 
     /// Take this lifecycle's recorder buffer on compatible special firmware or host tests.
@@ -1124,6 +1447,36 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
             .ok_or(PackageStartError::ExtensionRegistrationIncomplete)
     }
 
+    /// Register optional `LispBM` extensions and report a typed status instead of failing startup.
+    #[must_use]
+    pub fn register_optional_extensions<const N: usize>(
+        &mut self,
+        descriptors: [crate::ExtensionDescriptor<S>; N],
+    ) -> ServiceStatus<crate::ExtensionRegistration, PackageStartError> {
+        if !self
+            .firmware()
+            .capabilities()
+            .presence()
+            .contains(vescpkg_rs_sys::VescIfAbi::LBM_ADD_EXTENSION)
+        {
+            return ServiceStatus::Unavailable;
+        }
+        optional_extensions_outcome(self.register_extensions_partial(descriptors))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code, reason = "used by init lifecycle unit tests")]
+    pub(crate) fn register_optional_extensions_with<B, const N: usize>(
+        &mut self,
+        lifecycle: &crate::lifecycle_core::PackageLifecycle<B>,
+        descriptors: [crate::ExtensionDescriptor<S>; N],
+    ) -> ServiceStatus<crate::ExtensionRegistration, PackageStartError>
+    where
+        B: crate::bindings::LbmBindings,
+    {
+        optional_extensions_outcome(self.register_extensions_partial_with(lifecycle, descriptors))
+    }
+
     fn finish_inner(&mut self, started: bool) -> bool {
         self.finished = true;
         // VESC_IF can add LispBM extensions but cannot remove them. Once a
@@ -1263,3 +1616,80 @@ pub fn stop_call_count_for_tests() -> usize {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod optional_service_tests {
+    use super::{PackageStartError, ServiceStatus};
+    use crate::ffi;
+    use crate::test_support::{FakeBindings, stubs};
+
+    #[test]
+    fn service_status_combinators_preserve_active_unavailable_and_failed_states() {
+        let active: ServiceStatus<u32, &'static str> = ServiceStatus::from_option(Some(10));
+        assert!(active.is_active());
+        assert!(!active.is_unavailable());
+        assert!(!active.is_failed());
+        assert_eq!(active.as_ref().active(), Some(&10));
+        assert_eq!(active.map(|v| v * 2).active(), Some(20));
+        assert_eq!(
+            active
+                .and_then(|v| ServiceStatus::Active(v + 5))
+                .into_result(|| "missing"),
+            Ok(15)
+        );
+
+        let unavailable: ServiceStatus<u32, &'static str> = ServiceStatus::from_option(None);
+        assert!(unavailable.is_unavailable());
+        assert_eq!(unavailable.error(), None);
+        assert_eq!(
+            unavailable.into_result(|| "unavailable"),
+            Err("unavailable")
+        );
+
+        let failed: ServiceStatus<u32, u8> = ServiceStatus::from_optional_result(Some(Err(7)));
+        assert!(failed.is_failed());
+        assert_eq!(failed.map_err(|e| e + 1).error(), Some(8));
+        assert_eq!(
+            ServiceStatus::<u32, u8>::from_optional_result(None),
+            ServiceStatus::Unavailable
+        );
+        assert_eq!(
+            ServiceStatus::<u32, u8>::from_result(Ok(3)),
+            ServiceStatus::Active(3)
+        );
+    }
+
+    #[test]
+    fn register_optional_extensions_with_reports_complete_and_incomplete_statuses() {
+        let mut info = ffi::LibInfo {
+            stop_fun: None,
+            arg: core::ptr::null_mut(),
+            base_addr: 0x2000,
+        };
+        let accepting = FakeBindings::new();
+        let lifecycle = crate::lifecycle_core::PackageLifecycle::new(&accepting);
+        let mut start = super::PackageStart::from_lib_info(&mut info);
+        start.install_stop_hook().unwrap();
+        let first = crate::ExtensionDescriptor::from_handler(
+            crate::extension_name!("ext-opt-a"),
+            stubs::extension_handler,
+        );
+        let second = crate::ExtensionDescriptor::from_handler(
+            crate::extension_name!("ext-opt-b"),
+            stubs::extension_handler,
+        );
+
+        assert_eq!(
+            start.register_optional_extensions_with(&lifecycle, [first]),
+            ServiceStatus::Active(crate::ExtensionRegistration::new(1, 1))
+        );
+
+        let partial = FakeBindings::with_add_results([true, false]);
+        let partial_lifecycle = crate::lifecycle_core::PackageLifecycle::new(&partial);
+        assert_eq!(
+            start.register_optional_extensions_with(&partial_lifecycle, [first, second]),
+            ServiceStatus::Failed(PackageStartError::ExtensionRegistrationIncomplete)
+        );
+        assert!(start.finish_start(false));
+    }
+}

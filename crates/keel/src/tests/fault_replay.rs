@@ -1,0 +1,139 @@
+use super::*;
+use vescpkg_rs::test_support::FirmwareTest;
+
+#[test]
+fn invalid_imu_period_releases_output_through_the_registered_callback() {
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel");
+    let mut worker = package.worker::<Worker>().expect("start worker");
+
+    fw.set_clock_ticks(20);
+    package
+        .imu_read::<Sample>(pitch_rate_imu_sample())
+        .expect("registered IMU callback");
+    worker.step().expect("process initial safe sample");
+
+    package
+        .with_state_mut(|session| {
+            session.control = ControlState::Driving {
+                mode: ArmedMode::Ride,
+                command: Command {
+                    time: TimestampTicks::from_ticks(20),
+                    issued: Current::from_amps(4.0),
+                },
+            };
+        })
+        .expect("live package state");
+
+    fw.set_clock_ticks(40);
+    package
+        .imu_read::<Sample>(imu_sample_with_period(0.02))
+        .expect("registered IMU callback");
+
+    package
+        .with_state(|session| {
+            assert!(matches!(
+                session.control,
+                ControlState::ArmedIdle {
+                    mode: ArmedMode::Ride,
+                    stage: IdleStage::Stopped(Stop::Sensor),
+                }
+            ));
+        })
+        .expect("live package state");
+    assert_eq!(fw.motor_release_count(), 1);
+    assert_eq!(fw.current_command_count(), 0);
+    assert!(package.stop());
+}
+
+#[test]
+fn motor_fault_releases_a_driving_session_through_the_registered_callback() {
+    use vescpkg_rs::{FirmwareFault, FirmwareFaultId};
+
+    let fault = FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet);
+    let fw = FirmwareTest::new().with_firmware_fault(fault);
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel");
+    let mut worker = package.worker::<Worker>().expect("start worker");
+
+    fw.set_clock_ticks(20);
+    package
+        .imu_read::<Sample>(pitch_rate_imu_sample())
+        .expect("registered IMU callback");
+    worker.step().expect("process fault sample");
+
+    package
+        .with_state_mut(|session| {
+            session.control = ControlState::Driving {
+                mode: ArmedMode::Ride,
+                command: Command {
+                    time: TimestampTicks::from_ticks(20),
+                    issued: Current::from_amps(4.0),
+                },
+            };
+        })
+        .expect("live package state");
+
+    fw.set_clock_ticks(40);
+    package
+        .imu_read::<Sample>(pitch_rate_imu_sample())
+        .expect("registered IMU callback");
+
+    package
+        .with_state(|session| {
+            assert!(matches!(
+                session.control,
+                ControlState::ArmedIdle {
+                    mode: ArmedMode::Ride,
+                    stage: IdleStage::Stopped(Stop::Limits),
+                }
+            ));
+            assert_eq!(session.firmware_fault, Some(fault));
+        })
+        .expect("live package state");
+    assert_eq!(fw.motor_release_count(), 1);
+    assert_eq!(fw.current_command_count(), 0);
+    assert!(package.stop());
+}
+
+#[test]
+fn eeprom_read_failure_during_real_worker_start_falls_back_without_output() {
+    use vescpkg_rs::EepromWordOffset;
+
+    let fw = FirmwareTest::new();
+    fw.fail_eeprom_read(EepromWordOffset::from_index(112));
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel");
+    let mut worker = package
+        .worker::<Worker>()
+        .expect("start worker with failed EEPROM read");
+
+    fw.set_clock_ticks(20);
+    package
+        .imu_read::<Sample>(pitch_rate_imu_sample())
+        .expect("registered IMU callback");
+    worker.step().expect("process sample after EEPROM fallback");
+
+    package
+        .with_state(|session| {
+            assert_eq!(session.settings.drive_current(), Current::from_amps(60.0));
+            assert!(!session.is_driving());
+        })
+        .expect("live package state");
+    assert_eq!(fw.current_command_count(), 0);
+    assert!(package.stop());
+}
+
+fn imu_sample_with_period(period: f32) -> vescpkg_rs::ImuReadSample {
+    let sample = pitch_rate_imu_sample();
+    vescpkg_rs::ImuReadSample::from_parts(
+        sample.acceleration(),
+        sample.angular_rate(),
+        sample.magnetic_field(),
+        VescSeconds::from_seconds(period),
+    )
+}

@@ -8,13 +8,14 @@ use vescpkg_rs::{
     BrakeCurrent, BrakeCurrentRelative, Charge, Current, CurrentOffDelay, CurrentRelative,
     DCurrent, DirectionalMotorCurrent, Distance, DutyCycle, DutyCycleLimit, ElectricalSpeed,
     Energy, EnergyCounterReset, FirmwareFault, FirmwareFaultId, FirmwareFaultWireCode,
-    HandbrakeCurrent, HandbrakeRelative, InputCurrent, MosfetTemperature, MotorCurrent,
-    MotorCurrentLimit, MotorReleaseOutcome, MotorSelection, MotorTemperature, OdometerMeters,
-    OpenLoopCurrent, OpenLoopPhase, PeakMosfetTemperature, PeakMotorTemperature, PidPosition,
-    PidPositionOffsetPersistence, PwmCallbackError, Ratio, Rpm, SignedRatio, SignedTripDistance,
-    Speed, TachometerReset, TachometerSteps, Temperature, TemperatureLimitEnd,
-    TemperatureLimitStart, TotalMotorCurrent, TripDistance, VehicleSpeed, VescSeconds,
-    WattHoursRemaining,
+    HandbrakeCurrent, HandbrakeRelative, InputCurrent, InputError, MosfetTemperature,
+    MotorCommandError, MotorCommandSession, MotorCurrent, MotorCurrentLimit, MotorReleaseOutcome,
+    MotorSelection, MotorSessionError, MotorTemperature, OdometerMeters, OpenLoopCurrent,
+    OpenLoopPhase, PackageStart, PackageStartError, PeakMosfetTemperature, PeakMotorTemperature,
+    PidPosition, PidPositionOffsetPersistence, PwmCallbackError, Ratio, Rpm, SignedRatio,
+    SignedTripDistance, Speed, StatefulPackageStart, TachometerReset, TachometerSteps, Temperature,
+    TemperatureLimitEnd, TemperatureLimitStart, TotalMotorCurrent, TripDistance, VehicleSpeed,
+    VescIfPresence, VescPackage, VescSeconds, WattHoursRemaining,
 };
 
 unsafe extern "C" fn test_pwm_callback() {}
@@ -670,4 +671,325 @@ fn advanced_foc_rejects_non_finite_commands_before_ffi() {
             Err(vescpkg_rs::AdvancedFocError::NonFinite)
         );
     }
+}
+
+fn motor_command_trace(
+    firmware: &vescpkg_rs::test_support::FirmwareTest,
+) -> (usize, usize, usize, usize, usize) {
+    (
+        firmware.current_command_count(),
+        firmware.duty_command_count(),
+        firmware.brake_current_command_count(),
+        firmware.current_off_delay_count(),
+        firmware.reset_timeout_count(),
+    )
+}
+
+#[test]
+fn motor_session_rejects_failed_preconditions_without_stray_inhibit_or_commands() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let motor = firmware.motor();
+    let inputs = firmware.inputs();
+
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+    assert_eq!(firmware.motor_release_count(), 0);
+    assert!(!firmware.shutdown_disabled());
+
+    // Missing motor ABI capabilities.
+    firmware.set_presence(VescIfPresence::empty());
+    assert_eq!(
+        motor.begin_session(inputs).err(),
+        Some(MotorSessionError::CapabilityUnavailable)
+    );
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+    assert_eq!(firmware.motor_release_count(), 0);
+    drop(firmware);
+
+    // Missing shutdown-inhibit capability.
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    firmware.set_shutdown_disable_supported(false);
+    assert_eq!(
+        firmware.motor().begin_session(firmware.inputs()).err(),
+        Some(MotorSessionError::CapabilityUnavailable)
+    );
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+    drop(firmware);
+
+    // Missing output-disabled capability.
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    firmware.set_output_disabled_available(false);
+    assert_eq!(
+        firmware.motor().begin_session(firmware.inputs()).err(),
+        Some(MotorSessionError::CapabilityUnavailable)
+    );
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+    drop(firmware);
+
+    // Firmware reports output disabled.
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    assert_eq!(
+        MotorCommandSession::acquire_with_output_probe(firmware.motor(), firmware.inputs(), || Ok(
+            true
+        ),)
+        .err(),
+        Some(MotorSessionError::OutputDisabled)
+    );
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+    assert_eq!(firmware.motor_release_count(), 0);
+    drop(firmware);
+
+    // Exclusive ownership: already owned by another session or shutdown guard.
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let active = firmware
+        .motor()
+        .begin_session(firmware.inputs())
+        .expect("initial motor session");
+    assert!(firmware.shutdown_disabled());
+    assert_eq!(
+        firmware.motor().begin_session(firmware.inputs()).err(),
+        Some(MotorSessionError::AlreadyOwned)
+    );
+    assert!(firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+    drop(active);
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(firmware.motor_release_count(), 1);
+
+    let external_inhibit = firmware.inputs().inhibit_shutdown().expect("inhibit");
+    assert_eq!(
+        MotorCommandSession::acquire(firmware.motor(), firmware.inputs()).err(),
+        Some(MotorSessionError::AlreadyOwned)
+    );
+    assert!(firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+    assert_eq!(firmware.motor_release_count(), 1);
+    drop(external_inhibit);
+    assert!(!firmware.shutdown_disabled());
+}
+
+#[test]
+fn motor_session_commands_and_consuming_end_verify_live_ownership() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+
+    let mut session = firmware
+        .motor()
+        .begin_session(firmware.inputs())
+        .expect("begin motor session");
+    assert!(session.is_active());
+    assert!(firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+
+    session.reset_timeout().expect("reset timeout");
+    session
+        .set_current_off_delay(CurrentOffDelay::new(VescSeconds::from_seconds(0.05)))
+        .expect("off delay");
+    session
+        .set_current(MotorCurrent::new(Current::from_amps(6.5)))
+        .expect("set current");
+    session
+        .set_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(0.3)))
+        .expect("set duty");
+    session
+        .set_brake_current(BrakeCurrent::new(Current::from_amps(2.5)))
+        .expect("set brake");
+    session
+        .set_handbrake(HandbrakeCurrent::new(Current::from_amps(1.5)))
+        .expect("set handbrake");
+    session
+        .set_pid_speed(ElectricalSpeed::new(Rpm::from_revolutions_per_minute(
+            1200.0,
+        )))
+        .expect("set pid speed");
+    session
+        .set_pid_position(PidPosition::new(Angle::from_degrees(45.0)))
+        .expect("set pid pos");
+    session
+        .select_motor(MotorSelection::Motor1)
+        .expect("select motor");
+
+    assert_eq!(
+        session.set_current(MotorCurrent::new(Current::from_amps(f32::NAN))),
+        Err(MotorCommandError::NonFinite)
+    );
+    assert!(session.is_active());
+
+    let trace_before_end = motor_command_trace(&firmware);
+    assert_eq!(trace_before_end, (1, 1, 1, 1, 1));
+    assert_eq!(firmware.commanded_current().current().as_amps(), 6.5);
+    assert_eq!(firmware.commanded_duty().ratio().as_ratio(), 0.3);
+    assert_eq!(firmware.commanded_brake_current().current().as_amps(), 2.5);
+
+    let outcome = session
+        .end(VescSeconds::from_seconds(0.1))
+        .expect("consuming end");
+    assert_eq!(outcome, MotorReleaseOutcome::Released);
+    assert_eq!(firmware.motor_release_count(), 1);
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), trace_before_end);
+
+    let next = firmware
+        .motor()
+        .begin_session(firmware.inputs())
+        .expect("reacquire after end");
+    drop(next);
+    assert_eq!(firmware.motor_release_count(), 2);
+    assert!(!firmware.shutdown_disabled());
+}
+
+#[test]
+fn motor_session_handles_timed_out_and_non_finite_release_without_leaking_inhibit() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    let mut session = firmware
+        .motor()
+        .begin_session(firmware.inputs())
+        .expect("begin session");
+    session
+        .set_current(MotorCurrent::new(Current::from_amps(4.0)))
+        .expect("set current");
+    let trace_after_command = motor_command_trace(&firmware);
+
+    let outcome = session
+        .end_with_release_wait(VescSeconds::from_seconds(0.05), |_, _| {
+            Ok(MotorReleaseOutcome::TimedOut)
+        })
+        .expect("timed-out release returns outcome");
+    assert_eq!(outcome, MotorReleaseOutcome::TimedOut);
+    assert_eq!(firmware.motor_release_count(), 1);
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), trace_after_command);
+
+    let session = firmware
+        .motor()
+        .begin_session(firmware.inputs())
+        .expect("reacquire after timeout");
+    assert_eq!(
+        session.end(VescSeconds::from_seconds(f32::NAN)),
+        Err(MotorCommandError::NonFinite)
+    );
+    assert_eq!(firmware.motor_release_count(), 2);
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), trace_after_command);
+}
+
+#[test]
+fn motor_session_drop_cleans_up_on_handler_failure_and_unwind() {
+    fn failing_handler(
+        firmware: &vescpkg_rs::test_support::FirmwareTest,
+    ) -> Result<(), InputError> {
+        let mut session = firmware
+            .motor()
+            .begin_session(firmware.inputs())
+            .expect("begin session");
+        session
+            .set_current(MotorCurrent::new(Current::from_amps(3.0)))
+            .expect("set current");
+        Err(InputError::FirmwareRejected)
+    }
+
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+
+    let result = failing_handler(&firmware);
+    assert_eq!(result, Err(InputError::FirmwareRejected));
+    assert_eq!(firmware.motor_release_count(), 1);
+    assert!(!firmware.shutdown_disabled());
+
+    let trace_before_unwind = motor_command_trace(&firmware);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut session = firmware
+            .motor()
+            .begin_session(firmware.inputs())
+            .expect("begin session before panic");
+        session
+            .set_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(-0.15)))
+            .expect("set duty");
+        panic!("simulated handler failure");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(firmware.motor_release_count(), 2);
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(
+        motor_command_trace(&firmware),
+        (
+            trace_before_unwind.0,
+            trace_before_unwind.1 + 1,
+            trace_before_unwind.2,
+            trace_before_unwind.3,
+            trace_before_unwind.4,
+        )
+    );
+
+    let recovered = firmware
+        .motor()
+        .begin_session(firmware.inputs())
+        .expect("reacquire after panic cleanup");
+    drop(recovered);
+    assert_eq!(firmware.motor_release_count(), 3);
+    assert!(!firmware.shutdown_disabled());
+}
+
+#[derive(Default)]
+struct MotorSessionPackageState {
+    session: Option<MotorCommandSession>,
+}
+
+struct MotorSessionPackage;
+
+impl VescPackage for MotorSessionPackage {
+    type State = MotorSessionPackageState;
+
+    fn start(
+        start: PackageStart<'_>,
+    ) -> Result<StatefulPackageStart<'_, Self::State>, PackageStartError> {
+        start.install_runtime_state(MotorSessionPackageState::default())
+    }
+}
+
+vescpkg_rs::vesc_package!(
+    MotorSessionPackage,
+    state = MotorSessionPackageState,
+    library
+);
+
+#[test]
+fn package_unload_drops_motor_session_and_restores_shutdown_inhibition() {
+    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+    assert_eq!(motor_command_trace(&firmware), (0, 0, 0, 0, 0));
+
+    let pkg = firmware
+        .start_package::<MotorSessionPackage>()
+        .expect("start motor package");
+    pkg.with_state_mut(|state| {
+        let mut session = firmware
+            .motor()
+            .begin_session(firmware.inputs())
+            .expect("acquire motor session in package");
+        session
+            .set_current(MotorCurrent::new(Current::from_amps(5.0)))
+            .expect("apply motor current");
+        state.session = Some(session);
+    })
+    .expect("state access");
+
+    assert!(firmware.shutdown_disabled());
+    assert_eq!(firmware.motor_release_count(), 0);
+    let trace_while_active = motor_command_trace(&firmware);
+    assert_eq!(trace_while_active, (1, 0, 0, 0, 0));
+
+    assert!(pkg.stop());
+    assert_eq!(firmware.motor_release_count(), 1);
+    assert!(!firmware.shutdown_disabled());
+    assert_eq!(motor_command_trace(&firmware), trace_while_active);
+
+    let next = firmware
+        .motor()
+        .begin_session(firmware.inputs())
+        .expect("reacquire after package unload");
+    drop(next);
+    assert_eq!(firmware.motor_release_count(), 2);
+    assert!(!firmware.shutdown_disabled());
 }

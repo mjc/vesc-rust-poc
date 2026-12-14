@@ -40,11 +40,47 @@ pub enum MotorReleaseOutcome {
 pub enum MotorCommandError {
     /// A floating-point command value is NaN or infinite.
     NonFinite,
+    /// The motor command session has already ended and no longer owns output.
+    SessionInactive,
 }
 
 impl_error!(MotorCommandError {
     NonFinite => "motor command must be finite",
+    SessionInactive => "motor command session is no longer active",
 });
+
+/// Failure while acquiring exclusive scoped motor output ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MotorSessionError {
+    /// Firmware requested that applications keep motor output disabled.
+    OutputDisabled,
+    /// Required motor or safety capabilities are not exposed by firmware.
+    CapabilityUnavailable,
+    /// Another active session or shutdown-inhibit guard already owns motor output.
+    AlreadyOwned,
+    /// Firmware rejected the session safety setup.
+    FirmwareRejected,
+}
+
+impl_error!(MotorSessionError {
+    OutputDisabled => "firmware has disabled motor output",
+    CapabilityUnavailable => "required motor or safety capabilities are unavailable",
+    AlreadyOwned => "motor output session or shutdown inhibit is already owned",
+    FirmwareRejected => "firmware rejected motor session safety setup",
+});
+
+impl MotorSessionError {
+    const fn from_input_error(error: crate::InputError) -> Self {
+        match error {
+            crate::InputError::Unsupported | crate::InputError::InvalidValue => {
+                Self::CapabilityUnavailable
+            }
+            crate::InputError::FirmwareRejected => Self::FirmwareRejected,
+            crate::InputError::Busy => Self::AlreadyOwned,
+        }
+    }
+}
 
 #[cfg_attr(test, allow(dead_code))]
 fn ensure_finite(value: f32) -> Result<(), MotorCommandError> {
@@ -1059,6 +1095,254 @@ impl MotorTelemetry for FirmwareMotorTelemetry {
     }
 }
 
+/// Scoped exclusive ownership of motor output paired with firmware shutdown inhibition.
+///
+/// Acquire via [`FirmwareMotorOutput::begin_session`] or
+/// [`MotorCommandSession::acquire`] after verifying motor ABI capabilities,
+/// `output_disabled == false`, and exclusive [`crate::ShutdownInhibit`]
+/// ownership.
+///
+/// Command methods require live `&mut self` ownership. Calling [`Self::end`]
+/// releases motor output, waits up to `timeout` for release, and restores
+/// automatic shutdown. Dropping the session on any path releases motor output
+/// and restores automatic shutdown without waiting or panicking.
+#[must_use = "dropping MotorCommandSession immediately releases motor output and restores automatic shutdown"]
+pub struct MotorCommandSession {
+    motor: FirmwareMotorOutput,
+    inhibit: Option<crate::ShutdownInhibit>,
+    _not_sync: core::marker::PhantomData<core::cell::Cell<()>>,
+}
+
+impl MotorCommandSession {
+    /// Acquire exclusive motor output ownership after verifying motor and safety preconditions.
+    pub fn acquire(
+        motor: FirmwareMotorOutput,
+        inputs: crate::FirmwareInputs,
+    ) -> Result<Self, MotorSessionError> {
+        Self::acquire_with_probes(
+            motor,
+            inputs,
+            || crate::FirmwareCapabilities::current().motor().is_ok(),
+            || inputs.output_disabled(),
+        )
+    }
+
+    fn acquire_with_probes(
+        motor: FirmwareMotorOutput,
+        inputs: crate::FirmwareInputs,
+        motor_capable: impl FnOnce() -> bool,
+        output_disabled: impl FnOnce() -> Result<bool, crate::InputError>,
+    ) -> Result<Self, MotorSessionError> {
+        if !motor_capable() {
+            return Err(MotorSessionError::CapabilityUnavailable);
+        }
+        match output_disabled() {
+            Ok(true) => return Err(MotorSessionError::OutputDisabled),
+            Ok(false) => {}
+            Err(error) => return Err(MotorSessionError::from_input_error(error)),
+        }
+        let inhibit = inputs
+            .inhibit_shutdown()
+            .map_err(MotorSessionError::from_input_error)?;
+        Ok(Self {
+            motor,
+            inhibit: Some(inhibit),
+            _not_sync: core::marker::PhantomData,
+        })
+    }
+
+    #[cfg(all(feature = "test-support", not(target_arch = "arm")))]
+    #[doc(hidden)]
+    pub fn acquire_with_output_probe(
+        motor: FirmwareMotorOutput,
+        inputs: crate::FirmwareInputs,
+        output_disabled: impl FnOnce() -> Result<bool, crate::InputError>,
+    ) -> Result<Self, MotorSessionError> {
+        Self::acquire_with_probes(
+            motor,
+            inputs,
+            || crate::FirmwareCapabilities::current().motor().is_ok(),
+            output_disabled,
+        )
+    }
+
+    #[cfg(all(feature = "test-support", not(target_arch = "arm")))]
+    #[doc(hidden)]
+    pub fn end_with_release_wait(
+        mut self,
+        timeout: VescSeconds,
+        wait: impl FnOnce(
+            &FirmwareMotorOutput,
+            VescSeconds,
+        ) -> Result<MotorReleaseOutcome, MotorCommandError>,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError> {
+        self.end_inner(timeout, wait)
+    }
+
+    fn ensure_live(&self) -> Result<(), MotorCommandError> {
+        if self.inhibit.is_some() {
+            Ok(())
+        } else {
+            Err(MotorCommandError::SessionInactive)
+        }
+    }
+
+    /// Return whether this session still holds live motor and shutdown-inhibit ownership.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.inhibit.is_some()
+    }
+
+    /// Return whether controller DC calibration has completed.
+    #[must_use]
+    pub fn dc_calibration_done(&self) -> bool {
+        self.motor.dc_calibration_done()
+    }
+
+    /// Return the resolved active motor (`1` or `2`), honoring ISR context and fallback from `0`.
+    pub fn active_motor(&self) -> Result<ActiveMotor, ActiveMotorError> {
+        self.motor.active_motor()
+    }
+
+    /// Return the firmware-selected motor-control thread.
+    pub fn selected_motor(&self) -> Result<MotorSelection, MotorSelectionError> {
+        self.motor.selected_motor()
+    }
+
+    /// Select the active firmware motor-control thread while this session is live.
+    pub fn select_motor(&mut self, motor: MotorSelection) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.select_motor(motor);
+        Ok(())
+    }
+
+    /// Refresh the controller's motor-command watchdog timeout while this session is live.
+    pub fn reset_timeout(&mut self) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.reset_timeout();
+        Ok(())
+    }
+
+    /// Set the delay used when the controller turns current off.
+    pub fn set_current_off_delay(
+        &mut self,
+        delay: CurrentOffDelay,
+    ) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_current_off_delay(delay)
+    }
+
+    /// Apply a signed motor-current command.
+    pub fn set_current(&mut self, current: MotorCurrent) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_current(current)
+    }
+
+    /// Apply a normalized relative motor-current command.
+    pub fn set_current_relative(
+        &mut self,
+        current: CurrentRelative,
+    ) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_current_relative(current);
+        Ok(())
+    }
+
+    /// Apply a normalized relative braking-current command.
+    pub fn set_brake_current_relative(
+        &mut self,
+        current: BrakeCurrentRelative,
+    ) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_brake_current_relative(current);
+        Ok(())
+    }
+
+    /// Apply a firmware PID speed target.
+    pub fn set_pid_speed(&mut self, speed: ElectricalSpeed) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_pid_speed(speed)
+    }
+
+    /// Apply a firmware PID position target.
+    pub fn set_pid_position(&mut self, position: PidPosition) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_pid_position(position)
+    }
+
+    /// Apply a duty-cycle command.
+    pub fn set_duty_cycle(&mut self, duty: DutyCycle) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_duty_cycle(duty);
+        Ok(())
+    }
+
+    /// Apply a duty-cycle command without firmware ramping.
+    pub fn set_duty_cycle_without_ramping(
+        &mut self,
+        duty: DutyCycle,
+    ) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_duty_cycle_without_ramping(duty);
+        Ok(())
+    }
+
+    /// Apply a braking-current command.
+    pub fn set_brake_current(&mut self, current: BrakeCurrent) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_brake_current(current)
+    }
+
+    /// Apply a handbrake-current command.
+    pub fn set_handbrake(&mut self, current: HandbrakeCurrent) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_handbrake(current)
+    }
+
+    /// Apply a relative handbrake command.
+    pub fn set_handbrake_relative(
+        &mut self,
+        current: HandbrakeRelative,
+    ) -> Result<(), MotorCommandError> {
+        self.ensure_live()?;
+        self.motor.set_handbrake_relative(current);
+        Ok(())
+    }
+
+    fn end_inner(
+        &mut self,
+        timeout: VescSeconds,
+        wait: impl FnOnce(
+            &FirmwareMotorOutput,
+            VescSeconds,
+        ) -> Result<MotorReleaseOutcome, MotorCommandError>,
+    ) -> Result<MotorReleaseOutcome, MotorCommandError> {
+        let Some(inhibit) = self.inhibit.take() else {
+            return Err(MotorCommandError::SessionInactive);
+        };
+        self.motor.release_motor();
+        let outcome = wait(&self.motor, timeout);
+        drop(inhibit);
+        outcome
+    }
+
+    /// Release motor output, wait up to `timeout` for firmware release, and restore shutdown.
+    pub fn end(mut self, timeout: VescSeconds) -> Result<MotorReleaseOutcome, MotorCommandError> {
+        self.end_inner(timeout, |motor, duration| {
+            motor.wait_for_motor_release(duration)
+        })
+    }
+}
+
+impl Drop for MotorCommandSession {
+    fn drop(&mut self) {
+        if let Some(inhibit) = self.inhibit.take() {
+            self.motor.release_motor();
+            drop(inhibit);
+        }
+    }
+}
+
 /// Concrete `Copy` handle for live firmware motor output commands.
 #[derive(Debug, Clone, Copy)]
 pub struct FirmwareMotorOutput {
@@ -1068,6 +1352,14 @@ pub struct FirmwareMotorOutput {
 impl FirmwareMotorOutput {
     pub(crate) const fn new() -> Self {
         Self { _private: () }
+    }
+
+    /// Acquire exclusive scoped motor output ownership paired with shutdown inhibition.
+    pub fn begin_session(
+        &self,
+        inputs: crate::FirmwareInputs,
+    ) -> Result<MotorCommandSession, MotorSessionError> {
+        MotorCommandSession::acquire(*self, inputs)
     }
 
     /// Return whether controller DC calibration has completed.
@@ -1439,5 +1731,32 @@ mod tests {
         assert_eq!(limits.for_current(Current::from_amps(-1.0)), 10);
         assert_eq!(limits.positive(), 20);
         assert_eq!(limits.negative(), 10);
+    }
+
+    #[test]
+    fn motor_command_session_preconditions_reject_missing_capability_and_disabled_output() {
+        let motor = super::FirmwareMotorOutput::new();
+        let inputs = crate::FirmwareInputs::new();
+
+        assert_eq!(
+            super::MotorCommandSession::acquire_with_probes(motor, inputs, || false, || Ok(false))
+                .err(),
+            Some(super::MotorSessionError::CapabilityUnavailable)
+        );
+        assert_eq!(
+            super::MotorCommandSession::acquire_with_probes(motor, inputs, || true, || Ok(true))
+                .err(),
+            Some(super::MotorSessionError::OutputDisabled)
+        );
+        assert_eq!(
+            super::MotorCommandSession::acquire_with_probes(
+                motor,
+                inputs,
+                || true,
+                || Err(crate::InputError::Unsupported),
+            )
+            .err(),
+            Some(super::MotorSessionError::CapabilityUnavailable)
+        );
     }
 }
