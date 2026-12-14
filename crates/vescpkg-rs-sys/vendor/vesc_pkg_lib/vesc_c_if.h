@@ -672,6 +672,9 @@ typedef struct {
 
 	// Functions below were added in firmware 7.00
 	void (*foc_set_fw_override)(float current);
+
+	// Provisional bulk custom EEPROM extension (mjc/bldc#31, unmerged/subject to slot change; NULL on older firmware)
+	bool (*store_eeprom_vars)(const eeprom_var *values, int start_address, size_t count);
 } vesc_c_if;
 
 typedef struct {

@@ -904,6 +904,85 @@ pub struct Eeprom<'effects> {
     effects: &'effects crate::FirmwareEffects,
 }
 
+#[cfg(feature = "provisional-bulk-eeprom")]
+const BULK_WRITE_CHUNK_WORDS: usize = 32;
+#[cfg(all(
+    feature = "provisional-bulk-eeprom",
+    feature = "test-support",
+    not(test)
+))]
+const PROVISIONAL_BULK_FW_UNCHECKED: u8 = 0;
+#[cfg(feature = "provisional-bulk-eeprom")]
+const PROVISIONAL_BULK_FW_SUPPORTED: u8 = 1;
+#[cfg(feature = "provisional-bulk-eeprom")]
+const PROVISIONAL_BULK_FW_UNSUPPORTED: u8 = 2;
+
+#[cfg(all(
+    feature = "provisional-bulk-eeprom",
+    feature = "test-support",
+    not(test)
+))]
+pub(crate) fn reset_provisional_bulk_eeprom_cache() {
+    if let Some(probe) = crate::runtime::enter_runtime_probe() {
+        probe.provisional_bulk_eeprom_state.store(
+            PROVISIONAL_BULK_FW_UNCHECKED,
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+}
+
+#[cfg(all(
+    not(feature = "provisional-bulk-eeprom"),
+    feature = "test-support",
+    not(test)
+))]
+pub(crate) fn reset_provisional_bulk_eeprom_cache() {}
+
+#[cfg(feature = "provisional-bulk-eeprom")]
+fn bulk_slot_present_on_target() -> bool {
+    #[cfg(all(feature = "test-support", not(test)))]
+    {
+        crate::test_ffi::bulk_eeprom_slot_present()
+    }
+    #[cfg(not(all(feature = "test-support", not(test))))]
+    {
+        crate::FirmwareCapabilities::current().has_provisional_bulk_eeprom_slot()
+    }
+}
+
+#[cfg(feature = "provisional-bulk-eeprom")]
+#[cfg_attr(target_arch = "arm", inline(never))]
+pub(crate) fn provisional_bulk_eeprom_permitted() -> bool {
+    use core::sync::atomic::Ordering;
+
+    if !bulk_slot_present_on_target() {
+        return false;
+    }
+    let Some(probe) = crate::runtime::enter_runtime_probe() else {
+        return false;
+    };
+    match probe.provisional_bulk_eeprom_state.load(Ordering::Acquire) {
+        PROVISIONAL_BULK_FW_SUPPORTED => return true,
+        PROVISIONAL_BULK_FW_UNSUPPORTED => return false,
+        _ => {}
+    }
+    match crate::commands::Commands::new().probe_fw_version_with(probe.as_state()) {
+        Ok((7, 0)) => {
+            probe
+                .provisional_bulk_eeprom_state
+                .store(PROVISIONAL_BULK_FW_SUPPORTED, Ordering::Release);
+            true
+        }
+        Ok(_) | Err(crate::CommandError::Unavailable) => {
+            probe
+                .provisional_bulk_eeprom_state
+                .store(PROVISIONAL_BULK_FW_UNSUPPORTED, Ordering::Release);
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 impl<'effects> Eeprom<'effects> {
     pub(crate) const fn new(effects: &'effects crate::FirmwareEffects) -> Self {
         Self { effects }
@@ -986,8 +1065,63 @@ impl<'effects> Eeprom<'effects> {
         if words.len() != range.word_count() {
             return Err(EepromError::WordCountMismatch);
         }
+        #[cfg(feature = "provisional-bulk-eeprom")]
+        if provisional_bulk_eeprom_permitted() {
+            let mut offset = range.start().as_offset();
+            for chunk in words.chunks(BULK_WRITE_CHUNK_WORDS) {
+                self.write_words_chunk(offset, chunk)?;
+                offset = offset.checked_add(chunk.len())?;
+            }
+            return Ok(());
+        }
         for (offset, word) in range.offsets().zip(words.iter().copied()) {
             self.write(offset.as_offset(), word)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "provisional-bulk-eeprom")]
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn write_words_chunk(
+        self,
+        offset: EepromWordOffset,
+        chunk: &[EepromWord],
+    ) -> Result<(), EepromError> {
+        let mut raw = [crate::ffi::EepromVar { as_u32: 0 }; BULK_WRITE_CHUNK_WORDS];
+        for (dst, &word) in raw.iter_mut().zip(chunk) {
+            dst.as_u32 = word.to_u32();
+        }
+        let chunk_raw = raw.get(..chunk.len()).ok_or(EepromError::AddressOverflow)?;
+        self.write_bulk_or_scalar_chunk(offset, chunk_raw)
+    }
+
+    #[cfg(feature = "provisional-bulk-eeprom")]
+    fn write_bulk_or_scalar_chunk(
+        self,
+        start: EepromWordOffset,
+        words: &[crate::ffi::EepromVar],
+    ) -> Result<(), EepromError> {
+        let _ = self.effects;
+        if words.is_empty() {
+            return Ok(());
+        }
+        let start_address = start.checked_address()?;
+        let _end_address = start.checked_add(words.len() - 1)?.checked_address()?;
+        // Provisional `mjc/bldc#31` slot: opt-in only via `provisional-bulk-eeprom` when verified on 7.0x.
+        // SAFETY: `words.as_ptr()` points to `words.len()` initialized `EepromVar` elements.
+        match unsafe { crate::ffi::store_eeprom_vars(words.as_ptr(), start_address, words.len()) } {
+            Some(true) => return Ok(()),
+            Some(false) => return Err(EepromError::FirmwareRejected),
+            None => {}
+        }
+        for (index, &word) in words.iter().enumerate() {
+            let mut raw = word;
+            let offset = start.checked_add(index)?;
+            let address = offset.checked_address()?;
+            // SAFETY: `&raw mut raw` points to a valid `EepromVar` for the duration of the call.
+            if !unsafe { crate::ffi::store_eeprom_var(&raw mut raw, address) } {
+                return Err(EepromError::FirmwareRejected);
+            }
         }
         Ok(())
     }
@@ -1135,6 +1269,19 @@ impl<'effects> Eeprom<'effects> {
         offsets: impl Iterator<Item = EepromAddress>,
         bytes: &[u8],
     ) -> Result<(), EepromError> {
+        #[cfg(feature = "provisional-bulk-eeprom")]
+        if provisional_bulk_eeprom_permitted() {
+            let mut offsets = offsets;
+            let Some(first) = offsets.next() else {
+                return Ok(());
+            };
+            let mut offset = first.as_offset();
+            for chunk_bytes in bytes.chunks(BULK_WRITE_CHUNK_WORDS * EepromWord::BYTE_LEN) {
+                let chunk_words = self.write_bytes_chunk(offset, chunk_bytes)?;
+                offset = offset.checked_add(chunk_words)?;
+            }
+            return Ok(());
+        }
         for (address, chunk) in offsets.zip(bytes.chunks(EepromWord::BYTE_LEN)) {
             let mut word = [0; EepromWord::BYTE_LEN];
             for (dst, src) in word.iter_mut().zip(chunk) {
@@ -1143,6 +1290,31 @@ impl<'effects> Eeprom<'effects> {
             self.write(address.as_offset(), EepromWord::from_le_bytes(word))?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "provisional-bulk-eeprom")]
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn write_bytes_chunk(
+        self,
+        offset: EepromWordOffset,
+        chunk_bytes: &[u8],
+    ) -> Result<usize, EepromError> {
+        let mut raw = [crate::ffi::EepromVar { as_u32: 0 }; BULK_WRITE_CHUNK_WORDS];
+        let mut chunk_words = 0;
+        for (dst, word_slice) in raw.iter_mut().zip(chunk_bytes.chunks(EepromWord::BYTE_LEN)) {
+            let mut word = [0; EepromWord::BYTE_LEN];
+            let word_bytes = word
+                .get_mut(..word_slice.len())
+                .ok_or(EepromError::AddressOverflow)?;
+            for (dst, src) in word_bytes.iter_mut().zip(word_slice) {
+                *dst = *src;
+            }
+            dst.as_u32 = EepromWord::from_le_bytes(word).to_u32();
+            chunk_words += 1;
+        }
+        let chunk_raw = raw.get(..chunk_words).ok_or(EepromError::AddressOverflow)?;
+        self.write_bulk_or_scalar_chunk(offset, chunk_raw)?;
+        Ok(chunk_words)
     }
 
     /// Store an owned fixed-size byte image at offset zero.
