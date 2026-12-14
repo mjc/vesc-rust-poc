@@ -433,7 +433,7 @@ fn run_aux_housekeeping_step(
     system_time_ticks: TimestampTicks,
 ) {
     let finish = ctx.with_state_mut(|state| {
-        let backup_due = state.aux_backup_due(odometer);
+        let backup_due = state.aux_backup_attempt_due(odometer, system_time_ticks);
         let refresh_motor_config =
             !backup_due && state.aux_motor_config_refresh_due(system_time_ticks);
         (backup_due, refresh_motor_config)
@@ -443,7 +443,7 @@ fn run_aux_housekeeping_step(
         let stored = ctx.with_effects(|effects| effects.inputs().store_backup().is_ok());
         refresh_motor_config = ctx
             .with_state_mut(|state| {
-                state.record_aux_backup_result(odometer, stored);
+                state.record_aux_backup_result_at(odometer, stored, system_time_ticks);
                 state.aux_motor_config_refresh_due(system_time_ticks)
             })
             .unwrap_or(false);
