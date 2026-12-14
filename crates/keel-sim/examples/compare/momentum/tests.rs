@@ -105,7 +105,7 @@ fn sustained_resistance_reproduces_the_linear_failure() {
                 ..Case::default()
             };
             let result = run::<2, 0>(case, Mode::Study(Policy::Linear, Stress::Drag), |_| {});
-            assert!(result.exit.is_some());
+            assert!(result.exit().is_some());
         }
     }
 }
@@ -169,7 +169,7 @@ fn delayed_rider_probe_measures_both_angles_for_twelve_seconds() {
                 }
             },
         );
-        assert!(score.exit.is_none());
+        assert!(score.is_completed());
         if matches!(policy, Policy::Fixed) {
             assert!(late > early * 2.);
         } else {
@@ -209,7 +209,7 @@ fn mirror_every_controller_with_and_without_wheel_error() {
                 mode,
                 |r| reverse.push(r.request),
             );
-            assert_eq!(a.exit, b.exit);
+            assert_eq!(a.outcome, b.outcome);
             assert_eq!(forward.len(), reverse.len());
             assert!(
                 forward

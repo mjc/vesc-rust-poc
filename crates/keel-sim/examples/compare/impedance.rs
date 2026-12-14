@@ -1,6 +1,6 @@
 //! Host-only comparisons of dynamic stiffness at the deck.
 use super::{
-    Case, DT, Maneuver, Mode, Plant, Row, START, Score,
+    Case, DT, Maneuver, Mode, Plant, Row, RunOutcome, START, Score,
     momentum::{Policy, Stress},
     riders::Profile,
     status,
@@ -148,68 +148,70 @@ impl Trace {
             self.score.rms_a,
             self.score.constrained_ms
         );
-        if self.score.exit.is_some() {
-            result.push_str(",,,,,,,,,,,");
-            return result;
-        }
-        let tail = &self.rows[self.rows.len() - 250..];
-        let angle = |r: &Row| case.direction * r.state.deck().as_degrees();
-        let mean = tail.iter().map(angle).sum::<f64>() / 250.;
-        let min = tail.iter().map(angle).fold(f64::INFINITY, f64::min);
-        let max = tail.iter().map(angle).fold(f64::NEG_INFINITY, f64::max);
-        let peak_rate = tail
-            .iter()
-            .map(|r| r.state.deck_rate().as_degrees_per_second().abs())
-            .fold(0., f64::max);
-        let work: f64 = self
-            .rows
-            .iter()
-            .map(|r| {
-                (r.ankle * (r.state.rider_rate() - r.state.deck_rate()).as_radians_per_second())
-                    .abs()
-                    * DT
-            })
-            .sum();
-        let mut steady = String::new();
-        if let Some(start) = release {
-            let last = self.rows.iter().rev().find(|r| {
-                r.state.deck().as_degrees().abs() > 1.
-                    || r.state.deck_rate().as_degrees_per_second().abs() > 5.
-            });
-            let tick = start.max(last.map_or(0, |r| r.tick + 1));
-            if tick + 125 <= case.end().max(TICKS) {
-                steady = (2 * (tick - start)).to_string();
+        match self.score.outcome {
+            RunOutcome::Exited { .. } => result.push_str(",,,,,,,,,,,"),
+            RunOutcome::Completed(_) => {
+                let tail = &self.rows[self.rows.len() - 250..];
+                let angle = |r: &Row| case.direction * r.state.deck().as_degrees();
+                let mean = tail.iter().map(angle).sum::<f64>() / 250.;
+                let min = tail.iter().map(angle).fold(f64::INFINITY, f64::min);
+                let max = tail.iter().map(angle).fold(f64::NEG_INFINITY, f64::max);
+                let peak_rate = tail
+                    .iter()
+                    .map(|r| r.state.deck_rate().as_degrees_per_second().abs())
+                    .fold(0., f64::max);
+                let work: f64 = self
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        (r.ankle
+                            * (r.state.rider_rate() - r.state.deck_rate()).as_radians_per_second())
+                        .abs()
+                            * DT
+                    })
+                    .sum();
+                let mut steady = String::new();
+                if let Some(start) = release {
+                    let last = self.rows.iter().rev().find(|r| {
+                        r.state.deck().as_degrees().abs() > 1.
+                            || r.state.deck_rate().as_degrees_per_second().abs() > 5.
+                    });
+                    let tick = start.max(last.map_or(0, |r| r.tick + 1));
+                    if tick + 125 <= case.end().max(TICKS) {
+                        steady = (2 * (tick - start)).to_string();
+                    }
+                }
+                write!(
+                    result,
+                    ",{mean:.8},{:.8},{peak_rate:.8},{work:.8},{steady}",
+                    max - min
+                )
+                .unwrap();
+                let response = coast
+                    .filter(|c| c.score.is_completed())
+                    .and_then(|c| paired(plant, &self.rows, &c.rows, release?));
+                if let Some(v) = response {
+                    write!(
+                        result,
+                        ",{:.8},{:.8},{:.8},{:.8}",
+                        case.direction * v.delta_speed,
+                        v.effort,
+                        case.direction * v.signed,
+                        v.absolute
+                    )
+                    .unwrap();
+                } else {
+                    result.push_str(",,,,");
+                }
+                write!(
+                    result,
+                    ",{:.8},{:.8}",
+                    case.direction * self.score.delta_speed,
+                    case.direction * self.final_acceleration()
+                )
+                .unwrap();
             }
         }
-        write!(
-            result,
-            ",{mean:.8},{:.8},{peak_rate:.8},{work:.8},{steady}",
-            max - min
-        )
-        .unwrap();
-        let response = coast
-            .filter(|c| c.score.exit.is_none())
-            .and_then(|c| paired(plant, &self.rows, &c.rows, release?));
-        if let Some(v) = response {
-            write!(
-                result,
-                ",{:.8},{:.8},{:.8},{:.8}",
-                case.direction * v.delta_speed,
-                v.effort,
-                case.direction * v.signed,
-                v.absolute
-            )
-            .unwrap();
-        } else {
-            result.push_str(",,,,");
-        }
-        write!(
-            result,
-            ",{:.8},{:.8}",
-            case.direction * self.score.delta_speed,
-            case.direction * self.final_acceleration()
-        )
-        .unwrap();
         result
     }
 }

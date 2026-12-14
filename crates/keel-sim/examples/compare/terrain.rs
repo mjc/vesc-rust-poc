@@ -1,5 +1,5 @@
 use super::{
-    Case, Maneuver, Mode, Plant,
+    Case, Maneuver, Mode, Plant, RunOutcome, Settlement,
     momentum::{Policy, Stress},
     riders::Profile,
     status, trial_on,
@@ -55,9 +55,12 @@ const TICKS: u32 = 2500;
 
 fn final_band(case: Case, score: &super::Score) -> bool {
     // settle_ms counts from the scorer's release tick even on coast.
-    score
-        .settle_ms
-        .is_some_and(|ms| ms + 500 <= 2 * (TICKS - case.release()))
+    match score.outcome {
+        RunOutcome::Completed(Settlement::Settled { ms }) => {
+            ms + 500 <= 2 * (TICKS - case.release())
+        }
+        RunOutcome::Completed(Settlement::Unsettled) | RunOutcome::Exited { .. } => false,
+    }
 }
 
 // The feature is fixed in space. Clearing it and remaining inside the
@@ -143,13 +146,13 @@ mod tests {
             ..Case::default()
         };
         let mut score = crate::Score {
-            settle_ms: Some(3600),
+            outcome: RunOutcome::Completed(Settlement::Settled { ms: 3600 }),
             ..crate::Score::default()
         };
         assert!(final_band(c, &score));
-        score.settle_ms = Some(3602);
+        score.outcome = RunOutcome::Completed(Settlement::Settled { ms: 3602 });
         assert!(!final_band(c, &score));
-        score.settle_ms = None;
+        score.outcome = RunOutcome::Completed(Settlement::Unsettled);
         assert!(!final_band(c, &score));
     }
 
@@ -174,11 +177,14 @@ mod tests {
                 },
             );
             assert!(matches!(
-                s.exit,
-                Some((_, crate::Exit::Lift | crate::Exit::Slip))
+                s.outcome,
+                RunOutcome::Exited {
+                    reason: crate::Exit::Lift | crate::Exit::Slip,
+                    ..
+                }
             ));
             assert!((ENTRY..ENTRY + LENGTH).contains(&distance));
-            assert!(s.settle_ms.is_none());
+            assert_eq!(s.settle_ms(), None);
         }
     }
 
@@ -212,7 +218,7 @@ mod tests {
                     },
                 );
                 assert!(score.peak_deg > 0.);
-                (trace, score.exit)
+                (trace, score.outcome)
             });
             assert_eq!(paired[0], paired[1]);
         }

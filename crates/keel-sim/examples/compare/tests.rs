@@ -16,7 +16,7 @@ fn both_controllers_preserve_level_coasting() {
             ..Case::default()
         };
         let result = run::<2, 40>(s, mode, |_| {});
-        assert_eq!(result.exit, None);
+        assert_eq!(result.exit(), None);
         assert!(result.peak_deg.abs() + result.rms_a.abs() + result.delta_speed.abs() < 1e-12);
     }
 }
@@ -37,7 +37,7 @@ fn reversing_every_input_mirrors_the_whole_trajectory() {
             let mut b = Vec::new();
             let first = run::<4, 40>(forward, mode, |t| a.push(t));
             let second = run::<4, 40>(reverse, mode, |t| b.push(t));
-            assert_eq!(first.exit, second.exit);
+            assert_eq!(first.outcome, second.outcome);
             assert_eq!(a.len(), b.len());
             assert!(first.peak_deg > 0.0);
             for (left, right) in a.iter().zip(b) {
@@ -67,28 +67,37 @@ fn failure_sample_survives_and_cannot_be_scored_as_settled() {
         Mode::Keel,
         |row| rows.push(row),
     );
-    assert_eq!(result.exit, Some((0, Exit::Angle)));
+    assert_eq!(
+        result.outcome,
+        RunOutcome::Exited {
+            tick: 0,
+            reason: Exit::Angle,
+        }
+    );
     assert_eq!(rows.len(), 1);
     assert!(result.peak_deg > 15.0);
-    assert_eq!(result.settle_ms, None);
+    assert_eq!(result.settle_ms(), None);
 }
 
 #[test]
 fn incomplete_runs_do_not_produce_performance_deltas() {
     let ok = Score {
         peak_deg: 2.0,
-        settle_ms: Some(32),
+        outcome: RunOutcome::Completed(Settlement::Settled { ms: 32 }),
         ..Score::default()
     };
     let bad = Score {
-        exit: Some((6, Exit::Angle)),
+        outcome: RunOutcome::Exited {
+            tick: 6,
+            reason: Exit::Angle,
+        },
         ..Score::default()
     };
     assert!(differences(&ok, &bad).is_none());
     assert!(differences(&bad, &ok).is_none());
     let other = Score {
         peak_deg: 1.5,
-        settle_ms: Some(35),
+        outcome: RunOutcome::Completed(Settlement::Settled { ms: 35 }),
         ..Score::default()
     };
     let delta = differences(&ok, &other).unwrap();
@@ -111,14 +120,14 @@ fn refloat_saturation_is_visible_before_smoothing() {
 fn sanity_checks_preserve_every_regression_even_when_current_improves() {
     let reference = Score {
         peak_deg: 2.0,
-        settle_ms: Some(50),
+        outcome: RunOutcome::Completed(Settlement::Settled { ms: 50 }),
         impulse: 20.0,
         rms_a: 10.0,
         ..Score::default()
     };
     let mut candidate = Score {
         peak_deg: 2.25,
-        settle_ms: Some(100),
+        outcome: RunOutcome::Completed(Settlement::Settled { ms: 100 }),
         impulse: 21.0,
         rms_a: 5.0,
         ..Score::default()
@@ -126,14 +135,20 @@ fn sanity_checks_preserve_every_regression_even_when_current_improves() {
     assert_eq!(flags(&reference, &candidate), "");
     candidate.peak_deg = 2.26;
     candidate.impulse = 21.01;
-    candidate.settle_ms = Some(101);
+    candidate.outcome = RunOutcome::Completed(Settlement::Settled { ms: 101 });
     assert_eq!(flags(&reference, &candidate), "pitch|impulse|settling");
-    candidate.settle_ms = None;
+    candidate.outcome = RunOutcome::Completed(Settlement::Unsettled);
     assert_eq!(flags(&reference, &candidate), "pitch|impulse|unsettled");
-    candidate.exit = Some((100, Exit::Angle));
+    candidate.outcome = RunOutcome::Exited {
+        tick: 100,
+        reason: Exit::Angle,
+    };
     assert_eq!(flags(&reference, &candidate), "new_exit");
     let later = Score {
-        exit: Some((101, Exit::Angle)),
+        outcome: RunOutcome::Exited {
+            tick: 101,
+            reason: Exit::Angle,
+        },
         ..Score::default()
     };
     assert_eq!(flags(&later, &candidate), "earlier_exit");
@@ -145,13 +160,13 @@ fn equal_inputs_do_not_require_equal_current_or_pitch() {
     let reference = Score {
         peak_deg: 2.0,
         rms_a: 10.0,
-        settle_ms: Some(50),
+        outcome: RunOutcome::Completed(Settlement::Settled { ms: 50 }),
         ..Score::default()
     };
     let candidate = Score {
         peak_deg: 1.1,
         rms_a: 8.0,
-        settle_ms: Some(60),
+        outcome: RunOutcome::Completed(Settlement::Settled { ms: 60 }),
         ..Score::default()
     };
     assert!(flags(&reference, &candidate).is_empty());
@@ -251,10 +266,10 @@ fn check_mirrors(mode: Mode) {
                 },
             );
             if matches!(surface, Terrain::Level) {
-                assert!(score.exit.is_none());
+                assert!(score.is_completed());
                 assert!(score.delta_speed.abs() + score.rms_a.abs() < 1e-9);
             }
-            (score.exit, currents)
+            (score.outcome, currents)
         });
         assert_eq!(a.0, b.0);
         assert_eq!(a.1.len(), b.1.len());
@@ -285,7 +300,7 @@ fn ride_responds_to_measured_terrain_and_mirrors_travel() {
                 END,
                 |row| trace.push(direction * row.request),
             );
-            assert_eq!(score.exit, None, "{surface:?}: {score:?}");
+            assert_eq!(score.exit(), None, "{surface:?}: {score:?}");
             assert!(trace.iter().any(|x| x.abs() > 0.1));
             if !matches!(surface, terrain::Terrain::Uphill) {
                 assert!(trace[..102].iter().all(|x| x.abs() < 1e-6));

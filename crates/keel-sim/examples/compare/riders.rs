@@ -4,7 +4,9 @@ use keel_sim::{
     units::{Force, Torque},
 };
 
-use super::{CRUISE, Case, DT, Maneuver, Mode, Row, START, Score, status, trial};
+use super::{
+    CRUISE, Case, DT, Maneuver, Mode, Row, RunOutcome, START, Score, Settlement, status, trial,
+};
 
 #[cfg(test)]
 mod tests;
@@ -183,14 +185,11 @@ struct Motion {
 
 impl Motion {
     fn trend(&self, score: &Score) -> &'static str {
-        if score.exit.is_some() {
-            "exit"
-        } else if self.late > self.early {
-            "larger"
-        } else if self.late < self.early {
-            "smaller"
-        } else {
-            "equal"
+        match score.outcome {
+            RunOutcome::Exited { .. } => "exit",
+            RunOutcome::Completed(_) if self.late > self.early => "larger",
+            RunOutcome::Completed(_) if self.late < self.early => "smaller",
+            RunOutcome::Completed(_) => "equal",
         }
     }
 
@@ -249,26 +248,28 @@ pub(super) fn report_one<const N: usize, const R: usize>(
         .at_release
         .map(|(axle, body)| (format!("{axle:.8}"), format!("{body:.8}")))
         .unwrap_or_default();
-    let impulses = if s.exit.is_some() {
-        ",,".to_owned()
-    } else {
-        format!(
-            "{:.8},{:.8},{:.8}",
-            motion.com_impulse, motion.transition_impulse, motion.full_impulse
-        )
-    };
     let trend = motion.trend(&s);
-    let complete = if s.exit.is_none() {
-        let settle = s.settle_ms.map_or_else(String::new, |ms| ms.to_string());
-        format!(
-            "{:.8},{:.8},{:.8},{:.8},{settle}",
-            case.direction * s.delta_speed,
-            s.impulse,
-            motion.early,
-            motion.late
-        )
-    } else {
-        ",,,,".into()
+    let (complete, impulses) = match s.outcome {
+        RunOutcome::Completed(settlement) => {
+            let settle = match settlement {
+                Settlement::Settled { ms } => ms.to_string(),
+                Settlement::Unsettled => String::new(),
+            };
+            (
+                format!(
+                    "{:.8},{:.8},{:.8},{:.8},{settle}",
+                    case.direction * s.delta_speed,
+                    s.impulse,
+                    motion.early,
+                    motion.late
+                ),
+                format!(
+                    "{:.8},{:.8},{:.8}",
+                    motion.com_impulse, motion.transition_impulse, motion.full_impulse
+                ),
+            )
+        }
+        RunOutcome::Exited { .. } => (",,,,".into(), ",,".to_owned()),
     };
     println!(
         "{key},{},{:.8},{:.8},{:.8},{},{release},{complete},{trend},{com},{impulses}",

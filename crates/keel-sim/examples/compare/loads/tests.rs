@@ -220,7 +220,7 @@ fn real_release_trace_and_truncated_trials_keep_separate_windows() {
     let plant = case.plant();
     let mut rows = Vec::new();
     let score = crate::run::<2, 10>(case, Mode::Keel, |row| rows.push(row));
-    assert!(score.exit.is_none());
+    assert!(score.is_completed());
     let audit = || Audit::new(30, Input::Clean);
     let [active, release] = audit().windows(case, 2, plant, &rows);
     assert_eq!(active.samples, 350);

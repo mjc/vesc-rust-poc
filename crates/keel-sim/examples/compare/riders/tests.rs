@@ -119,8 +119,8 @@ fn small_impulse_can_grow_even_within_the_settling_band() {
         }
     });
     assert_eq!(count, 6250);
-    assert!(s.exit.is_none());
-    assert_eq!(s.settle_ms, Some(0));
+    assert!(s.is_completed());
+    assert_eq!(s.settle_ms(), Some(0));
     assert_eq!(motion.trend(&s), "larger");
     let exit = trial::<2, 40>(c, Mode::Keel, Profile::Original, |_| {});
     assert_eq!(motion.trend(&exit), "exit");
@@ -135,7 +135,7 @@ fn release_delta_speed_is_relative_to_travel_not_the_sign_of_the_axle() {
             let measure = |case| {
                 let mut m = Motion::default();
                 let s = trial::<2, 0>(case, mode, profile, |r| m.record(case, r, case.end()));
-                (s.exit, m.at_release.map(|(v, _)| v))
+                (s.exit(), m.at_release.map(|(v, _)| v))
             };
             let (exit, v) = measure(c);
             let (reverse_exit, reverse_v) = measure(Case {
@@ -177,7 +177,7 @@ fn release_impulse_matches_external_contact_forces() {
             rows.push(r);
         }
     });
-    assert!(score.exit.is_none());
+    assert!(score.is_completed());
     assert_eq!(rows.len(), 501);
     let wheel_inertia = plant.board().wheel_inertia().as_kilogram_meters_squared();
     let radius = plant.board().radius().as_meters();

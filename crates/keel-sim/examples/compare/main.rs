@@ -146,13 +146,33 @@ struct Row {
     accel: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Settlement {
+    #[default]
+    Unsettled,
+    Settled {
+        ms: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunOutcome {
+    Completed(Settlement),
+    Exited { tick: u32, reason: Exit },
+}
+
+impl Default for RunOutcome {
+    fn default() -> Self {
+        Self::Completed(Settlement::Unsettled)
+    }
+}
+
 #[derive(Debug, Default)]
 struct Score {
     peak_deg: f64,
     rms_a: f64,
     delta_speed: f64,
-    settle_ms: Option<u32>,
-    exit: Option<(u32, Exit)>,
+    outcome: RunOutcome,
     impulse: f64,
     peak_shift: f64,
     constrained_ms: u32,
@@ -306,6 +326,25 @@ fn trial<const N: usize, const R: usize>(
 }
 
 impl Score {
+    fn is_completed(&self) -> bool {
+        self.exit().is_none()
+    }
+
+    fn exit(&self) -> Option<(u32, Exit)> {
+        match self.outcome {
+            RunOutcome::Completed(_) => None,
+            RunOutcome::Exited { tick, reason } => Some((tick, reason)),
+        }
+    }
+
+    #[cfg(test)]
+    fn settle_ms(&self) -> Option<u32> {
+        match self.outcome {
+            RunOutcome::Completed(Settlement::Settled { ms }) => Some(ms),
+            RunOutcome::Completed(Settlement::Unsettled) | RunOutcome::Exited { .. } => None,
+        }
+    }
+
     fn record_sample(
         &mut self,
         state: PlantState,
@@ -381,6 +420,35 @@ fn prepare_tick_loads<const N: usize, const R: usize>(
     Some(loads)
 }
 
+impl Score {
+    fn mark_exit(&mut self, tick: u32, reason: Exit) {
+        self.outcome = RunOutcome::Exited { tick, reason };
+    }
+
+    fn finalize(
+        mut self,
+        delta_speed: f64,
+        squares: f64,
+        count: u32,
+        end: u32,
+        in_band: u32,
+        release: u32,
+    ) -> Self {
+        self.delta_speed = delta_speed;
+        if count > 0 {
+            self.rms_a = (squares / f64::from(count)).sqrt();
+        }
+        if let RunOutcome::Completed(settlement) = &mut self.outcome
+            && end - in_band >= 125
+        {
+            *settlement = Settlement::Settled {
+                ms: 2 * (in_band - release),
+            };
+        }
+        self
+    }
+}
+
 fn trial_on<const N: usize, const R: usize>(
     case: Case,
     mode: Mode,
@@ -396,10 +464,9 @@ fn trial_on<const N: usize, const R: usize>(
         .try_with_speed(Speed::from_meters_per_second(initial_speed))
         .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)))
     else {
-        return Score {
-            exit: Some((0, Exit::Invalid)),
-            ..Score::default()
-        };
+        let mut score = Score::default();
+        score.mark_exit(0, Exit::Invalid);
+        return score;
     };
     let mut rider = riders::Rider::new(profile);
     let mut rig = Experiment::<N, R>::default();
@@ -422,18 +489,18 @@ fn trial_on<const N: usize, const R: usize>(
         let base_loads = rider.loads(case, tick, body, plant);
         let Some(loads) = prepare_tick_loads(&mut rig, case, mode, tick, state, plant, base_loads)
         else {
-            score.exit = Some((tick, Exit::Invalid));
+            score.mark_exit(tick, Exit::Invalid);
             break;
         };
         let request = rig.command(tick, state, plant, mode);
         let Some(delivered) = rig.apply(request) else {
-            score.exit = Some((tick, Exit::Invalid));
+            score.mark_exit(tick, Exit::Invalid);
             break;
         };
         let delivered_mean = delivered.mean().as_amps();
         let Ok(loads) = loads.try_with_motor(Torque::from_newton_meters(KT * delivered_mean))
         else {
-            score.exit = Some((tick, Exit::Invalid));
+            score.mark_exit(tick, Exit::Invalid);
             break;
         };
         // Diagnostic oracle only. Add the external impulse at the plant
@@ -444,7 +511,7 @@ fn trial_on<const N: usize, const R: usize>(
             delivered_mean
         };
         let Ok(response) = plant.evaluate(state, loads) else {
-            score.exit = Some((tick, Exit::Invalid));
+            score.mark_exit(tick, Exit::Invalid);
             break;
         };
         let _ = score.record_sample(state, response, plant);
@@ -458,7 +525,7 @@ fn trial_on<const N: usize, const R: usize>(
             accel: response.axle().as_meters_per_second_squared(),
         });
         if let Err(exit) = response.check_envelope(state, friction_limit) {
-            score.exit = Some((tick, Exit::from(exit)));
+            score.mark_exit(tick, Exit::from(exit));
             break;
         }
         score.record_release_metrics(tick, case, state, response, plant, &mut in_band);
@@ -468,19 +535,19 @@ fn trial_on<const N: usize, const R: usize>(
         squares += delivered_mean.powi(2);
         count += 1;
         let Ok(next) = plant.step(state, loads, dt) else {
-            score.exit = Some((tick, Exit::Invalid));
+            score.mark_exit(tick, Exit::Invalid);
             break;
         };
         state = next;
     }
-    score.delta_speed = state.speed().as_meters_per_second() - initial_speed;
-    if count > 0 {
-        score.rms_a = (squares / f64::from(count)).sqrt();
-    }
-    if score.exit.is_none() && end - in_band >= 125 {
-        score.settle_ms = Some(2 * (in_band - case.release()));
-    }
-    score
+    score.finalize(
+        state.speed().as_meters_per_second() - initial_speed,
+        squares,
+        count,
+        end,
+        in_band,
+        case.release(),
+    )
 }
 
 struct Delta {
@@ -491,28 +558,32 @@ struct Delta {
 }
 
 fn differences(reference: &Score, candidate: &Score) -> Option<Delta> {
-    if reference.exit.is_some() || candidate.exit.is_some() {
-        return None;
-    }
+    let settle = match (reference.outcome, candidate.outcome) {
+        (RunOutcome::Exited { .. }, _) | (_, RunOutcome::Exited { .. }) => return None,
+        (
+            RunOutcome::Completed(Settlement::Settled { ms: r }),
+            RunOutcome::Completed(Settlement::Settled { ms: c }),
+        ) => Some(i64::from(c) - i64::from(r)),
+        (RunOutcome::Completed(_), RunOutcome::Completed(_)) => None,
+    };
     Some(Delta {
         peak: candidate.peak_deg - reference.peak_deg,
         current: candidate.rms_a - reference.rms_a,
         impulse: candidate.impulse - reference.impulse,
-        settle: candidate
-            .settle_ms
-            .zip(reference.settle_ms)
-            .map(|(a, b)| i64::from(a) - i64::from(b)),
+        settle,
     })
 }
 
 fn flags(reference: &Score, candidate: &Score) -> String {
-    match (reference.exit, candidate.exit) {
-        (None, Some(_)) => return "new_exit".into(),
-        (Some((r, _)), Some((c, _))) if c < r => return "earlier_exit".into(),
-        (Some(_), Some(_)) => return "both_exited".into(),
-        (Some(_), None) => return "reference_exited".into(),
-        (None, None) => {}
-    }
+    let (ref_settle, cand_settle) = match (reference.outcome, candidate.outcome) {
+        (RunOutcome::Completed(_), RunOutcome::Exited { .. }) => return "new_exit".into(),
+        (RunOutcome::Exited { tick: r, .. }, RunOutcome::Exited { tick: c, .. }) if c < r => {
+            return "earlier_exit".into();
+        }
+        (RunOutcome::Exited { .. }, RunOutcome::Exited { .. }) => return "both_exited".into(),
+        (RunOutcome::Exited { .. }, RunOutcome::Completed(_)) => return "reference_exited".into(),
+        (RunOutcome::Completed(r), RunOutcome::Completed(c)) => (r, c),
+    };
     let mut reasons = Vec::new();
     if candidate.peak_deg > reference.peak_deg + 0.25 {
         reasons.push("pitch");
@@ -523,20 +594,22 @@ fn flags(reference: &Score, candidate: &Score) -> String {
     if candidate.rms_a > reference.rms_a * 1.05 {
         reasons.push("current");
     }
-    match (reference.settle_ms, candidate.settle_ms) {
-        (Some(r), Some(c)) if c > r + 50 => reasons.push("settling"),
-        (Some(_), None) => reasons.push("unsettled"),
-        (None, None) => reasons.push("both_unsettled"),
-        _ => {}
+    match (ref_settle, cand_settle) {
+        (Settlement::Settled { ms: r }, Settlement::Settled { ms: c }) if c > r + 50 => {
+            reasons.push("settling");
+        }
+        (Settlement::Settled { .. }, Settlement::Unsettled) => reasons.push("unsettled"),
+        (Settlement::Unsettled, Settlement::Unsettled) => reasons.push("both_unsettled"),
+        (Settlement::Settled { .. } | Settlement::Unsettled, Settlement::Settled { .. }) => {}
     }
     reasons.join("|")
 }
 
 fn status(score: &Score) -> String {
-    score.exit.map_or_else(
-        || "complete".to_owned(),
-        |(t, e)| format!("{e:?}@{}ms", 2 * t),
-    )
+    match score.outcome {
+        RunOutcome::Completed(_) => "complete".to_owned(),
+        RunOutcome::Exited { tick, reason } => format!("{reason:?}@{}ms", 2 * tick),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -595,13 +668,15 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
             loads::report(&key, case, mode, &result, N, &history);
         }
         if output == Output::Runs {
-            let settle = result
-                .settle_ms
-                .map_or_else(String::new, |ms| ms.to_string());
-            let impulse = if result.exit.is_none() {
-                format!("{:.6}", result.impulse)
-            } else {
-                String::new()
+            let (impulse, settle) = match result.outcome {
+                RunOutcome::Completed(settlement) => {
+                    let settle = match settlement {
+                        Settlement::Settled { ms } => ms.to_string(),
+                        Settlement::Unsettled => String::new(),
+                    };
+                    (format!("{:.6}", result.impulse), settle)
+                }
+                RunOutcome::Exited { .. } => (String::new(), String::new()),
             };
             println!(
                 "{key},{mode:?},{},{:.6},{:.6},{:.6},{:.6},{impulse},{settle},{}",

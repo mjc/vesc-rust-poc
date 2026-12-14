@@ -14,62 +14,83 @@ fn near(actual: f64, expected: f64, tolerance: f64) {
 
 #[test]
 fn circle_closes_with_the_analytic_inward_offset_and_no_drive_force() {
-    let rows = simulate(setup(), Path::Circle, 1.);
+    let rows = simulate(setup(), Path::Circle, TurnDirection::Left);
     let end = rows.last().unwrap();
-    near(end.time, 4. * PI, 1e-11);
-    near(end.heading, TAU, 1e-11);
-    near(end.x.hypot(end.y), 0., 1e-9);
-    let expected = 1.5 / (G + 0.25);
+    near(end.time.as_seconds(), 4. * PI, 1e-11);
+    near(end.heading.as_radians(), TAU, 1e-11);
+    near(end.x.as_meters().hypot(end.y.as_meters()), 0., 1e-9);
+    let g = GRAVITY.as_meters_per_second_squared();
+    let expected = 1.5 / (g + 0.25);
     for r in &rows {
-        near(r.x.hypot(r.y - 6.), 6., 1e-9);
-        near(r.yaw, 0.5, 1e-12);
-        near(r.offset, expected, 1e-10);
-        near(r.side_force, 15. * 1.5 + 70. * G * expected, 1e-7);
-        near(r.drive_force, 0., 1e-7);
+        near(r.x.as_meters().hypot(r.y.as_meters() - 6.), 6., 1e-9);
+        near(r.yaw.as_radians_per_second(), 0.5, 1e-12);
+        near(r.offset.as_meters(), expected, 1e-10);
+        near(
+            r.side_force.as_newtons(),
+            15. * 1.5 + 70. * g * expected,
+            1e-7,
+        );
+        near(r.drive_force.as_newtons(), 0., 1e-7);
     }
 }
 
 #[test]
 fn eight_crosses_twice_at_distinct_headings_and_returns_smoothly() {
-    let rows = simulate(setup(), Path::Eight, 1.);
+    let rows = simulate(setup(), Path::Eight, TurnDirection::Left);
     let half = &rows[N / 2];
     let end = &rows[N];
     for r in [&rows[0], half, end] {
-        near(r.x.hypot(r.y), 0., 1e-8);
-        near(r.yaw, 0., 1e-12);
-        near(r.offset, 0., 1e-10);
+        near(r.x.as_meters().hypot(r.y.as_meters()), 0., 1e-8);
+        near(r.yaw.as_radians_per_second(), 0., 1e-12);
+        near(r.offset.as_meters(), 0., 1e-10);
     }
     assert!((half.heading - rows[0].heading).sin().abs() > 0.9);
-    near(rows[0].heading, end.heading, 1e-12);
-    near(rows[0].drive_force, end.drive_force, 1e-10);
-    assert!(rows[1..N / 2].iter().all(|r| r.yaw > 0.));
-    assert!(rows[N / 2 + 1..N].iter().all(|r| r.yaw < 0.));
+    near(
+        rows[0].heading.as_radians(),
+        end.heading.as_radians(),
+        1e-12,
+    );
+    near(
+        rows[0].drive_force.as_newtons(),
+        end.drive_force.as_newtons(),
+        1e-10,
+    );
+    assert!(rows[1..N / 2].iter().all(|r| r.yaw.is_positive()));
+    assert!(rows[N / 2 + 1..N].iter().all(|r| r.yaw.is_negative()));
 }
 
 #[test]
 fn linked_carves_advance_and_dynamic_offset_differs_from_static_bank() {
-    let rows = simulate(setup(), Path::Carve, 1.);
+    let rows = simulate(setup(), Path::Carve, TurnDirection::Left);
     assert!(rows.windows(2).all(|w| w[1].x > w[0].x));
-    near(rows[N].y, 0., 1e-9);
-    near(rows[N].heading, rows[0].heading, 1e-12);
+    near(rows[N].y.as_meters(), 0., 1e-9);
+    near(
+        rows[N].heading.as_radians(),
+        rows[0].heading.as_radians(),
+        1e-12,
+    );
     let peak = &rows[N / 4];
-    near(peak.yaw, 0.5, 1e-12);
-    assert!(peak.offset > 0. && peak.offset < 1.5 / (G + 0.25));
-    assert!(rows.iter().any(|r| r.drive_force.abs() > 1.));
+    near(peak.yaw.as_radians_per_second(), 0.5, 1e-12);
+    let g = GRAVITY.as_meters_per_second_squared();
+    assert!(peak.offset > Distance::ZERO && peak.offset < Distance::from_meters(1.5 / (g + 0.25)));
+    assert!(
+        rows.iter()
+            .any(|r| r.drive_force.abs() > Force::from_newtons(1.))
+    );
 }
 
 #[test]
 fn forces_match_independent_world_frame_second_differences() {
     for path in PATHS {
         let cfg = setup();
-        let rows = simulate(cfg, path, 1.);
+        let rows = simulate(cfg, path, TurnDirection::Left);
         // The first moment of board and rider positions has second derivative F.
         let momentum_integral = |r: &Row| {
-            let arm = cfg.rider * r.offset;
-            let mass = cfg.rider + cfg.board;
+            let arm = cfg.rider().as_kilograms() * r.offset.as_meters();
+            let mass = cfg.total_mass().as_kilograms();
             (
-                mass * r.x - arm * r.heading.sin(),
-                mass * r.y + arm * r.heading.cos(),
+                mass * r.x.as_meters() - arm * r.heading.sin(),
+                mass * r.y.as_meters() + arm * r.heading.cos(),
             )
         };
         for w in rows.windows(3) {
@@ -78,17 +99,11 @@ fn forces_match_independent_world_frame_second_differences() {
             let (x2, y2) = momentum_integral(&w[2]);
             let r = &w[1];
             let (s, c) = r.heading.sin_cos();
-            let dt2 = rows[1].time.powi(2);
-            near(
-                (x0 - 2. * x1 + x2) / dt2,
-                c * r.drive_force - s * r.side_force,
-                0.004,
-            );
-            near(
-                (y0 - 2. * y1 + y2) / dt2,
-                s * r.drive_force + c * r.side_force,
-                0.004,
-            );
+            let dt2 = rows[1].time.as_seconds().powi(2);
+            let side_f = r.side_force.as_newtons();
+            let drive_f = r.drive_force.as_newtons();
+            near((x0 - 2. * x1 + x2) / dt2, c * drive_f - s * side_f, 0.004);
+            near((y0 - 2. * y1 + y2) / dt2, s * drive_f + c * side_f, 0.004);
         }
     }
 }
@@ -96,14 +111,21 @@ fn forces_match_independent_world_frame_second_differences() {
 #[test]
 fn mirroring_preserves_longitudinal_demand_for_all_paths() {
     for path in PATHS {
-        for speed in [2., 3., 4.] {
-            let cfg = Setup { speed, ..setup() };
-            for (l, r) in simulate(cfg, path, 1.).iter().zip(simulate(cfg, path, -1.)) {
-                near(l.x, r.x, 1e-10);
-                near(l.y, -r.y, 1e-10);
-                near(l.offset, -r.offset, 1e-10);
-                near(l.side_force, -r.side_force, 1e-10);
-                near(l.drive_force, r.drive_force, 1e-10);
+        for speed in [2., 3., 4.].map(Speed::from_meters_per_second) {
+            let cfg = setup().try_with_speed(speed).unwrap();
+            for (l, r) in simulate(cfg, path, TurnDirection::Left)
+                .iter()
+                .zip(simulate(cfg, path, TurnDirection::Right))
+            {
+                near(l.x.as_meters(), r.x.as_meters(), 1e-10);
+                near(l.y.as_meters(), -r.y.as_meters(), 1e-10);
+                near(l.offset.as_meters(), -r.offset.as_meters(), 1e-10);
+                near(l.side_force.as_newtons(), -r.side_force.as_newtons(), 1e-10);
+                near(
+                    l.drive_force.as_newtons(),
+                    r.drive_force.as_newtons(),
+                    1e-10,
+                );
             }
         }
     }
@@ -115,7 +137,7 @@ fn invalid_inputs_never_make_a_trace() {
         for i in 0..5 {
             let mut args = ["3", "6", "70", "15", "1"];
             args[i] = bad;
-            assert!(Setup::parse(args).is_none());
+            assert!(Setup::parse(args).is_err());
         }
     }
 }

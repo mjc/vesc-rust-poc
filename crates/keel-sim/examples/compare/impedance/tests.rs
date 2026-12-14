@@ -162,7 +162,10 @@ fn crossing_a_feature_does_not_make_a_later_exit_a_completion() {
         .unwrap();
     let trace = Trace {
         score: Score {
-            exit: Some((101, crate::Exit::Angle)),
+            outcome: crate::RunOutcome::Exited {
+                tick: 101,
+                reason: crate::Exit::Angle,
+            },
             ..Score::default()
         },
         rows: (0..101).map(sample).chain([row]).collect(),
@@ -241,7 +244,7 @@ fn delayed_graded_requests_reflect_through_the_entire_control_loop() {
                 };
                 Trace::run::<0>(c, Mode::Impedance(law), Profile::Original, terrain.model(c))
             });
-            assert_eq!(a.score.exit, b.score.exit);
+            assert_eq!(a.score.outcome, b.score.outcome);
             assert_eq!(a.rows.len(), b.rows.len());
             assert!(a.rows.iter().any(|r| r.current.abs() > 0.1));
             for (f, r) in a.rows.iter().zip(b.rows) {
@@ -264,7 +267,7 @@ fn a_quiet_deck_can_hide_continued_acceleration_on_a_grade() {
     let original = Trace::run::<10>(case, mode, Profile::Original, plant);
     let reduced = Trace::run::<10>(case, mode, Profile::Reduced, plant);
     for trace in [&original, &reduced] {
-        assert!(trace.score.exit.is_none());
+        assert!(trace.score.is_completed());
         let tail = &trace.rows[trace.rows.len() - 250..];
         assert!(
             tail.iter()
@@ -285,7 +288,7 @@ fn the_same_rider_can_damp_a_small_perturbation_and_fail_the_climb() {
     };
     let mode = Mode::Study(Policy::Support, Stress::Clean);
     let probe = Trace::run::<40>(case, mode, Profile::Reduced, case.plant());
-    assert!(probe.score.exit.is_none());
+    assert!(probe.score.is_completed());
     assert!(
         probe.rows.iter().rev().take(250).all(|r| r
             .state
@@ -302,8 +305,14 @@ fn the_same_rider_can_damp_a_small_perturbation_and_fail_the_climb() {
     let slope = Terrain::Uphill.model(climb);
     let baseline = Trace::run::<40>(climb, Mode::Keel, Profile::Reduced, slope);
     let support = Trace::run::<40>(climb, mode, Profile::Reduced, slope);
-    assert!(support.score.exit.unwrap().0 < baseline.score.exit.unwrap().0);
-    assert!(matches!(support.score.exit, Some((_, crate::Exit::Angle))));
+    assert!(support.score.exit().unwrap().0 < baseline.score.exit().unwrap().0);
+    assert!(matches!(
+        support.score.outcome,
+        crate::RunOutcome::Exited {
+            reason: crate::Exit::Angle,
+            ..
+        }
+    ));
 }
 
 #[test]

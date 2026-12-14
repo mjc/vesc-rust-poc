@@ -2,6 +2,7 @@ use super::{
     Firmware, Frame, HANDTEST_AMPS, Observation, Pads, Protection, Reading, Sample, Session,
     StatefulCallbackContext, now,
 };
+use keel_core::balance::Bounds;
 use keel_core::lifecycle::{
     Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Stop, Supply,
 };
@@ -11,25 +12,56 @@ use vescpkg_rs::{
     Temperature, Voltage,
 };
 
-fn pads(adc: [Option<AdcVoltage>; 2]) -> Pads {
-    let [a, b] = adc;
-    let (Some(a), Some(b)) = (a, b) else {
-        return Pads::Invalid;
-    };
-    let (a, b) = (a.voltage(), b.voltage());
-    if ![a, b].iter().all(|v| (0.0..=3.35).contains(&v.as_volts())) {
-        return Pads::Invalid;
+const PAD_MIN_V: f32 = 0.0;
+const PAD_MAX_V: f32 = 3.35;
+const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
+const PAD_RELEASED: Voltage = Voltage::from_volts(0.6);
+
+const MIN_RIDE_DUTY: f32 = 0.50;
+const MAX_RIDE_DUTY: f32 = 0.95;
+const MAX_MOTOR_TEMP_C: f32 = 85.0;
+const MAX_FET_TEMP_C: f32 = 75.0;
+const MIN_TRACTION_ACCEL_G2: f32 = 0.25;
+const MAX_TRACTION_ACCEL_G2: f32 = 64.0;
+
+const MAX_RATE_RAD_S: f32 = 12.0;
+const MAX_IQ_AMPS: f32 = 150.0;
+
+#[derive(Clone, Copy)]
+enum PadChannel {
+    Released,
+    Indeterminate,
+    Active,
+}
+
+fn parse_pad_channel(adc: Option<AdcVoltage>) -> Option<PadChannel> {
+    let v = adc?.voltage();
+    if !(PAD_MIN_V..=PAD_MAX_V).contains(&v.as_volts()) {
+        return None;
     }
-    let active = Voltage::from_volts(1.5);
-    let released = Voltage::from_volts(0.6);
-    if a >= active && b >= active {
-        Pads::Both
-    } else if a <= released && b <= released {
-        Pads::Released
-    } else if a >= active || b >= active {
-        Pads::One
+    if v >= PAD_ACTIVE {
+        Some(PadChannel::Active)
+    } else if v <= PAD_RELEASED {
+        Some(PadChannel::Released)
     } else {
-        Pads::Indeterminate
+        Some(PadChannel::Indeterminate)
+    }
+}
+
+fn pads([a, b]: [Option<AdcVoltage>; 2]) -> Pads {
+    match (parse_pad_channel(a), parse_pad_channel(b)) {
+        (Some(PadChannel::Active), Some(PadChannel::Active)) => Pads::Both,
+        (Some(PadChannel::Released), Some(PadChannel::Released)) => Pads::Released,
+        (Some(PadChannel::Active), Some(PadChannel::Released | PadChannel::Indeterminate))
+        | (Some(PadChannel::Released | PadChannel::Indeterminate), Some(PadChannel::Active)) => {
+            Pads::One
+        }
+        (
+            Some(PadChannel::Indeterminate),
+            Some(PadChannel::Released | PadChannel::Indeterminate),
+        )
+        | (Some(PadChannel::Released), Some(PadChannel::Indeterminate)) => Pads::Indeterminate,
+        (None, _) | (_, None) => Pads::Invalid,
     }
 }
 
@@ -59,9 +91,9 @@ fn project(q: [f32; 4], acc: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
 
 fn ride_duty_limit(configured: f32) -> f32 {
     if configured.is_finite() && configured > 0.0 {
-        crate::clamp_f32(configured, 0.50, 0.95)
+        crate::clamp_f32(configured, MIN_RIDE_DUTY, MAX_RIDE_DUTY)
     } else {
-        0.95
+        MAX_RIDE_DUTY
     }
 }
 
@@ -77,20 +109,32 @@ struct InertialSample {
     dt: f32,
 }
 
+enum ElectricalAssessment {
+    Available { bounds: Bounds, margin: f32 },
+    UnloadedSafe,
+    Blocked,
+}
+
 struct Assessment {
     attitude: AttitudeEstimate,
-    protection: Protection,
-    margin: f32,
-    unloaded: bool,
+    electrical: ElectricalAssessment,
 }
 
 impl Assessment {
-    fn blocked(attitude: AttitudeEstimate) -> Self {
+    const fn blocked(attitude: AttitudeEstimate) -> Self {
         Self {
             attitude,
-            protection: Protection::Blocked,
-            margin: 0.,
-            unloaded: false,
+            electrical: ElectricalAssessment::Blocked,
+        }
+    }
+
+    const fn into_frame_fields(self) -> (Protection, f32, bool) {
+        match self.electrical {
+            ElectricalAssessment::Available { bounds, margin } => {
+                (Protection::Available(bounds), margin, false)
+            }
+            ElectricalAssessment::UnloadedSafe => (Protection::Blocked, 0.0, true),
+            ElectricalAssessment::Blocked => (Protection::Blocked, 0.0, false),
         }
     }
 }
@@ -147,12 +191,12 @@ impl InertialSample {
             max_v: settings.max_v(),
             max_motor_c: cap_temp(
                 motor.motor_temperature_limit_start().temperature(),
-                Temperature::from_degrees_celsius(85.),
+                Temperature::from_degrees_celsius(MAX_MOTOR_TEMP_C),
             )
             .as_degrees_celsius(),
             max_fet_c: cap_temp(
                 motor.mosfet_temperature_limit_start().temperature(),
-                Temperature::from_degrees_celsius(75.),
+                Temperature::from_degrees_celsius(MAX_FET_TEMP_C),
             )
             .as_degrees_celsius(),
             max_abs_duty: ride_duty_limit(configured_duty),
@@ -160,27 +204,37 @@ impl InertialSample {
         let [ax, ay, az] = self.accel_g;
         let n2 = ax * ax + ay * ay + az * az;
         let electrical = Electrical::parse(RawElectrical {
-            traction: (0.25..=64.).contains(&n2),
+            traction: (MIN_TRACTION_ACCEL_G2..=MAX_TRACTION_ACCEL_G2).contains(&n2),
             ..raw
         });
         let (Ok(limits), Ok(electrical)) = (limits, electrical) else {
             return Assessment::blocked(attitude);
         };
-        let (protection, margin) = match Supply::parse(RawSupply {
-            discharge_a: settings.discharge_a(),
-            charge_a: settings.charge_a(),
-            resistance_ohm: settings.resistance_ohm(),
-        }) {
-            Ok(supply) => {
-                limits.rolling_with_params(electrical, supply, self.speed, settings.board())
+        let electrical = if n2 < MIN_TRACTION_ACCEL_G2 && limits.unloaded_safe(electrical) {
+            ElectricalAssessment::UnloadedSafe
+        } else {
+            match Supply::parse(RawSupply {
+                discharge_a: settings.discharge_a(),
+                charge_a: settings.charge_a(),
+                resistance_ohm: settings.resistance_ohm(),
+            }) {
+                Ok(supply) => match limits.rolling_with_params(
+                    electrical,
+                    supply,
+                    self.speed,
+                    settings.board(),
+                ) {
+                    (Protection::Available(bounds), margin) => {
+                        ElectricalAssessment::Available { bounds, margin }
+                    }
+                    (Protection::Blocked, _) => ElectricalAssessment::Blocked,
+                },
+                Err(_) => ElectricalAssessment::Blocked,
             }
-            Err(_) => (Protection::Blocked, 0.0),
         };
         Assessment {
             attitude,
-            protection,
-            margin,
-            unloaded: n2 < 0.25 && limits.unloaded_safe(electrical),
+            electrical,
         }
     }
 }
@@ -259,17 +313,14 @@ impl Reading {
                 fw.inputs().output_disabled().unwrap_or(false),
             ),
         };
-        let Assessment {
-            attitude,
-            protection,
-            margin,
-            unloaded,
-        } = match readiness {
+        let assessment = match readiness {
             ImuReadiness::Initializing(handle) => {
                 Assessment::blocked(inertial.diagnostic(handle, observer))
             }
             ImuReadiness::Ready(ready) => inertial.ready(ready, fw, session, observer, raw),
         };
+        let attitude = assessment.attitude;
+        let (protection, margin, unloaded) = assessment.into_frame_fields();
         let sample = Observation {
             pitch: attitude.pitch_rad,
             rate: attitude.pitch_rate_rad_s,
@@ -302,28 +353,64 @@ impl Reading {
         )
     }
 
-    pub(super) fn reject(&self, contact: super::Motion) -> Option<Stop> {
+    fn validate(&self, contact: super::Motion) -> Result<(), Stop> {
         let f = self.frame;
         let s = f.sample;
-        if f.pads == Pads::Invalid {
-            return Some(Stop::Contact);
-        }
-        if !(s.pitch.is_finite()
-            && f.vertical.is_finite()
-            && s.rate.is_finite()
-            && s.rate.abs() <= 12.
-            && f.roll.is_finite()
-            && s.iq.is_finite()
-            && s.iq.abs() <= 150.
-            && IMU_PERIOD.contains(&s.dt))
-        {
-            return Some(Stop::Sensor);
-        }
-        match (f.protection, contact) {
-            (Protection::Available(_), _) => None,
-            (Protection::Blocked, super::Motion::Driving) if self.unloaded => None,
-            (Protection::Blocked, _) => Some(Stop::Limits),
-        }
+        check_pads(f.pads)?;
+        check_finite(s.pitch)?;
+        check_finite(f.vertical)?;
+        check_bounded_abs(s.rate, MAX_RATE_RAD_S)?;
+        check_finite(f.roll)?;
+        check_bounded_abs(s.iq, MAX_IQ_AMPS)?;
+        check_imu_period(s.dt)?;
+        check_protection(f.protection, self.unloaded, contact)
+    }
+
+    pub(super) fn reject(&self, contact: super::Motion) -> Option<Stop> {
+        self.validate(contact).err()
+    }
+}
+
+const fn check_pads(pads: Pads) -> Result<(), Stop> {
+    match pads {
+        Pads::Invalid => Err(Stop::Contact),
+        Pads::Released | Pads::One | Pads::Both | Pads::Indeterminate => Ok(()),
+    }
+}
+
+fn check_finite(value: f32) -> Result<(), Stop> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(Stop::Sensor)
+    }
+}
+
+fn check_bounded_abs(value: f32, max_abs: f32) -> Result<(), Stop> {
+    if value.is_finite() && value.abs() <= max_abs {
+        Ok(())
+    } else {
+        Err(Stop::Sensor)
+    }
+}
+
+fn check_imu_period(dt: f32) -> Result<(), Stop> {
+    if IMU_PERIOD.contains(&dt) {
+        Ok(())
+    } else {
+        Err(Stop::Sensor)
+    }
+}
+
+const fn check_protection(
+    protection: Protection,
+    unloaded: bool,
+    contact: super::Motion,
+) -> Result<(), Stop> {
+    match (protection, contact) {
+        (Protection::Available(_), _) => Ok(()),
+        (Protection::Blocked, super::Motion::Driving) if unloaded => Ok(()),
+        (Protection::Blocked, _) => Err(Stop::Limits),
     }
 }
 
@@ -356,6 +443,7 @@ fn both_channels_must_cross_the_active_threshold() {
         (1., 0.2, Pads::Indeterminate),
         (2., 2., Pads::Both),
         (f32::NAN, 2., Pads::Invalid),
+        (-0.01, 2., Pads::Invalid),
         (2., 3.5, Pads::Invalid),
     ] {
         assert_eq!(
@@ -366,6 +454,128 @@ fn both_channels_must_cross_the_active_threshold() {
             expected
         );
     }
+    assert_eq!(
+        pads([None, Some(AdcVoltage::from_volts(2.0))]),
+        Pads::Invalid
+    );
+    assert_eq!(
+        pads([Some(AdcVoltage::from_volts(2.0)), None]),
+        Pads::Invalid
+    );
+    assert_eq!(pads([None, None]), Pads::Invalid);
+}
+
+#[test]
+fn assessment_maps_each_electrical_state_to_frame_fields() {
+    let attitude = AttitudeEstimate {
+        pitch_rad: 0.0,
+        roll_rad: 0.0,
+        vertical_mps2: 0.0,
+        pitch_rate_rad_s: 0.0,
+    };
+    let bounds = Bounds::try_symmetric(15.0).unwrap();
+
+    let available = Assessment {
+        attitude,
+        electrical: ElectricalAssessment::Available {
+            bounds,
+            margin: 0.42,
+        },
+    };
+    let (protection, margin, unloaded) = available.into_frame_fields();
+    assert!(
+        match protection {
+            Protection::Available(_) => true,
+            Protection::Blocked => false,
+        },
+        "expected Protection::Available, got {protection:?}"
+    );
+    assert_eq!(margin.to_bits(), 0.42_f32.to_bits());
+    assert!(!unloaded);
+
+    let unloaded_safe = Assessment {
+        attitude,
+        electrical: ElectricalAssessment::UnloadedSafe,
+    };
+    let (protection, margin, unloaded) = unloaded_safe.into_frame_fields();
+    assert!(
+        match protection {
+            Protection::Blocked => true,
+            Protection::Available(_) => false,
+        },
+        "expected Protection::Blocked, got {protection:?}"
+    );
+    assert_eq!(margin.to_bits(), 0.0_f32.to_bits());
+    assert!(unloaded);
+
+    let (protection, margin, unloaded) = Assessment::blocked(attitude).into_frame_fields();
+    assert!(
+        match protection {
+            Protection::Blocked => true,
+            Protection::Available(_) => false,
+        },
+        "expected Protection::Blocked, got {protection:?}"
+    );
+    assert_eq!(margin.to_bits(), 0.0_f32.to_bits());
+    assert!(!unloaded);
+}
+
+#[test]
+fn reject_validates_contact_sensors_and_protection_individually() {
+    let base = Reading {
+        frame: Frame {
+            sample: Observation {
+                pitch: 0.0,
+                rate: 0.0,
+                speed: 0.0,
+                iq: 0.0,
+                dt: 0.002,
+            },
+            vertical: 0.0,
+            roll: 0.0,
+            acquired_us: 0,
+            pads: Pads::Both,
+            protection: Protection::Available(Bounds::try_symmetric(10.0).unwrap()),
+        },
+        adc: [2.0; 2],
+        volts: 58.0,
+        erpm: 0.0,
+        margin: 0.5,
+        duty: 0.0,
+        motor_c: 30.0,
+        fet_c: 30.0,
+        unloaded: false,
+        config_generation: 0,
+    };
+    assert_eq!(base.reject(super::Motion::Idle), None);
+
+    let mut invalid_pads = base;
+    invalid_pads.frame.pads = Pads::Invalid;
+    assert_eq!(
+        invalid_pads.reject(super::Motion::Idle),
+        Some(Stop::Contact)
+    );
+
+    let mut bad_rate = base;
+    bad_rate.frame.sample.rate = MAX_RATE_RAD_S + 0.1;
+    assert_eq!(bad_rate.reject(super::Motion::Idle), Some(Stop::Sensor));
+
+    let mut bad_iq = base;
+    bad_iq.frame.sample.iq = -(MAX_IQ_AMPS + 0.1);
+    assert_eq!(bad_iq.reject(super::Motion::Idle), Some(Stop::Sensor));
+
+    let mut bad_dt = base;
+    bad_dt.frame.sample.dt = 0.01;
+    assert_eq!(bad_dt.reject(super::Motion::Idle), Some(Stop::Sensor));
+
+    let mut blocked = base;
+    blocked.frame.protection = Protection::Blocked;
+    assert_eq!(blocked.reject(super::Motion::Idle), Some(Stop::Limits));
+    assert_eq!(blocked.reject(super::Motion::Driving), Some(Stop::Limits));
+
+    blocked.unloaded = true;
+    assert_eq!(blocked.reject(super::Motion::Idle), Some(Stop::Limits));
+    assert_eq!(blocked.reject(super::Motion::Driving), None);
 }
 
 #[test]
