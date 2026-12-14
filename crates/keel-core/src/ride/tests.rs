@@ -1,0 +1,758 @@
+use super::board_params::KT;
+use super::observer::{SampleError, SlipState, ValidatedSample};
+use super::*;
+use vescpkg_rs_units::{Acceleration, VescSeconds};
+
+const WEIGHT: f32 = 177. * 0.453_592_37 * 9.81;
+const EFFECTIVE_MASS: f32 = 177. * 0.453_592_37 + 0.06 / (0.1325 * 0.1325);
+
+fn context(bounds: Bounds, assistance: f32, vertical: f32, roll: f32) -> ControlContext {
+    ControlContext {
+        vertical,
+        bounds,
+        contact: ContactInput::Active(Assistance::from_factor(assistance)),
+        pushback_deg: 0.,
+        roll,
+    }
+}
+
+#[test]
+fn posture_gain_parse_bounds_values_before_infallible_configuration() {
+    assert!(PostureGain::parse(0.0).unwrap().deg_per_grade().abs() < f32::EPSILON);
+    assert!((PostureGain::parse(30.0).unwrap().deg_per_grade() - 30.0).abs() < f32::EPSILON);
+    assert_eq!(
+        PostureGain::parse(-0.1),
+        Err(BoardParamsError::PostureGainOutOfRange)
+    );
+    assert_eq!(
+        PostureGain::parse(30.1),
+        Err(BoardParamsError::PostureGainOutOfRange)
+    );
+    assert_eq!(
+        PostureGain::parse(f32::NAN),
+        Err(BoardParamsError::PostureGainOutOfRange)
+    );
+    assert!(
+        (Ride::default()
+            .with_posture_gain(PostureGain::parse(20.0).unwrap())
+            .posture_gain()
+            - 20.0)
+            .abs()
+            < f32::EPSILON
+    );
+}
+
+#[test]
+fn board_params_parse_pint_and_custom_profiles() {
+    let pint = BoardParams::pint();
+    assert_eq!(BoardParams::parse(pint.to_raw()), Ok(pint));
+    let custom_raw = RawBoardParams {
+        radius_m: 0.15,
+        kt_nm_per_a: 0.72,
+        mass_kg: 95.,
+        pole_pairs: 15,
+        ..pint.to_raw()
+    };
+    let custom = BoardParams::parse(custom_raw).expect("valid custom board params");
+    assert_eq!(custom.to_raw(), custom_raw);
+    assert_eq!(Ride::default().params(), pint);
+}
+
+#[test]
+fn board_params_parse_rejects_out_of_range_fields() {
+    let pint = BoardParams::pint();
+    for (invalid, expected) in [
+        (
+            RawBoardParams {
+                radius_m: f32::NAN,
+                ..pint.to_raw()
+            },
+            BoardParamsError::RadiusOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                radius_m: 0.,
+                ..pint.to_raw()
+            },
+            BoardParamsError::RadiusOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                radius_m: -0.1,
+                ..pint.to_raw()
+            },
+            BoardParamsError::RadiusOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                radius_m: 0.51,
+                ..pint.to_raw()
+            },
+            BoardParamsError::RadiusOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                kt_nm_per_a: f32::INFINITY,
+                ..pint.to_raw()
+            },
+            BoardParamsError::TorqueConstantOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                kt_nm_per_a: 0.,
+                ..pint.to_raw()
+            },
+            BoardParamsError::TorqueConstantOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                mass_kg: f32::NEG_INFINITY,
+                ..pint.to_raw()
+            },
+            BoardParamsError::MassOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                mass_kg: 24.,
+                ..pint.to_raw()
+            },
+            BoardParamsError::MassOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                wheel_inertia_kg_m2: 0.001,
+                ..pint.to_raw()
+            },
+            BoardParamsError::WheelInertiaOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                pole_pairs: 0,
+                ..pint.to_raw()
+            },
+            BoardParamsError::PolePairsOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                pole_pairs: 129,
+                ..pint.to_raw()
+            },
+            BoardParamsError::PolePairsOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                posture_gain_deg_per_grade: f32::NAN,
+                ..pint.to_raw()
+            },
+            BoardParamsError::PostureGainOutOfRange,
+        ),
+        (
+            RawBoardParams {
+                posture_gain_deg_per_grade: 31.,
+                ..pint.to_raw()
+            },
+            BoardParamsError::PostureGainOutOfRange,
+        ),
+    ] {
+        assert_eq!(
+            BoardParams::parse(invalid),
+            Err(expected),
+            "unexpected result for {invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn custom_board_parameters_converge_to_steady_climb_current() {
+    let params = BoardParams::parse(RawBoardParams {
+        radius_m: 0.15,
+        kt_nm_per_a: 0.72,
+        mass_kg: 95.,
+        pole_pairs: 15,
+        ..BoardParams::pint().to_raw()
+    })
+    .expect("valid board params");
+    let mut ride = Ride::with_params(params);
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let expected = params.weight() * 0.05 * params.radius_m() / params.kt_nm_per_a();
+    let mut current = 0.;
+    for _ in 0..2000 {
+        current = ride
+            .update(
+                Observation {
+                    pitch: 0.,
+                    rate: 0.,
+                    speed: 3.,
+                    iq: expected,
+                    dt: 0.002,
+                },
+                0.,
+                bounds,
+            )
+            .unwrap();
+    }
+    assert!(
+        (current - expected).abs() < 0.05,
+        "expected {expected} A, got {current} A"
+    );
+    assert!((ride.estimated_grade() - 0.05).abs() < 0.001);
+    assert!(
+        (params.heel_lift_mps() - 200. * core::f32::consts::TAU * 0.15 / 900.).abs() < f32::EPSILON
+    );
+}
+
+#[test]
+fn vertical_impulse_adds_support_only_while_rolling_and_resets_on_dropout() {
+    for speed in [0., 7.] {
+        let mut level = Ride::default();
+        let mut rise = Ride::default();
+        let bounds = Bounds::try_symmetric(60.).unwrap();
+        let mut s = Observation {
+            speed,
+            pitch: 0.,
+            rate: 0.,
+            iq: 0.,
+            dt: 0.002,
+        };
+        for _ in 0..30 {
+            level.update(s, 0., bounds).unwrap();
+            rise.update(s, 0., bounds).unwrap();
+            s.pitch = 0.003;
+        }
+        let base = level.update(s, 0., bounds).unwrap();
+        let loaded = rise.update(s, 3., bounds).unwrap();
+        if speed > 0. {
+            // Proactive vertical acceleration support acts even when attitude feedback is modest,
+            // while staying within the reserved actuator headroom.
+            assert!(loaded > base + 0.1 && rise.equilibrium_amps() > 0.1);
+            assert!(rise.equilibrium_amps() <= 0.70 * bounds.high());
+        } else {
+            assert_eq!(base.to_bits(), loaded.to_bits());
+        }
+        assert!(rise.update(s, f32::NAN, bounds).is_none());
+        assert!(rise.update(s, 0., bounds).unwrap().abs() < f32::EPSILON);
+        assert!(rise.equilibrium_amps().abs() < f32::EPSILON);
+    }
+}
+
+#[test]
+fn physical_equilibrium_holds_steady_climb_with_level_deck_and_releases_at_crest() {
+    let mut ride = Ride::default();
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let grade = 0.05_f32;
+    let climb_amps = WEIGHT * grade * RADIUS / KT;
+
+    // Climb at steady 3 m/s with a completely level deck (pitch = 0, rate = 0).
+    let mut iq = 0_f32;
+    for _ in 0..1500 {
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed: 3.,
+            iq: climb_amps,
+            dt: 0.002,
+        };
+        iq = ride.update(s, 0., bounds).unwrap();
+    }
+    assert!(
+        (iq - climb_amps).abs() < 0.05,
+        "expected equilibrium {climb_amps} A at level deck, got {iq} A"
+    );
+    assert!((ride.estimated_grade() - grade).abs() < 0.001);
+
+    // Crest onto flat ground: motor torque accelerates wheel forward (dv/dt = F/M_eff),
+    // so wheel impulse immediately drops to zero and equilibrium releases cleanly.
+    let mut speed = 3_f32;
+    for _ in 0..600 {
+        let accel = (KT / RADIUS) * iq / EFFECTIVE_MASS;
+        speed += accel * 0.002;
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed,
+            iq,
+            dt: 0.002,
+        };
+        iq = ride.update(s, 0., bounds).unwrap();
+    }
+    assert!(
+        iq.abs() < 0.25 && ride.equilibrium_amps().abs() < 0.25,
+        "expected equilibrium to release on crest, got iq={iq} eq={}",
+        ride.equilibrium_amps()
+    );
+}
+
+#[test]
+fn vertical_dc_bias_does_not_create_steady_state_equilibrium_offset() {
+    let mut ride = Ride::default();
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let mut iq = 0_f32;
+    for _ in 0..8000 {
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed: 3.,
+            iq: 0.,
+            dt: 0.002,
+        };
+        iq = ride.update(s, 0.25, bounds).unwrap();
+    }
+    assert!(
+        iq.abs() < 0.05,
+        "DC vertical bias should wash out cleanly, got {iq} A"
+    );
+}
+
+#[test]
+fn independent_posture_gain_shifts_reference_without_fighting_equilibrium() {
+    let mut level = Ride::default();
+    let mut pitched = Ride::default().with_posture_gain(PostureGain::parse(20.0).unwrap());
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
+    for _ in 0..1500 {
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed: 3.,
+            iq: climb_amps,
+            dt: 0.002,
+        };
+        level.update(s, 0., bounds).unwrap();
+        pitched.update(s, 0., bounds).unwrap();
+    }
+    // On a 5% grade, 20 deg/grade requests 1.0 deg nose-up (-1.0 deg in nose-down positive),
+    // so at pitch = 0 the deck pitches nose-up (lower positive drive current than level).
+    let level_out = level
+        .update(
+            Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed: 3.,
+                iq: climb_amps,
+                dt: 0.002,
+            },
+            0.,
+            bounds,
+        )
+        .unwrap();
+    let pitched_at_target = pitched
+        .update(
+            Observation {
+                pitch: (-1.0_f32).to_radians(),
+                rate: 0.,
+                speed: 3.,
+                iq: climb_amps,
+                dt: 0.002,
+            },
+            0.,
+            bounds,
+        )
+        .unwrap();
+    // Run a few ticks so the 25 Hz EMA settles to the new pitch reference.
+    let mut settled = pitched_at_target;
+    for _ in 0..40 {
+        settled = pitched
+            .update(
+                Observation {
+                    pitch: (-1.0_f32).to_radians(),
+                    rate: 0.,
+                    speed: 3.,
+                    iq: climb_amps,
+                    dt: 0.002,
+                },
+                0.,
+                bounds,
+            )
+            .unwrap();
+    }
+    assert!(
+        (settled - level_out).abs() < 0.25,
+        "at its 1 deg nose-up target, pitched equilibrium should match level climb current: {settled} vs {level_out}"
+    );
+}
+
+#[test]
+fn physical_equilibrium_converges_for_mismatched_rider_masses_without_flat_windup() {
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    for true_mass_kg in [55.0_f32, 85.0, 115.0] {
+        let mut ride = Ride::default();
+        let grade = 0.05_f32;
+        let climb_amps = true_mass_kg * 9.81 * grade * RADIUS / KT;
+        let mut iq = 0.0_f32;
+        for _ in 0..2000 {
+            let s = Observation {
+                pitch: 0.,
+                rate: 0.,
+                speed: 3.,
+                iq: climb_amps,
+                dt: 0.002,
+            };
+            iq = ride.update(s, 0., bounds).unwrap();
+        }
+        assert!(
+            (iq - climb_amps).abs() < 0.05,
+            "mass={true_mass_kg}: expected {climb_amps} A, got {iq} A"
+        );
+    }
+}
+
+#[test]
+fn integral_baseline_holds_level_climb_but_persists_at_crest_without_pitch_error() {
+    let mut integral = Ride::new(EquilibriumMode::Integral);
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    // Accumulate uphill integral from sustained nose-down pitch error.
+    for _ in 0..1000 {
+        let s = Observation {
+            pitch: 0.02,
+            rate: 0.,
+            speed: 3.,
+            iq: 8.3,
+            dt: 0.002,
+        };
+        integral.update(s, 0., bounds).unwrap();
+    }
+    let held = integral.equilibrium_amps();
+    assert!(held > 5.0, "expected accumulated integral, got {held}");
+    // At a crest with pitch = 0 and accelerating wheel, conventional integral stays stuck.
+    let mut speed = 3.0_f32;
+    for _ in 0..300 {
+        speed += 0.5 * 0.002;
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed,
+            iq: held,
+            dt: 0.002,
+        };
+        integral.update(s, 0., bounds).unwrap();
+    }
+    assert!(
+        (integral.equilibrium_amps() - held).abs() < 1e-4,
+        "conventional integral cannot unwind at zero pitch error"
+    );
+}
+
+#[test]
+fn wheelslip_spike_does_not_drive_equilibrium_negative() {
+    let mut ride = Ride::default();
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
+    for _ in 0..1000 {
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed: 3.,
+            iq: climb_amps,
+            dt: 0.002,
+        };
+        ride.update(s, 0., bounds).unwrap();
+    }
+    let before = ride.equilibrium_amps();
+    // Sudden free-spin wheel slip (+20 m/s^2 for 40 ms)
+    let mut speed = 3.0_f32;
+    for _ in 0..20 {
+        speed += 20.0 * 0.002;
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed,
+            iq: climb_amps,
+            dt: 0.002,
+        };
+        ride.update(s, 0., bounds).unwrap();
+    }
+    assert!(
+        (ride.equilibrium_amps() - before).abs() < 0.5,
+        "wheelslip should freeze momentum update: before={before} after={}",
+        ride.equilibrium_amps()
+    );
+}
+
+#[test]
+fn physical_equilibrium_is_continuous_across_assistance_sweep_in_both_directions() {
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    for direction in [-1., 1.] {
+        let mut ride = Ride::default();
+        let s = Observation {
+            pitch: 0.,
+            rate: 0.,
+            speed: direction * 3.,
+            iq: 6.,
+            dt: 0.002,
+        };
+        for _ in 0..1000 {
+            ride.update(s, 0., bounds).unwrap();
+        }
+        let levels = [1., 0.75, 0.5, 0.25, 0.1, 0.01, 0., 0.01, 0.5, 1.];
+        let mut previous: Option<f32> = None;
+        for assistance in levels {
+            ride.control(s, context(bounds, assistance, 0., 0.))
+                .unwrap();
+            let equilibrium = ride.equilibrium_amps();
+            if let Some(before) = previous {
+                assert!(
+                    (equilibrium - before).abs() < 0.05,
+                    "assistance {assistance}: {before} -> {equilibrium}"
+                );
+            }
+            previous = Some(equilibrium);
+        }
+    }
+}
+
+#[test]
+fn vertical_impulse_and_wheelslip_do_not_corrupt_load_or_bias() {
+    let mut ride = Ride::default();
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let sample = |speed, iq| Observation {
+        pitch: 0.,
+        rate: 0.,
+        speed,
+        iq,
+        dt: 0.002,
+    };
+    for _ in 0..1000 {
+        ride.update(sample(3., 5.), 0., bounds).unwrap();
+    }
+    let bias = ride.vertical_bias_mps2();
+    ride.update(sample(3., 5.), 30., bounds).unwrap();
+    assert_eq!(ride.vertical_bias_mps2().to_bits(), bias.to_bits());
+    let load = ride.estimated_load_n();
+    ride.update(sample(3.1, 5.), 0., bounds).unwrap();
+    assert_eq!(ride.estimated_load_n().to_bits(), load.to_bits());
+    assert!(ride.slip_active());
+    for i in 1..=25 {
+        ride.update(sample(3.1, 5.), 0., bounds).unwrap();
+        assert_eq!(
+            ride.estimated_load_n().to_bits(),
+            load.to_bits(),
+            "load changed during reacquisition interval {i}"
+        );
+    }
+    assert!(!ride.slip_active());
+}
+
+#[test]
+fn sustained_carve_gates_vertical_prediction_and_prevents_bias_rebound() {
+    let mut ride = Ride::default();
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let s = Observation {
+        pitch: 0.,
+        rate: 0.,
+        speed: 3.,
+        iq: 0.,
+        dt: 0.002,
+    };
+    for i in 0..1000 {
+        let roll = 25_f32.to_radians();
+        ride.control(s, context(bounds, 1., 0.4, roll)).unwrap();
+        if i > 10 {
+            assert!(ride.equilibrium_amps().abs() < 0.3);
+        }
+    }
+    for i in 0_u16..1000 {
+        let roll = (25.0 * (1.0 - (f32::from(i) / 999.0))).to_radians();
+        ride.control(s, context(bounds, 1., 0., roll)).unwrap();
+    }
+    assert!(
+        ride.equilibrium_amps().abs() < 0.3,
+        "{} A",
+        ride.equilibrium_amps()
+    );
+    assert!(
+        ride.vertical_bias_mps2().abs() < 0.01,
+        "bias {}",
+        ride.vertical_bias_mps2()
+    );
+}
+
+#[test]
+fn rapid_bank_transition_suppresses_crown_radius_dv_spike_while_steady_bank_learns_drag() {
+    let mut ride = Ride::default();
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let mut s = Observation {
+        pitch: 0.,
+        rate: 0.,
+        speed: 3.,
+        iq: 0.,
+        dt: 0.002,
+    };
+    for _ in 0..100 {
+        ride.control(s, context(bounds, 1., 0., 0.)).unwrap();
+    }
+    for i in 0_u16..250 {
+        s.speed += 0.4 / 250.0;
+        let roll = (30.0 * (f32::from(i) + 1.0) / 250.0).to_radians();
+        ride.control(s, context(bounds, 1., 0., roll)).unwrap();
+    }
+    assert!(
+        ride.equilibrium_amps().abs() < 1.5,
+        "transition {} A",
+        ride.equilibrium_amps()
+    );
+    // A persistent 2.5 A resisting scrub force is visible to the settled observer.
+    s.iq = 2.5;
+    for _ in 0..1200 {
+        ride.control(s, context(bounds, 1., 0., 30_f32.to_radians()))
+            .unwrap();
+    }
+    assert!(
+        (ride.equilibrium_amps() - 2.5).abs() < 0.15,
+        "steady {} A",
+        ride.equilibrium_amps()
+    );
+}
+
+#[test]
+fn validated_sample_parse_accepts_valid_inputs() {
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let base_obs = Observation {
+        pitch: 0.1,
+        rate: 1.0,
+        speed: 3.0,
+        iq: 5.0,
+        dt: 0.002,
+    };
+    let base_ctx = context(bounds, 1.0, 1.5, 0.2);
+
+    let parsed = ValidatedSample::parse(base_obs, base_ctx).expect("valid sample should parse");
+    assert!((parsed.pitch.as_radians() - 0.1).abs() < 1e-6);
+    assert!((parsed.rate.as_radians_per_second() - 1.0).abs() < 1e-5);
+    assert!((parsed.speed.as_meters_per_second() - 3.0).abs() < f32::EPSILON);
+    assert!((parsed.iq.as_amps() - 5.0).abs() < f32::EPSILON);
+    assert!((parsed.dt.as_seconds() - 0.002).abs() < f32::EPSILON);
+    assert!((parsed.vertical.as_meters_per_second_squared() - 1.5).abs() < f32::EPSILON);
+    assert!((parsed.roll.as_radians() - 0.2).abs() < 1e-6);
+    assert!((parsed.roll_rad - 0.2).abs() < f32::EPSILON);
+}
+
+#[test]
+fn validated_sample_parse_rejects_out_of_range_or_nan() {
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let base = Observation {
+        pitch: 0.1,
+        rate: 1.0,
+        speed: 3.0,
+        iq: 5.0,
+        dt: 0.002,
+    };
+    let ctx = context(bounds, 1.0, 1.5, 0.2);
+    let assert_err = |obs, c, expected| {
+        assert_eq!(ValidatedSample::parse(obs, c), Err(expected));
+    };
+
+    for pitch in [0.271, -0.271, f32::NAN] {
+        assert_err(
+            Observation { pitch, ..base },
+            ctx,
+            SampleError::PitchOutOfRange,
+        );
+    }
+    for rate in [12.01, -12.01, f32::NAN] {
+        assert_err(
+            Observation { rate, ..base },
+            ctx,
+            SampleError::RateOutOfRange,
+        );
+    }
+    for iq in [150.1, -150.1, f32::NAN] {
+        assert_err(
+            Observation { iq, ..base },
+            ctx,
+            SampleError::CurrentOutOfRange,
+        );
+    }
+    for speed in [40.1, -40.1, f32::NAN] {
+        assert_err(
+            Observation { speed, ..base },
+            ctx,
+            SampleError::SpeedOutOfRange,
+        );
+    }
+    for vertical in [80.1, -80.1, f32::NAN] {
+        assert_err(
+            base,
+            context(bounds, 1.0, vertical, 0.0),
+            SampleError::VerticalOutOfRange,
+        );
+    }
+    for dt in [0.000_49, 0.003_01, f32::NAN] {
+        assert_err(Observation { dt, ..base }, ctx, SampleError::DtOutOfRange);
+    }
+}
+
+#[test]
+fn slip_state_transitions_track_reacquire_and_clear_after_50ms() {
+    let mut state = SlipState::Tracking;
+    assert!(!state.is_active());
+    assert!(matches!(state, SlipState::Tracking));
+
+    state = state.on_trigger(Acceleration::from_meters_per_second_squared(15.0));
+    assert!(state.is_active());
+    assert!(matches!(state, SlipState::Reacquiring { .. }));
+
+    state = state.decay(
+        Acceleration::from_meters_per_second_squared(2.0),
+        VescSeconds::from_seconds(0.025),
+    );
+    assert!(state.is_active());
+    assert!(matches!(state, SlipState::Reacquiring { .. }));
+
+    state = state.decay(
+        Acceleration::from_meters_per_second_squared(2.0),
+        VescSeconds::from_seconds(0.025),
+    );
+    assert!(!state.is_active());
+    assert!(matches!(state, SlipState::Tracking));
+
+    state = state.decay(
+        Acceleration::from_meters_per_second_squared(2.0),
+        VescSeconds::from_seconds(0.01),
+    );
+    assert!(!state.is_active());
+    assert!(matches!(state, SlipState::Tracking));
+}
+
+#[test]
+fn slip_reacquisition_freezes_above_clear_threshold_and_clears_below() {
+    let mut ride = Ride::default();
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let obs = |speed| Observation {
+        pitch: 0.,
+        rate: 0.,
+        speed,
+        iq: 5.,
+        dt: 0.002,
+    };
+
+    for _ in 0..100 {
+        ride.update(obs(3.0), 0., bounds).unwrap();
+    }
+    assert!(!ride.slip_active());
+
+    // Trigger wheelslip (> 12 m/s^2).
+    let mut speed = 3.05;
+    ride.update(obs(speed), 0., bounds).unwrap();
+    assert!(ride.slip_active());
+
+    // Stay above the 6 m/s^2 clear threshold (8 m/s^2) for more than 50 ms: hold remains frozen.
+    for tick in 0..30 {
+        speed += 8.0 * 0.002;
+        ride.update(obs(speed), 0., bounds).unwrap();
+        assert!(
+            ride.slip_active(),
+            "slip cleared prematurely while above clear threshold at tick {tick}"
+        );
+    }
+
+    // Drop below clear threshold (0 m/s^2): stays active through 48 ms, clears at 50 ms.
+    for tick in 1..=24 {
+        ride.update(obs(speed), 0., bounds).unwrap();
+        assert!(
+            ride.slip_active(),
+            "slip cleared before 50 ms at tick {tick}"
+        );
+    }
+    ride.update(obs(speed), 0., bounds).unwrap();
+    assert!(!ride.slip_active());
+}

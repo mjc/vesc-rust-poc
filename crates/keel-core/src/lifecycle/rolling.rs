@@ -1,7 +1,7 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
 use super::{Decision, Fixture, Frame, Pads, Phase, Protection, Ride, Stop, TimingOutcome};
 use crate::balance::Bounds;
-use crate::ride::{BoardParams, ControlContext, EquilibriumMode};
+use crate::ride::{Assistance, BoardParams, ContactInput, ControlContext, EquilibriumMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RollingContact {
@@ -346,14 +346,15 @@ impl Rolling {
         };
         let step = 3. * s.dt;
         self.pushback += crate::clamp_f32(target - self.pushback, -step, step);
-        let optional_assistance = if absent
-            || self.pushback.abs() > f32::EPSILON
+        let contact = if absent {
+            ContactInput::Released
+        } else if self.pushback.abs() > f32::EPSILON
             || self.one_sided
             || timing == TimingOutcome::ToleratedGlitch
         {
-            0.
+            ContactInput::Active(Assistance::Off)
         } else {
-            margin
+            ContactInput::Active(Assistance::from_factor(margin))
         };
         let mut control_sample = s;
         if timing == TimingOutcome::ToleratedGlitch {
@@ -367,8 +368,7 @@ impl Rolling {
                 ControlContext {
                     vertical: f.vertical,
                     bounds,
-                    contact_active: !absent,
-                    assistance: optional_assistance,
+                    contact,
                     pushback_deg: self.pushback,
                     roll: f.roll,
                 },
