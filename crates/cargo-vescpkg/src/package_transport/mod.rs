@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{IsTerminal, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
@@ -107,6 +108,7 @@ const LISP_UPLOAD_LIMIT_VESC: usize = 1024 * 128 - 6;
 const QML_READ_CHUNK_SIZE: usize = 400;
 const QML_READ_ATTEMPTS: usize = 5;
 const QML_READ_TIMEOUT: Duration = Duration::from_millis(1500);
+const UNSOLICITED_PACKET_QUEUE_CAPACITY: usize = 64;
 
 /// Failure stage for a reusable host VESC client operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,11 +613,47 @@ pub struct VescSession {
     link: SessionLink,
     responses: Receiver<Vec<u8>>,
     decoder: PacketDecoder,
+    unsolicited_packets: VecDeque<Vec<u8>>,
+    dropped_unsolicited_packets: u64,
     fw_info: Option<FwVersionInfo>,
     session_unusable: bool,
 }
 
 impl VescSession {
+    /// Receive the next complete unsolicited VESC frame payload, waiting up to `timeout`.
+    ///
+    /// The bounded queue retains the newest 64 decoded frames. When it fills, the
+    /// oldest frame is evicted and [`Self::dropped_unsolicited_packets`] increases.
+    pub fn receive_unsolicited_packet(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<Vec<u8>>, VescClientError> {
+        if let Some(packet) = self.unsolicited_packets.pop_front() {
+            return Ok(Some(packet));
+        }
+        receive_unsolicited_packet_until(
+            &self.responses,
+            &mut self.decoder,
+            &mut self.unsolicited_packets,
+            &mut self.dropped_unsolicited_packets,
+            Instant::now() + timeout,
+        )
+        .map_err(|outcome| match outcome {
+            RetryOutcome::Fatal(error) => {
+                VescClientError::new(VescClientFailure::Disconnect, error.to_string())
+            }
+            RetryOutcome::Retryable(error) => {
+                VescClientError::new(VescClientFailure::ProtocolDecode, error.to_string())
+            }
+        })
+    }
+
+    /// Return the number of unsolicited frames evicted because the queue was full.
+    #[must_use]
+    pub const fn dropped_unsolicited_packets(&self) -> u64 {
+        self.dropped_unsolicited_packets
+    }
+
     /// Disconnect this session and report a BLE disconnect timeout.
     pub fn disconnect(self) -> Result<(), VescClientError> {
         match self.link {
@@ -816,7 +854,12 @@ impl VescSession {
     }
 
     pub(crate) fn clear_packet_state(&mut self) {
-        clear_response_state(&mut self.decoder, &self.responses);
+        clear_response_state(
+            &mut self.decoder,
+            &self.responses,
+            &mut self.unsolicited_packets,
+            &mut self.dropped_unsolicited_packets,
+        );
     }
 
     pub(crate) fn receive_custom_app_data(
@@ -873,6 +916,8 @@ impl VescSession {
         recv_packet_until(
             &self.responses,
             &mut self.decoder,
+            &mut self.unsolicited_packets,
+            &mut self.dropped_unsolicited_packets,
             expected_command,
             Instant::now() + timeout,
         )
@@ -889,6 +934,8 @@ impl VescSession {
 fn recv_packet_until(
     responses: &Receiver<Vec<u8>>,
     decoder: &mut PacketDecoder,
+    unsolicited_packets: &mut VecDeque<Vec<u8>>,
+    dropped_unsolicited_packets: &mut u64,
     expected_command: u8,
     deadline: Instant,
 ) -> Result<Vec<u8>, RetryOutcome<PackageInstallError>> {
@@ -919,12 +966,66 @@ fn recv_packet_until(
                 "failed to decode a VESC reply".to_owned(),
             ))
         })?;
+        let mut reply = None;
         for packet in packets {
-            if packet.first().copied() == Some(expected_command) {
-                return Ok(packet);
+            if packet.first().copied() == Some(expected_command) && reply.is_none() {
+                reply = Some(packet);
+            } else {
+                queue_unsolicited_packet(unsolicited_packets, dropped_unsolicited_packets, packet);
             }
         }
+        if let Some(reply) = reply {
+            return Ok(reply);
+        }
     }
+}
+
+fn receive_unsolicited_packet_until(
+    responses: &Receiver<Vec<u8>>,
+    decoder: &mut PacketDecoder,
+    unsolicited_packets: &mut VecDeque<Vec<u8>>,
+    dropped_unsolicited_packets: &mut u64,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>, RetryOutcome<PackageInstallError>> {
+    loop {
+        if let Some(packet) = unsolicited_packets.pop_front() {
+            return Ok(Some(packet));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        let bytes = match responses.recv_timeout(remaining) {
+            Ok(bytes) => bytes,
+            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(RetryOutcome::Fatal(PackageInstallError::Device(
+                    "VESC device disconnected or response stream closed while waiting for a frame"
+                        .to_owned(),
+                )));
+            }
+        };
+        let packets = decoder.push(&bytes).map_err(|_| {
+            RetryOutcome::Retryable(PackageInstallError::Device(
+                "failed to decode a VESC frame".to_owned(),
+            ))
+        })?;
+        for packet in packets {
+            queue_unsolicited_packet(unsolicited_packets, dropped_unsolicited_packets, packet);
+        }
+    }
+}
+
+fn queue_unsolicited_packet(
+    packets: &mut VecDeque<Vec<u8>>,
+    dropped_packets: &mut u64,
+    packet: Vec<u8>,
+) {
+    if packets.len() == UNSOLICITED_PACKET_QUEUE_CAPACITY {
+        packets.pop_front();
+        *dropped_packets = dropped_packets.saturating_add(1);
+    }
+    packets.push_back(packet);
 }
 
 fn spinner_style() -> ProgressStyle {
@@ -970,13 +1071,26 @@ fn retry_unless_fatal<T, E>(
     unreachable!("attempts > 0 guaranteed by debug_assert")
 }
 
+#[cfg(test)]
 fn drain_response_channel(responses: &Receiver<Vec<u8>>) {
     while responses.try_recv().is_ok() {}
 }
 
-fn clear_response_state(decoder: &mut PacketDecoder, responses: &Receiver<Vec<u8>>) {
+fn clear_response_state(
+    decoder: &mut PacketDecoder,
+    responses: &Receiver<Vec<u8>>,
+    unsolicited_packets: &mut VecDeque<Vec<u8>>,
+    dropped_unsolicited_packets: &mut u64,
+) {
     decoder.clear();
-    drain_response_channel(responses);
+    while let Ok(bytes) = responses.try_recv() {
+        if let Ok(packets) = decoder.push(&bytes) {
+            for packet in packets {
+                queue_unsolicited_packet(unsolicited_packets, dropped_unsolicited_packets, packet);
+            }
+        }
+    }
+    decoder.clear();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

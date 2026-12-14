@@ -46,7 +46,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 
 | Command | Classification | What it does |
 | --- | --- | --- |
-| `scan` | read-only | Discover nearby VESC BLE and USB serial devices; defaults to a 3-second scan and supports human, JSON, and JSONL output |
+| `scan` | read-only | Discover nearby VESC BLE and USB serial devices; defaults to a 3-second scan and supports human, JSON, and JSONL output. `--probe-firmware` opts into connecting to every discovered device to query firmware identity |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
@@ -134,6 +134,16 @@ separate from the descriptor and every asset used to build the archive.
 
 These commands require a reachable controller but do not change its package or
 firmware configuration:
+
+`cargo vescpkg scan` performs passive discovery by default. Pass
+`--probe-firmware` to open each discovered device, query its firmware identity,
+and disconnect. Probe failures leave the discovered device in the output and
+include the failing stage and detail. The probe can add connection and firmware
+response time to the scan, so use it when identity data is needed.
+
+```console
+cargo vescpkg scan --probe-firmware --format json
+```
 
 ```console
 cargo run -p cargo-vescpkg -- custom-config --device "Floatwheel PintV"

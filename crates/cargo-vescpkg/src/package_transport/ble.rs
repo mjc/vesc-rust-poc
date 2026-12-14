@@ -1231,6 +1231,8 @@ pub(super) async fn open_ble_session(
         },
         responses: responses_rx,
         decoder: PacketDecoder::default(),
+        unsolicited_packets: Default::default(),
+        dropped_unsolicited_packets: 0,
         fw_info: None,
         session_unusable: false,
     })

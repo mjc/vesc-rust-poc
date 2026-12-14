@@ -190,6 +190,7 @@ dependencies = [
  "float-out-boy-protocol",
  "futures-util",
  "indicatif",
+ "keel-protocol",
  "libc",
  "pulldown-cmark",
  "same-file",

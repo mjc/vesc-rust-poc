@@ -10,6 +10,7 @@ use super::{
     recv_packet_until, retry_unless_fatal,
 };
 use crate::vesc_uart::{PacketDecoder, encode_packet};
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -188,6 +189,13 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
                 let Some(command) = packet.first().copied() else {
                     continue;
                 };
+                if command == COMM_LISP_GET_STATS {
+                    self.tx
+                        .send(encode_packet(&[8, b'p', b'r', b'i', b'n', b't', b'\n']))
+                        .map_err(|error| {
+                            std::io::Error::new(std::io::ErrorKind::BrokenPipe, error)
+                        })?;
+                }
                 let reply = match command {
                     COMM_LISP_GET_STATS => {
                         vec![command, 0x03, 0xe8, 0x07, 0xd0, 0x0b, 0xb8, 0x0f, 0xa0, 0]
@@ -220,6 +228,12 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
     );
 
     assert_eq!(session.lisp_stats().expect("Lisp stats").cpu_usage(), 10.0);
+    assert_eq!(
+        session
+            .receive_unsolicited_packet(Duration::ZERO)
+            .expect("queued print frame"),
+        Some(vec![8, b'p', b'r', b'i', b'n', b't', b'\n'])
+    );
     session.lisp_set_running(true).expect("positive Lisp ACK");
     assert_eq!(
         session
@@ -703,6 +717,8 @@ fn recv_packet_until_reports_disconnect_distinctly_from_timeout() {
     let outcome = recv_packet_until(
         &rx,
         &mut PacketDecoder::default(),
+        &mut VecDeque::new(),
+        &mut 0,
         COMM_FW_VERSION,
         Instant::now() + Duration::from_secs(1),
     )
@@ -724,6 +740,8 @@ fn disconnect_aborts_retries_on_first_attempt() {
         recv_packet_until(
             &rx,
             &mut PacketDecoder::default(),
+            &mut VecDeque::new(),
+            &mut 0,
             COMM_FW_VERSION,
             Instant::now() + Duration::from_secs(1),
         )
@@ -760,7 +778,9 @@ fn clear_response_state_drops_stale_write_acks_before_next_command() {
         .expect("queued stale notification");
     drop(tx);
 
-    clear_response_state(&mut decoder, &rx);
+    let mut unsolicited = VecDeque::new();
+    let mut dropped = 0;
+    clear_response_state(&mut decoder, &rx, &mut unsolicited, &mut dropped);
 
     assert!(
         decoder
@@ -769,6 +789,7 @@ fn clear_response_state_drops_stale_write_acks_before_next_command() {
             .is_empty()
     );
     assert!(rx.try_recv().is_err());
+    assert_eq!(unsolicited, [vec![COMM_LISP_WRITE_CODE, 1, 0, 0, 1, 128]]);
 }
 
 #[test]
@@ -787,6 +808,8 @@ fn unrelated_packets_do_not_extend_the_response_deadline() {
     let outcome = recv_packet_until(
         &rx,
         &mut PacketDecoder::default(),
+        &mut VecDeque::new(),
+        &mut 0,
         COMM_LISP_ERASE_CODE,
         started + Duration::from_millis(40),
     )
@@ -800,6 +823,88 @@ fn unrelated_packets_do_not_extend_the_response_deadline() {
     };
     assert!(error.to_string().contains("timed out"));
     assert!(elapsed < Duration::from_millis(250), "elapsed {elapsed:?}");
+}
+
+#[test]
+fn interleaved_unsolicited_print_frames_are_preserved_around_the_typed_reply() {
+    const COMM_PRINT: u8 = 8;
+    let (tx, rx) = mpsc::channel();
+    let first_print = encode_packet(&[COMM_PRINT, b'f', b'i', b'r', b's', b't', b'\n']);
+    let reply = encode_packet(&[COMM_LISP_ERASE_CODE, 1]);
+    let second_print = encode_packet(&[COMM_PRINT, b's', b'e', b'c', b'o', b'n', b'd', b'\n']);
+    let mut incoming = first_print;
+    incoming.extend_from_slice(&reply);
+    incoming.extend_from_slice(&second_print);
+    tx.send(incoming)
+        .expect("interleaved print and reply frames");
+
+    let mut unsolicited = VecDeque::new();
+    let mut dropped = 0;
+    let received = recv_packet_until(
+        &rx,
+        &mut PacketDecoder::default(),
+        &mut unsolicited,
+        &mut dropped,
+        COMM_LISP_ERASE_CODE,
+        Instant::now() + Duration::from_secs(1),
+    )
+    .expect("typed reply");
+
+    assert_eq!(received, [COMM_LISP_ERASE_CODE, 1]);
+    assert_eq!(dropped, 0);
+    assert_eq!(unsolicited.len(), 2);
+    let first = unsolicited.pop_front().expect("first print frame");
+    let second = unsolicited.pop_front().expect("second print frame");
+    assert_eq!(first, [COMM_PRINT, b'f', b'i', b'r', b's', b't', b'\n']);
+    assert_eq!(
+        second,
+        [COMM_PRINT, b's', b'e', b'c', b'o', b'n', b'd', b'\n']
+    );
+}
+
+#[test]
+fn reply_at_an_expired_deadline_is_not_consumed() {
+    let (tx, rx) = mpsc::channel();
+    let encoded_reply = encode_packet(&[COMM_FW_VERSION, 1]);
+    tx.send(encoded_reply.clone()).expect("reply frame");
+    let mut decoder = PacketDecoder::default();
+    let mut unsolicited = VecDeque::new();
+    let mut dropped = 0;
+
+    let outcome = recv_packet_until(
+        &rx,
+        &mut decoder,
+        &mut unsolicited,
+        &mut dropped,
+        COMM_FW_VERSION,
+        Instant::now() - Duration::from_nanos(1),
+    )
+    .expect_err("a reply beyond the deadline must not satisfy the command");
+
+    assert!(matches!(outcome, RetryOutcome::Retryable(_)));
+    assert_eq!(
+        rx.try_recv().expect("late frame remains queued"),
+        encoded_reply
+    );
+}
+
+#[test]
+fn unsolicited_queue_overflow_evicts_oldest_frames_and_counts_drops() {
+    let mut packets = VecDeque::new();
+    let mut dropped = 0;
+
+    for index in 0..(super::UNSOLICITED_PACKET_QUEUE_CAPACITY + 2) {
+        super::queue_unsolicited_packet(
+            &mut packets,
+            &mut dropped,
+            vec![u8::try_from(index).unwrap()],
+        );
+    }
+
+    assert_eq!(packets.len(), super::UNSOLICITED_PACKET_QUEUE_CAPACITY);
+    assert_eq!(dropped, 2);
+    assert_eq!(packets.front(), Some(&vec![2]));
+    assert_eq!(packets.back(), Some(&vec![65]));
 }
 
 #[test]

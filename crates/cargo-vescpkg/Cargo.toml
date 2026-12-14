@@ -35,6 +35,7 @@ cli = [
     "dep:float-out-boy-protocol",
     "dep:futures-util",
     "dep:indicatif",
+	"dep:keel-protocol",
     "dep:libc",
     "dep:same-file",
     "dep:serialport",
@@ -55,6 +56,7 @@ float-out-boy-protocol = { path = "../float-out-boy-protocol", features = ["fmt"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-util = { version = "0.3", optional = true }
 indicatif = { version = "0.18", optional = true }
+keel-protocol = { path = "../keel-protocol", optional = true }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 same-file = { version = "1", optional = true }
 serde_json = "1"

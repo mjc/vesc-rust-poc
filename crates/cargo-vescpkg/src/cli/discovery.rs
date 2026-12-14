@@ -3,7 +3,11 @@ use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 
-use crate::package_transport::{DiscoveredDevice, discover_devices};
+use crate::loopback::LoopbackTarget;
+use crate::package_transport::{
+    DiscoveredDevice, DiscoveryTransport, FirmwareVersionInfo, VescClientError, VescClientFailure,
+    discover_devices, open_vesc_session,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum ScanOutputFormat {
@@ -24,6 +28,18 @@ pub(super) struct ScanArgs {
     /// Output format: human-readable lines, a JSON array, or one JSON object per line.
     #[arg(long, value_enum, default_value_t = ScanOutputFormat::Human)]
     pub(super) format: ScanOutputFormat,
+    /// Connect to each discovered device and query firmware identity.
+    #[arg(long)]
+    pub(super) probe_firmware: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FirmwareProbe {
+    Identified(FirmwareVersionInfo),
+    Failed {
+        stage: VescClientFailure,
+        detail: String,
+    },
 }
 
 pub(super) fn run_scan(args: ScanArgs) -> ExitCode {
@@ -35,7 +51,10 @@ pub(super) fn run_scan(args: ScanArgs) -> ExitCode {
         }
     };
 
-    match format_devices(&devices, args.format) {
+    let probes = args
+        .probe_firmware
+        .then(|| devices.iter().map(probe_firmware).collect::<Vec<_>>());
+    match format_devices(&devices, probes.as_deref(), args.format) {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
@@ -49,35 +68,91 @@ pub(super) fn run_scan(args: ScanArgs) -> ExitCode {
 
 fn format_devices(
     devices: &[DiscoveredDevice],
+    probes: Option<&[FirmwareProbe]>,
     format: ScanOutputFormat,
 ) -> Result<String, serde_json::Error> {
     match format {
-        ScanOutputFormat::Human => Ok(format_human(devices)),
+        ScanOutputFormat::Human => Ok(format_human(devices, probes)),
         ScanOutputFormat::Json => {
             let records = devices
                 .iter()
-                .map(DiscoveredDevice::to_json)
+                .enumerate()
+                .map(|(index, device)| device_json(device, probes.and_then(|all| all.get(index))))
                 .collect::<Vec<_>>();
             let mut output = serde_json::to_string_pretty(&records)?;
             output.push('\n');
             Ok(output)
         }
-        ScanOutputFormat::Jsonl => devices
-            .iter()
-            .try_fold(String::new(), |mut output, device| {
-                output.push_str(&serde_json::to_string(&device.to_json())?);
-                output.push('\n');
-                Ok(output)
-            }),
+        ScanOutputFormat::Jsonl => {
+            devices
+                .iter()
+                .enumerate()
+                .try_fold(String::new(), |mut output, (index, device)| {
+                    output.push_str(&serde_json::to_string(&device_json(
+                        device,
+                        probes.and_then(|all| all.get(index)),
+                    ))?);
+                    output.push('\n');
+                    Ok(output)
+                })
+        }
     }
 }
 
-fn format_human(devices: &[DiscoveredDevice]) -> String {
+fn device_json(device: &DiscoveredDevice, probe: Option<&FirmwareProbe>) -> serde_json::Value {
+    let mut record = device.to_json();
+    if let Some(probe) = probe {
+        record["firmware_probe"] = match probe {
+            FirmwareProbe::Identified(info) => serde_json::json!({
+                "status": "identified",
+                "hw_name": info.hw_name(),
+                "major": info.major(),
+                "minor": info.minor(),
+                "uuid": info.uuid().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+                "qmlui_crc": info.qmlui_crc(),
+            }),
+            FirmwareProbe::Failed { stage, detail } => serde_json::json!({
+                "status": "failed", "stage": format!("{stage:?}"), "detail": detail,
+            }),
+        };
+    }
+    record
+}
+
+fn probe_firmware(device: &DiscoveredDevice) -> FirmwareProbe {
+    let target = match device.transport() {
+        DiscoveryTransport::Ble => device.name().map_or_else(
+            || LoopbackTarget::addressed(device.address_or_path()),
+            |name| LoopbackTarget::named_and_addressed(name, device.address_or_path()),
+        ),
+        DiscoveryTransport::UsbSerial => LoopbackTarget::serial_port(device.address_or_path()),
+    };
+    let mut session = match open_vesc_session(&target) {
+        Ok(session) => session,
+        Err(error) => return failed_probe(error),
+    };
+    let identity = session.firmware_version();
+    let disconnect = session.disconnect();
+    match (identity, disconnect) {
+        (Ok(info), Ok(())) => FirmwareProbe::Identified(info),
+        (Err(error), _) | (Ok(_), Err(error)) => failed_probe(error),
+    }
+}
+
+fn failed_probe(error: VescClientError) -> FirmwareProbe {
+    FirmwareProbe::Failed {
+        stage: error.step(),
+        detail: error.detail().to_owned(),
+    }
+}
+
+fn format_human(devices: &[DiscoveredDevice], probes: Option<&[FirmwareProbe]>) -> String {
     match devices {
         [] => "No VESC devices found.\n".to_owned(),
         devices => devices
             .iter()
-            .map(|device| {
+            .enumerate()
+            .map(|(index, device)| {
                 let transport = match device.transport() {
                     crate::package_transport::DiscoveryTransport::Ble => "BLE",
                     crate::package_transport::DiscoveryTransport::UsbSerial => "USB serial",
@@ -88,10 +163,25 @@ fn format_human(devices: &[DiscoveredDevice]) -> String {
                 let rssi = device
                     .rssi()
                     .map_or_else(String::new, |rssi| format!(" ({rssi} dBm)"));
-                format!(
+                let mut line = format!(
                     "{transport}{name} — {}{rssi}\n",
                     escape_controls(device.address_or_path())
-                )
+                );
+                if let Some(probe) = probes.and_then(|all| all.get(index)) {
+                    match probe {
+                        FirmwareProbe::Identified(info) => line.push_str(&format!(
+                            "  Firmware: {} {}.{}\n",
+                            escape_controls(info.hw_name()),
+                            info.major(),
+                            info.minor()
+                        )),
+                        FirmwareProbe::Failed { stage, detail } => line.push_str(&format!(
+                            "  Firmware probe failed at {stage:?}: {}\n",
+                            escape_controls(detail)
+                        )),
+                    }
+                }
+                line
             })
             .collect(),
     }
@@ -106,7 +196,7 @@ fn escape_controls(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScanOutputFormat, format_devices};
+    use super::{FirmwareProbe, ScanOutputFormat, format_devices};
     use crate::package_transport::{DiscoveredDevice, DiscoveryTransport};
 
     fn devices() -> Vec<DiscoveredDevice> {
@@ -130,7 +220,8 @@ mod tests {
 
     #[test]
     fn human_format_lists_transport_name_address_and_signal() {
-        let output = format_devices(&devices(), ScanOutputFormat::Human).expect("format devices");
+        let output =
+            format_devices(&devices(), None, ScanOutputFormat::Human).expect("format devices");
 
         assert_eq!(
             output,
@@ -140,7 +231,8 @@ mod tests {
 
     #[test]
     fn json_format_is_an_array_with_the_shared_device_schema() {
-        let output = format_devices(&devices(), ScanOutputFormat::Json).expect("format devices");
+        let output =
+            format_devices(&devices(), None, ScanOutputFormat::Json).expect("format devices");
         let parsed: serde_json::Value = serde_json::from_str(&output).expect("valid JSON");
 
         assert_eq!(parsed.as_array().expect("array").len(), 2);
@@ -153,7 +245,8 @@ mod tests {
 
     #[test]
     fn jsonl_format_emits_one_record_per_line() {
-        let output = format_devices(&devices(), ScanOutputFormat::Jsonl).expect("format devices");
+        let output =
+            format_devices(&devices(), None, ScanOutputFormat::Jsonl).expect("format devices");
         let rows = output.lines().collect::<Vec<_>>();
 
         assert_eq!(rows.len(), 2);
@@ -170,16 +263,44 @@ mod tests {
     #[test]
     fn empty_results_have_valid_output_for_each_format() {
         assert_eq!(
-            format_devices(&[], ScanOutputFormat::Human).expect("human output"),
+            format_devices(&[], None, ScanOutputFormat::Human).expect("human output"),
             "No VESC devices found.\n"
         );
         assert_eq!(
-            format_devices(&[], ScanOutputFormat::Json).expect("JSON output"),
+            format_devices(&[], None, ScanOutputFormat::Json).expect("JSON output"),
             "[]\n"
         );
         assert_eq!(
-            format_devices(&[], ScanOutputFormat::Jsonl).expect("JSONL output"),
+            format_devices(&[], None, ScanOutputFormat::Jsonl).expect("JSONL output"),
             ""
         );
+    }
+
+    #[test]
+    fn failed_firmware_probe_keeps_discovery_record_and_reports_stage_and_detail() {
+        let probes = [
+            FirmwareProbe::Failed {
+                stage: super::VescClientFailure::FirmwareHandshake,
+                detail: "response timed out".to_owned(),
+            },
+            FirmwareProbe::Failed {
+                stage: super::VescClientFailure::Connect,
+                detail: "port busy".to_owned(),
+            },
+        ];
+        let json = format_devices(&devices(), Some(&probes), ScanOutputFormat::Json)
+            .expect("format scan and probe results");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse JSON output");
+
+        assert_eq!(parsed.as_array().expect("array").len(), 2);
+        assert_eq!(parsed[0]["address_or_path"], "AA:BB:CC:DD:EE:FF");
+        assert_eq!(parsed[0]["firmware_probe"]["status"], "failed");
+        assert_eq!(parsed[0]["firmware_probe"]["stage"], "FirmwareHandshake");
+        assert_eq!(parsed[0]["firmware_probe"]["detail"], "response timed out");
+
+        let human = format_devices(&devices(), Some(&probes), ScanOutputFormat::Human)
+            .expect("format human output");
+        assert!(human.contains("Firmware probe failed at FirmwareHandshake: response timed out"));
+        assert!(human.contains("Firmware probe failed at Connect: port busy"));
     }
 }

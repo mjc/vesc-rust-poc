@@ -374,6 +374,8 @@ pub(super) fn open_polled_serial_session<T: PolledSerialPort>(port: T) -> VescSe
         }),
         responses: responses_rx,
         decoder: PacketDecoder::default(),
+        unsolicited_packets: Default::default(),
+        dropped_unsolicited_packets: 0,
         fw_info: None,
         session_unusable: false,
     }
@@ -411,6 +413,8 @@ pub(super) fn open_serial_stream_session(
         }),
         responses: responses_rx,
         decoder: PacketDecoder::default(),
+        unsolicited_packets: Default::default(),
+        dropped_unsolicited_packets: 0,
         fw_info: None,
         session_unusable: false,
     }

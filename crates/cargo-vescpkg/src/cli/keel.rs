@@ -4,8 +4,13 @@ use crate::{
     cli::{DeviceArgs, KeelConfigArgs, KeelTraceArgs},
     package_transport::BtlePackageInstallTransport,
 };
+#[cfg(test)]
+use keel_protocol::TimingReply;
+use keel_protocol::{
+    ConfigReply, ConfigWritePayload, DiagnosticsReply, KeelRequest, PersistenceReply, StatusReply,
+    StatusRequest, TracePageHeader, TraceRow as WireTraceRow, TraceSummaryReply,
+};
 
-const PREFIX: &[u8; 5] = b"KEEL\x02";
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -261,125 +266,130 @@ impl Config {
     }
 }
 
-fn packet(bytes: &[u8], opcode: u8) -> Result<[u8; 64], DecodeError> {
-    let packet: [u8; 64] = bytes
-        .try_into()
-        .map_err(|_| DecodeError("invalid Keel packet length"))?;
-    if packet[..5] != PREFIX[..] || packet[5] != opcode {
-        return Err(DecodeError("invalid Keel opcode reply"));
-    }
-    Ok(packet)
-}
-
-fn status_packet(bytes: &[u8]) -> Result<[u8; 64], DecodeError> {
-    let packet: [u8; 64] = bytes
-        .try_into()
-        .map_err(|_| DecodeError("invalid Keel status reply"))?;
-    if packet[..5] != PREFIX[..] {
-        return Err(DecodeError("invalid Keel status reply"));
-    }
-    Ok(packet)
-}
-
-fn u16_at(bytes: &[u8; 64], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn u32_at(bytes: &[u8; 64], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-fn f32_at(bytes: &[u8], offset: usize) -> f32 {
-    f32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-fn checked_float(bytes: &[u8; 64], offset: usize) -> Result<f32, DecodeError> {
-    let value = f32_at(bytes, offset);
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(DecodeError("Keel reply contains non-finite values"))
-    }
-}
-
 fn decode_status(bytes: &[u8]) -> Result<Status, DecodeError> {
-    let bytes = status_packet(bytes)?;
-    if bytes[5] > 1 || bytes[6] > 2 || bytes[7] > 12 {
+    let reply = StatusReply::decode(bytes).ok_or(DecodeError("invalid Keel status reply"))?;
+    if reply.mode > 2 || reply.stage > 12 {
         return Err(DecodeError("invalid Keel status state"));
     }
+    if [
+        reply.adc0,
+        reply.adc1,
+        reply.pitch,
+        reply.erpm,
+        reply.iq,
+        reply.issued,
+        reply.volts,
+        reply.predicted,
+        reply.roll,
+    ]
+    .into_iter()
+    .any(|value| !value.is_finite())
+    {
+        return Err(DecodeError("Keel reply contains non-finite values"));
+    }
     Ok(Status {
-        accepted: bytes[5] == 1,
-        mode: bytes[6],
-        stage: bytes[7],
-        time_ticks: u32_at(&bytes, 8),
-        count: u32_at(&bytes, 12),
-        processed: u32_at(&bytes, 16),
-        max_work_us: u32_at(&bytes, 20),
-        adc0: checked_float(&bytes, 24)?,
-        adc1: checked_float(&bytes, 28)?,
-        pitch_deg: checked_float(&bytes, 32)?,
-        erpm: checked_float(&bytes, 36)?,
-        iq_a: checked_float(&bytes, 40)?,
-        issued_a: checked_float(&bytes, 44)?,
-        battery_v: checked_float(&bytes, 48)?,
-        preview_a: checked_float(&bytes, 52)?,
-        roll_deg: checked_float(&bytes, 56)?,
-        acquired_ticks: u32_at(&bytes, 60),
+        accepted: reply.accepted,
+        mode: reply.mode,
+        stage: reply.stage,
+        time_ticks: reply.time_ticks,
+        count: reply.count,
+        processed: reply.processed,
+        max_work_us: reply.max_work_us,
+        adc0: reply.adc0,
+        adc1: reply.adc1,
+        pitch_deg: reply.pitch,
+        erpm: reply.erpm,
+        iq_a: reply.iq,
+        issued_a: reply.issued,
+        battery_v: reply.volts,
+        preview_a: reply.predicted,
+        roll_deg: reply.roll,
+        acquired_ticks: reply.acquired_ticks,
     })
 }
 
 fn decode_diagnostics(bytes: &[u8]) -> Result<Diagnostics, DecodeError> {
-    let bytes = packet(bytes, 12)?;
-    if bytes[6] > 2 || bytes[7] > 12 {
+    let reply =
+        DiagnosticsReply::decode(bytes).ok_or(DecodeError("invalid Keel diagnostics reply"))?;
+    if reply.mode > 2 || reply.stage > 12 || reply.reserved != [0; 16] {
         return Err(DecodeError("invalid Keel diagnostics state"));
     }
+    if [
+        reply.speed,
+        reply.equilibrium,
+        reply.attitude,
+        reply.pushback,
+        reply.margin,
+        reply.duty,
+        reply.motor_c,
+        reply.fet_c,
+        reply.grade_x100,
+    ]
+    .into_iter()
+    .any(|value| !value.is_finite())
+    {
+        return Err(DecodeError("Keel reply contains non-finite values"));
+    }
     Ok(Diagnostics {
-        mode: bytes[6],
-        stage: bytes[7],
-        time_ticks: u32_at(&bytes, 8),
-        speed_mps: checked_float(&bytes, 12)?,
-        equilibrium_a: checked_float(&bytes, 16)?,
-        attitude_a: checked_float(&bytes, 20)?,
-        pushback_deg: checked_float(&bytes, 24)?,
-        margin: checked_float(&bytes, 28)?,
-        duty: checked_float(&bytes, 32)?,
-        motor_c: checked_float(&bytes, 36)?,
-        fet_c: checked_float(&bytes, 40)?,
-        load_pct: checked_float(&bytes, 44)?,
+        mode: reply.mode,
+        stage: reply.stage,
+        time_ticks: reply.time_ticks,
+        speed_mps: reply.speed,
+        equilibrium_a: reply.equilibrium,
+        attitude_a: reply.attitude,
+        pushback_deg: reply.pushback,
+        margin: reply.margin,
+        duty: reply.duty,
+        motor_c: reply.motor_c,
+        fet_c: reply.fet_c,
+        load_pct: reply.grade_x100,
     })
 }
 
+#[cfg(test)]
+fn decode_timing(bytes: &[u8]) -> Result<TimingReply, DecodeError> {
+    TimingReply::decode(bytes).ok_or(DecodeError("invalid Keel timing reply"))
+}
+
 fn decode_config(bytes: &[u8], opcode: u8) -> Result<(bool, Config), DecodeError> {
-    let bytes = packet(bytes, opcode)?;
-    if bytes[6] > 1 || bytes[7] > 1 {
+    let reply = ConfigReply::decode(bytes).ok_or(DecodeError("invalid Keel config reply"))?;
+    if reply.operation != opcode || reply.mode > 1 || reply.reserved != [0; 10] {
         return Err(DecodeError("invalid Keel config flags"));
     }
+    if [
+        reply.radius_m,
+        reply.kt_nm_per_a,
+        reply.mass_kg,
+        reply.wheel_inertia_kg_m2,
+        reply.posture_gain_deg_per_grade,
+        reply.drive_a,
+        reply.brake_a,
+        reply.discharge_a,
+        reply.charge_a,
+        reply.min_v,
+        reply.max_v,
+    ]
+    .into_iter()
+    .any(|value| !value.is_finite())
+    {
+        return Err(DecodeError("Keel reply contains non-finite values"));
+    }
     Ok((
-        bytes[6] == 1,
+        reply.accepted,
         Config {
-            eq_mode: bytes[7],
-            radius_m: checked_float(&bytes, 8)?,
-            kt: checked_float(&bytes, 12)?,
-            mass_kg: checked_float(&bytes, 16)?,
-            wheel_inertia: checked_float(&bytes, 20)?,
-            posture_gain: checked_float(&bytes, 24)?,
-            drive_a: checked_float(&bytes, 28)?,
-            brake_a: checked_float(&bytes, 32)?,
-            discharge_a: checked_float(&bytes, 36)?,
-            charge_a: checked_float(&bytes, 40)?,
-            min_v: checked_float(&bytes, 44)?,
-            max_v: checked_float(&bytes, 48)?,
-            pole_pairs: u16_at(&bytes, 52),
+            eq_mode: reply.mode,
+            radius_m: reply.radius_m,
+            kt: reply.kt_nm_per_a,
+            mass_kg: reply.mass_kg,
+            wheel_inertia: reply.wheel_inertia_kg_m2,
+            posture_gain: reply.posture_gain_deg_per_grade,
+            drive_a: reply.drive_a,
+            brake_a: reply.brake_a,
+            discharge_a: reply.discharge_a,
+            charge_a: reply.charge_a,
+            min_v: reply.min_v,
+            max_v: reply.max_v,
+            pole_pairs: reply.pole_pairs,
         },
     ))
 }
@@ -399,14 +409,12 @@ enum PersistenceReadback {
 }
 
 fn decode_config_persistence(bytes: &[u8]) -> Result<PersistenceStatus, DecodeError> {
-    let bytes = packet(bytes, 13)?;
-    if bytes[6] > 1 {
-        return Err(DecodeError("invalid Keel persistence reply"));
-    }
-    if bytes[6] == 0 {
+    let reply =
+        PersistenceReply::decode(bytes).ok_or(DecodeError("invalid Keel persistence reply"))?;
+    if !reply.accepted {
         return Err(DecodeError("Keel rejected persistence status request"));
     }
-    let state = match bytes[7] {
+    let state = match reply.status {
         0 => "saved",
         1 => "pending",
         2 => "writing",
@@ -415,18 +423,16 @@ fn decode_config_persistence(bytes: &[u8]) -> Result<PersistenceStatus, DecodeEr
         5 => "unsaved",
         _ => return Err(DecodeError("invalid Keel persistence state")),
     };
-    if bytes[12] > 1 || bytes[17..].iter().any(|value| *value != 0) {
+    if reply.reserved != [0; 47] {
         return Err(DecodeError("invalid Keel persistence reserved bytes"));
     }
-    let has_saved_revision = bytes[12] != 0;
-    let saved_revision = u32_at(&bytes, 13);
-    if !has_saved_revision && saved_revision != 0 {
+    if !reply.has_saved_generation && reply.saved_generation != 0 {
         return Err(DecodeError("invalid Keel saved revision"));
     }
     Ok(PersistenceStatus {
         name: state,
-        generation: u32_at(&bytes, 8),
-        saved_generation: has_saved_revision.then_some(saved_revision),
+        generation: reply.generation,
+        saved_generation: reply.has_saved_generation.then_some(reply.saved_generation),
     })
 }
 
@@ -441,23 +447,19 @@ fn config_persistence_readback(response: Result<Vec<u8>, String>) -> Persistence
 }
 
 fn decode_trace_row(bytes: &[u8]) -> Result<TraceRow, DecodeError> {
-    let bytes: [u8; 24] = bytes
-        .try_into()
-        .map_err(|_| DecodeError("invalid Keel trace row length"))?;
-    let signed = |offset| i16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
-    let age = u16::from_le_bytes([bytes[6], bytes[7]]);
+    let row = WireTraceRow::decode(bytes).ok_or(DecodeError("invalid Keel trace row length"))?;
     Ok(TraceRow {
-        time_ticks: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        dt_s: f32::from(signed(4)) / 1_000_000.0,
-        cmd_age_ticks: (age != u16::MAX).then_some(age),
-        pitch_rad: f32::from(signed(8)) / 10_000.0,
-        rate_rad_s: f32::from(signed(10)) / 1_000.0,
-        speed_mps: f32::from(signed(12)) / 1_000.0,
-        erpm: f32::from(signed(14)),
-        iq_a: f32::from(signed(16)) / 200.0,
-        cmd_a: f32::from(signed(18)) / 200.0,
-        adc0_v: f32::from(signed(20)) / 1_000.0,
-        adc1_v: f32::from(signed(22)) / 1_000.0,
+        time_ticks: row.time_ticks,
+        dt_s: f32::from(row.period_us) / 1_000_000.0,
+        cmd_age_ticks: (row.command_age_ticks != u16::MAX).then_some(row.command_age_ticks),
+        pitch_rad: f32::from(row.pitch) / 10_000.0,
+        rate_rad_s: f32::from(row.rate) / 1_000.0,
+        speed_mps: f32::from(row.speed) / 1_000.0,
+        erpm: f32::from(row.erpm),
+        iq_a: f32::from(row.iq) / 200.0,
+        cmd_a: f32::from(row.amps) / 200.0,
+        adc0_v: f32::from(row.adc0) / 1_000.0,
+        adc1_v: f32::from(row.adc1) / 1_000.0,
     })
 }
 
@@ -490,8 +492,8 @@ fn with_link<T>(
 
 pub(super) fn run_status(device: DeviceArgs) -> ExitCode {
     match with_link(device, |link| {
-        let status = decode_status(&exchange(link, b"KEEL\x02\x00")?)?;
-        let diagnostics = decode_diagnostics(&exchange(link, b"KEEL\x02\x0c")?)?;
+        let status = decode_status(&exchange(link, &empty_request(0))?)?;
+        let diagnostics = decode_diagnostics(&exchange(link, &empty_request(12))?)?;
         println!("{}", format_status(&status, &diagnostics));
         Ok(())
     }) {
@@ -532,7 +534,7 @@ pub(super) fn run_config(command: KeelConfigArgs) -> ExitCode {
 }
 
 fn read_config(link: &impl AppDataTransport) -> Result<Config, String> {
-    let read = exchange(link, b"KEEL\x02\x0a")?;
+    let read = exchange(link, &empty_request(10))?;
     let (accepted, config) = decode_config(&read, 10)?;
     if !accepted {
         return Err("Keel rejected config read".to_owned());
@@ -547,7 +549,7 @@ fn write_and_verify_config(link: &impl AppDataTransport, config: Config) -> Resu
     if !accepted || written != config {
         return Err("Keel config write/readback mismatch".to_owned());
     }
-    let readback = exchange(link, b"KEEL\x02\x0a")?;
+    let readback = exchange(link, &empty_request(10))?;
     let (accepted, verified) = decode_config(&readback, 10)?;
     if !accepted || verified != config {
         return Err("Keel config RAM readback mismatch".to_owned());
@@ -559,7 +561,7 @@ fn read_persistence(link: &impl AppDataTransport) -> (&'static str, String, Stri
     // The durability query was added after the original Keel v2 protocol.
     // Keep config read/write useful with older installed packages, while
     // reporting durability as unknown if that additive query is unavailable.
-    match config_persistence_readback(exchange(link, b"KEEL\x02\x0d")) {
+    match config_persistence_readback(exchange(link, &empty_request(13))) {
         PersistenceReadback::Known(status) => (
             status.name,
             status.generation.to_string(),
@@ -574,14 +576,43 @@ fn read_persistence(link: &impl AppDataTransport) -> (&'static str, String, Stri
 }
 
 fn encode_config(config: Config) -> [u8; 56] {
-    let mut bytes = [0; 56];
-    bytes[..6].copy_from_slice(b"KEEL\x02\x0b");
-    bytes[6] = config.eq_mode;
-    for (i, value) in config.values().iter().enumerate() {
-        bytes[8 + i * 4..12 + i * 4].copy_from_slice(&value.to_le_bytes());
+    let payload = ConfigWritePayload {
+        reserved_mode: 0,
+        radius_m: config.radius_m,
+        kt_nm_per_a: config.kt,
+        mass_kg: config.mass_kg,
+        wheel_inertia_kg_m2: config.wheel_inertia,
+        posture_gain_deg_per_grade: config.posture_gain,
+        drive_a: config.drive_a,
+        brake_a: config.brake_a,
+        discharge_a: config.discharge_a,
+        charge_a: config.charge_a,
+        min_v: config.min_v,
+        max_v: config.max_v,
+        pole_pairs: config.pole_pairs,
+        reserved: [0; 2],
     }
-    bytes[52..54].copy_from_slice(&config.pole_pairs.to_le_bytes());
+    .to_wire_bytes();
+    // KeelRequest's fixed body cannot carry the extra equilibrium byte plus
+    // this 49-byte public payload. Preserve the existing 56-byte write shape.
+    let mut bytes = [0; 56];
+    bytes[..5].copy_from_slice(b"KEEL\x02");
+    bytes[5] = 11;
+    bytes[6] = config.eq_mode;
+    bytes[7..].copy_from_slice(&payload);
     bytes
+}
+
+fn empty_request(action: u8) -> [u8; 6] {
+    if action == 0 {
+        return StatusRequest.to_wire_bytes();
+    }
+    let bytes = KeelRequest {
+        action,
+        body: [0; 49],
+    }
+    .to_wire_bytes();
+    [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]
 }
 
 pub(super) fn run_trace(command: KeelTraceArgs) -> ExitCode {
@@ -604,33 +635,35 @@ fn download_trace(
     path: &std::path::Path,
     resume: bool,
 ) -> Result<(), String> {
-    let header = exchange(link, b"KEEL\x02\x06")?;
-    let _ = packet(&header, 6).map_err(String::from)?;
-    let header = packet(&header, 6).map_err(String::from)?;
-    let total = usize::from(u16_at(&header, 12));
-    let id = u32_at(&header, 8);
-    let stopped = header[6] != 0;
-    let stop_reason = header[7];
+    let header = exchange(link, &empty_request(6))?;
+    let header = TraceSummaryReply::decode(&header)
+        .ok_or_else(|| "invalid Keel trace summary reply".to_owned())?;
+    let total = usize::from(header.row_count);
+    let id = header.id;
+    let stopped = header.stopped;
+    let stop_reason = header.stop;
     eprintln!(
         "Keel trace snapshot_id={id} count={total} stop_stage={stopped} stop_reason={stop_reason}"
     );
     let mut rows = Vec::with_capacity(total);
     for index in (0..total).step_by(2) {
         let page = if index == 0 {
-            header.to_vec()
+            header
         } else {
-            let mut req = [0; 12];
-            req[..6].copy_from_slice(b"KEEL\x02\x07");
-            req[6..10].copy_from_slice(&id.to_le_bytes());
-            req[10..].copy_from_slice(&(index as u16).to_le_bytes());
-            exchange(link, &req)?
+            let req = TracePageHeader {
+                id,
+                offset: index as u16,
+            }
+            .to_wire_bytes();
+            let reply = exchange(link, &req)?;
+            TraceSummaryReply::decode(&reply)
+                .ok_or_else(|| "invalid Keel trace page reply".to_owned())?
         };
-        let page = packet(&page, 6).map_err(String::from)?;
-        if u32_at(&page, 8) != id || u16_at(&page, 14) != index as u16 {
+        if page.id != id || page.offset != index as u16 {
             return Err("stale or out-of-order Keel trace page".to_owned());
         }
         rows.extend(decode_trace_page(
-            &page,
+            &page.rows,
             total.saturating_sub(index).min(2),
         )?);
     }
@@ -641,10 +674,8 @@ fn download_trace(
     Ok(())
 }
 
-fn decode_trace_page(page: &[u8; 64], count: usize) -> Result<Vec<TraceRow>, String> {
-    page.get(16..)
-        .ok_or_else(|| "invalid Keel trace page length".to_owned())?
-        .chunks_exact(24)
+fn decode_trace_page(page: &[u8; 48], count: usize) -> Result<Vec<TraceRow>, String> {
+    page.chunks_exact(24)
         .take(count)
         .map(|raw| decode_trace_row(raw).map_err(String::from))
         .collect()
@@ -693,11 +724,22 @@ fn write_trace_csv(
 }
 
 fn resume_trace(link: &impl AppDataTransport, id: u32) -> Result<(), String> {
-    let mut req = *b"KEEL\x02\x08\0\0\0\0";
-    req[6..].copy_from_slice(&id.to_le_bytes());
+    let req = encode_resume_request(id);
     let ack = exchange(link, &req)?;
-    packet(&ack, 8).map_err(String::from)?;
+    if ack.len() < 6 || ack[..6] != *b"KEEL\x02\x08" {
+        return Err("invalid Keel trace resume reply".to_owned());
+    }
     Ok(())
+}
+
+fn encode_resume_request(id: u32) -> [u8; 10] {
+    let mut body = [0; 49];
+    body[..4].copy_from_slice(&id.to_le_bytes());
+    let bytes = KeelRequest { action: 8, body }.to_wire_bytes();
+    [
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8],
+        bytes[9],
+    ]
 }
 
 #[cfg(test)]
@@ -711,13 +753,33 @@ mod tests {
     #[test]
     fn status_decoder_rejects_float_out_boy_and_invalid_values() {
         assert!(decode_status(&[101; 64]).is_err());
-        let mut packet = [0; 64];
-        packet[..5].copy_from_slice(PREFIX);
-        packet[5] = 0;
+        let mut packet = StatusReply {
+            accepted: false,
+            mode: 0,
+            stage: 0,
+            time_ticks: 0,
+            count: 0,
+            processed: 0,
+            max_work_us: 0,
+            adc0: 0.0,
+            adc1: 0.0,
+            pitch: 0.0,
+            erpm: 0.0,
+            iq: 0.0,
+            issued: 0.0,
+            volts: 0.0,
+            predicted: 0.0,
+            roll: 0.0,
+            acquired_ticks: 0,
+        }
+        .to_wire_bytes();
         assert!(decode_status(&packet).is_ok());
         packet[6] = 3;
         assert!(decode_status(&packet).is_err());
         packet[6] = 0;
+        packet[5] = 2;
+        assert!(decode_status(&packet).is_err());
+        packet[5] = 0;
         packet[24..28].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_status(&packet).is_err());
         assert!(decode_status(&packet[..63]).is_err());
@@ -742,6 +804,11 @@ mod tests {
         let request = encode_config(config);
         assert_eq!(&request[..6], b"KEEL\x02\x0b");
         assert_eq!(request.len(), 56);
+        assert_eq!(request[6], 1);
+        assert_eq!(request[7], 0);
+        assert_eq!(&request[8..12], &1.0_f32.to_le_bytes());
+        assert_eq!(&request[52..54], &15_u16.to_le_bytes());
+        assert_eq!(&request[54..], &[0, 0]);
         let mut response = [0; 64];
         response[..6].copy_from_slice(b"KEEL\x02\x0b");
         response[6] = 1;
@@ -749,6 +816,71 @@ mod tests {
         response[8..52].copy_from_slice(&request[8..52]);
         response[52..54].copy_from_slice(&request[52..54]);
         assert_eq!(decode_config(&response, 11), Ok((true, config)));
+        response[54] = 1;
+        assert!(decode_config(&response, 11).is_err());
+    }
+
+    #[test]
+    fn protocol_request_encoders_match_keel_v2_wire_bytes() {
+        assert_eq!(empty_request(0), *b"KEEL\x02\x00");
+        assert_eq!(empty_request(5), *b"KEEL\x02\x05");
+        assert_eq!(empty_request(6), *b"KEEL\x02\x06");
+        assert_eq!(empty_request(10), *b"KEEL\x02\x0a");
+        assert_eq!(empty_request(12), *b"KEEL\x02\x0c");
+        assert_eq!(empty_request(13), *b"KEEL\x02\x0d");
+        assert_eq!(
+            TracePageHeader {
+                id: 0x1234_5678,
+                offset: 0x9abc,
+            }
+            .to_wire_bytes(),
+            *b"KEEL\x02\x07\x78\x56\x34\x12\xbc\x9a"
+        );
+        assert_eq!(
+            encode_resume_request(0x1234_5678),
+            *b"KEEL\x02\x08\x78\x56\x34\x12"
+        );
+    }
+
+    #[test]
+    fn typed_reply_decoders_reject_malformed_keel_packets() {
+        assert!(decode_timing(&[0; TimingReply::WIRE_LEN]).is_err());
+
+        let mut diagnostics = DiagnosticsReply {
+            mode: 0,
+            stage: 0,
+            time_ticks: 0,
+            speed: 0.0,
+            equilibrium: 0.0,
+            attitude: 0.0,
+            pushback: 0.0,
+            margin: 0.0,
+            duty: 0.0,
+            motor_c: 0.0,
+            fet_c: 0.0,
+            grade_x100: 0.0,
+            reserved: [0; 16],
+        }
+        .to_wire_bytes();
+        diagnostics[48] = 1;
+        assert!(decode_diagnostics(&diagnostics).is_err());
+
+        let mut timing = TimingReply::default().to_wire_bytes();
+        assert_eq!(decode_timing(&timing), Ok(TimingReply::default()));
+        timing[5] = 0;
+        assert!(decode_timing(&timing).is_err());
+
+        let mut trace = TraceSummaryReply {
+            stopped: false,
+            stop: 0,
+            id: 1,
+            row_count: 0,
+            offset: 0,
+            rows: [0; 48],
+        }
+        .to_wire_bytes();
+        trace[5] = 7;
+        assert!(TraceSummaryReply::decode(&trace).is_none());
     }
 
     #[test]
@@ -996,7 +1128,15 @@ mod tests {
                 Some(b"KEEL\x02\x0b") => {
                     let config = Config::from_values(
                         request[6],
-                        std::array::from_fn(|i| f32_at(request, 8 + i * 4)),
+                        std::array::from_fn(|i| {
+                            let offset = 8 + i * 4;
+                            f32::from_le_bytes([
+                                request[offset],
+                                request[offset + 1],
+                                request[offset + 2],
+                                request[offset + 3],
+                            ])
+                        }),
                         u16::from_le_bytes([request[52], request[53]]),
                     );
                     let physical = config.values();
@@ -1091,12 +1231,12 @@ mod tests {
             crate::digest::sha256_hex(keel_payload)
         );
 
-        let status = decode_status(&exchange(&controller, b"KEEL\x02\x00").unwrap()).unwrap();
+        let status = decode_status(&exchange(&controller, &empty_request(0)).unwrap()).unwrap();
         let diagnostics =
-            decode_diagnostics(&exchange(&controller, b"KEEL\x02\x0c").unwrap()).unwrap();
+            decode_diagnostics(&exchange(&controller, &empty_request(12)).unwrap()).unwrap();
         assert!(status.accepted);
         assert_eq!(diagnostics.mode, status.mode);
-        let mut config = decode_config(&exchange(&controller, b"KEEL\x02\x0a").unwrap(), 10)
+        let mut config = decode_config(&exchange(&controller, &empty_request(10)).unwrap(), 10)
             .unwrap()
             .1;
         let vals = [
@@ -1109,7 +1249,7 @@ mod tests {
         assert!(accepted);
         assert_eq!(written, config);
         assert_eq!(
-            decode_config(&exchange(&controller, b"KEEL\x02\x0a").unwrap(), 10).unwrap(),
+            decode_config(&exchange(&controller, &empty_request(10)).unwrap(), 10).unwrap(),
             (true, config)
         );
         let mut invalid = config;
@@ -1154,7 +1294,7 @@ mod tests {
     #[test]
     fn status_format_distinguishes_preview_from_equilibrium_current() {
         let mut packet = [0; 64];
-        packet[..5].copy_from_slice(PREFIX);
+        packet[..5].copy_from_slice(b"KEEL\x02");
         let mut status = decode_status(&packet).unwrap();
         let mut diagnostics = Diagnostics {
             mode: 0,
