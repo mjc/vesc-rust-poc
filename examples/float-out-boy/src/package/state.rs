@@ -77,6 +77,7 @@ pub(in crate::package) use config_storage::{
     FloatOutBoyPersistedConfig, load_persisted_config, migrate_legacy_firmware_imu_settings,
     store_persisted_config,
 };
+pub(in crate::package) use config_storage::{OcvProbeOutcome, ParkedOcvAction};
 use darkride::DarkRide;
 use data_recorder::FloatOutBoyDataRecorder;
 pub(in crate::package) use data_recorder::{DATA_RESPONSE_CAPACITY, DATA_RESPONSE_HEADER_LEN};
@@ -407,6 +408,13 @@ impl TestDiagnostics {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum MotorTelemetrySampling {
+    #[default]
+    Unsampled,
+    Sampled,
+}
+
 /// Float Out Boy package state.
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone, PartialEq))]
@@ -414,6 +422,8 @@ pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
     deferred_config_persistence: DeferredConfigPersistence,
+    ocv_parked_save: config_storage::OcvParkedSaveState,
+    motor_telemetry_sampling: MotorTelemetrySampling,
     startup_configured: bool,
     data_recorder: FloatOutBoyDataRecorder,
     alert_tracker: vescpkg_rs::FirmwareFaultHistory<20>,
@@ -490,6 +500,8 @@ impl FloatOutBoyPackageState {
             all_data_payloads: FloatOutBoyAllDataPayloads::default(),
             serialized_config: FloatOutBoyConfigImage::default(),
             deferred_config_persistence: DeferredConfigPersistence::default(),
+            ocv_parked_save: config_storage::OcvParkedSaveState::default(),
+            motor_telemetry_sampling: MotorTelemetrySampling::Unsampled,
             startup_configured: false,
             data_recorder: data_recorder::default_data_recorder(),
             alert_tracker: vescpkg_rs::FirmwareFaultHistory::default(),
@@ -1103,6 +1115,7 @@ impl FloatOutBoyPackageState {
 
     pub(super) fn refresh_running_epochs(&mut self, now: SystemInstant) {
         self.deferred_config_persistence.retry_failed();
+        self.mark_ocv_parked_save_needed();
         self.disengage_ticks = now;
         self.refresh_idle_epoch(now);
     }
@@ -1121,6 +1134,7 @@ impl FloatOutBoyPackageState {
         self.play_motor_click();
         self.engage_ticks = now;
         self.faults.reset_on_engage(now);
+        self.mark_ocv_parked_save_needed();
         self.trigger_data_recorder(true);
     }
 
@@ -1426,12 +1440,18 @@ impl FloatOutBoyPackageState {
         );
     }
 
+    #[cfg(test)]
+    pub(in crate::package) fn mark_motor_telemetry_sampled(&mut self) {
+        self.motor_telemetry_sampling = MotorTelemetrySampling::Sampled;
+    }
+
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(in crate::package) fn refresh_motor_runtime_state_elapsed(
         &mut self,
         telemetry: &MotorRuntimeSnapshot,
         elapsed: vescpkg_rs::VescSeconds,
     ) {
+        self.motor_telemetry_sampling = MotorTelemetrySampling::Sampled;
         motor_runtime::refresh(self, telemetry, elapsed);
     }
 
