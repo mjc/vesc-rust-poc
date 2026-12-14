@@ -1080,6 +1080,9 @@ impl<'effects> Eeprom<'effects> {
     /// represented, or [`EepromError::FirmwareRejected`] when firmware rejects
     /// any word write.
     pub fn write_bytes_at(self, start: EepromWordOffset, bytes: &[u8]) -> Result<(), EepromError> {
+        if let Some(last_index) = bytes.len().div_ceil(EepromWord::BYTE_LEN).checked_sub(1) {
+            let _ = start.checked_add(last_index)?.checked_address()?;
+        }
         bytes
             .chunks(EepromWord::BYTE_LEN)
             .enumerate()
@@ -1139,6 +1142,15 @@ impl<'effects> Eeprom<'effects> {
         start: EepromWordOffset,
         image: &[u8; N],
     ) -> Result<(), EepromError> {
+        self.write_signature_committed_bytes_at(start, image)
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn write_signature_committed_bytes_at(
+        self,
+        start: EepromWordOffset,
+        image: &[u8],
+    ) -> Result<(), EepromError> {
         let signature = <[u8; EepromWord::BYTE_LEN]>::try_from(
             image
                 .get(..EepromWord::BYTE_LEN)
@@ -1148,9 +1160,14 @@ impl<'effects> Eeprom<'effects> {
         let payload = image
             .get(EepromWord::BYTE_LEN..)
             .ok_or(EepromError::ImageTooShort)?;
-        let payload_start = start.checked_add(1)?;
+        if let Some(last_index) = image.len().div_ceil(EepromWord::BYTE_LEN).checked_sub(1) {
+            let _ = start.checked_add(last_index)?.checked_address()?;
+        }
         self.write(start, EepromWord::from_u32(0))?;
-        self.write_bytes_at(payload_start, payload)?;
+        if !payload.is_empty() {
+            let payload_start = start.checked_add(1)?;
+            self.write_bytes_at(payload_start, payload)?;
+        }
         self.write(start, EepromWord::from_le_bytes(signature))
     }
 

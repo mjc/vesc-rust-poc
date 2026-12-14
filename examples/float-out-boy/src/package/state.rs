@@ -115,6 +115,7 @@ use transition::{
 // C map: `aux_thd` stores backup data after more than 200 m while not running
 // at `third_party/float-out-boy/src/main.c:1142-1146`.
 const FLOAT_OUT_BOY_AUX_BACKUP_DISTANCE_METERS: u64 = 200;
+const AUX_BACKUP_RETRY_COOLDOWN_SECONDS: u32 = 5;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct BeeperRuntimeFlags {
@@ -301,6 +302,7 @@ pub struct FloatOutBoyPackageState {
     mosfet_temperature: MosfetTemperature,
     motor_temperature: MotorTemperature,
     aux_odometer: OdometerMeters,
+    aux_backup_retry_timer: Option<WrappingTimer>,
     aux_motor_config_refresh_ticks: WrappingTimer,
     internal_leds: Option<internal_leds::RuntimeAllocation>,
     internal_led_refresh_pending: bool,
@@ -383,6 +385,7 @@ impl FloatOutBoyPackageState {
             mosfet_temperature: MosfetTemperature::default(),
             motor_temperature: MotorTemperature::default(),
             aux_odometer: OdometerMeters::default(),
+            aux_backup_retry_timer: Option::default(),
             aux_motor_config_refresh_ticks: WrappingTimer::default(),
             internal_leds: Option::default(),
             internal_led_refresh_pending: false,
@@ -485,6 +488,7 @@ impl FloatOutBoyPackageState {
     /// Seed the auxiliary backup threshold from the firmware odometer at startup.
     pub(crate) fn initialize_aux_odometer(&mut self, odometer: OdometerMeters) {
         self.aux_odometer = odometer;
+        self.aux_backup_retry_timer = None;
     }
 
     /// Return whether the source-backed auxiliary backup threshold has been crossed.
@@ -497,16 +501,40 @@ impl FloatOutBoyPackageState {
                     .saturating_add(FLOAT_OUT_BOY_AUX_BACKUP_DISTANCE_METERS)
     }
 
-    pub(crate) fn record_aux_backup_result(&mut self, odometer: OdometerMeters, stored: bool) {
+    /// Return whether an auxiliary backup attempt is due after respecting any retry cooldown.
+    pub(crate) fn aux_backup_attempt_due(
+        &self,
+        odometer: OdometerMeters,
+        now: TimestampTicks,
+    ) -> bool {
+        self.aux_backup_due(odometer)
+            && self
+                .aux_backup_retry_timer
+                .is_none_or(|timer| timer.older_than_secs(now, AUX_BACKUP_RETRY_COOLDOWN_SECONDS))
+    }
+
+    pub(crate) fn record_aux_backup_result_at(
+        &mut self,
+        odometer: OdometerMeters,
+        stored: bool,
+        now: TimestampTicks,
+    ) {
         if stored {
             self.aux_odometer = odometer;
+            self.aux_backup_retry_timer = None;
         } else {
+            self.aux_backup_retry_timer = Some(WrappingTimer::started_at(now));
             #[cfg(test)]
             {
                 self.diagnostics.aux_backup_failures =
                     self.diagnostics.aux_backup_failures.saturating_add(1);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_aux_backup_result(&mut self, odometer: OdometerMeters, stored: bool) {
+        self.record_aux_backup_result_at(odometer, stored, TimestampTicks::from_ticks(0));
     }
 
     pub(crate) fn aux_motor_config_refresh_due(&self, now: TimestampTicks) -> bool {

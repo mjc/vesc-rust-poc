@@ -721,3 +721,63 @@ fn aux_tick_retries_a_rejected_backup_without_advancing_threshold() {
     assert_eq!(state.aux_backup_failures(), 1);
     assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
 }
+
+#[test]
+fn failed_aux_backup_cools_down_and_retries_after_expiry() {
+    let fw = FirmwareTest::new().with_ride_totals(
+        OdometerMeters::from_meters(1_201),
+        AmpHoursDischarged::ZERO,
+        AmpHoursCharged::ZERO,
+        WattHoursDischarged::ZERO,
+        WattHoursCharged::ZERO,
+        BatteryLevel::from_fraction(0.0),
+    );
+    fw.set_imu_ready(true);
+    fw.set_backup_available(false);
+    let pkg = fw
+        .start_package::<crate::FloatOutBoyPackage>()
+        .expect("start FOB");
+    let mut main = pkg
+        .worker::<super::FloatOutBoyMainWorker>()
+        .expect("main worker");
+    let mut aux = pkg
+        .worker::<super::FloatOutBoyAuxWorker>()
+        .expect("aux worker");
+    pkg.with_state_mut(|state| {
+        state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
+    })
+    .expect("package state");
+    fw.advance_us(2_000);
+    assert!(main.step().is_some());
+
+    // First aux tick attempts backup (fails) without advancing `aux_odometer`, then cools down.
+    assert!(aux.step().is_some());
+    let after_failure = fw.with_effects(|effects| effects.firmware().clock().now());
+    pkg.with_state(|state| {
+        assert_eq!(state.aux_backup_failures(), 1);
+        assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
+        assert!(!state.aux_backup_attempt_due(OdometerMeters::from_meters(1_201), after_failure));
+    })
+    .expect("package state");
+
+    // Repeated aux ticks during the 5 s cooldown do not retry `store_backup`.
+    for _ in 0..3 {
+        fw.advance_us(33_333);
+        assert!(aux.step().is_some());
+    }
+    pkg.with_state(|state| {
+        assert_eq!(state.aux_backup_failures(), 1);
+        assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
+    })
+    .expect("package state");
+
+    // Once the 5 s cooldown expires and backup becomes available, the next tick retries and succeeds.
+    fw.set_backup_available(true);
+    fw.advance_us(6_000_000);
+    assert!(aux.step().is_some());
+    pkg.with_state(|state| {
+        assert_eq!(state.aux_backup_failures(), 1);
+        assert!(!state.aux_backup_due(OdometerMeters::from_meters(1_201)));
+    })
+    .expect("package state");
+}

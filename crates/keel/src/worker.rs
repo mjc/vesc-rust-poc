@@ -279,6 +279,7 @@ struct IndicatorSnapshot {
 
 impl vescpkg_rs::Worker for Worker {
     type State = Session;
+    #[cfg_attr(target_arch = "arm", inline(never))]
     fn start(ctx: &mut vescpkg_rs::ThreadContext<Session>) -> Option<Self> {
         let mut self_ = Self::default();
         let fw = ctx.firmware();
@@ -312,6 +313,7 @@ impl vescpkg_rs::Worker for Worker {
         Some(self_)
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
     fn step(
         &mut self,
         ctx: &mut vescpkg_rs::ThreadContext<Session>,

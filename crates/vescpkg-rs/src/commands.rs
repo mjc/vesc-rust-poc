@@ -5,31 +5,53 @@
 )]
 
 use core::marker::PhantomData;
-#[cfg(not(target_arch = "arm"))]
-use core::sync::atomic::AtomicBool;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU16, Ordering};
 
 const MAX_COMMAND_PACKET: usize = 512;
+const REPLY_ACTIVE_BIT: u16 = 1;
+const REPLY_OWNED_BIT: u16 = 2;
+const REPLY_STATUS_MASK: u16 = 3;
+
 #[cfg(not(target_arch = "arm"))]
-static COMMAND_REPLY_OWNED: AtomicBool = AtomicBool::new(false);
-#[cfg(not(target_arch = "arm"))]
-static COMMAND_REPLY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static COMMAND_REPLY_STATE: AtomicU16 = AtomicU16::new(0);
+
+fn next_gen_tag(prev_state: u16) -> u16 {
+    let mut gen_tag = (prev_state & !REPLY_STATUS_MASK).wrapping_add(4);
+    if gen_tag == 0 {
+        gen_tag = 4;
+    }
+    gen_tag
+}
+
+fn validate_packet_len(packet: &[u8]) -> Result<u32, CommandError> {
+    if packet.is_empty() {
+        return Err(CommandError::EmptyPacket);
+    }
+    if packet.len() > MAX_COMMAND_PACKET {
+        return Err(CommandError::PacketTooLong);
+    }
+    u32::try_from(packet.len()).map_err(|_| CommandError::PacketTooLong)
+}
 
 #[cfg(not(target_arch = "arm"))]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn disable_callback_dispatch() {
-    COMMAND_REPLY_ACTIVE.store(false, Ordering::Release);
+    COMMAND_REPLY_STATE.fetch_and(!REPLY_ACTIVE_BIT, Ordering::Release);
 }
 
 #[cfg(not(target_arch = "arm"))]
-fn is_reply_active() -> bool {
-    COMMAND_REPLY_ACTIVE.load(Ordering::Acquire)
+fn current_reply_state() -> u16 {
+    COMMAND_REPLY_STATE.load(Ordering::Acquire)
 }
 
 #[cfg(target_arch = "arm")]
-fn is_reply_active() -> bool {
+fn current_reply_state() -> u16 {
     crate::runtime::current_callback_flags()
-        .is_some_and(|flags| flags.command_reply_active.load(Ordering::Acquire))
+        .map_or(0, |flags| flags.command_reply_state.load(Ordering::Acquire))
+}
+
+fn is_reply_active() -> bool {
+    (current_reply_state() & REPLY_ACTIVE_BIT) != 0
 }
 
 fn resolved_reply<H: CommandReplyHandler>() -> unsafe extern "C" fn(*mut u8, u32) {
@@ -84,9 +106,70 @@ pub struct Commands {
 /// RAII lease for a registered command reply callback.
 #[must_use = "dropping CommandReplyLease immediately unregisters the command reply callback"]
 pub struct CommandReplyLease<H: CommandReplyHandler> {
+    owner: core::mem::ManuallyDrop<CommandReplyOwner>,
+    _handler: PhantomData<H>,
+}
+
+struct CommandReplyOwner {
     #[cfg(target_arch = "arm")]
     flags: &'static crate::runtime::CallbackFlags,
-    _handler: PhantomData<H>,
+}
+
+impl CommandReplyOwner {
+    #[cfg_attr(
+        not(target_arch = "arm"),
+        allow(
+            clippy::unused_self,
+            reason = "ARM leases read CallbackFlags from self"
+        )
+    )]
+    fn reply_state(&self) -> &'static AtomicU16 {
+        #[cfg(target_arch = "arm")]
+        {
+            &self.flags.command_reply_state
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            &COMMAND_REPLY_STATE
+        }
+    }
+
+    fn claim() -> Result<Self, CommandError> {
+        #[cfg(target_arch = "arm")]
+        let flags = crate::runtime::current_callback_flags().ok_or(CommandError::Unavailable)?;
+        #[cfg(target_arch = "arm")]
+        let state = &flags.command_reply_state;
+        #[cfg(not(target_arch = "arm"))]
+        let state = &COMMAND_REPLY_STATE;
+
+        let mut cur = state.load(Ordering::Acquire);
+        loop {
+            if (cur & REPLY_OWNED_BIT) != 0 {
+                return Err(CommandError::Busy);
+            }
+            match state.compare_exchange_weak(
+                cur,
+                cur | REPLY_OWNED_BIT,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(next) => cur = next,
+            }
+        }
+        Ok(Self {
+            #[cfg(target_arch = "arm")]
+            flags,
+        })
+    }
+}
+
+impl Drop for CommandReplyOwner {
+    fn drop(&mut self) {
+        let reply_state = self.reply_state();
+        let next_disarmed = next_gen_tag(reply_state.load(Ordering::Acquire));
+        reply_state.store(next_disarmed, Ordering::Release);
+    }
 }
 
 impl Commands {
@@ -111,79 +194,58 @@ impl Commands {
         packet: &mut [u8],
         process_packet: impl FnOnce(*mut u8, u32, unsafe extern "C" fn(*mut u8, u32)) -> bool,
     ) -> Result<CommandReplyLease<H>, CommandError> {
-        if packet.is_empty() {
-            return Err(CommandError::EmptyPacket);
-        }
-        if packet.len() > MAX_COMMAND_PACKET {
-            return Err(CommandError::PacketTooLong);
-        }
-        let length = u32::try_from(packet.len()).map_err(|_| CommandError::PacketTooLong)?;
-
-        #[cfg(target_arch = "arm")]
-        let flags = crate::runtime::current_callback_flags().ok_or(CommandError::Unavailable)?;
-        #[cfg(target_arch = "arm")]
-        let (owned, active) = (&flags.command_reply_owned, &flags.command_reply_active);
-        #[cfg(not(target_arch = "arm"))]
-        let (owned, active) = (&COMMAND_REPLY_OWNED, &COMMAND_REPLY_ACTIVE);
-
-        if owned
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Err(CommandError::Busy);
-        }
+        // Validate packet length before claiming ownership so invalid packets
+        // still report EmptyPacket / PacketTooLong while another lease is live.
+        let length = validate_packet_len(packet)?;
+        let owner = CommandReplyOwner::claim()?;
+        let reply_state = owner.reply_state();
+        let gen_tag = next_gen_tag(reply_state.load(Ordering::Acquire));
         // Arm before invoking firmware because `commands_process_packet` may
         // call the reply callback synchronously before returning.
-        active.store(true, Ordering::Release);
+        reply_state.store(
+            gen_tag | REPLY_OWNED_BIT | REPLY_ACTIVE_BIT,
+            Ordering::Release,
+        );
         let registered = process_packet(packet.as_mut_ptr(), length, resolved_reply::<H>());
         if !registered {
-            active.store(false, Ordering::Release);
-            owned.store(false, Ordering::Release);
+            reply_state.store(next_gen_tag(gen_tag) | REPLY_OWNED_BIT, Ordering::Release);
+            drop(owner);
             return Err(CommandError::Unavailable);
         }
         Ok(CommandReplyLease {
-            #[cfg(target_arch = "arm")]
-            flags,
+            owner: core::mem::ManuallyDrop::new(owner),
             _handler: PhantomData,
         })
     }
 }
 
 impl<H: CommandReplyHandler> CommandReplyLease<H> {
-    #[cfg_attr(
-        not(target_arch = "arm"),
-        allow(
-            clippy::unused_self,
-            reason = "ARM leases read CallbackFlags from self"
-        )
-    )]
-    fn release(&self, unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool) {
-        #[cfg(target_arch = "arm")]
-        let (owned, active) = (
-            &self.flags.command_reply_owned,
-            &self.flags.command_reply_active,
-        );
-        #[cfg(not(target_arch = "arm"))]
-        let (owned, active) = (&COMMAND_REPLY_OWNED, &COMMAND_REPLY_ACTIVE);
-
-        active.store(false, Ordering::Release);
-        // Keep the ownership bit set if the optional cleanup slot is absent;
-        // replacing a callback we could not unregister would be unsafe.
-        if unregister(resolved_reply::<H>()) {
-            owned.store(false, Ordering::Release);
-        }
+    fn release_with(
+        &mut self,
+        unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool,
+    ) {
+        let reply_state = self.owner.reply_state();
+        let next_disarmed = next_gen_tag(reply_state.load(Ordering::Acquire));
+        reply_state.store(next_disarmed | REPLY_OWNED_BIT, Ordering::Release);
+        // Even if `commands_unregister_reply_func` is absent (`false`), `reply_state`
+        // is already disarmed and its generation tag has advanced, so any late firmware
+        // call fails closed and the next `commands_process_packet` overwrites the slot.
+        let _unregistered = unregister(resolved_reply::<H>());
+        // SAFETY: `release_with` runs once from either `CommandReplyLease::drop_with`
+        // (which immediately forgets `self`) or `Drop`.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.owner) };
     }
 
     #[cfg(test)]
-    fn drop_with(self, unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool) {
-        self.release(unregister);
+    fn drop_with(mut self, unregister: impl FnOnce(unsafe extern "C" fn(*mut u8, u32)) -> bool) {
+        self.release_with(unregister);
         core::mem::forget(self);
     }
 }
 
 impl<H: CommandReplyHandler> Drop for CommandReplyLease<H> {
     fn drop(&mut self) {
-        self.release(|reply_fn| {
+        self.release_with(|reply_fn| {
             // SAFETY: `reply_fn` matches the callback pointer previously registered with firmware.
             unsafe { crate::ffi::commands_unregister_reply_func(reply_fn) }.is_some()
         });
@@ -215,8 +277,8 @@ impl crate::Firmware {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMAND_REPLY_ACTIVE, COMMAND_REPLY_OWNED, CommandError, CommandReplyHandler, Commands,
-        reply,
+        COMMAND_REPLY_STATE, CommandError, CommandReplyHandler, Commands, REPLY_ACTIVE_BIT,
+        REPLY_OWNED_BIT, reply,
     };
     use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
@@ -239,8 +301,7 @@ mod tests {
 
     impl Drop for ResetFlagsGuard {
         fn drop(&mut self) {
-            COMMAND_REPLY_ACTIVE.store(false, Ordering::Release);
-            COMMAND_REPLY_OWNED.store(false, Ordering::Release);
+            COMMAND_REPLY_STATE.store(0, Ordering::Release);
         }
     }
 
@@ -248,8 +309,7 @@ mod tests {
         let guard = TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        COMMAND_REPLY_ACTIVE.store(false, Ordering::Release);
-        COMMAND_REPLY_OWNED.store(false, Ordering::Release);
+        COMMAND_REPLY_STATE.store(0, Ordering::Release);
         CALLS.store(0, Ordering::Relaxed);
         LAST_LEN.store(0, Ordering::Relaxed);
         LAST_FIRST_BYTE.store(0, Ordering::Relaxed);
@@ -259,11 +319,11 @@ mod tests {
     #[test]
     fn late_reply_after_lease_drop_fails_closed() {
         let (_lock, _reset) = lock_command_tests();
-        COMMAND_REPLY_ACTIVE.store(true, Ordering::Release);
+        COMMAND_REPLY_STATE.store(4 | REPLY_ACTIVE_BIT, Ordering::Release);
         let mut data = [1, 2, 3];
         // SAFETY: `data` points to `data.len()` readable bytes for this test invocation.
         unsafe { reply::<Handler>(data.as_mut_ptr(), data.len() as u32) };
-        COMMAND_REPLY_ACTIVE.store(false, Ordering::Release);
+        COMMAND_REPLY_STATE.store(8, Ordering::Release);
         // SAFETY: `reply` fails closed when inactive while `data` remains valid.
         unsafe { reply::<Handler>(data.as_mut_ptr(), data.len() as u32) };
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
@@ -285,26 +345,31 @@ mod tests {
         assert_eq!(LAST_LEN.load(Ordering::Relaxed), 3);
         assert_eq!(LAST_FIRST_BYTE.load(Ordering::Relaxed), 0x2a);
         lease.drop_with(|_| true);
-        assert!(!COMMAND_REPLY_ACTIVE.load(Ordering::Acquire));
-        assert!(!COMMAND_REPLY_OWNED.load(Ordering::Acquire));
+        assert_eq!(
+            COMMAND_REPLY_STATE.load(Ordering::Acquire) & (REPLY_ACTIVE_BIT | REPLY_OWNED_BIT),
+            0
+        );
     }
 
     #[test]
-    fn failed_process_packet_disarms_active_and_releases_ownership() {
+    fn failed_process_packet_and_missing_unregister_release_ownership() {
         let (_lock, _reset) = lock_command_tests();
         let mut packet = [0x55, 0x66];
 
         let err = Commands::process_with::<Handler>(&mut packet, |_, _, _| false).err();
         assert_eq!(err, Some(CommandError::Unavailable));
-        assert!(!COMMAND_REPLY_ACTIVE.load(Ordering::Acquire));
-        assert!(!COMMAND_REPLY_OWNED.load(Ordering::Acquire));
+        assert_eq!(
+            COMMAND_REPLY_STATE.load(Ordering::Acquire) & (REPLY_ACTIVE_BIT | REPLY_OWNED_BIT),
+            0
+        );
 
         // Late reply invocation after failure must fail closed.
         // SAFETY: `packet` is valid for its length and `reply` fails closed when inactive.
         unsafe { reply::<Handler>(packet.as_mut_ptr(), packet.len() as u32) };
         assert_eq!(CALLS.load(Ordering::Relaxed), 0);
 
-        // Ownership was released, so a subsequent call must succeed rather than return Busy.
+        // Even if the firmware table has no `commands_unregister_reply_func` slot (`false`),
+        // dropping the lease must disarm the callback and release ownership for later callers.
         let lease = Commands::process_with::<Handler>(&mut packet, |data, len, reply_fn| {
             // SAFETY: `data` points to `len` readable bytes from `packet` during this call.
             unsafe { reply_fn(data, len) };
@@ -312,6 +377,33 @@ mod tests {
         })
         .expect("subsequent command processing succeeds after error cleanup");
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        lease.drop_with(|_| false);
+        assert_eq!(
+            COMMAND_REPLY_STATE.load(Ordering::Acquire) & (REPLY_ACTIVE_BIT | REPLY_OWNED_BIT),
+            0
+        );
+
+        // SAFETY: late callback on an unregistered firmware slot still fails closed.
+        unsafe { reply::<Handler>(packet.as_mut_ptr(), packet.len() as u32) };
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+
+        let next = Commands::process_with::<Handler>(&mut packet, |_, _, _| true)
+            .expect("later claim must succeed when unregister slot is absent");
+        next.drop_with(|_| true);
+    }
+
+    #[test]
+    fn empty_packet_is_rejected_before_claiming_live_reply_slot() {
+        let (_lock, _reset) = lock_command_tests();
+        let mut live_packet = [0x10];
+        let lease = Commands::process_with::<Handler>(&mut live_packet, |_, _, _| true)
+            .expect("initial lease claimed");
+
+        let mut empty = [];
+        assert_eq!(
+            Commands::process_with::<Handler>(&mut empty, |_, _, _| true).err(),
+            Some(CommandError::EmptyPacket)
+        );
         lease.drop_with(|_| true);
     }
 }
