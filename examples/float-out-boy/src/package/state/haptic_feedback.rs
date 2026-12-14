@@ -6,7 +6,7 @@ use vescpkg_rs::prelude::{
     AudioChannel, Frequency, Ratio, SampleRate, Speed, TimestampTicks, Voltage,
 };
 use vescpkg_rs::{
-    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
+    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer, HapticStrengthCurve,
     haptic_strength_scale,
 };
 
@@ -92,13 +92,13 @@ pub(super) fn update_haptic_feedback(
             })
         }
         HapticPlayback::Play(kind) => {
-            let strength = haptic_strength_scale(
-                input.speed,
+            let curve = HapticStrengthCurve::try_new(
                 config.min_strength(),
                 config.max_strength_speed(),
                 config.strength_curvature(),
             )
-            .as_ratio();
+            .unwrap_or(HapticStrengthCurve::DEFAULT);
+            let strength = haptic_strength_scale(input.speed, curve).as_ratio();
             let (frequency, voltage) = match kind {
                 HapticFeedbackType::DutySpeed | HapticFeedbackType::DutyContinuous => {
                     (config.duty_frequency(), config.duty_strength())

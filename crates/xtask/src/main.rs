@@ -64,14 +64,13 @@ const PACKAGING_EXAMPLES: &[&str] = &[
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
-        None => run_task("check", &[]),
-        Some("-h" | "--help" | "help") => {
+    let result = parse_args(&args).and_then(|task| match task {
+        Task::Help => {
             print_usage();
             Ok(())
         }
-        Some(task) => run_task(task, &args[1..]),
-    };
+        task => execute_task(task),
+    });
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -123,219 +122,368 @@ Tasks:
     );
 }
 
-const SIMPLE_CARGO_TASKS: &[(&str, &[&str])] = &[
-    ("fmt", &["fmt", "--all", "--check"]),
-    (
-        "arm-noalloc-check",
-        &[
-            "check",
-            "-p",
-            "vescpkg-rs",
-            "--target",
-            ARM_TARGET,
-            "--no-default-features",
-        ],
-    ),
-    (
-        "arm-math-check",
-        &[
-            "check",
-            "-p",
-            "vescpkg-rs",
-            "--target",
-            ARM_TARGET,
-            "--no-default-features",
-            "--features",
-            "math",
-        ],
-    ),
-    (
-        "arm-alloc-check",
-        &[
-            "check",
-            "-p",
-            "vescpkg-rs",
-            "--target",
-            ARM_TARGET,
-            "--no-default-features",
-            "--features",
-            "alloc",
-        ],
-    ),
-    (
-        "arm-alloc-math-check",
-        &[
-            "check",
-            "-p",
-            "vescpkg-rs",
-            "--target",
-            ARM_TARGET,
-            "--no-default-features",
-            "--features",
-            "alloc math",
-        ],
-    ),
-    (
-        "arm-embedded-hal-check",
-        &[
-            "check",
-            "-p",
-            "vescpkg-rs",
-            "--target",
-            ARM_TARGET,
-            "--no-default-features",
-            "--features",
-            "embedded-hal",
-        ],
-    ),
-    (
-        "test",
-        &[
-            "nextest",
-            "run",
-            "--workspace",
-            "--features",
-            "test-support",
-        ],
-    ),
-    (
-        "release-eeprom-test",
-        &[
-            "nextest",
-            "run",
-            "-p",
-            "vesc-example-float-out-boy",
-            "--release",
-            "--features",
-            "test-support",
-            "-E",
-            "test(flywheel_and_handtest_restore_claim_eeprom_read_lock)",
-        ],
-    ),
-    (
-        "math-test",
-        &[
-            "nextest",
-            "run",
-            "-p",
-            "vescpkg-rs",
-            "--features",
-            "test-support math",
-        ],
-    ),
-    (
-        "alloc-math-test",
-        &[
-            "nextest",
-            "run",
-            "-p",
-            "vescpkg-rs",
-            "--features",
-            "test-support alloc math",
-        ],
-    ),
-    (
-        "embedded-hal-test",
-        &[
-            "nextest",
-            "run",
-            "-p",
-            "vescpkg-rs",
-            "--features",
-            "test-support embedded-hal",
-        ],
-    ),
-    ("doc-test", &["test", "--doc", "--workspace"]),
-    (
-        "doc-all",
-        &["doc", "--workspace", "--all-features", "--no-deps"],
-    ),
-    (
-        "package-only",
-        &[
-            "run",
-            "-p",
-            "cargo-vescpkg",
-            "--",
-            "build",
-            "-p",
-            "vesc-example-float-out-boy",
-        ],
-    ),
-    ("clean", &["clean"]),
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SimpleTask {
+    Fmt,
+    ArmNoallocCheck,
+    ArmMathCheck,
+    ArmAllocCheck,
+    ArmAllocMathCheck,
+    ArmEmbeddedHalCheck,
+    Test,
+    ReleaseEepromTest,
+    MathTest,
+    AllocMathTest,
+    EmbeddedHalTest,
+    DocTest,
+    DocAll,
+    PackageOnly,
+    Clean,
+}
 
-fn run_task(task: &str, rest: &[String]) -> Result<(), String> {
-    let root = repo_root()?;
-    if let Some((_, cargo_args)) = SIMPLE_CARGO_TASKS.iter().find(|(name, _)| *name == task) {
-        ensure_no_extra_args(task, rest)?;
-        return cargo_status(&root, cargo_args);
+impl SimpleTask {
+    fn cargo_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Fmt => &["fmt", "--all", "--check"],
+            Self::ArmNoallocCheck => &[
+                "check",
+                "-p",
+                "vescpkg-rs",
+                "--target",
+                ARM_TARGET,
+                "--no-default-features",
+            ],
+            Self::ArmMathCheck => &[
+                "check",
+                "-p",
+                "vescpkg-rs",
+                "--target",
+                ARM_TARGET,
+                "--no-default-features",
+                "--features",
+                "math",
+            ],
+            Self::ArmAllocCheck => &[
+                "check",
+                "-p",
+                "vescpkg-rs",
+                "--target",
+                ARM_TARGET,
+                "--no-default-features",
+                "--features",
+                "alloc",
+            ],
+            Self::ArmAllocMathCheck => &[
+                "check",
+                "-p",
+                "vescpkg-rs",
+                "--target",
+                ARM_TARGET,
+                "--no-default-features",
+                "--features",
+                "alloc math",
+            ],
+            Self::ArmEmbeddedHalCheck => &[
+                "check",
+                "-p",
+                "vescpkg-rs",
+                "--target",
+                ARM_TARGET,
+                "--no-default-features",
+                "--features",
+                "embedded-hal",
+            ],
+            Self::Test => &[
+                "nextest",
+                "run",
+                "--workspace",
+                "--features",
+                "test-support",
+            ],
+            Self::ReleaseEepromTest => &[
+                "nextest",
+                "run",
+                "-p",
+                "vesc-example-float-out-boy",
+                "--release",
+                "--features",
+                "test-support",
+                "-E",
+                "test(flywheel_and_handtest_restore_claim_eeprom_read_lock)",
+            ],
+            Self::MathTest => &[
+                "nextest",
+                "run",
+                "-p",
+                "vescpkg-rs",
+                "--features",
+                "test-support math",
+            ],
+            Self::AllocMathTest => &[
+                "nextest",
+                "run",
+                "-p",
+                "vescpkg-rs",
+                "--features",
+                "test-support alloc math",
+            ],
+            Self::EmbeddedHalTest => &[
+                "nextest",
+                "run",
+                "-p",
+                "vescpkg-rs",
+                "--features",
+                "test-support embedded-hal",
+            ],
+            Self::DocTest => &["test", "--doc", "--workspace"],
+            Self::DocAll => &["doc", "--workspace", "--all-features", "--no-deps"],
+            Self::PackageOnly => &[
+                "run",
+                "-p",
+                "cargo-vescpkg",
+                "--",
+                "build",
+                "-p",
+                "vesc-example-float-out-boy",
+            ],
+            Self::Clean => &["clean"],
+        }
     }
+}
 
-    match task {
-        "check" => {
-            ensure_no_extra_args(task, rest)?;
-            run_check(&root)
+#[derive(Debug, PartialEq, Eq)]
+enum DeployTarget {
+    Auto,
+    Device(String),
+    Address(String),
+    Usb,
+    Port(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DeployInvocation {
+    package: Option<String>,
+    target: DeployTarget,
+    forwarded_args: Vec<String>,
+    show_help_or_version: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Task {
+    Help,
+    Simple(SimpleTask),
+    Check,
+    CheckFull,
+    Clippy,
+    ClippyPedantic,
+    VescpkgRsSysTargetCheck,
+    ThumbDispatchSmoke,
+    ArmGates,
+    ArmClippy,
+    SafeExampleCheck,
+    FobElfAudit(Option<PathBuf>),
+    FobContactReplay(Vec<String>),
+    FobContactScore(Vec<String>),
+    Package,
+    PackageExamples,
+    FobProductionLoc(Vec<String>),
+    Deploy(DeployInvocation),
+}
+
+fn parse_args(args: &[String]) -> Result<Task, String> {
+    let (name, rest) = match args.split_first() {
+        None => return Ok(Task::Check),
+        Some((name, rest)) => (name.as_str(), rest),
+    };
+    match name {
+        "-h" | "--help" | "help" => Ok(Task::Help),
+        "fmt" => no_args(name, rest, Task::Simple(SimpleTask::Fmt)),
+        "arm-noalloc-check" => no_args(name, rest, Task::Simple(SimpleTask::ArmNoallocCheck)),
+        "arm-math-check" => no_args(name, rest, Task::Simple(SimpleTask::ArmMathCheck)),
+        "arm-alloc-check" => no_args(name, rest, Task::Simple(SimpleTask::ArmAllocCheck)),
+        "arm-alloc-math-check" => no_args(name, rest, Task::Simple(SimpleTask::ArmAllocMathCheck)),
+        "arm-embedded-hal-check" => {
+            no_args(name, rest, Task::Simple(SimpleTask::ArmEmbeddedHalCheck))
         }
-        "check-full" | "pre-commit" => {
-            ensure_no_extra_args(task, rest)?;
-            run_check_full(&root)
-        }
-        "clippy" => {
-            ensure_no_extra_args(task, rest)?;
-            run_clippy(&root)
-        }
-        "clippy-pedantic" => {
-            ensure_no_extra_args(task, rest)?;
-            run_clippy_pedantic(&root)
-        }
-        "vescpkg-rs-sys-target-check" => {
-            ensure_no_extra_args(task, rest)?;
-            run_vescpkg_rs_sys_target_check(&root)
-        }
-        "thumb-dispatch-smoke" => {
-            ensure_no_extra_args(task, rest)?;
-            run_thumb_dispatch_smoke(&root)
-        }
-        "arm-clippy" => {
-            ensure_no_extra_args(task, rest)?;
-            run_arm_clippy(&root)
-        }
-        "arm-gates" => {
-            ensure_no_extra_args(task, rest)?;
-            run_arm_gates(&root)
-        }
-        "safe-example-check" => {
-            ensure_no_extra_args(task, rest)?;
-            run_safe_example_check(&root)
-        }
-        "fob-elf-audit" => run_fob_elf_audit(&root, rest),
-        "fob-contact-replay" => contact_replay::run_fob_contact_replay(rest),
-        "fob-contact-score" => contact_score::run_fob_contact_score(rest),
-        "package" => {
-            ensure_no_extra_args(task, rest)?;
-            run_check(&root)?;
-            run_task("package-only", &[])
-        }
-        "package-examples" => {
-            ensure_no_extra_args(task, rest)?;
-            run_package_examples(&root)
-        }
-        "fob-production-loc" => run_fob_production_loc(&root, rest),
-        "deploy" => run_deploy(&root, rest),
+        "test" => no_args(name, rest, Task::Simple(SimpleTask::Test)),
+        "release-eeprom-test" => no_args(name, rest, Task::Simple(SimpleTask::ReleaseEepromTest)),
+        "math-test" => no_args(name, rest, Task::Simple(SimpleTask::MathTest)),
+        "alloc-math-test" => no_args(name, rest, Task::Simple(SimpleTask::AllocMathTest)),
+        "embedded-hal-test" => no_args(name, rest, Task::Simple(SimpleTask::EmbeddedHalTest)),
+        "doc-test" => no_args(name, rest, Task::Simple(SimpleTask::DocTest)),
+        "doc-all" => no_args(name, rest, Task::Simple(SimpleTask::DocAll)),
+        "package-only" => no_args(name, rest, Task::Simple(SimpleTask::PackageOnly)),
+        "clean" => no_args(name, rest, Task::Simple(SimpleTask::Clean)),
+        "check" => no_args(name, rest, Task::Check),
+        "check-full" | "pre-commit" => no_args(name, rest, Task::CheckFull),
+        "clippy" => no_args(name, rest, Task::Clippy),
+        "clippy-pedantic" => no_args(name, rest, Task::ClippyPedantic),
+        "vescpkg-rs-sys-target-check" => no_args(name, rest, Task::VescpkgRsSysTargetCheck),
+        "thumb-dispatch-smoke" => no_args(name, rest, Task::ThumbDispatchSmoke),
+        "arm-gates" => no_args(name, rest, Task::ArmGates),
+        "arm-clippy" => no_args(name, rest, Task::ArmClippy),
+        "safe-example-check" => no_args(name, rest, Task::SafeExampleCheck),
+        "fob-elf-audit" => match rest {
+            [] => Ok(Task::FobElfAudit(None)),
+            [path] => Ok(Task::FobElfAudit(Some(PathBuf::from(path)))),
+            _ => Err("usage: cargo xtask fob-elf-audit [ELF_PATH]".to_owned()),
+        },
+        "fob-contact-replay" => Ok(Task::FobContactReplay(rest.to_vec())),
+        "fob-contact-score" => Ok(Task::FobContactScore(rest.to_vec())),
+        "package" => no_args(name, rest, Task::Package),
+        "package-examples" => no_args(name, rest, Task::PackageExamples),
+        "fob-production-loc" => Ok(Task::FobProductionLoc(rest.to_vec())),
+        "deploy" => parse_deploy(rest).map(Task::Deploy),
         other => Err(format!(
             "unknown xtask `{other}` (run `cargo xtask --help`)"
         )),
     }
 }
 
-fn ensure_no_extra_args(task: &str, rest: &[String]) -> Result<(), String> {
-    if rest.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "task `{task}` does not accept extra arguments: {rest:?}"
-        ))
+fn no_args(name: &str, rest: &[String], task: Task) -> Result<Task, String> {
+    match rest {
+        [] => Ok(task),
+        _ => Err(format!(
+            "task `{name}` does not accept extra arguments: {rest:?}"
+        )),
+    }
+}
+
+fn parse_deploy(rest: &[String]) -> Result<DeployInvocation, String> {
+    let mut package = None;
+    let mut target = DeployTarget::Auto;
+    let mut forwarded_args = Vec::new();
+    let mut show_help_or_version = false;
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => {
+                forwarded_args.push(arg.clone());
+                forwarded_args.extend(args.by_ref().cloned());
+                break;
+            }
+            "-h" | "--help" | "-V" | "--version" => {
+                show_help_or_version = true;
+                forwarded_args.push(arg.clone());
+            }
+            "-p" | "--package" => {
+                let value = next_deploy_value(&mut args, arg)?;
+                package = Some(value.clone());
+                forwarded_args.extend([arg.clone(), value]);
+            }
+            "--device" => {
+                let value = next_deploy_value(&mut args, arg)?;
+                target = set_deploy_target(target, DeployTarget::Device(value.clone()))?;
+                forwarded_args.extend([arg.clone(), value]);
+            }
+            "--address" => {
+                let value = next_deploy_value(&mut args, arg)?;
+                target = set_deploy_target(target, DeployTarget::Address(value.clone()))?;
+                forwarded_args.extend([arg.clone(), value]);
+            }
+            "--usb" => {
+                target = set_deploy_target(target, DeployTarget::Usb)?;
+                forwarded_args.push(arg.clone());
+            }
+            "--port" => {
+                let value = next_deploy_value(&mut args, arg)?;
+                target = set_deploy_target(target, DeployTarget::Port(value.clone()))?;
+                forwarded_args.extend([arg.clone(), value]);
+            }
+            "--manifest-path" | "--target" | "--profile" | "--features" => {
+                let value = next_deploy_value(&mut args, arg)?;
+                forwarded_args.extend([arg.clone(), value]);
+            }
+            _ if arg.starts_with("--package=") => {
+                package = Some(value_after_equals(arg, "--package")?);
+                forwarded_args.push(arg.clone());
+            }
+            _ if arg.starts_with("--device=") => {
+                target = set_deploy_target(
+                    target,
+                    DeployTarget::Device(value_after_equals(arg, "--device")?),
+                )?;
+                forwarded_args.push(arg.clone());
+            }
+            _ if arg.starts_with("--address=") => {
+                target = set_deploy_target(
+                    target,
+                    DeployTarget::Address(value_after_equals(arg, "--address")?),
+                )?;
+                forwarded_args.push(arg.clone());
+            }
+            _ if arg.starts_with("--port=") => {
+                target = set_deploy_target(
+                    target,
+                    DeployTarget::Port(value_after_equals(arg, "--port")?),
+                )?;
+                forwarded_args.push(arg.clone());
+            }
+            _ if arg.starts_with("-p") && !arg.starts_with("--") => {
+                package = Some(arg[2..].to_owned());
+                forwarded_args.push(arg.clone());
+            }
+            _ => forwarded_args.push(arg.clone()),
+        }
+    }
+    Ok(DeployInvocation {
+        package,
+        target,
+        forwarded_args,
+        show_help_or_version,
+    })
+}
+
+fn next_deploy_value<'a>(
+    args: &mut impl Iterator<Item = &'a String>,
+    flag: &str,
+) -> Result<String, String> {
+    match args.next() {
+        Some(value) => Ok(value.clone()),
+        None => Err(format!("missing value for `{flag}`")),
+    }
+}
+
+fn value_after_equals(arg: &str, flag: &str) -> Result<String, String> {
+    match arg.split_once('=') {
+        Some((_, value)) if !value.is_empty() => Ok(value.to_owned()),
+        _ => Err(format!("missing value for `{flag}`")),
+    }
+}
+
+fn set_deploy_target(current: DeployTarget, next: DeployTarget) -> Result<DeployTarget, String> {
+    match current {
+        DeployTarget::Auto => Ok(next),
+        _ => Err("deploy accepts only one target selector".to_owned()),
+    }
+}
+
+fn execute_task(task: Task) -> Result<(), String> {
+    match task {
+        Task::Help => {
+            print_usage();
+            Ok(())
+        }
+        Task::Simple(simple) => cargo_status(&repo_root()?, simple.cargo_args()),
+        Task::Check => run_check(&repo_root()?),
+        Task::CheckFull => run_check_full(&repo_root()?),
+        Task::Clippy => run_clippy(&repo_root()?),
+        Task::ClippyPedantic => run_clippy_pedantic(&repo_root()?),
+        Task::VescpkgRsSysTargetCheck => run_vescpkg_rs_sys_target_check(&repo_root()?),
+        Task::ThumbDispatchSmoke => run_thumb_dispatch_smoke(&repo_root()?),
+        Task::ArmGates => run_arm_gates(&repo_root()?),
+        Task::ArmClippy => run_arm_clippy(&repo_root()?),
+        Task::SafeExampleCheck => run_safe_example_check(&repo_root()?),
+        Task::FobElfAudit(path) => run_fob_elf_audit(&repo_root()?, path),
+        Task::FobContactReplay(args) => contact_replay::run_fob_contact_replay(&args),
+        Task::FobContactScore(args) => contact_score::run_fob_contact_score(&args),
+        Task::Package => {
+            run_check(&repo_root()?)?;
+            cargo_status(&repo_root()?, SimpleTask::PackageOnly.cargo_args())
+        }
+        Task::PackageExamples => run_package_examples(&repo_root()?),
+        Task::FobProductionLoc(args) => run_fob_production_loc(&repo_root()?, &args),
+        Task::Deploy(invocation) => run_deploy(&repo_root()?, invocation),
     }
 }
 
@@ -352,21 +500,21 @@ fn cargo_program() -> OsString {
 }
 
 fn run_check(root: &Path) -> Result<(), String> {
-    run_task("fmt", &[])?;
+    cargo_status(root, SimpleTask::Fmt.cargo_args())?;
     run_clippy(root)?;
-    run_task("test", &[])?;
-    run_task("doc-test", &[])
+    cargo_status(root, SimpleTask::Test.cargo_args())?;
+    cargo_status(root, SimpleTask::DocTest.cargo_args())
 }
 
 fn run_check_full(root: &Path) -> Result<(), String> {
     run_check(root)?;
     run_arm_gates(root)?;
     run_safe_example_check(root)?;
-    run_task("release-eeprom-test", &[])?;
-    run_task("math-test", &[])?;
-    run_task("alloc-math-test", &[])?;
-    run_task("embedded-hal-test", &[])?;
-    run_task("doc-all", &[])
+    cargo_status(root, SimpleTask::ReleaseEepromTest.cargo_args())?;
+    cargo_status(root, SimpleTask::MathTest.cargo_args())?;
+    cargo_status(root, SimpleTask::AllocMathTest.cargo_args())?;
+    cargo_status(root, SimpleTask::EmbeddedHalTest.cargo_args())?;
+    cargo_status(root, SimpleTask::DocAll.cargo_args())
 }
 
 fn run_clippy(root: &Path) -> Result<(), String> {
@@ -497,12 +645,12 @@ fn run_arm_clippy(root: &Path) -> Result<(), String> {
 fn run_arm_gates(root: &Path) -> Result<(), String> {
     run_vescpkg_rs_sys_target_check(root)?;
     run_thumb_dispatch_smoke(root)?;
-    run_task("arm-noalloc-check", &[])?;
+    cargo_status(root, SimpleTask::ArmNoallocCheck.cargo_args())?;
     run_arm_clippy(root)?;
-    run_task("arm-math-check", &[])?;
-    run_task("arm-alloc-check", &[])?;
-    run_task("arm-alloc-math-check", &[])?;
-    run_task("arm-embedded-hal-check", &[])?;
+    cargo_status(root, SimpleTask::ArmMathCheck.cargo_args())?;
+    cargo_status(root, SimpleTask::ArmAllocCheck.cargo_args())?;
+    cargo_status(root, SimpleTask::ArmAllocMathCheck.cargo_args())?;
+    cargo_status(root, SimpleTask::ArmEmbeddedHalCheck.cargo_args())?;
     run_package_examples(root)
 }
 
@@ -516,10 +664,10 @@ fn run_package_examples(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn run_fob_elf_audit(root: &Path, rest: &[String]) -> Result<(), String> {
-    match rest {
-        [] => {
-            run_task("package-only", &[])?;
+fn run_fob_elf_audit(root: &Path, elf: Option<PathBuf>) -> Result<(), String> {
+    match elf {
+        None => {
+            cargo_status(root, SimpleTask::PackageOnly.cargo_args())?;
             cargo_status(
                 root,
                 &[
@@ -534,8 +682,8 @@ fn run_fob_elf_audit(root: &Path, rest: &[String]) -> Result<(), String> {
                 ],
             )
         }
-        [elf] => {
-            let resolved = resolve_caller_path(elf)?;
+        Some(elf) => {
+            let resolved = resolve_caller_path(&elf)?;
             let elf_arg = format!("--elf={}", resolved.display());
             cargo_status(
                 root,
@@ -550,12 +698,10 @@ fn run_fob_elf_audit(root: &Path, rest: &[String]) -> Result<(), String> {
                 ],
             )
         }
-        _ => Err("usage: cargo xtask fob-elf-audit [ELF_PATH]".to_owned()),
     }
 }
 
-fn resolve_caller_path(path: &str) -> Result<PathBuf, String> {
-    let candidate = Path::new(path);
+fn resolve_caller_path(candidate: &Path) -> Result<PathBuf, String> {
     if candidate.is_absolute() {
         return Ok(candidate.to_path_buf());
     }
@@ -598,10 +744,10 @@ fn run_fob_production_loc(root: &Path, rest: &[String]) -> Result<(), String> {
 }
 
 fn build_deploy_args(
-    rest: &[String],
+    invocation: DeployInvocation,
     env_device_name: Option<&str>,
     env_device_address: Option<&str>,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let mut owned_args = vec![
         "run".to_owned(),
         "-p".to_owned(),
@@ -609,79 +755,51 @@ fn build_deploy_args(
         "--".to_owned(),
         "deploy".to_owned(),
     ];
-    let mut has_explicit_package = false;
-    let mut has_explicit_target = false;
-    let mut wants_help_or_version = false;
-    let mut skip_value = false;
-
-    for arg in rest {
-        if skip_value {
-            skip_value = false;
-            continue;
-        }
-        if arg == "--" {
-            break;
-        }
-        match arg.as_str() {
-            "-h" | "--help" | "-V" | "--version" => wants_help_or_version = true,
-            "-p" | "--package" => {
-                has_explicit_package = true;
-                skip_value = true;
-            }
-            "--device" | "--address" | "--port" => {
-                has_explicit_target = true;
-                skip_value = true;
-            }
-            "--usb" => {
-                has_explicit_target = true;
-            }
-            "--manifest-path" | "--target" | "--profile" | "--features" => {
-                skip_value = true;
-            }
-            _ => {
-                if arg.starts_with("--package=")
-                    || (arg.starts_with("-p") && !arg.starts_with("--"))
-                {
-                    has_explicit_package = true;
-                } else if arg.starts_with("--device=")
-                    || arg.starts_with("--address=")
-                    || arg.starts_with("--port=")
-                {
-                    has_explicit_target = true;
-                }
-            }
-        }
-    }
-
-    if !wants_help_or_version {
-        if !has_explicit_package {
+    if !invocation.show_help_or_version {
+        if invocation.package.is_none() {
             owned_args.push("-p".to_owned());
             owned_args.push("vesc-example-float-out-boy".to_owned());
         }
-        if !has_explicit_target {
-            if let Some(name) = env_device_name
-                && !name.is_empty()
-            {
-                owned_args.push("--device".to_owned());
-                owned_args.push(name.to_owned());
-            }
-            if let Some(address) = env_device_address
-                && !address.is_empty()
-            {
-                owned_args.push("--address".to_owned());
-                owned_args.push(address.to_owned());
-            }
+        match invocation.target {
+            DeployTarget::Auto => match (
+                env_device_name.filter(|name| !name.is_empty()),
+                env_device_address.filter(|address| !address.is_empty()),
+            ) {
+                (Some(name), None) => {
+                    owned_args.push("--device".to_owned());
+                    owned_args.push(name.to_owned());
+                }
+                (None, Some(address)) => {
+                    owned_args.push("--address".to_owned());
+                    owned_args.push(address.to_owned());
+                }
+                (None, None) => {}
+                (Some(_), Some(_)) => {
+                    return Err(
+                        "both DEVICE_NAME and DEVICE_ADDRESS are set; choose one deploy target"
+                            .to_owned(),
+                    );
+                }
+            },
+            DeployTarget::Device(_)
+            | DeployTarget::Address(_)
+            | DeployTarget::Usb
+            | DeployTarget::Port(_) => {}
         }
     }
 
-    owned_args.extend(rest.iter().cloned());
-    owned_args
+    owned_args.extend(invocation.forwarded_args);
+    Ok(owned_args)
 }
 
-fn run_deploy(root: &Path, rest: &[String]) -> Result<(), String> {
+fn run_deploy(root: &Path, invocation: DeployInvocation) -> Result<(), String> {
     let device_name = env::var("DEVICE_NAME").ok();
     let device_address = env::var("DEVICE_ADDRESS").ok();
-    let owned_args = build_deploy_args(rest, device_name.as_deref(), device_address.as_deref());
+    let owned_args = build_deploy_args(
+        invocation,
+        device_name.as_deref(),
+        device_address.as_deref(),
+    )?;
     let refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
     cargo_status(root, &refs)
 }
@@ -752,13 +870,29 @@ fn contains_sys_crate_reference(text: &str) -> bool {
     const SUFFIX: &[u8] = b"sys";
     const WINDOW_LEN: usize = PREFIX.len() + 1 + 2 + 1 + SUFFIX.len();
 
-    text.as_bytes().windows(WINDOW_LEN).any(|window| {
-        window.starts_with(PREFIX)
-            && matches!(window[7], b'-' | b'_')
-            && &window[8..10] == b"rs"
-            && matches!(window[10], b'-' | b'_')
-            && &window[11..14] == SUFFIX
-    })
+    text.as_bytes()
+        .windows(WINDOW_LEN)
+        .any(|window| match window {
+            [
+                prefix @ ..,
+                first_separator,
+                b'r',
+                b's',
+                second_separator,
+                b's',
+                b'y',
+                b's',
+            ] => {
+                prefix.starts_with(PREFIX)
+                    && is_crate_separator(first_separator)
+                    && is_crate_separator(second_separator)
+            }
+            _ => false,
+        })
+}
+
+fn is_crate_separator(byte: &u8) -> bool {
+    *byte == b'-' || *byte == b'_'
 }
 
 fn run_thumb_dispatch_smoke(root: &Path) -> Result<(), String> {
@@ -964,7 +1098,10 @@ fn function_disassembly(disassembly: &str, symbol: &str) -> Option<String> {
         captured.push_str(line);
         captured.push('\n');
     }
-    (!captured.is_empty()).then_some(captured)
+    match captured.is_empty() {
+        true => None,
+        false => Some(captured),
+    }
 }
 
 fn cargo_status(root: &Path, args: &[&str]) -> Result<(), String> {
@@ -1112,9 +1249,9 @@ impl Drop for TempDir {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_deploy_args, contains_bx_r1, contains_sys_crate_reference, function_disassembly,
-        has_forbid_or_deny_unsafe, manifest_slot_index, repo_root, run_safe_example_check,
-        verify_thumb_dispatch,
+        DeployTarget, SimpleTask, Task, build_deploy_args, contains_bx_r1,
+        contains_sys_crate_reference, function_disassembly, has_forbid_or_deny_unsafe,
+        manifest_slot_index, parse_args, repo_root, run_safe_example_check, verify_thumb_dispatch,
     };
 
     #[test]
@@ -1204,8 +1341,78 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
     }
 
     #[test]
+    fn parse_args_defaults_to_check_and_accepts_help_aliases() {
+        assert_eq!(parse_args(&[]), Ok(Task::Check));
+        for help in ["-h", "--help", "help"] {
+            assert_eq!(parse_args(&[help.to_owned()]), Ok(Task::Help));
+        }
+        assert_eq!(parse_args(&["pre-commit".to_owned()]), Ok(Task::CheckFull));
+        assert_eq!(
+            parse_args(&["fmt".to_owned()]),
+            Ok(Task::Simple(SimpleTask::Fmt))
+        );
+    }
+
+    #[test]
+    fn parse_args_rejects_unknown_and_extra_zero_arg_arguments() {
+        assert_eq!(
+            parse_args(&["missing".to_owned()]),
+            Err("unknown xtask `missing` (run `cargo xtask --help`)".to_owned())
+        );
+        assert!(parse_args(&["clean".to_owned(), "extra".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn parse_args_typed_deploy_flags_and_rejects_invalid_target_input() {
+        let parsed = parse_args(&[
+            "deploy".to_owned(),
+            "-p".to_owned(),
+            "vesc-example-loopback".to_owned(),
+            "--device".to_owned(),
+            "VESC BLE UART".to_owned(),
+        ])
+        .expect("valid deploy invocation");
+        match parsed {
+            Task::Deploy(invocation) => {
+                assert_eq!(invocation.package.as_deref(), Some("vesc-example-loopback"));
+                assert_eq!(
+                    invocation.target,
+                    DeployTarget::Device("VESC BLE UART".to_owned())
+                );
+            }
+            task => panic!("expected deploy task, got {task:?}"),
+        }
+        assert!(parse_args(&["deploy".to_owned(), "--device".to_owned()]).is_err());
+        assert!(parse_args(&["deploy".to_owned(), "--address".to_owned()]).is_err());
+        assert!(
+            parse_args(&[
+                "deploy".to_owned(),
+                "--device=one".to_owned(),
+                "--address=two".to_owned(),
+            ])
+            .is_err()
+        );
+        let address = parse_args(&[
+            "deploy".to_owned(),
+            "--address=AA:BB:CC:DD:EE:FF".to_owned(),
+        ])
+        .expect("address deploy invocation");
+        match address {
+            Task::Deploy(invocation) => assert_eq!(
+                invocation.target,
+                DeployTarget::Address("AA:BB:CC:DD:EE:FF".to_owned())
+            ),
+            task => panic!("expected deploy task, got {task:?}"),
+        }
+    }
+
+    #[test]
     fn deploy_defaults_to_float_out_boy_and_honors_explicit_package() {
-        let default_args = build_deploy_args(&[], Some("VESC BLE UART"), None);
+        let default = parse_args(&["deploy".to_owned()]).expect("deploy");
+        let Task::Deploy(default) = default else {
+            panic!("expected deploy")
+        };
+        let default_args = build_deploy_args(default, Some("VESC BLE UART"), None).expect("args");
         assert_eq!(
             default_args,
             vec![
@@ -1221,11 +1428,12 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
             ]
         );
 
-        let extra_flag_args = build_deploy_args(
-            &["--skip-qml".to_owned()],
-            Some("VESC BLE UART"),
-            Some("AA:BB:CC:DD:EE:FF"),
-        );
+        let explicit = parse_args(&["deploy".to_owned(), "--skip-qml".to_owned()]).expect("deploy");
+        let Task::Deploy(explicit) = explicit else {
+            panic!("expected deploy")
+        };
+        let extra_flag_args =
+            build_deploy_args(explicit, Some("VESC BLE UART"), None).expect("args");
         assert_eq!(
             extra_flag_args,
             vec![
@@ -1238,17 +1446,18 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
                 "vesc-example-float-out-boy",
                 "--device",
                 "VESC BLE UART",
-                "--address",
-                "AA:BB:CC:DD:EE:FF",
                 "--skip-qml",
             ]
         );
 
-        let explicit_pkg_with_env = build_deploy_args(
-            &["-pvesc-example-loopback".to_owned()],
-            Some("VESC BLE UART"),
-            None,
-        );
+        let explicit_package =
+            parse_args(&["deploy".to_owned(), "-pvesc-example-loopback".to_owned()])
+                .expect("deploy");
+        let Task::Deploy(explicit_package) = explicit_package else {
+            panic!("expected deploy")
+        };
+        let explicit_pkg_with_env =
+            build_deploy_args(explicit_package, Some("VESC BLE UART"), None).expect("args");
         assert_eq!(
             explicit_pkg_with_env,
             vec![
@@ -1263,15 +1472,22 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
             ]
         );
 
+        let explicit_target = parse_args(&[
+            "deploy".to_owned(),
+            "-p".to_owned(),
+            "vesc-example-loopback".to_owned(),
+            "--usb".to_owned(),
+        ])
+        .expect("deploy");
+        let Task::Deploy(explicit_target) = explicit_target else {
+            panic!("expected deploy")
+        };
         let override_args = build_deploy_args(
-            &[
-                "-p".to_owned(),
-                "vesc-example-loopback".to_owned(),
-                "--usb".to_owned(),
-            ],
+            explicit_target,
             Some("VESC BLE UART"),
             Some("AA:BB:CC:DD:EE:FF"),
-        );
+        )
+        .expect("args");
         assert_eq!(
             override_args,
             vec![
@@ -1286,17 +1502,24 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
             ]
         );
 
-        let help_args = build_deploy_args(&["--help".to_owned()], Some("VESC BLE UART"), None);
+        let help = parse_args(&["deploy".to_owned(), "--help".to_owned()]).expect("deploy");
+        let Task::Deploy(help) = help else {
+            panic!("expected deploy")
+        };
+        let help_args = build_deploy_args(help, Some("VESC BLE UART"), None).expect("args");
         assert_eq!(
             help_args,
             vec!["run", "-p", "cargo-vescpkg", "--", "deploy", "--help"]
         );
 
-        let device_named_like_flag = build_deploy_args(
-            &["--device".to_owned(), "-p".to_owned()],
-            Some("Ignored"),
-            None,
-        );
+        let device_named_like_flag =
+            parse_args(&["deploy".to_owned(), "--device".to_owned(), "-p".to_owned()])
+                .expect("deploy");
+        let Task::Deploy(device_named_like_flag) = device_named_like_flag else {
+            panic!("expected deploy")
+        };
+        let device_named_like_flag =
+            build_deploy_args(device_named_like_flag, Some("Ignored"), None).expect("args");
         assert_eq!(
             device_named_like_flag,
             vec![

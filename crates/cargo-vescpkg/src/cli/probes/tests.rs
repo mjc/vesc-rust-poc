@@ -13,7 +13,11 @@ fn parse_args_maps_serial_port_and_usb_flags_and_rejects_ble_conflicts() {
         panic!("expected PackageInstall");
     };
     assert_eq!(
-        install_port.device.into_target(),
+        install_port
+            .device
+            .try_into_target()
+            .expect("valid install port")
+            .into_loopback_target(),
         super::loopback::LoopbackTarget::serial_port("/dev/cu.usbmodem303")
     );
 
@@ -28,7 +32,11 @@ fn parse_args_maps_serial_port_and_usb_flags_and_rejects_ble_conflicts() {
         panic!("expected Deploy");
     };
     assert_eq!(
-        deploy_usb.device.into_target(),
+        deploy_usb
+            .device
+            .try_into_target()
+            .expect("valid deploy USB")
+            .into_loopback_target(),
         super::loopback::LoopbackTarget::usb()
     );
 

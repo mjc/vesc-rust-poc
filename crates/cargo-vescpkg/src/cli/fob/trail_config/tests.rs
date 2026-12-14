@@ -17,7 +17,13 @@ fn parse_args_and_patch_map_fob_trail_config_flags() {
     .expect("fob-trail-config args") else {
         panic!("expected FobTrailConfig command");
     };
-    assert!(args.has_mutations());
+    assert!(!matches!(
+        args.clone()
+            .try_into_operation()
+            .map(|(_, operation)| operation)
+            .expect("config operation"),
+        super::TrailConfigOp::Read
+    ));
     let patched = super::apply_trail_config_patch(
         float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
         &args,
@@ -132,23 +138,19 @@ fn fob_trail_config_exit_code_fails_on_reject_or_persistence_failure() {
     use float_out_boy_protocol::trail::TrailConfigAckStatus;
 
     assert_eq!(
-        super::exit_code_for_trail_config_ack(None),
+        super::exit_code_for_trail_config_ack(TrailConfigAckStatus::AppliedAndPersisted),
         std::process::ExitCode::SUCCESS
     );
     assert_eq!(
-        super::exit_code_for_trail_config_ack(Some(TrailConfigAckStatus::AppliedAndPersisted)),
-        std::process::ExitCode::SUCCESS
-    );
-    assert_eq!(
-        super::exit_code_for_trail_config_ack(Some(TrailConfigAckStatus::AppliedInMemoryOnly)),
+        super::exit_code_for_trail_config_ack(TrailConfigAckStatus::AppliedInMemoryOnly),
         std::process::ExitCode::SUCCESS
     );
     assert_ne!(
-        super::exit_code_for_trail_config_ack(Some(TrailConfigAckStatus::RejectedInvalidPayload)),
+        super::exit_code_for_trail_config_ack(TrailConfigAckStatus::RejectedInvalidPayload),
         std::process::ExitCode::SUCCESS
     );
     assert_ne!(
-        super::exit_code_for_trail_config_ack(Some(TrailConfigAckStatus::AppliedPersistenceFailed)),
+        super::exit_code_for_trail_config_ack(TrailConfigAckStatus::AppliedPersistenceFailed),
         std::process::ExitCode::SUCCESS
     );
 }
@@ -190,7 +192,13 @@ fn fob_trail_config_parses_and_patches_guard_flags() {
     .expect("fob-trail-config flags parse") else {
         panic!("expected FobTrailConfig command");
     };
-    assert!(args.has_mutations());
+    assert!(!matches!(
+        args.clone()
+            .try_into_operation()
+            .map(|(_, operation)| operation)
+            .expect("config operation"),
+        super::TrailConfigOp::Read
+    ));
     let patched = super::apply_trail_config_patch(
         float_out_boy_protocol::trail::TrailConfigV1::DEFAULT,
         &args,
@@ -244,7 +252,13 @@ fn fob_trail_config_preset_applies_before_overrides_and_prints_preset_name() {
     .expect("fob-trail-config preset args parse") else {
         panic!("expected FobTrailConfig command");
     };
-    assert!(args.has_mutations());
+    assert!(!matches!(
+        args.clone()
+            .try_into_operation()
+            .map(|(_, operation)| operation)
+            .expect("config operation"),
+        super::TrailConfigOp::Read
+    ));
 
     let base = float_out_boy_protocol::trail::TrailConfigV1 {
         wheel_radius_m: 0.145,
@@ -304,5 +318,82 @@ fn legacy_trail_mode_argument_alone_is_read_only() {
     else {
         panic!("expected trail config");
     };
-    assert!(!args.has_mutations());
+    assert_eq!(
+        args.try_into_operation()
+            .map(|(_, operation)| operation)
+            .expect("read operation"),
+        super::TrailConfigOp::Read
+    );
+}
+
+#[test]
+fn trail_config_operation_validates_seed_inputs_before_update() {
+    let Command::FobTrailConfig(seed_args) = parse_args([
+        "cargo-vescpkg",
+        "fob-trail-config",
+        "--seed-ka-prior",
+        "--wheel-diameter-m",
+        "0.2921",
+        "--motor-poles",
+        "30",
+        "--flux-linkage-wb",
+        "0.027",
+    ])
+    .expect("seed args parse") else {
+        panic!("expected trail config command");
+    };
+    let (target, operation) = seed_args
+        .try_into_operation()
+        .expect("valid seed operation");
+    assert_eq!(target, crate::cli::DeviceTarget::Auto);
+    match operation {
+        super::TrailConfigOp::SeedKaPrior { patch, seed } => {
+            assert_eq!(patch.wheel_radius_m, None);
+            assert_eq!(
+                seed.wheel_radius.expect("seed wheel radius").as_meters(),
+                0.14605
+            );
+            assert_eq!(seed.torque_constant.as_nm_per_a(), 0.6075);
+        }
+        _ => panic!("expected SeedKaPrior operation"),
+    }
+
+    let Command::FobTrailConfig(missing_fields) =
+        parse_args(["cargo-vescpkg", "fob-trail-config", "--seed-ka-prior"])
+            .expect("clap leaves cross-field validation to operation parsing")
+    else {
+        panic!("expected trail config command");
+    };
+    assert_eq!(
+        missing_fields
+            .try_into_operation()
+            .expect_err("missing seed inputs"),
+        "--seed-ka-prior requires --motor-poles"
+    );
+
+    let Command::FobTrailConfig(orphaned_seed_input) =
+        parse_args(["cargo-vescpkg", "fob-trail-config", "--motor-poles", "30"])
+            .expect("clap accepts values pending domain validation")
+    else {
+        panic!("expected trail config command");
+    };
+    assert!(orphaned_seed_input.try_into_operation().is_err());
+}
+
+#[test]
+fn trail_config_seed_validates_geometry_and_motor_inputs_at_the_boundary() {
+    let invalid = [
+        super::SeedKaPrior::try_new(None, 1, 1.0, 0.027),
+        super::SeedKaPrior::try_new(None, 30, 0.0, 0.027),
+        super::SeedKaPrior::try_new(None, 30, f32::INFINITY, 0.027),
+        super::SeedKaPrior::try_new(None, 30, 1.0, 0.001),
+        super::SeedKaPrior::try_new(None, 30, 1.0, f32::NAN),
+        super::SeedKaPrior::try_new(Some(0.05), 30, 1.0, 0.027),
+    ];
+    for result in invalid {
+        assert_eq!(
+            result.expect_err("invalid seed physics must fail during parsing"),
+            "invalid physics inputs for --seed-ka-prior"
+        );
+    }
 }

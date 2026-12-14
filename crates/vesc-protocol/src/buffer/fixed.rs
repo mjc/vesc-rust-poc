@@ -2,14 +2,39 @@ use super::numeric::{float16_auto_bits, float32_auto_bits, saturating_round_f32_
 
 /// Fixed-capacity writer using VESC's incrementing-index overflow convention.
 ///
-/// Writes past the physical buffer are discarded while the logical length keeps
-/// advancing, matching firmware helpers that increment their output index after
-/// every attempted byte.
+/// Writes past the physical buffer are discarded while the attempted length
+/// keeps advancing, matching firmware helpers that increment their output index
+/// after every attempted byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixedBuffer<const N: usize> {
     bytes: [u8; N],
-    len: usize,
+    stored_len: usize,
+    attempted_len: usize,
+    overflowed: bool,
 }
+
+/// Error returned when a [`FixedBuffer`] has discarded bytes due to overflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overflow {
+    /// Physical capacity of the buffer.
+    pub capacity: usize,
+    /// Number of bytes stored in the buffer.
+    pub stored_len: usize,
+    /// Number of bytes attempted, saturating at `usize::MAX`.
+    pub attempted_len: usize,
+}
+
+impl core::fmt::Display for Overflow {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "fixed buffer overflow: stored {} of {} bytes after {} attempted",
+            self.stored_len, self.capacity, self.attempted_len
+        )
+    }
+}
+
+impl core::error::Error for Overflow {}
 
 impl<const N: usize> FixedBuffer<N> {
     /// Build an empty zero-filled buffer.
@@ -17,23 +42,34 @@ impl<const N: usize> FixedBuffer<N> {
     pub const fn new() -> Self {
         Self {
             bytes: [0; N],
-            len: 0,
+            stored_len: 0,
+            attempted_len: 0,
+            overflowed: false,
         }
     }
 
     /// Append one byte.
     #[inline]
     pub fn push(&mut self, value: u8) {
-        if let Some(slot) = self.bytes.get_mut(self.len) {
+        if let Some(slot) = self.bytes.get_mut(self.stored_len) {
             *slot = value;
+            self.stored_len = self.stored_len.saturating_add(1);
+        } else {
+            self.overflowed = true;
         }
-        self.len = self.len.saturating_add(1);
+        self.attempted_len = self.attempted_len.saturating_add(1);
     }
 
     /// Append every byte from a slice.
     #[inline]
     pub fn extend(&mut self, values: &[u8]) {
-        extend_incrementing(&mut self.bytes, &mut self.len, values);
+        extend_incrementing(
+            &mut self.bytes,
+            &mut self.stored_len,
+            &mut self.attempted_len,
+            &mut self.overflowed,
+            values,
+        );
     }
 
     /// Append a slice padded or truncated to exactly `LEN` logical bytes.
@@ -85,30 +121,64 @@ impl<const N: usize> FixedBuffer<N> {
     /// Return the physically stored prefix.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or(&self.bytes)
+        self.bytes.get(..self.stored_len).unwrap_or(&self.bytes)
     }
 
     fn as_bytes_mut(&mut self) -> &mut [u8] {
-        let len = self.len.min(N);
-        self.bytes.get_mut(..len).unwrap_or_default()
+        self.bytes.get_mut(..self.stored_len).unwrap_or_default()
+    }
+
+    /// Return the physically stored number of bytes.
+    #[must_use]
+    pub const fn stored_len(&self) -> usize {
+        self.stored_len
     }
 
     /// Return the logical number of attempted bytes, including overflow writes.
     #[must_use]
+    pub const fn attempted_len(&self) -> usize {
+        self.attempted_len
+    }
+
+    /// Return whether any attempted byte exceeded the physical capacity.
+    #[must_use]
+    pub const fn is_overflowed(&self) -> bool {
+        self.overflowed
+    }
+
+    /// Return the attempted byte count for firmware compatibility.
+    #[must_use]
     pub const fn len(&self) -> usize {
-        self.len
+        self.attempted_len
     }
 
     /// Return whether no writes have been attempted.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        self.attempted_len == 0
     }
 
     /// Return the physical capacity remaining for stored bytes.
     #[must_use]
     pub const fn remaining(&self) -> usize {
-        N.saturating_sub(self.len)
+        N.saturating_sub(self.stored_len)
+    }
+
+    /// Return the stored bytes, or an error if any bytes overflowed the buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Overflow`] when one or more written bytes did not fit within `N`.
+    pub fn finish(&self) -> Result<&[u8], Overflow> {
+        if self.overflowed {
+            Err(Overflow {
+                capacity: N,
+                stored_len: self.stored_len,
+                attempted_len: self.attempted_len,
+            })
+        } else {
+            Ok(self.as_bytes())
+        }
     }
 
     /// Replace one physically stored byte within [`Self::as_bytes`].
@@ -128,17 +198,47 @@ impl<const N: usize> FixedBuffer<N> {
 }
 
 #[inline(never)]
-fn extend_incrementing(buffer: &mut [u8], len: &mut usize, values: &[u8]) {
+fn extend_incrementing(
+    buffer: &mut [u8],
+    stored_len: &mut usize,
+    attempted_len: &mut usize,
+    overflowed: &mut bool,
+    values: &[u8],
+) {
     for &value in values {
-        if let Some(slot) = buffer.get_mut(*len) {
+        if let Some(slot) = buffer.get_mut(*stored_len) {
             *slot = value;
+            *stored_len = stored_len.saturating_add(1);
+        } else {
+            *overflowed = true;
         }
-        *len = len.saturating_add(1);
+        *attempted_len = attempted_len.saturating_add(1);
     }
 }
 
 impl<const N: usize> Default for FixedBuffer<N> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FixedBuffer;
+
+    #[test]
+    fn attempted_length_stays_saturated_after_extreme_writes() {
+        let mut buffer = FixedBuffer {
+            bytes: [0; 1],
+            stored_len: 1,
+            attempted_len: usize::MAX,
+            overflowed: true,
+        };
+
+        buffer.push(0xff);
+
+        assert_eq!(buffer.stored_len(), 1);
+        assert_eq!(buffer.attempted_len(), usize::MAX);
+        assert!(buffer.is_overflowed());
     }
 }

@@ -1,19 +1,54 @@
 //! Allocation-free observed sample-rate tracking.
 
 use core::num::NonZeroU32;
+use core::{error::Error, fmt};
 
 use crate::{Frequency, Ratio, SampleRate, TimestampTicks, VescSeconds};
 
-const DEFAULT_TIME_CONSTANT: f32 = 1.0 / (2.0 * core::f32::consts::PI);
 const STABLE_TOLERANCE: f32 = 0.01;
+
+/// Invalid field in a sample-rate tracking policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleRateTrackingPolicyError {
+    /// The estimator cutoff must be finite and positive.
+    InvalidCutoff,
+    /// The relative rate-change threshold must be finite and within zero to one.
+    InvalidMinimumRelativeChange,
+}
+
+impl fmt::Display for SampleRateTrackingPolicyError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCutoff => formatter.write_str("cutoff must be finite and positive"),
+            Self::InvalidMinimumRelativeChange => formatter
+                .write_str("minimum relative change must be finite and between zero and one"),
+        }
+    }
+}
+
+impl Error for SampleRateTrackingPolicyError {}
+
+fn parse_cutoff(cutoff: Frequency) -> Result<Frequency, SampleRateTrackingPolicyError> {
+    let hz = cutoff.as_hertz();
+    if !hz.is_finite() || hz <= 0.0 {
+        return Err(SampleRateTrackingPolicyError::InvalidCutoff);
+    }
+    Ok(cutoff)
+}
+
+fn parse_minimum_relative_change(
+    minimum_relative_change: Ratio,
+) -> Result<Ratio, SampleRateTrackingPolicyError> {
+    let ratio = minimum_relative_change.as_ratio();
+    if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
+        return Err(SampleRateTrackingPolicyError::InvalidMinimumRelativeChange);
+    }
+    Ok(minimum_relative_change)
+}
 
 const fn estimator_time_constant(cutoff: Frequency) -> f32 {
     let hz = cutoff.as_hertz();
-    if hz.is_finite() && hz > 0.0 {
-        1.0 / (2.0 * core::f32::consts::PI * hz)
-    } else {
-        DEFAULT_TIME_CONSTANT
-    }
+    1.0 / (2.0 * core::f32::consts::PI * hz)
 }
 
 #[allow(
@@ -33,18 +68,46 @@ pub struct SampleRateTrackingPolicy {
 }
 
 impl SampleRateTrackingPolicy {
-    /// Define the estimator cutoff and rate-change acceptance boundary.
-    #[must_use]
-    pub const fn new(
+    /// Default estimator cutoff and rate-change acceptance boundary.
+    pub const DEFAULT: Self = Self {
+        cutoff: Frequency::from_hertz(1.0),
+        settle_seconds: NonZeroU32::MIN,
+        minimum_relative_change: Ratio::from_ratio_const(0.03),
+    };
+
+    /// Validate the estimator cutoff and rate-change acceptance boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SampleRateTrackingPolicyError`] when the cutoff or relative-change ratio is invalid.
+    pub fn try_new(
         cutoff: Frequency,
         settle_seconds: NonZeroU32,
         minimum_relative_change: Ratio,
-    ) -> Self {
-        Self {
-            cutoff,
+    ) -> Result<Self, SampleRateTrackingPolicyError> {
+        Ok(Self {
+            cutoff: parse_cutoff(cutoff)?,
             settle_seconds,
-            minimum_relative_change,
-        }
+            minimum_relative_change: parse_minimum_relative_change(minimum_relative_change)?,
+        })
+    }
+
+    /// Return the estimator cutoff frequency.
+    #[must_use]
+    pub const fn cutoff(self) -> Frequency {
+        self.cutoff
+    }
+
+    /// Return the settling interval in whole seconds.
+    #[must_use]
+    pub const fn settle_seconds(self) -> NonZeroU32 {
+        self.settle_seconds
+    }
+
+    /// Return the relative change required to adopt a new rate.
+    #[must_use]
+    pub const fn minimum_relative_change(self) -> Ratio {
+        self.minimum_relative_change
     }
 }
 
@@ -73,7 +136,7 @@ impl SampleRateTracker {
             elapsed: VescSeconds::ZERO,
             frequency,
             filter_frequency: frequency,
-            time_constant: estimator_time_constant(policy.cutoff),
+            time_constant: estimator_time_constant(policy.cutoff()),
             calibrating: true,
             running: false,
             last_reading: None,
@@ -115,7 +178,7 @@ impl SampleRateTracker {
         now: TimestampTicks,
         policy: SampleRateTrackingPolicy,
     ) -> Option<SampleRate> {
-        self.time_constant = estimator_time_constant(policy.cutoff);
+        self.time_constant = estimator_time_constant(policy.cutoff());
         if !self.running && running {
             self.last_reading = None;
             self.last_reading_ticks = now;
@@ -125,7 +188,7 @@ impl SampleRateTracker {
         if !crate::timer_older(
             now,
             self.last_reading_ticks,
-            reading_period(policy.settle_seconds),
+            reading_period(policy.settle_seconds()),
         ) {
             return None;
         }
@@ -152,7 +215,7 @@ impl SampleRateTracker {
         let changed = !self.filter_frequency.is_finite()
             || !self.filter_frequency.is_positive()
             || (1.0 - self.frequency / self.filter_frequency).abs()
-                > policy.minimum_relative_change.as_ratio();
+                > policy.minimum_relative_change().as_ratio();
         if changed {
             self.filter_frequency = self.frequency;
             Some(self.filter_frequency)
@@ -184,14 +247,10 @@ impl SampleRateTracker {
 mod tests {
     use core::num::NonZeroU32;
 
-    use super::{SampleRateTracker, SampleRateTrackingPolicy};
+    use super::{SampleRateTracker, SampleRateTrackingPolicy, SampleRateTrackingPolicyError};
     use crate::{Frequency, Ratio, SampleRate, TimestampTicks, VescSeconds};
 
-    const POLICY: SampleRateTrackingPolicy = SampleRateTrackingPolicy::new(
-        Frequency::from_hertz(1.0),
-        NonZeroU32::MIN,
-        Ratio::from_ratio_const(0.03),
-    );
+    const POLICY: SampleRateTrackingPolicy = SampleRateTrackingPolicy::DEFAULT;
 
     fn tracker() -> SampleRateTracker {
         SampleRateTracker::new(
@@ -199,6 +258,53 @@ mod tests {
             TimestampTicks::from_ticks(0),
             POLICY,
         )
+    }
+
+    #[test]
+    fn policy_constructor_accepts_valid_values_and_rejects_invalid_fields() {
+        let policy = SampleRateTrackingPolicy::try_new(
+            Frequency::from_hertz(2.0),
+            NonZeroU32::new(5).unwrap(),
+            Ratio::from_ratio_const(0.03),
+        )
+        .unwrap();
+        assert_eq!(policy.cutoff(), Frequency::from_hertz(2.0));
+        assert_eq!(policy.settle_seconds().get(), 5);
+        assert_eq!(
+            policy.minimum_relative_change(),
+            Ratio::from_ratio_const(0.03)
+        );
+
+        for cutoff in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                SampleRateTrackingPolicy::try_new(
+                    Frequency::from_hertz(cutoff),
+                    NonZeroU32::MIN,
+                    Ratio::from_ratio_const(0.03),
+                ),
+                Err(SampleRateTrackingPolicyError::InvalidCutoff),
+            );
+        }
+        assert_eq!(
+            SampleRateTrackingPolicy::try_new(
+                Frequency::from_hertz(1.0),
+                NonZeroU32::MIN,
+                Ratio::from_ratio_const(0.03),
+            )
+            .unwrap()
+            .minimum_relative_change(),
+            Ratio::from_ratio_const(0.03),
+        );
+        for minimum_relative_change in [Ratio::ZERO, Ratio::FULL] {
+            assert!(
+                SampleRateTrackingPolicy::try_new(
+                    Frequency::from_hertz(1.0),
+                    NonZeroU32::MIN,
+                    minimum_relative_change,
+                )
+                .is_ok()
+            );
+        }
     }
 
     #[test]
@@ -308,11 +414,12 @@ mod tests {
 
     #[test]
     fn policy_cutoff_and_settle_seconds_govern_estimator_and_adoption() {
-        let slow_policy = SampleRateTrackingPolicy::new(
+        let slow_policy = SampleRateTrackingPolicy::try_new(
             Frequency::from_hertz(2.0),
             NonZeroU32::new(5).unwrap(),
             Ratio::from_ratio_const(0.03),
-        );
+        )
+        .unwrap();
         let mut tracker = SampleRateTracker::new(
             SampleRate::from_hertz(500.0),
             TimestampTicks::from_ticks(0),

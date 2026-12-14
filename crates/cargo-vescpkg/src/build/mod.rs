@@ -67,6 +67,18 @@ struct PackageMetadata {
     deny_panic: bool,
 }
 
+#[derive(Debug, Default)]
+struct VescPackageMetadata {
+    name: Option<String>,
+    version: Option<String>,
+    audit_builtins: bool,
+    deny_panic: bool,
+    qml: Option<String>,
+    qml_fullscreen: bool,
+    readme: Option<String>,
+    description: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PayloadKind {
     Binary,
@@ -401,14 +413,16 @@ fn stage_generated_asset_tree(
 
 fn validate_path_component(label: &str, value: &str) -> Result<(), BuildError> {
     let mut components = Path::new(value).components();
-    let is_normal = matches!(components.next(), Some(Component::Normal(_)))
-        && components.next().is_none()
-        && !value.contains(['/', '\\']);
-    is_normal.then_some(()).ok_or_else(|| {
-        BuildError(format!(
+    match components.next() {
+        Some(Component::Normal(_))
+            if components.next().is_none() && !value.contains(['/', '\\']) =>
+        {
+            Ok(())
+        }
+        _ => Err(BuildError(format!(
             "{label} `{value}` must be one normal filesystem path component"
-        ))
-    })
+        ))),
+    }
 }
 
 fn command_output(command: &mut Command) -> Result<Output, BuildError> {
@@ -515,6 +529,7 @@ fn select_package(metadata: &Value, requested: &str) -> Result<PackageMetadata, 
     let cargo_version = package["version"]
         .as_str()
         .ok_or_else(|| BuildError(format!("package `{name}` has no version")))?;
+    let vescpkg = parse_vescpkg_metadata(package)?;
     let payload_targets = package["targets"]
         .as_array()
         .into_iter()
@@ -536,14 +551,9 @@ fn select_package(metadata: &Value, requested: &str) -> Result<PackageMetadata, 
             payload_targets.len()
         )));
     };
-    let display_name = package["metadata"]["vescpkg"]["name"]
-        .as_str()
-        .unwrap_or(name)
-        .to_owned();
-    let version = package["metadata"]["vescpkg"]["version"]
-        .as_str()
-        .unwrap_or(cargo_version)
-        .to_owned();
+    let _ = (&vescpkg.qml, &vescpkg.readme, &vescpkg.description);
+    let display_name = vescpkg.name.unwrap_or_else(|| name.to_owned());
+    let version = vescpkg.version.unwrap_or_else(|| cargo_version.to_owned());
     validate_path_component("package version", &version)?;
 
     Ok(PackageMetadata {
@@ -553,15 +563,80 @@ fn select_package(metadata: &Value, requested: &str) -> Result<PackageMetadata, 
         version,
         display_name,
         payload_kind: *payload_kind,
-        qml_fullscreen: package["metadata"]["vescpkg"]["qml-fullscreen"]
-            .as_bool()
-            .unwrap_or(false),
-        audit_builtins: package["metadata"]["vescpkg"]["audit-builtins"]
-            .as_bool()
-            .unwrap_or(false),
-        deny_panic: package["metadata"]["vescpkg"]["deny-panic"]
-            .as_bool()
-            .unwrap_or(false),
+        qml_fullscreen: vescpkg.qml_fullscreen,
+        audit_builtins: vescpkg.audit_builtins,
+        deny_panic: vescpkg.deny_panic,
+    })
+}
+
+fn parse_vescpkg_metadata(package: &Value) -> Result<VescPackageMetadata, BuildError> {
+    let Some(metadata) = package.get("metadata") else {
+        return Ok(VescPackageMetadata::default());
+    };
+    if metadata.is_null() {
+        return Ok(VescPackageMetadata::default());
+    }
+    let Some(metadata) = metadata.as_object() else {
+        return Err(BuildError(
+            "Cargo package metadata must be an object".to_owned(),
+        ));
+    };
+    let Some(vescpkg) = metadata.get("vescpkg") else {
+        return Ok(VescPackageMetadata::default());
+    };
+    let Some(vescpkg) = vescpkg.as_object() else {
+        return Err(BuildError(
+            "package.metadata.vescpkg must be a table".to_owned(),
+        ));
+    };
+
+    for key in vescpkg.keys() {
+        if key != "name"
+            && key != "version"
+            && key != "audit-builtins"
+            && key != "deny-panic"
+            && key != "qml"
+            && key != "qml-fullscreen"
+            && key != "readme"
+            && key != "description"
+        {
+            return Err(BuildError(format!(
+                "unknown package.metadata.vescpkg key `{key}`"
+            )));
+        }
+    }
+
+    let optional_string = |key: &str| -> Result<Option<String>, BuildError> {
+        vescpkg
+            .get(key)
+            .map(|value| {
+                value.as_str().map(str::to_owned).ok_or_else(|| {
+                    BuildError(format!("package.metadata.vescpkg.{key} must be a string"))
+                })
+            })
+            .transpose()
+    };
+    let optional_bool = |key: &str| -> Result<bool, BuildError> {
+        vescpkg
+            .get(key)
+            .map(|value| {
+                value.as_bool().ok_or_else(|| {
+                    BuildError(format!("package.metadata.vescpkg.{key} must be a boolean"))
+                })
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    };
+
+    Ok(VescPackageMetadata {
+        name: optional_string("name")?,
+        version: optional_string("version")?,
+        audit_builtins: optional_bool("audit-builtins")?,
+        deny_panic: optional_bool("deny-panic")?,
+        qml: optional_string("qml")?,
+        qml_fullscreen: optional_bool("qml-fullscreen")?,
+        readme: optional_string("readme")?,
+        description: optional_string("description")?,
     })
 }
 
@@ -943,4 +1018,60 @@ fn package_slug(name: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod strict_metadata_tests {
+    use super::select_package;
+    use serde_json::json;
+
+    fn package(metadata: serde_json::Value) -> serde_json::Value {
+        json!({
+            "packages": [{
+                "name": "demo",
+                "id": "demo 0.1.0 (path+file:///demo)",
+                "version": "0.1.0",
+                "targets": [{"name": "demo", "kind": ["bin"]}],
+                "metadata": metadata
+            }]
+        })
+    }
+
+    #[test]
+    fn absent_metadata_fields_use_defaults() {
+        let selected =
+            select_package(&package(json!({"vescpkg": {}})), "demo").expect("default metadata");
+        assert_eq!(selected.display_name, "demo");
+        assert_eq!(selected.version, "0.1.0");
+        assert!(!selected.qml_fullscreen);
+        assert!(!selected.audit_builtins);
+        assert!(!selected.deny_panic);
+    }
+
+    #[test]
+    fn present_wrong_typed_metadata_field_is_an_error() {
+        let error = select_package(
+            &package(json!({"vescpkg": {"qml-fullscreen": "true"}})),
+            "demo",
+        )
+        .expect_err("wrong type must not use the default");
+
+        assert!(
+            error
+                .to_string()
+                .contains("qml-fullscreen must be a boolean")
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_metadata_keys() {
+        let error = select_package(&package(json!({"vescpkg": {"unexpected": true}})), "demo")
+            .expect_err("unknown key must be rejected");
+
+        assert!(
+            error
+                .to_string()
+                .contains("unknown package.metadata.vescpkg key")
+        );
+    }
 }

@@ -110,16 +110,26 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
 #[test]
 fn deferred_eeprom_persist_waits_until_stationary_and_retries_failures() {
     let mut pending = vescpkg_rs::DeferredPersistence::default();
-    assert_eq!(pending.request(42_u32, false), None);
-    assert_eq!(pending.begin_pending(false), None);
-    let value = pending.begin_pending(true).unwrap();
-    pending.finish(value, false);
-    assert_eq!(pending.begin_pending(true), None);
-    pending.retry_failed();
-    let value = pending.begin_pending(true).unwrap();
+    pending.request(42_u32);
+    let vescpkg_rs::BeginWrite::Started { value, token } = pending.begin_pending() else {
+        panic!("pending write should start");
+    };
     assert_eq!(value, 42);
-    pending.finish(42, true);
-    assert_eq!(pending.begin_pending(true), None);
+    pending
+        .finish(token, vescpkg_rs::WriteOutcome::Failed)
+        .unwrap();
+    pending.retry_failed();
+    let vescpkg_rs::BeginWrite::Started { value, token } = pending.begin_pending() else {
+        panic!("retried write should start");
+    };
+    assert_eq!(value, 42);
+    pending
+        .finish(token, vescpkg_rs::WriteOutcome::Stored)
+        .unwrap();
+    assert_eq!(
+        pending.status(),
+        vescpkg_rs::DeferredPersistenceStatus::Clean
+    );
 }
 
 #[test]
@@ -233,7 +243,8 @@ fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
     let revision_before = rig.session.config_revision;
     let challenge_before = rig.session.challenge_token();
     let timer_before = rig.session.challenge_timer();
-    let persistence_before = rig.session.eeprom_persist;
+    let persistence_revision_before = rig.session.eeprom_persist.requested_revision();
+    let persistence_status_before = rig.session.eeprom_persist.status();
 
     let mut request = [0; 56];
     request[..6].copy_from_slice(b"KEEL\x02\x0b");
@@ -258,7 +269,14 @@ fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
     assert_eq!(rig.session.config_revision, revision_before);
     assert_eq!(rig.session.challenge_token(), challenge_before);
     assert_eq!(rig.session.challenge_timer(), timer_before);
-    assert_eq!(rig.session.eeprom_persist, persistence_before);
+    assert_eq!(
+        rig.session.eeprom_persist.requested_revision(),
+        persistence_revision_before
+    );
+    assert_eq!(
+        rig.session.eeprom_persist.status(),
+        persistence_status_before
+    );
 }
 
 #[test]
@@ -327,7 +345,8 @@ fn app_data_edit_while_driving_is_rejected_without_state_changes() {
     let revision_before = rig.session.config_revision;
     let challenge_before = rig.session.challenge_token();
     let timer_before = rig.session.challenge_timer();
-    let persistence_before = rig.session.eeprom_persist;
+    let persistence_revision_before = rig.session.eeprom_persist.requested_revision();
+    let persistence_status_before = rig.session.eeprom_persist.status();
     let mut request = [0; 56];
     request[..6].copy_from_slice(b"KEEL\x02\x0b");
     for (i, value) in [
@@ -351,7 +370,14 @@ fn app_data_edit_while_driving_is_rejected_without_state_changes() {
     assert_eq!(rig.session.config_revision, revision_before);
     assert_eq!(rig.session.challenge_token(), challenge_before);
     assert_eq!(rig.session.challenge_timer(), timer_before);
-    assert_eq!(rig.session.eeprom_persist, persistence_before);
+    assert_eq!(
+        rig.session.eeprom_persist.requested_revision(),
+        persistence_revision_before
+    );
+    assert_eq!(
+        rig.session.eeprom_persist.status(),
+        persistence_status_before
+    );
 }
 
 #[test]
@@ -379,9 +405,9 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
         session.config_persistence_status(),
         ConfigPersistenceStatus::Unsaved
     );
-    let _write = session
+    session
         .eeprom_persist
-        .request((session.settings, session.config_revision), false);
+        .request((session.settings, session.config_revision));
     assert_eq!(
         session.config_persistence_status(),
         ConfigPersistenceStatus::Pending

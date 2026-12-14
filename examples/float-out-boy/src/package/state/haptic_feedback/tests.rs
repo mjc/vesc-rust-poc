@@ -2,6 +2,7 @@ use super::*;
 use crate::config::FloatOutBoyConfigImage;
 use vescpkg_rs::prelude::Ratio;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{HapticStrengthCurve, haptic_strength_scale};
 
 fn duty_input() -> HapticFeedbackInput {
     HapticFeedbackInput {
@@ -60,18 +61,14 @@ fn generated_haptic_defaults_decode_at_the_float_out_boy_offsets() {
 fn haptic_strength_scaling_uses_speed_magnitude_in_reverse() {
     let image = FloatOutBoyConfigImage::defaults();
     let config = image.haptic();
-    let forward = haptic_strength_scale(
-        Speed::from_meters_per_second(5.0),
+    let curve = HapticStrengthCurve::try_new(
         config.min_strength(),
         config.max_strength_speed(),
         config.strength_curvature(),
-    );
-    let reverse = haptic_strength_scale(
-        Speed::from_meters_per_second(-5.0),
-        config.min_strength(),
-        config.max_strength_speed(),
-        config.strength_curvature(),
-    );
+    )
+    .unwrap_or(HapticStrengthCurve::DEFAULT);
+    let forward = haptic_strength_scale(Speed::from_meters_per_second(5.0), curve);
+    let reverse = haptic_strength_scale(Speed::from_meters_per_second(-5.0), curve);
 
     assert_eq!(reverse, forward);
 }

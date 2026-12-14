@@ -144,9 +144,7 @@ impl HapticFeedback {
             HapticPlayback::Play(kind) => {
                 let scale = vescpkg_rs::haptic_strength_scale(
                     speed.abs(),
-                    Ratio::clamped(0.35),
-                    Speed::from_meters_per_second(8.0),
-                    Ratio::clamped(0.5),
+                    vescpkg_rs::HapticStrengthCurve::DEFAULT,
                 )
                 .as_ratio();
                 let voltage = Voltage::from_volts(0.35 + scale * 0.75);
@@ -194,11 +192,14 @@ pub(crate) fn next_worker_sleep(timing: &vescpkg_rs::FixedRateLoopTiming) -> cor
     timing.nominal_sleep()
 }
 
-const SAMPLE_POLICY: SampleRateTrackingPolicy = SampleRateTrackingPolicy::new(
-    Frequency::from_hertz(2.0),
-    NonZeroU32::MIN.saturating_add(1),
-    Ratio::clamped(0.05),
-);
+fn sample_policy() -> SampleRateTrackingPolicy {
+    SampleRateTrackingPolicy::try_new(
+        Frequency::from_hertz(2.0),
+        NonZeroU32::MIN.saturating_add(1),
+        Ratio::clamped(0.05),
+    )
+    .unwrap_or(SampleRateTrackingPolicy::DEFAULT)
+}
 
 pub(crate) struct RuntimeMonitors {
     faults: FirmwareFaultHistory<16>,
@@ -215,7 +216,7 @@ impl RuntimeMonitors {
         };
         Self {
             faults: FirmwareFaultHistory::default(),
-            sample_rate: SampleRateTracker::new(expected_rate, now, SAMPLE_POLICY),
+            sample_rate: SampleRateTracker::new(expected_rate, now, sample_policy()),
         }
     }
 
@@ -225,7 +226,7 @@ impl RuntimeMonitors {
 
     pub(crate) fn observe_sample(&mut self, now: TimestampTicks, dt_s: f32) {
         self.sample_rate.update(VescSeconds::from_seconds(dt_s));
-        let _ = self.sample_rate.check(false, now, SAMPLE_POLICY);
+        let _ = self.sample_rate.check(false, now, sample_policy());
     }
 
     pub(crate) fn active_fault_code(&self) -> u8 {

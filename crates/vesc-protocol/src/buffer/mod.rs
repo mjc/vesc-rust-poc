@@ -8,7 +8,7 @@ pub use cursor::{
     BeReader, BeWriter, LeReader, LeWriter, append_float32_auto, append_i16, append_i32, append_u8,
     append_u16, append_u32, read_float32_auto, read_i32, read_u32,
 };
-pub use fixed::FixedBuffer;
+pub use fixed::{FixedBuffer, Overflow};
 pub use numeric::{
     float16_auto_bits, float32_auto_bits, saturating_round_f32_to_i16, saturating_trunc_f32_to_i16,
     saturating_trunc_f32_to_u8, saturating_trunc_f32_to_u32, truncating_u64_to_u32,

@@ -146,6 +146,18 @@ fn fob_contact_dump_parses_flags_decodes_pages_and_encodes_ccm_and_csv() {
     assert!(arm_args.arm);
     assert!(arm_args.start);
     assert_eq!(arm_args.trigger_holdoff_ms, 750);
+    assert_eq!(
+        arm_args.action().expect("typed arm action"),
+        super::ContactDumpAction::Arm {
+            trigger_mask: Some(
+                ContactFlags::IMPACT_HORIZONTAL
+                    | ContactFlags::OBSTACLE_BLOCKED
+                    | ContactFlags::RUNAWAY_SPIN,
+            ),
+            holdoff_ms: 750,
+            start: true,
+        }
+    );
     let parsed_mask = super::parse_contact_flags(
         arm_args
             .trigger_flags
@@ -179,6 +191,14 @@ fn fob_contact_dump_parses_flags_decodes_pages_and_encodes_ccm_and_csv() {
     assert!(dl_args.stop);
     assert_eq!(dl_args.output, std::path::PathBuf::from("curb.ccm"));
     assert_eq!(dl_args.csv, Some(std::path::PathBuf::from("curb.csv")));
+    assert_eq!(
+        dl_args.action().expect("typed download action"),
+        super::ContactDumpAction::Download {
+            output: "curb.ccm".into(),
+            csv: Some("curb.csv".into()),
+            stop_first: true,
+        }
+    );
     assert!(parse_args(["cargo-vescpkg", "fob-contact-dump", "--arm", "--stop"]).is_err());
     assert!(parse_args(["cargo-vescpkg", "fob-contact-dump", "--start"]).is_err());
     assert!(parse_args(["cargo-vescpkg", "fob-contact-dump", "--compact"]).is_err());

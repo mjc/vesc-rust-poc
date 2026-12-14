@@ -562,9 +562,23 @@ pub(crate) struct FloatOutBoyBmsSchema {
     bms_high_temperature: BmsTemperature,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BmsConfig {
+    Disabled,
+    Enabled(BmsThresholds),
+}
+
 impl FloatOutBoyBmsConfig<'_> {
+    pub(crate) fn monitoring_config(self) -> BmsConfig {
+        if self.enabled() {
+            BmsConfig::Enabled(self.thresholds())
+        } else {
+            BmsConfig::Disabled
+        }
+    }
+
     pub(crate) fn thresholds(self) -> BmsThresholds {
-        BmsThresholds::new(
+        BmsThresholds::try_new(
             self.cell_low_voltage(),
             self.cell_high_voltage(),
             self.cell_balance_voltage(),
@@ -572,6 +586,7 @@ impl FloatOutBoyBmsConfig<'_> {
             self.cell_high_temperature(),
             self.bms_high_temperature(),
         )
+        .unwrap_or(BmsThresholds::DEFAULT)
     }
 }
 

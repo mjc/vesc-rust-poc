@@ -1,8 +1,9 @@
 //! Generic storage-agnostic fixed-record rings and VESC package data-recorder protocol.
 
 use core::num::{NonZeroU8, NonZeroU16};
+use core::{error::Error, fmt};
 
-use crate::{SampleRate, TimestampTicks};
+use crate::{SampleRate, TimestampTicks, VescSeconds};
 
 mod refloat_ccm;
 
@@ -12,6 +13,129 @@ pub use refloat_ccm::{
 };
 #[cfg(all(not(target_arch = "arm"), feature = "test-support", not(test)))]
 pub(crate) use refloat_ccm::{reset_host_buffer, set_host_buffer_len};
+
+/// Invalid duration or derived limit in a recorder window configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingWindowError {
+    /// Duration must be finite and positive.
+    InvalidDuration,
+    /// Duration does not fit the recorder's tick or status representation.
+    DurationOutOfRange,
+    /// Sample rate must be finite, positive, and representable as whole Hz.
+    InvalidSampleRate,
+    /// Storage capacity or derived decimation exceeds the supported limits.
+    DecimationOutOfRange,
+}
+
+impl fmt::Display for RecordingWindowError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidDuration => {
+                formatter.write_str("recording duration must be finite and positive")
+            }
+            Self::DurationOutOfRange => {
+                formatter.write_str("recording duration exceeds recorder limits")
+            }
+            Self::InvalidSampleRate => {
+                formatter.write_str("sample rate must be finite, positive, and fit whole Hz")
+            }
+            Self::DecimationOutOfRange => {
+                formatter.write_str("recording window decimation exceeds supported limits")
+            }
+        }
+    }
+}
+
+impl Error for RecordingWindowError {}
+
+/// Validated target duration for automatic recorder decimation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecordingWindow {
+    duration_seconds: VescSeconds,
+    duration_ticks: u32,
+}
+
+impl RecordingWindow {
+    /// Validate a duration against recorder ticks and the status duration field.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordingWindowError`] when the duration is invalid or out of range.
+    pub fn try_new(duration: VescSeconds) -> Result<Self, RecordingWindowError> {
+        let seconds = duration.as_seconds();
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return Err(RecordingWindowError::InvalidDuration);
+        }
+        let ticks = seconds * 10_000.0;
+        let centiseconds = seconds * 100.0;
+        if !ticks.is_finite()
+            || ticks > 4_294_967_040.0
+            || !centiseconds.is_finite()
+            || centiseconds > f32::from(u16::MAX)
+        {
+            return Err(RecordingWindowError::DurationOutOfRange);
+        }
+        let duration_ticks = crate::protocol_buffer::saturating_trunc_f32_to_u32(ticks);
+        if duration_ticks == 0 {
+            return Err(RecordingWindowError::DurationOutOfRange);
+        }
+        Ok(Self {
+            duration_seconds: duration,
+            duration_ticks,
+        })
+    }
+
+    /// Return the configured duration.
+    #[must_use]
+    pub const fn duration(self) -> VescSeconds {
+        self.duration_seconds
+    }
+
+    fn decimation_for(
+        self,
+        sample_rate: SampleRate,
+        capacity: usize,
+    ) -> Result<NonZeroU8, RecordingWindowError> {
+        let rate = sample_rate.as_hertz();
+        if !rate.is_finite() || rate < 1.0 || rate > f32::from(u16::MAX) {
+            return Err(RecordingWindowError::InvalidSampleRate);
+        }
+        let rate = crate::protocol_buffer::saturating_trunc_f32_to_u32(rate);
+        if rate == 0 || rate > u32::from(u16::MAX) {
+            return Err(RecordingWindowError::InvalidSampleRate);
+        }
+        let sample_count = u32::try_from(capacity)
+            .map_err(|_| RecordingWindowError::DecimationOutOfRange)?
+            .max(1);
+        let numerator = u64::from(rate)
+            .checked_mul(u64::from(self.duration_ticks))
+            .ok_or(RecordingWindowError::DecimationOutOfRange)?;
+        let denominator = 10_000_u64
+            .checked_mul(u64::from(sample_count))
+            .ok_or(RecordingWindowError::DecimationOutOfRange)?;
+        if denominator
+            .checked_mul(u64::from(u8::MAX).saturating_add(1))
+            .is_some_and(|limit| numerator >= limit)
+        {
+            return Err(RecordingWindowError::DecimationOutOfRange);
+        }
+        // Compute the bounded 8-bit floor quotient without 64-bit integer
+        // division, which pulls forbidden libgcc helpers on thumbv7em.
+        let mut factor = 0_u8;
+        let mut bit = 128_u8;
+        while bit > 0 {
+            let candidate = factor | bit;
+            if denominator
+                .checked_mul(u64::from(candidate))
+                .is_some_and(|product| product <= numerator)
+            {
+                factor = candidate;
+            }
+            bit >>= 1;
+        }
+        NonZeroU8::new(factor.max(1)).ok_or(RecordingWindowError::DecimationOutOfRange)
+    }
+}
 
 /// Storage-agnostic cursor for a fixed-capacity circular buffer.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -246,11 +370,39 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> FixedRecordRing<S, RECORD_
 
 /// Fixed-record storage with sample-rate bookkeeping and every-N decimation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecimationMode {
+    Auto(NonZeroU8),
+    Manual(NonZeroU8),
+}
+
+impl DecimationMode {
+    const fn factor(self) -> NonZeroU8 {
+        match self {
+            Self::Auto(factor) | Self::Manual(factor) => factor,
+        }
+    }
+
+    const fn is_auto(self) -> bool {
+        match self {
+            Self::Auto(_) => true,
+            Self::Manual(_) => false,
+        }
+    }
+
+    const fn with_factor(self, factor: NonZeroU8) -> Self {
+        match self {
+            Self::Auto(_) => Self::Auto(factor),
+            Self::Manual(_) => Self::Manual(factor),
+        }
+    }
+}
+
+/// Fixed-record storage with sample-rate bookkeeping and every-N decimation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecimatedRecordRing<S, const RECORD_SIZE: usize> {
     records: FixedRecordRing<S, RECORD_SIZE>,
-    decimation: NonZeroU8,
+    decimation: DecimationMode,
     decimation_counter: u8,
-    decimation_auto: bool,
     sample_rate_hz: NonZeroU16,
 }
 
@@ -259,9 +411,8 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     pub const fn new(storage: S, sample_rate_hz: NonZeroU16) -> Self {
         Self {
             records: FixedRecordRing::new(storage),
-            decimation: NonZeroU8::MIN,
+            decimation: DecimationMode::Auto(NonZeroU8::MIN),
             decimation_counter: 0,
-            decimation_auto: true,
             sample_rate_hz,
         }
     }
@@ -297,7 +448,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
     /// Return whether the current input sample should be recorded.
     pub fn sample_due(&mut self) -> bool {
         self.decimation_counter = self.decimation_counter.wrapping_add(1);
-        if self.decimation_counter < self.decimation.get() {
+        if self.decimation_counter < self.decimation.factor().get() {
             return false;
         }
         self.decimation_counter = 0;
@@ -312,39 +463,62 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
 
     /// Set the every-N sample factor.
     pub const fn set_decimation(&mut self, decimation: NonZeroU8) {
-        self.decimation = decimation;
-        self.decimation_auto = false;
+        self.decimation = DecimationMode::Manual(decimation);
     }
 
     /// Return the every-N sample factor.
     #[must_use]
     pub const fn decimation(&self) -> NonZeroU8 {
-        self.decimation
+        self.decimation.factor()
     }
 
     /// Update the live sample rate and optionally derive decimation for a target window.
-    pub fn configure_sample_rate(&mut self, sample_rate: SampleRate, target_seconds: Option<u16>) {
-        let rate =
-            crate::protocol_buffer::saturating_trunc_f32_to_u32(sample_rate.as_hertz()).max(1);
-        self.sample_rate_hz =
-            NonZeroU16::new(u16::try_from(rate).unwrap_or(u16::MAX)).unwrap_or(NonZeroU16::MIN);
-        if self.decimation_auto
-            && let Some(target_seconds) = target_seconds
-        {
-            self.recalculate_decimation(target_seconds);
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordingWindowError`] if the sample rate or derived window is unsupported.
+    pub fn configure_sample_rate(
+        &mut self,
+        sample_rate: SampleRate,
+        window: Option<RecordingWindow>,
+    ) -> Result<(), RecordingWindowError> {
+        let rate = sample_rate.as_hertz();
+        if !rate.is_finite() || rate < 1.0 || rate > f32::from(u16::MAX) {
+            return Err(RecordingWindowError::InvalidSampleRate);
         }
+        let rate = crate::protocol_buffer::saturating_trunc_f32_to_u32(rate);
+        let sample_rate_hz = NonZeroU16::new(
+            u16::try_from(rate).map_err(|_| RecordingWindowError::InvalidSampleRate)?,
+        )
+        .ok_or(RecordingWindowError::InvalidSampleRate)?;
+        let effective_sample_rate = SampleRate::from_hertz(f32::from(sample_rate_hz.get()));
+        let next_decimation = if self.decimation.is_auto() {
+            window
+                .map(|window| window.decimation_for(effective_sample_rate, self.capacity()))
+                .transpose()?
+        } else {
+            None
+        };
+        self.sample_rate_hz = sample_rate_hz;
+        if let Some(decimation) = next_decimation {
+            self.decimation = DecimationMode::Auto(decimation);
+        }
+        Ok(())
     }
 
-    /// Derive every-N decimation for a full-buffer target duration.
-    pub fn recalculate_decimation(&mut self, target_seconds: u16) {
-        let sample_count = u32::try_from(self.capacity()).unwrap_or(u32::MAX).max(1);
-        let value = u32::from(self.sample_rate_hz.get())
-            .saturating_mul(u32::from(target_seconds))
-            .checked_div(sample_count)
-            .unwrap_or(0)
-            .max(1);
-        self.decimation =
-            NonZeroU8::new(u8::try_from(value).unwrap_or(u8::MAX)).unwrap_or(NonZeroU8::MIN);
+    /// Derive every-N decimation for a validated full-buffer target duration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordingWindowError`] if the derived decimation exceeds its supported range.
+    pub fn recalculate_decimation(
+        &mut self,
+        window: RecordingWindow,
+    ) -> Result<(), RecordingWindowError> {
+        let sample_rate = SampleRate::from_hertz(f32::from(self.sample_rate_hz.get()));
+        let decimation = window.decimation_for(sample_rate, self.capacity())?;
+        self.decimation = self.decimation.with_factor(decimation);
+        Ok(())
     }
 
     /// Return the full-capacity recording duration in centiseconds.
@@ -414,6 +588,21 @@ bitflags::bitflags! {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordingState {
+    Stopped,
+    Recording { last_timestamp: TimestampTicks },
+}
+
+impl RecordingState {
+    const fn is_recording(self) -> bool {
+        match self {
+            Self::Stopped => false,
+            Self::Recording { .. } => true,
+        }
+    }
+}
+
 /// Reply action selected by the standard VESC package recorder request protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataRecorderReply {
@@ -462,27 +651,39 @@ impl<const HEADER_SIZE: usize, const DATA_RESPONSE_CAPACITY: usize>
 /// Fixed-storage state for the standard VESC package data-recorder protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataRecorder<S, const RECORD_SIZE: usize> {
-    flags: DataRecorderFlags,
+    policy_flags: DataRecorderFlags,
+    state: RecordingState,
     records: DecimatedRecordRing<S, RECORD_SIZE>,
-    last_timestamp: TimestampTicks,
 }
 
 impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZE> {
     /// Build an empty recorder with the standard autostart and autostop policy.
     pub const fn new(storage: S, sample_rate_hz: NonZeroU16) -> Self {
         Self {
-            flags: DataRecorderFlags::AUTOSTART.union(DataRecorderFlags::AUTOSTOP),
+            policy_flags: DataRecorderFlags::AUTOSTART.union(DataRecorderFlags::AUTOSTOP),
+            state: RecordingState::Stopped,
             records: DecimatedRecordRing::new(storage, sample_rate_hz),
-            last_timestamp: TimestampTicks::from_ticks(0),
         }
     }
 
-    /// Replace storage, stop recording, and derive decimation for a target duration.
-    pub fn initialize(&mut self, storage: S, target_seconds: u16) {
-        self.records.replace_storage(storage);
+    /// Replace storage, stop recording, and configure a validated target window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordingWindowError`] if the new storage and window imply unsupported decimation.
+    pub fn initialize(
+        &mut self,
+        storage: S,
+        window: RecordingWindow,
+    ) -> Result<(), RecordingWindowError> {
+        let capacity = storage.len().checked_div(RECORD_SIZE).unwrap_or(0);
+        let sample_rate = SampleRate::from_hertz(f32::from(self.records.sample_rate_hz.get()));
+        let decimation = window.decimation_for(sample_rate, capacity)?;
+        self.records.records.replace_storage(storage);
         self.stop();
-        self.records.decimation_auto = true;
-        self.records.recalculate_decimation(target_seconds);
+        self.records.decimation = DecimationMode::Auto(decimation);
+        self.records.decimation_counter = 0;
+        Ok(())
     }
 
     /// Replace storage, clear prior records, and stop recording.
@@ -494,7 +695,6 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     #[must_use]
     pub fn swap_storage(&mut self, storage: S) -> S {
         self.stop();
-        self.last_timestamp = TimestampTicks::from_ticks(0);
         self.records.swap_storage(storage)
     }
 
@@ -505,7 +705,6 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
         S: Default,
     {
         self.stop();
-        self.last_timestamp = TimestampTicks::from_ticks(0);
         self.records.take_storage()
     }
 
@@ -524,14 +723,18 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     /// Return the configured recorder state flags.
     #[must_use]
     pub const fn flags(&self) -> DataRecorderFlags {
-        self.flags
+        if self.state.is_recording() {
+            self.policy_flags.union(DataRecorderFlags::RECORDING)
+        } else {
+            self.policy_flags
+        }
     }
 
     /// Return live flags only when recorder storage is available.
     #[must_use]
     pub fn available_flags(&self) -> DataRecorderFlags {
         if self.has_capability() {
-            self.flags
+            self.flags()
         } else {
             DataRecorderFlags::empty()
         }
@@ -539,9 +742,9 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
 
     /// Start or stop recording when the corresponding automatic policy is enabled.
     pub fn trigger(&mut self, engage: bool) {
-        if self.flags.contains(DataRecorderFlags::AUTOSTART) && engage {
+        if self.policy_flags.contains(DataRecorderFlags::AUTOSTART) && engage {
             self.start();
-        } else if self.flags.contains(DataRecorderFlags::AUTOSTOP) && !engage {
+        } else if self.policy_flags.contains(DataRecorderFlags::AUTOSTOP) && !engage {
             self.stop();
         }
     }
@@ -549,22 +752,26 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     /// Clear prior samples and start recording when storage is available.
     pub fn start(&mut self) {
         self.records.reset();
-        self.last_timestamp = TimestampTicks::from_ticks(0);
-        self.flags
-            .set(DataRecorderFlags::RECORDING, self.has_capability());
+        self.state = if self.has_capability() {
+            RecordingState::Recording {
+                last_timestamp: TimestampTicks::from_ticks(0),
+            }
+        } else {
+            RecordingState::Stopped
+        };
     }
 
     /// Stop recording without clearing samples.
     pub fn stop(&mut self) {
-        self.flags.remove(DataRecorderFlags::RECORDING);
+        self.state = RecordingState::Stopped;
     }
 
     /// Record one sample when active and due, making its leading timestamp monotonic.
     #[must_use]
     pub fn sample(&mut self, mut sample: [u8; RECORD_SIZE]) -> bool {
-        if !self.flags.contains(DataRecorderFlags::RECORDING) {
+        let RecordingState::Recording { last_timestamp } = self.state else {
             return false;
-        }
+        };
         let Some(timestamp_bytes) = sample.get(..4).and_then(|bytes| bytes.try_into().ok()) else {
             return false;
         };
@@ -574,12 +781,14 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
         let timestamp = u32::from_be_bytes(timestamp_bytes);
         let timestamp = if self.records.is_empty() {
             if timestamp == 0 { 1 } else { timestamp }
-        } else if TimestampTicks::from_ticks(timestamp).is_after(self.last_timestamp) {
+        } else if TimestampTicks::from_ticks(timestamp).is_after(last_timestamp) {
             timestamp
         } else {
-            self.last_timestamp.as_ticks().wrapping_add(1)
+            last_timestamp.as_ticks().wrapping_add(1)
         };
-        self.last_timestamp = TimestampTicks::from_ticks(timestamp);
+        self.state = RecordingState::Recording {
+            last_timestamp: TimestampTicks::from_ticks(timestamp),
+        };
         let Some(target) = sample.get_mut(..4) else {
             return false;
         };
@@ -591,7 +800,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
     /// without modifying leading timestamp bytes.
     #[must_use]
     pub fn sample_raw(&mut self, sample: [u8; RECORD_SIZE]) -> bool {
-        if !self.flags.contains(DataRecorderFlags::RECORDING) || !self.records.sample_due() {
+        if !self.state.is_recording() || !self.records.sample_due() {
             return false;
         }
         self.records.push(&sample)
@@ -614,16 +823,19 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
                 DataRecorderReply::Status
             }
             [1, 2, value, ..] => {
-                self.flags.set(DataRecorderFlags::AUTOSTART, *value > 0);
+                self.policy_flags
+                    .set(DataRecorderFlags::AUTOSTART, *value > 0);
                 DataRecorderReply::Status
             }
             [1, 3, value, ..] => {
-                self.flags.set(DataRecorderFlags::AUTOSTOP, *value > 0);
+                self.policy_flags
+                    .set(DataRecorderFlags::AUTOSTOP, *value > 0);
                 DataRecorderReply::Status
             }
             [1, 4, value, ..] => {
-                self.records
-                    .set_decimation(NonZeroU8::new(*value).unwrap_or(NonZeroU8::MIN));
+                if let Some(decimation) = NonZeroU8::new(*value) {
+                    self.records.set_decimation(decimation);
+                }
                 DataRecorderReply::Status
             }
             [1, 0, ..] | [1, _, _, ..] => DataRecorderReply::Status,
@@ -659,7 +871,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
                     protocol.package_id,
                     protocol.status_command,
                     u8::from(self.has_capability()),
-                    self.flags.bits(),
+                    self.flags().bits(),
                     self.records.decimation().get(),
                     duration[0],
                     duration[1],
@@ -788,15 +1000,110 @@ mod tests {
     }
 
     #[test]
+    fn decimation_policy_transitions_from_auto_to_manual_without_losing_its_factor() {
+        let mut records =
+            DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], NonZeroU16::new(620).unwrap());
+        let window = RecordingWindow::try_new(VescSeconds::from_seconds(10.0)).unwrap();
+
+        assert_eq!(records.decimation, DecimationMode::Auto(NonZeroU8::MIN));
+        records
+            .configure_sample_rate(SampleRate::from_hertz(48.0), Some(window))
+            .unwrap();
+        assert_eq!(
+            records.decimation,
+            DecimationMode::Auto(NonZeroU8::new(20).unwrap())
+        );
+
+        records.set_decimation(NonZeroU8::new(3).unwrap());
+        records
+            .configure_sample_rate(SampleRate::from_hertz(96.0), Some(window))
+            .unwrap();
+        assert_eq!(
+            records.decimation,
+            DecimationMode::Manual(NonZeroU8::new(3).unwrap())
+        );
+
+        records.recalculate_decimation(window).unwrap();
+        assert_eq!(
+            records.decimation,
+            DecimationMode::Manual(NonZeroU8::new(40).unwrap())
+        );
+        records
+            .configure_sample_rate(SampleRate::from_hertz(48.0), Some(window))
+            .unwrap();
+        assert_eq!(
+            records.decimation,
+            DecimationMode::Manual(NonZeroU8::new(40).unwrap())
+        );
+    }
+
+    #[test]
+    fn recorder_lifecycle_keeps_recording_flag_timestamp_and_samples_consistent() {
+        let mut recorder = DataRecorder::<[u8; 12], 4>::new([0; 12], NonZeroU16::new(100).unwrap());
+
+        assert_eq!(recorder.state, RecordingState::Stopped);
+        assert!(!recorder.flags().contains(DataRecorderFlags::RECORDING));
+        assert!(!recorder.sample([0; 4]));
+
+        recorder.start();
+        assert_eq!(
+            recorder.state,
+            RecordingState::Recording {
+                last_timestamp: TimestampTicks::from_ticks(0)
+            }
+        );
+        assert!(recorder.flags().contains(DataRecorderFlags::RECORDING));
+        assert!(recorder.sample([0; 4]));
+        assert_eq!(
+            recorder.state,
+            RecordingState::Recording {
+                last_timestamp: TimestampTicks::from_ticks(1)
+            }
+        );
+
+        recorder.stop();
+        assert_eq!(recorder.state, RecordingState::Stopped);
+        assert!(!recorder.flags().contains(DataRecorderFlags::RECORDING));
+        assert_eq!(recorder.records().len(), 1);
+        assert!(!recorder.sample([0; 4]));
+
+        recorder.start();
+        assert!(recorder.records().is_empty());
+        assert_eq!(
+            recorder.state,
+            RecordingState::Recording {
+                last_timestamp: TimestampTicks::from_ticks(0)
+            }
+        );
+    }
+
+    #[test]
+    fn unavailable_recorder_cannot_enter_the_recording_state() {
+        let mut recorder =
+            DataRecorder::<Option<[u8; 12]>, 4>::new(None, NonZeroU16::new(100).unwrap());
+
+        recorder.start();
+
+        assert_eq!(recorder.state, RecordingState::Stopped);
+        assert!(!recorder.flags().contains(DataRecorderFlags::RECORDING));
+        assert!(!recorder.sample([0; 4]));
+    }
+
+    #[test]
     fn sample_rate_refresh_can_preserve_decimation_while_updating_duration() {
         let mut records =
             DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], NonZeroU16::new(620).unwrap());
 
-        records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(10));
+        let window = RecordingWindow::try_new(VescSeconds::from_seconds(10.0)).unwrap();
+        records
+            .configure_sample_rate(SampleRate::from_hertz(48.0), Some(window))
+            .unwrap();
         assert_eq!(records.decimation().get(), 20);
         assert_eq!(records.recording_duration_centiseconds(), 50);
 
-        records.configure_sample_rate(SampleRate::from_hertz(24.0), None);
+        records
+            .configure_sample_rate(SampleRate::from_hertz(24.0), None)
+            .unwrap();
         assert_eq!(records.decimation().get(), 20);
         assert_eq!(records.recording_duration_centiseconds(), 100);
     }
@@ -806,25 +1113,73 @@ mod tests {
         let mut records =
             DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], NonZeroU16::new(620).unwrap());
 
-        records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(10));
+        let window = RecordingWindow::try_new(VescSeconds::from_seconds(10.0)).unwrap();
+        records
+            .configure_sample_rate(SampleRate::from_hertz(48.0), Some(window))
+            .unwrap();
         assert_eq!(records.decimation().get(), 20);
 
-        records.configure_sample_rate(SampleRate::from_hertz(96.0), Some(10));
+        records
+            .configure_sample_rate(SampleRate::from_hertz(96.0), Some(window))
+            .unwrap();
         assert_eq!(records.decimation().get(), 40);
 
         records.set_decimation(NonZeroU8::new(3).unwrap());
-        records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(10));
+        records
+            .configure_sample_rate(SampleRate::from_hertz(48.0), Some(window))
+            .unwrap();
         assert_eq!(records.decimation().get(), 3);
     }
 
     #[test]
-    fn decimation_factor_saturates_instead_of_wrapping() {
+    fn decimation_factor_rejects_values_that_do_not_fit() {
         let mut records =
             DecimatedRecordRing::<[u8; 1], 1>::new([0; 1], NonZeroU16::new(256).unwrap());
+        let window = RecordingWindow::try_new(VescSeconds::from_seconds(1.0)).unwrap();
+        assert_eq!(
+            records.recalculate_decimation(window),
+            Err(RecordingWindowError::DecimationOutOfRange),
+        );
+    }
 
-        records.recalculate_decimation(1);
+    #[test]
+    fn recording_window_accepts_protocol_duration_and_decimation_boundaries() {
+        let window = RecordingWindow::try_new(VescSeconds::from_seconds(655.0)).unwrap();
+        assert_eq!(window.duration(), VescSeconds::from_seconds(655.0));
 
+        let mut records =
+            DecimatedRecordRing::<[u8; 1], 1>::new([0; 1], NonZeroU16::new(255).unwrap());
+        let one_second = RecordingWindow::try_new(VescSeconds::from_seconds(1.0)).unwrap();
+        assert_eq!(records.recalculate_decimation(one_second), Ok(()));
         assert_eq!(records.decimation().get(), u8::MAX);
+    }
+
+    #[test]
+    fn recording_window_validates_duration_and_derived_limits() {
+        for seconds in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                RecordingWindow::try_new(VescSeconds::from_seconds(seconds)),
+                Err(RecordingWindowError::InvalidDuration),
+            );
+        }
+        for seconds in [0.00001, 700.0, 500_000.0] {
+            assert_eq!(
+                RecordingWindow::try_new(VescSeconds::from_seconds(seconds)),
+                Err(RecordingWindowError::DurationOutOfRange),
+            );
+        }
+        let window = RecordingWindow::try_new(VescSeconds::from_seconds(10.0)).unwrap();
+        let mut records =
+            DecimatedRecordRing::<[u8; 48], 2>::new([0; 48], NonZeroU16::new(620).unwrap());
+        assert_eq!(
+            records.configure_sample_rate(SampleRate::from_hertz(f32::NAN), Some(window)),
+            Err(RecordingWindowError::InvalidSampleRate),
+        );
+        assert_eq!(
+            records.configure_sample_rate(SampleRate::from_hertz(48.0), Some(window)),
+            Ok(()),
+        );
+        assert_eq!(records.decimation().get(), 20);
     }
 
     #[test]

@@ -4,9 +4,42 @@ use std::time::Duration;
 use crate::cli::{FobTrailDumpArgs, FobTrailLogArgs};
 use crate::deploy;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TrailDumpAction {
+    Arm {
+        decimation: Option<std::num::NonZeroU8>,
+        start: bool,
+    },
+    Download {
+        output: std::path::PathBuf,
+    },
+}
+
+impl FobTrailDumpArgs {
+    fn action(&self) -> TrailDumpAction {
+        if self.arm {
+            TrailDumpAction::Arm {
+                decimation: self.decimation,
+                start: self.start,
+            }
+        } else {
+            TrailDumpAction::Download {
+                output: self.output.clone(),
+            }
+        }
+    }
+}
+
 pub(in crate::cli) fn run_fob_trail_log(command: FobTrailLogArgs) -> ExitCode {
+    let target = match command.device.clone().try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("trail log failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let report = match deploy::run_fob_trail_log_probe(
-        command.device.into_target(),
+        target,
         usize::from(command.samples.get()),
         Duration::from_millis(u64::from(command.interval_ms.get())),
     ) {
@@ -134,12 +167,22 @@ fn write_fob_trail_log_csv(
 }
 
 pub(in crate::cli) fn run_fob_trail_dump(command: FobTrailDumpArgs) -> ExitCode {
-    let report = match deploy::run_fob_trail_dump_probe(
-        command.device.into_target(),
-        command.arm,
-        command.decimation,
-        command.start,
-    ) {
+    let action = command.action();
+    let deploy_action = match &action {
+        TrailDumpAction::Arm { decimation, start } => deploy::TrailDumpAction::Arm {
+            decimation: *decimation,
+            start: *start,
+        },
+        TrailDumpAction::Download { .. } => deploy::TrailDumpAction::Download,
+    };
+    let target = match command.device.try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("trail dump failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = match deploy::run_fob_trail_dump_probe(target, deploy_action) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("trail dump failed: {error}");
@@ -149,47 +192,51 @@ pub(in crate::cli) fn run_fob_trail_dump(command: FobTrailDumpArgs) -> ExitCode 
 
     let fw = report.firmware_version();
     let hdr = report.header();
-    if command.arm {
-        println!(
-            "trail dump armed: firmware={}.{} profile=TrailTuning sample_rate_hz={} decimation={} started={}",
-            fw.major(),
-            fw.minor(),
-            hdr.sample_rate_hz,
-            hdr.decimation,
-            command.start,
-        );
-        return ExitCode::SUCCESS;
-    }
-
-    let file = match std::fs::File::create(&command.output) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!(
-                "trail dump failed to create {}: {error}",
-                command.output.display()
+    match action {
+        TrailDumpAction::Arm { start, .. } => {
+            println!(
+                "trail dump armed: firmware={}.{} profile=TrailTuning sample_rate_hz={} decimation={} started={}",
+                fw.major(),
+                fw.minor(),
+                hdr.sample_rate_hz,
+                hdr.decimation,
+                start,
             );
-            return ExitCode::from(1);
+            ExitCode::SUCCESS
         }
-    };
-    let mut output = std::io::BufWriter::new(file);
-    if let Err(error) = write_fob_trail_dump_csv(&mut output, &report) {
-        eprintln!(
-            "trail dump failed to write {}: {error}",
-            command.output.display()
-        );
-        return ExitCode::from(1);
+        TrailDumpAction::Download {
+            output: output_path,
+        } => {
+            let file = match std::fs::File::create(&output_path) {
+                Ok(file) => file,
+                Err(error) => {
+                    eprintln!(
+                        "trail dump failed to create {}: {error}",
+                        output_path.display()
+                    );
+                    return ExitCode::from(1);
+                }
+            };
+            let mut output = std::io::BufWriter::new(file);
+            if let Err(error) = write_fob_trail_dump_csv(&mut output, &report) {
+                eprintln!(
+                    "trail dump failed to write {}: {error}",
+                    output_path.display()
+                );
+                return ExitCode::from(1);
+            }
+            println!(
+                "trail dump: firmware={}.{} samples={} rate_hz={} decimation={} output={}",
+                fw.major(),
+                fw.minor(),
+                report.samples().len(),
+                hdr.sample_rate_hz,
+                hdr.decimation,
+                output_path.display(),
+            );
+            ExitCode::SUCCESS
+        }
     }
-
-    println!(
-        "trail dump: firmware={}.{} samples={} rate_hz={} decimation={} output={}",
-        fw.major(),
-        fw.minor(),
-        report.samples().len(),
-        hdr.sample_rate_hz,
-        hdr.decimation,
-        command.output.display(),
-    );
-    ExitCode::SUCCESS
 }
 
 const TRAIL_DUMP_CSV_HEADER: &str = "device_time_us,mode,observer_valid,running,gate_mask,limit_mask,v_board_m_s,i_q_meas_a,a_load_m_s2,s_v,theta_load_active_deg,setpoint_active_deg,i_cmd_active_a,timestamp_ticks";

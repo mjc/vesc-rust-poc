@@ -21,7 +21,7 @@ use vescpkg_rs::prelude::{
 };
 #[cfg(test)]
 use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
-use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, WrappingTimer};
+use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, ReadToken, WrappingTimer};
 
 mod alerts;
 #[cfg(test)]
@@ -33,6 +33,7 @@ mod bms_runtime;
 mod charging;
 mod config_runtime;
 mod config_storage;
+pub(in crate::package) use config_storage::PreparedConfigRestore;
 mod darkride;
 mod data_recorder;
 #[cfg(test)]
@@ -107,8 +108,8 @@ use remote_control::RemoteControlState;
 use reverse_stop::ReverseStop;
 use ride_modifiers::{RideModifierInput, RideModifierState};
 use transition::{
-    FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput,
-    float_out_boy_state_transition,
+    FloatOutBoyStateTransitionAction, FloatOutBoyStateTransitionEffect,
+    FloatOutBoyStateTransitionInput, FloatOutBoyStopReason, float_out_boy_state_transition,
 };
 
 // C map: `aux_thd` stores backup data after more than 200 m while not running
@@ -254,7 +255,7 @@ impl TestDiagnostics {
 
 /// Float Out Boy package state.
 #[derive(Debug)]
-#[cfg_attr(test, derive(Clone, Copy, PartialEq))]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub struct FloatOutBoyPackageState {
     all_data_payloads: FloatOutBoyAllDataPayloads,
     serialized_config: FloatOutBoyConfigImage,
@@ -330,7 +331,9 @@ impl FloatOutBoyPackageState {
     #[cfg(test)]
     fn default_test_value() -> Self {
         use pin_init::PtrPinWith;
-        *Box::pin_with(Self::default_in_place()).expect("infallible initializer")
+        *core::pin::Pin::into_inner(
+            Box::pin_with(Self::default_in_place()).expect("infallible initializer"),
+        )
     }
     pub(crate) fn default_in_place()
     -> impl vescpkg_rs::pin_init::Init<Self, core::convert::Infallible> {
@@ -436,7 +439,7 @@ impl FloatOutBoyPackageState {
         // command priority check in `refresh_physical_input` still applies.
         // Advance input age from its high-resolution timer anchor through
         // this commit so lock wait time can expire the sample.
-        let raw = if sample.source == self.controller_input_source() {
+        let raw = if sample.source() == self.controller_input_source() {
             sample.raw_at(elapsed_since_sample)
         } else {
             None
@@ -590,9 +593,10 @@ impl FloatOutBoyPackageState {
     /// `third_party/float-out-boy/src/main.c:824-831`.
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(crate) fn refresh_bms_runtime_state(&mut self, system_time_ticks: TimestampTicks) {
-        let bms = self.serialized_config.bms();
-        self.bms
-            .refresh(bms.enabled(), bms.thresholds(), system_time_ticks);
+        self.bms.refresh(
+            self.serialized_config.bms().monitoring_config(),
+            system_time_ticks,
+        );
     }
 
     #[cfg(test)]
@@ -1042,7 +1046,7 @@ impl FloatOutBoyPackageState {
         footpad_adc1: AdcVoltage,
         footpad_adc2: AdcVoltage,
         system_time_ticks: TimestampTicks,
-    ) -> bool {
+    ) -> Option<ReadToken> {
         if !self.motor_config.initialized {
             let settings = vescpkg_rs::test_support::with_firmware_effects(|effects| {
                 effects.firmware().settings()
@@ -1050,7 +1054,7 @@ impl FloatOutBoyPackageState {
             self.refresh_motor_config_runtime_state(telemetry, settings);
         }
         let telemetry_snapshot = motor_runtime::snapshot_motor_runtime(telemetry);
-        let (restore_flywheel_config, foc_audio) = self.refresh_main_loop_runtime_state_elapsed(
+        let (config_read, foc_audio) = self.refresh_main_loop_runtime_state_elapsed(
             &telemetry_snapshot,
             imu,
             motor,
@@ -1063,7 +1067,7 @@ impl FloatOutBoyPackageState {
                 command.apply(effects.firmware().audio());
             });
         }
-        restore_flywheel_config
+        config_read
     }
 
     pub(in crate::package) fn refresh_main_loop_runtime_state_elapsed(
@@ -1074,7 +1078,7 @@ impl FloatOutBoyPackageState {
         footpads: (AdcVoltage, AdcVoltage),
         system_time_ticks: TimestampTicks,
         elapsed: vescpkg_rs::prelude::VescSeconds,
-    ) -> (bool, Option<HapticAudioCommand>) {
+    ) -> (Option<ReadToken>, Option<HapticAudioCommand>) {
         self.frequency_trackers.main.update(elapsed);
         // Keep the ARM refresh phases in separate frames so LTO cannot merge
         // their independent stack use inside VESC's fixed thread working area.
@@ -1089,13 +1093,19 @@ impl FloatOutBoyPackageState {
         self.check_imu_timeout(motor, system_time_ticks);
         self.refresh_footpad_runtime_state(footpads.0, footpads.1);
         let imu_snapshot = ImuRuntimeSnapshot::sample(imu);
-        let restore_flywheel_config =
-            self.refresh_konami_runtime_state(imu_snapshot.pitch, system_time_ticks);
+        let config_read = self.refresh_konami_runtime_state(imu_snapshot.pitch, system_time_ticks);
         self.refresh_charging_runtime_state(system_time_ticks);
         self.refresh_bms_runtime_state(system_time_ticks);
         let imu_restore =
             self.refresh_imu_runtime_state_elapsed(&imu_snapshot, system_time_ticks, elapsed);
-        (imu_restore || restore_flywheel_config, foc_audio)
+        let config_read = if config_read.is_some() {
+            config_read
+        } else if imu_restore {
+            self.begin_config_eeprom_read()
+        } else {
+            None
+        };
+        (config_read, foc_audio)
     }
 
     pub(in crate::package) const fn motor_duty_raw(&self) -> Ratio {
@@ -1106,10 +1116,10 @@ impl FloatOutBoyPackageState {
         &mut self,
         current_pitch: Angle,
         system_time_ticks: TimestampTicks,
-    ) -> bool {
+    ) -> Option<ReadToken> {
         let ride_state = self.all_data_payloads.ride_state();
         if ride_state.run_state() != FloatOutBoyRunState::Ready {
-            return false;
+            return None;
         }
         // C refreshes `d->imu.pitch` before entering the READY Konami branch at
         // `third_party/float-out-boy/src/main.c:775,947-953`.
@@ -1119,10 +1129,10 @@ impl FloatOutBoyPackageState {
                 .flywheel
                 .should_stop(footpad != FloatOutBoyFootpadState::None)
         {
-            return false;
+            return None;
         }
 
-        let restore_flywheel_config = if ride_state.mode() != FloatOutBoyMode::Flywheel
+        let config_read = if ride_state.mode() != FloatOutBoyMode::Flywheel
             && self
                 .konami
                 .flywheel
@@ -1131,14 +1141,16 @@ impl FloatOutBoyPackageState {
             self.start_internal_led_confirmation(system_time_ticks);
             // C map: `main.c:85-89` and `main.c:945-949`; this is the same
             // armed default flywheel command used by the native handler.
-            self.prepare_flywheel_command(&[0x82, 0, 0, 0, 0, 1])
-                .unwrap_or(false)
+            match self.prepare_flywheel_command(&[0x82, 0, 0, 0, 0, 1]) {
+                Some(PreparedConfigRestore::Read(token)) => Some(token),
+                Some(PreparedConfigRestore::AcceptedWithoutRead) | None => None,
+            }
         } else {
-            false
+            None
         };
 
         if self.serialized_config.hardware_led_mode() == crate::leds::FloatOutBoyLedMode::Off {
-            return restore_flywheel_config;
+            return config_read;
         }
         let status = self.led_runtime_status();
         if !status.headlights_enabled && self.konami.headlights_on.check(footpad, system_time_ticks)
@@ -1151,7 +1163,7 @@ impl FloatOutBoyPackageState {
             self.start_internal_led_confirmation(system_time_ticks);
             self.set_led_runtime_overrides(None, Some(false));
         }
-        restore_flywheel_config
+        config_read
     }
 
     pub(super) fn handle_remote_command(&mut self, now: TimestampTicks, payload: &[u8]) -> bool {

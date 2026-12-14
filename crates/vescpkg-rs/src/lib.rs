@@ -513,7 +513,7 @@ pub use data_recorder::{
     DataRecorder, DataRecorderFlags, DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing,
     FirmwareDataRecorderBuffer, FirmwareDataRecorderDescriptor,
     FirmwareDataRecorderDescriptorError, FirmwareDataRecorderVersion, FixedRecordRing,
-    FixedRecordStorage, RingCursor,
+    FixedRecordStorage, RecordingWindow, RecordingWindowError, RingCursor,
 };
 pub use settings::{
     FirmwareFloatSetting, FirmwareIntSetting, FirmwareSettings, SettingsError, SettingsMut,
@@ -540,8 +540,10 @@ pub use can_bus::{
     CanStatus6, CanStatusStore,
 };
 pub use eeprom::{
-    CustomEeprom, DeferredPersistence, DeferredPersistenceStatus, Eeprom, EepromError, EepromWord,
-    EepromWordOffset, PersistedLoadOutcome, PersistedValue,
+    BeginRead, BeginWrite, BlockReason, CustomEeprom, DeferredPersistence,
+    DeferredPersistenceStatus, Eeprom, EepromAddress, EepromError, EepromRange, EepromRangeError,
+    EepromWord, EepromWordOffset, PersistedLoadOutcome, PersistedValue, ReadToken, StaleReadToken,
+    StaleWriteToken, WriteOutcome, WriteToken,
 };
 pub use encoder::{Encoder, EncoderError, EncoderHandler, EncoderRegistration};
 pub use extension::{ExtensionDescriptor, ExtensionName, ExtensionRegistration};
@@ -582,8 +584,8 @@ pub use ahrs::{
 };
 pub use audio::{FocAudio, FocAudioError, FocAudioSampleTable, FocAudioStopMode};
 pub use bms::{
-    BmsFaults, BmsMonitor, BmsPolicy, BmsSample, BmsStartupGrace, BmsTemperature,
-    BmsTemperaturePolicy, BmsThresholds,
+    BmsFaults, BmsMonitor, BmsMonitoring, BmsPolicy, BmsPolicyError, BmsSample, BmsStartupGrace,
+    BmsTemperature, BmsTemperaturePolicy, BmsThresholds, BmsThresholdsError,
 };
 pub use firmware::{
     AppDataHandler, AppDataPacket, AppDataReply, AppDataReplyError, AppDataReplyOutcome,
@@ -593,8 +595,8 @@ pub use firmware::{
 pub(crate) use firmware::{firmware_array, loader_info_mut};
 pub use gnss::{Gnss, GnssError, GnssSnapshot};
 pub use haptic::{
-    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
-    haptic_strength_scale,
+    HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer, HapticStrengthCurve,
+    HapticStrengthCurveError, haptic_strength_scale,
 };
 pub use imu::{
     FirmwareAhrs, FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot, FirmwareImu,
@@ -611,12 +613,14 @@ pub use nvm::{Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset};
 #[cfg(feature = "alloc")]
 pub use packet::OwnedPacketRegistration;
 pub use packet::{PacketCodec, PacketError, PacketHandler, PacketRegistration};
-pub use plot::{Plot, PlotError};
+pub use plot::{FinitePlotPoint, GraphHandle, InitializedPlot, Plot, PlotError, SelectedGraph};
 pub use runtime::{
     MAX_RETAINED_TOMBSTONE_GENERATIONS, PackageRuntimeState, PackageStateAccess, PackageStateStore,
     PackageStopDisposition,
 };
-pub use sample_rate_tracker::{SampleRateTracker, SampleRateTrackingPolicy};
+pub use sample_rate_tracker::{
+    SampleRateTracker, SampleRateTrackingPolicy, SampleRateTrackingPolicyError,
+};
 pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
 pub use terminal::{
     StatefulTerminalHandler, StatefulTerminalRegistration, Terminal, TerminalArgs, TerminalError,
@@ -669,6 +673,7 @@ pub use types::*;
 
 /// Curated imports for native VESC package code.
 pub mod prelude {
+    pub use crate::haptic::haptic_strength_scale;
     pub use crate::types::*;
     pub use crate::units::{
         Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, FluxLinkage,
@@ -679,17 +684,27 @@ pub mod prelude {
     #[cfg(feature = "math")]
     pub use crate::{Ahrs, AxisMahony, BiquadLowPass, CentripetalAttitude};
     pub use crate::{
-        AppDataHandler, AppDataPacket, AppDataReply, Eeprom, ExtensionDescriptor, ExtensionName,
-        ExtensionRegistration, Firmware, FirmwareClock, FirmwareEffects, FirmwareImu,
-        FirmwareMutex, FirmwareSemaphore, FirmwareThread, FirmwareThreadControl, FirmwareThreads,
-        FromLispArgs, FromLispValue, Imu, InputsEffects, IntoLispValue, LbmExtension, LispArgs,
-        LispCtx, LispValue, MotorOutput, MotorTelemetry, NvmEffects, PackageStart,
-        PackageStartError, PackageStopDisposition, PacketWriter, SemaphoreWaitOutcome, SettingsMut,
-        SpawnThreadSpec, StatefulCallbackContext, StatefulCustomConfigCallback,
-        StatefulLbmExtension, StatefulPackageStart, StatefulTerminalHandler,
-        StatefulTerminalRegistration, StatefulThread, StatelessFirmwareThread, StatelessThread,
-        StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec, ThreadWorkingAreaSize,
-        TypedThreadSpec, VescPackage, Worker, WorkerThread,
+        AppDataHandler, AppDataPacket, AppDataReply, BeginRead, BeginWrite, BlockReason, BmsFaults,
+        BmsMonitor, BmsMonitoring, BmsPolicy, BmsPolicyError, BmsSample, BmsStartupGrace,
+        BmsTemperature, BmsTemperaturePolicy, BmsThresholds, BmsThresholdsError, CustomEeprom,
+        DataRecorder, DeferredPersistence, DeferredPersistenceStatus, Eeprom, EepromAddress,
+        EepromError, EepromRange, EepromRangeError, EepromWord, EepromWordOffset,
+        ExtensionDescriptor, ExtensionName, ExtensionRegistration, FinitePlotPoint, Firmware,
+        FirmwareClock, FirmwareEffects, FirmwareImu, FirmwareMutex, FirmwareSemaphore,
+        FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs, FromLispValue,
+        GraphHandle, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
+        HapticStrengthCurve, HapticStrengthCurveError, Imu, InitializedPlot, InputsEffects,
+        IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue, MotorOutput, MotorTelemetry,
+        NvmEffects, PackageStart, PackageStartError, PackageStopDisposition, PacketWriter,
+        PersistedLoadOutcome, PersistedValue, Plot, PlotError, ReadToken, RecordingWindow,
+        RecordingWindowError, SampleRateTracker, SampleRateTrackingPolicy,
+        SampleRateTrackingPolicyError, SelectedGraph, SemaphoreWaitOutcome, SettingsMut,
+        SpawnThreadSpec, StaleReadToken, StaleWriteToken, StatefulCallbackContext,
+        StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart,
+        StatefulTerminalHandler, StatefulTerminalRegistration, StatefulThread,
+        StatelessFirmwareThread, StatelessThread, StatelessThreadContext, ThreadContext,
+        ThreadName, ThreadSpec, ThreadWorkingAreaSize, TypedThreadSpec, VescPackage, Worker,
+        WorkerThread, WriteOutcome, WriteToken,
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleArc, FallibleBox, VescAllocator};

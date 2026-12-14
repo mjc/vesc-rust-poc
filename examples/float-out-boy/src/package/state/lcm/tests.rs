@@ -5,6 +5,16 @@ use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyRunState};
 use std::vec::Vec;
 use vescpkg_rs::test_support::FirmwareTest;
 
+#[test]
+fn brightness_stays_within_percent_bounds_for_wire_and_ratio_inputs() {
+    assert_eq!(Brightness::from_percent_clamped(0).as_percent(), 0);
+    assert_eq!(Brightness::from_percent_clamped(100).as_percent(), 100);
+    assert_eq!(Brightness::from_percent_clamped(u8::MAX).as_percent(), 100);
+    assert_eq!(Brightness::from_ratio_clamped(-0.5).as_percent(), 0);
+    assert_eq!(Brightness::from_ratio_clamped(0.375).as_percent(), 37);
+    assert_eq!(Brightness::from_ratio_clamped(1.5).as_percent(), 100);
+}
+
 fn external_state() -> FloatOutBoyPackageState {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.set_lcm_hardware_mode_for_test(FloatOutBoyLedMode::External);

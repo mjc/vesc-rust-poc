@@ -6,8 +6,15 @@ use crate::cli::FobLogArgs;
 use crate::deploy;
 
 pub(in crate::cli) fn run_fob_log(command: FobLogArgs) -> ExitCode {
+    let target = match command.device.try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("FOB log failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let report = match deploy::run_fob_log_probe(
-        command.device.into_target(),
+        target,
         usize::from(command.samples.get()),
         Duration::from_millis(u64::from(command.interval_ms.get())),
     ) {

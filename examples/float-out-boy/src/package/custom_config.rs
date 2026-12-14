@@ -51,14 +51,16 @@ impl vescpkg_rs::StatefulCustomConfigCallback<FLOAT_OUT_BOY_CONFIG_LEN>
         }) else {
             return Err(());
         };
-        let Some(config) = config else {
+        let Some((stored, token)) = config.map(|(config, token)| {
+            let stored = context
+                .with_effects(|effects| super::state::store_persisted_config(effects, &config));
+            (stored, token)
+        }) else {
             return Ok(());
         };
-        let stored =
-            context.with_effects(|effects| super::state::store_persisted_config(effects, &config));
         let migration = context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
         context.with_state_mut(|state| {
-            state.finish_config_persistence(&config, stored, firmware.clock().now());
+            state.finish_config_persistence(token, stored, firmware.clock().now());
             state.finish_configure_active(migration);
         });
         Ok(())

@@ -1,7 +1,9 @@
 //! Low-rate realtime plot streaming for VESC Tool.
 #![forbid(unsafe_code)]
 
-use vescpkg_rs::{Plot, PlotError, TimestampTicks};
+use vescpkg_rs::{
+    FinitePlotPoint, GraphHandle, InitializedPlot, Plot, PlotError, SelectedGraph, TimestampTicks,
+};
 
 const EMIT_INTERVAL_TICKS: u32 = 500;
 
@@ -21,11 +23,67 @@ pub(crate) struct RtPlot {
     sample_x: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+struct ReadyRtPlot {
+    plot: InitializedPlot,
+    handles: [GraphHandle; 5],
+    last_emit: Option<TimestampTicks>,
+}
+
 enum RtPlotState {
     Disabled,
     NeedsInit,
-    Ready { last_emit: Option<TimestampTicks> },
+    Ready(ReadyRtPlot),
+}
+
+impl ReadyRtPlot {
+    fn init(plot: Plot) -> Result<Self, PlotError> {
+        let mut initialized = plot.init(c"s", c"Keel")?;
+        let mut handles = [initialized.add_graph(c"Pitch (deg)")?; 5];
+        for (handle, name) in
+            handles
+                .iter_mut()
+                .skip(1)
+                .zip([c"Eq (A)", c"Att (A)", c"Margin", c"Pushback (deg)"])
+        {
+            *handle = initialized.add_graph(name)?;
+        }
+        Ok(Self {
+            plot: initialized,
+            handles,
+            last_emit: None,
+        })
+    }
+
+    fn emit(&mut self, now: TimestampTicks, sample: PlotSample, sample_x: &mut f32) -> bool {
+        if self
+            .last_emit
+            .is_some_and(|last| now.as_ticks().wrapping_sub(last.as_ticks()) < EMIT_INTERVAL_TICKS)
+        {
+            return false;
+        }
+
+        let values = [
+            sample.pitch_deg,
+            sample.eq_amps,
+            sample.att_amps,
+            sample.margin,
+            sample.pushback_deg,
+        ];
+        for (handle, value) in self.handles.into_iter().zip(values) {
+            let Ok(point) = FinitePlotPoint::try_new(*sample_x, finite_or_zero(value)) else {
+                return false;
+            };
+            let Ok(mut graph): Result<SelectedGraph<'_>, _> = self.plot.select_graph(handle) else {
+                return false;
+            };
+            if graph.send_point(point).is_err() {
+                return false;
+            }
+        }
+        self.last_emit = Some(now);
+        *sample_x += 1.0;
+        true
+    }
 }
 
 impl RtPlot {
@@ -39,9 +97,9 @@ impl RtPlot {
 
     /// Enable or disable plot output.
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
-        match (self.state, enabled) {
+        match (&self.state, enabled) {
             (RtPlotState::Disabled, true) => self.state = RtPlotState::NeedsInit,
-            (RtPlotState::NeedsInit | RtPlotState::Ready { .. }, false) => {
+            (RtPlotState::NeedsInit | RtPlotState::Ready(_), false) => {
                 self.state = RtPlotState::Disabled;
             }
             _ => {}
@@ -51,71 +109,26 @@ impl RtPlot {
     /// Return whether plot output is enabled.
     #[cfg(test)]
     pub(crate) const fn is_enabled(&self) -> bool {
-        match self.state {
+        match &self.state {
             RtPlotState::Disabled => false,
-            RtPlotState::NeedsInit | RtPlotState::Ready { .. } => true,
+            RtPlotState::NeedsInit | RtPlotState::Ready(_) => true,
         }
-    }
-
-    /// Initialize the plot and its graphs.
-    pub(crate) fn init_graphs(&mut self, plot: Plot) -> Result<(), PlotError> {
-        plot.init(c"s", c"Keel")?;
-        for name in [
-            c"Pitch (deg)",
-            c"Eq (A)",
-            c"Att (A)",
-            c"Margin",
-            c"Pushback (deg)",
-        ] {
-            plot.add_graph(name)?;
-        }
-        match self.state {
-            RtPlotState::Disabled => {}
-            RtPlotState::NeedsInit | RtPlotState::Ready { .. } => {
-                self.state = RtPlotState::Ready { last_emit: None };
-            }
-        }
-        Ok(())
     }
 
     /// Emit one frame when enabled and at least 500 system ticks have elapsed.
     pub(crate) fn emit(&mut self, plot: Plot, now: TimestampTicks, sample: PlotSample) -> bool {
-        match self.state {
-            RtPlotState::Disabled => return false,
-            RtPlotState::NeedsInit => {
-                if self.init_graphs(plot).is_err() {
-                    return false;
+        match &mut self.state {
+            RtPlotState::Disabled => false,
+            RtPlotState::NeedsInit => match ReadyRtPlot::init(plot) {
+                Ok(mut ready) => {
+                    let emitted = ready.emit(now, sample, &mut self.sample_x);
+                    self.state = RtPlotState::Ready(ready);
+                    emitted
                 }
-            }
-            RtPlotState::Ready {
-                last_emit: Some(last),
-            } if now.as_ticks().wrapping_sub(last.as_ticks()) < EMIT_INTERVAL_TICKS => {
-                return false;
-            }
-            RtPlotState::Ready { .. } => {}
+                Err(_) => false,
+            },
+            RtPlotState::Ready(ready) => ready.emit(now, sample, &mut self.sample_x),
         }
-
-        let values = [
-            sample.pitch_deg,
-            sample.eq_amps,
-            sample.att_amps,
-            sample.margin,
-            sample.pushback_deg,
-        ];
-        for (index, value) in (0_i32..).zip(values) {
-            if plot.set_graph(index).is_err()
-                || plot
-                    .send_points(self.sample_x, finite_or_zero(value))
-                    .is_err()
-            {
-                return false;
-            }
-        }
-        self.state = RtPlotState::Ready {
-            last_emit: Some(now),
-        };
-        self.sample_x += 1.0;
-        true
     }
 }
 

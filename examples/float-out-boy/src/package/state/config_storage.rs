@@ -2,12 +2,51 @@ use super::{FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
 use crate::config::FloatOutBoyMetadataConfig as Metadata;
 use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyConfigImage};
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
-use vescpkg_rs::{FirmwareEffects, TimestampTicks};
+use vescpkg_rs::{
+    BeginRead, BeginWrite, FirmwareEffects, ReadToken, TimestampTicks, WriteOutcome, WriteToken,
+};
 
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
 const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
 
-pub(super) type DeferredConfigPersistence = vescpkg_rs::DeferredPersistence<FloatOutBoyConfigImage>;
+#[derive(Debug, Default)]
+pub(super) struct DeferredConfigPersistence {
+    persistence: vescpkg_rs::DeferredPersistence<FloatOutBoyConfigImage>,
+}
+
+impl DeferredConfigPersistence {
+    pub(super) fn retry_failed(&mut self) {
+        self.persistence.retry_failed();
+    }
+
+    fn begin_pending(&mut self) -> Option<(FloatOutBoyConfigImage, WriteToken)> {
+        match self.persistence.begin_pending() {
+            BeginWrite::Started { value, token } => Some((value, token)),
+            BeginWrite::Blocked(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Clone for DeferredConfigPersistence {
+    fn clone(&self) -> Self {
+        assert!(
+            !self.persistence.has_pending() && !self.persistence.is_busy(),
+            "cannot clone DeferredConfigPersistence while a write is pending or active"
+        );
+        Self::default()
+    }
+}
+
+#[cfg(test)]
+impl PartialEq for DeferredConfigPersistence {
+    fn eq(&self, other: &Self) -> bool {
+        self.persistence.status() == other.persistence.status()
+            && self.persistence.has_pending() == other.persistence.has_pending()
+            && !self.persistence.is_busy()
+            && !other.persistence.is_busy()
+    }
+}
 pub(in crate::package) use vescpkg_rs::PersistedLoadOutcome as FloatOutBoyConfigLoadOutcome;
 
 // Startup fallback logging is reachable from `package_lib_init`; an extra call
@@ -140,6 +179,11 @@ pub(super) fn float_out_boy_config_from_eeprom(
 pub(in crate::package) type FloatOutBoyPersistedConfig =
     vescpkg_rs::PersistedValue<FloatOutBoyConfigImage>;
 
+pub(in crate::package) enum PreparedConfigRestore {
+    AcceptedWithoutRead,
+    Read(ReadToken),
+}
+
 pub(in crate::package) fn load_persisted_config(
     effects: &FirmwareEffects,
 ) -> FloatOutBoyPersistedConfig {
@@ -178,6 +222,13 @@ impl FloatOutBoyPackageState {
         self.all_data_payloads.ride_state().run_state() == FloatOutBoyRunState::Running
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn request_active_config_persistence(&mut self) {
+        self.deferred_config_persistence
+            .persistence
+            .request(self.active_config_image());
+    }
+
     fn config_can_persist_now(&self, now: TimestampTicks) -> bool {
         match self.all_data_payloads.ride_state().run_state() {
             FloatOutBoyRunState::Running => false,
@@ -188,58 +239,91 @@ impl FloatOutBoyPackageState {
         }
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
     pub(in crate::package) fn begin_active_config_persistence(
         &mut self,
         now: TimestampTicks,
-    ) -> Option<FloatOutBoyConfigImage> {
-        let config = self.active_config_image();
+    ) -> Option<(FloatOutBoyConfigImage, WriteToken)> {
         let can_begin = self.config_can_persist_now(now);
-        self.deferred_config_persistence.request(config, can_begin)
+        self.request_active_config_persistence();
+        if can_begin {
+            self.deferred_config_persistence.begin_pending()
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::package) fn begin_pending_config_write(
+        &mut self,
+    ) -> Option<(FloatOutBoyConfigImage, WriteToken)> {
+        self.request_active_config_persistence();
+        self.deferred_config_persistence.begin_pending()
     }
 
     pub(in crate::package) fn deferred_config_persistence_ready(
         &self,
         now: TimestampTicks,
     ) -> bool {
-        self.deferred_config_persistence.has_pending()
-            && !self.deferred_config_persistence.is_busy()
+        self.deferred_config_persistence.persistence.has_pending()
+            && !self.deferred_config_persistence.persistence.is_busy()
             && self.config_can_persist_now(now)
     }
 
     pub(in crate::package) fn begin_deferred_config_persistence(
         &mut self,
         now: TimestampTicks,
-    ) -> Option<FloatOutBoyConfigImage> {
+    ) -> Option<(FloatOutBoyConfigImage, WriteToken)> {
         let can_begin = self.config_can_persist_now(now);
-        self.deferred_config_persistence.begin_pending(can_begin)
+        if can_begin {
+            self.deferred_config_persistence.begin_pending()
+        } else {
+            None
+        }
     }
 
+    #[cfg_attr(target_arch = "arm", inline(never))]
     pub(in crate::package) fn finish_config_persistence(
         &mut self,
-        config: &FloatOutBoyConfigImage,
+        token: WriteToken,
         stored: bool,
         now: TimestampTicks,
     ) {
-        self.deferred_config_persistence.finish(*config, stored);
-        if stored {
+        let outcome = if stored {
+            WriteOutcome::Stored
+        } else {
+            WriteOutcome::Failed
+        };
+        if self
+            .deferred_config_persistence
+            .persistence
+            .finish(token, outcome)
+            .is_ok()
+            && stored
+        {
             self.acknowledge_command_config_write(now);
         }
     }
 
     pub(super) const fn config_persistence_blocks_engagement(&self) -> bool {
-        self.deferred_config_persistence.is_writing()
+        self.deferred_config_persistence.persistence.is_writing()
     }
 
     pub(super) const fn config_eeprom_operation_in_progress(&self) -> bool {
-        self.deferred_config_persistence.is_busy()
+        self.deferred_config_persistence.persistence.is_busy()
     }
 
-    pub(in crate::package) fn begin_config_eeprom_read(&mut self) -> bool {
-        self.deferred_config_persistence.begin_read()
+    pub(in crate::package) fn begin_config_eeprom_read(&mut self) -> Option<ReadToken> {
+        match self.deferred_config_persistence.persistence.begin_read() {
+            BeginRead::Started(token) => Some(token),
+            BeginRead::Blocked(_) => None,
+        }
     }
 
-    pub(in crate::package) fn finish_config_eeprom_read(&mut self) {
-        self.deferred_config_persistence.finish_read();
+    pub(in crate::package) fn finish_config_eeprom_read(&mut self, token: ReadToken) {
+        let _ = self
+            .deferred_config_persistence
+            .persistence
+            .finish_read(token);
     }
 
     #[cfg(test)]
@@ -290,7 +374,9 @@ impl FloatOutBoyPackageState {
         {
             self.diagnostics.config_load_outcome = loaded.outcome();
         }
-        self.deferred_config_persistence.supersede(config);
+        self.deferred_config_persistence
+            .persistence
+            .supersede(config);
     }
 
     pub(in crate::package) fn begin_restore_persisted_config(

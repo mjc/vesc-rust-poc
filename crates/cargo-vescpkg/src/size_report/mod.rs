@@ -196,49 +196,152 @@ impl DisassemblyStatus {
     }
 }
 
+/// Details collected from an inspected ELF artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElfReport {
+    path: Option<PathBuf>,
+    /// Allocated ELF sections sorted by descending byte size.
+    sections: Vec<ElfSectionSize>,
+    /// Total allocated ELF section bytes.
+    total_alloc_bytes: u64,
+    /// Total bytes attributed to deduplicated loaded symbols.
+    attributed_symbol_bytes: u64,
+    /// Difference between allocated section bytes and attributed symbol bytes (padding/unmarked literals).
+    unattributed_bytes: u64,
+    /// Whether any non-empty unwind section was present in the ELF.
+    has_unwind_sections: bool,
+    /// Whether the inspected ELF contained a `.symtab` section.
+    has_symbol_table: bool,
+    /// Status of `arm-none-eabi-objdump` disassembly for call-path attribution.
+    disassembly_status: DisassemblyStatus,
+    /// Number of loaded symbols classified as config XML blobs (expected 1 for single-copy XML).
+    config_xml_symbol_count: usize,
+    /// Total bytes across all double soft-float helper symbols.
+    double_soft_float_bytes: u64,
+    /// Category breakdown covering every attributed symbol.
+    categories: Vec<CategoryBreakdown>,
+    /// Top N loaded symbols sorted by descending byte size.
+    top_symbols: Vec<CategorizedSymbol>,
+    /// Owning call paths for every double soft-float helper present in the ELF.
+    double_float_call_paths: Vec<DoubleFloatCallPath>,
+    /// Major thread/callback entrypoints and their largest direct children.
+    thread_entries: Vec<ThreadEntryBreakdown>,
+}
+
+impl ElfReport {
+    #[must_use]
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
+    #[must_use]
+    pub fn sections(&self) -> &[ElfSectionSize] {
+        &self.sections
+    }
+    #[must_use]
+    pub const fn total_alloc_bytes(&self) -> u64 {
+        self.total_alloc_bytes
+    }
+    #[must_use]
+    pub const fn attributed_symbol_bytes(&self) -> u64 {
+        self.attributed_symbol_bytes
+    }
+    #[must_use]
+    pub const fn unattributed_bytes(&self) -> u64 {
+        self.unattributed_bytes
+    }
+    #[must_use]
+    pub const fn has_unwind_sections(&self) -> bool {
+        self.has_unwind_sections
+    }
+    #[must_use]
+    pub const fn has_symbol_table(&self) -> bool {
+        self.has_symbol_table
+    }
+    #[must_use]
+    pub const fn disassembly_status(&self) -> DisassemblyStatus {
+        self.disassembly_status
+    }
+    #[must_use]
+    pub const fn config_xml_symbol_count(&self) -> usize {
+        self.config_xml_symbol_count
+    }
+    #[must_use]
+    pub const fn double_soft_float_bytes(&self) -> u64 {
+        self.double_soft_float_bytes
+    }
+    #[must_use]
+    pub fn categories(&self) -> &[CategoryBreakdown] {
+        &self.categories
+    }
+    #[must_use]
+    pub fn top_symbols(&self) -> &[CategorizedSymbol] {
+        &self.top_symbols
+    }
+    #[must_use]
+    pub fn double_float_call_paths(&self) -> &[DoubleFloatCallPath] {
+        &self.double_float_call_paths
+    }
+    #[must_use]
+    pub fn thread_entries(&self) -> &[ThreadEntryBreakdown] {
+        &self.thread_entries
+    }
+}
+
+/// Details collected from a flat native payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlatBinaryReport {
+    path: PathBuf,
+    bytes: usize,
+    sha256: String,
+}
+
+impl FlatBinaryReport {
+    #[must_use]
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+    #[must_use]
+    pub const fn bytes(&self) -> usize {
+        self.bytes
+    }
+    #[must_use]
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
 /// Complete native ELF and `.vescpkg` size report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SizeReport {
-    /// Package label for display.
-    pub label: String,
-    /// Path to the analyzed ARM ELF, if inspected.
-    pub elf_path: Option<PathBuf>,
-    /// Path to the flat native payload (`package_lib.bin`), if present.
-    pub flat_bin_path: Option<PathBuf>,
-    /// Flat native payload (`package_lib.bin`) length in bytes, if present.
-    pub flat_bin_bytes: Option<usize>,
-    /// SHA-256 digest of the flat native payload, if present.
-    pub flat_bin_sha256: Option<String>,
-    /// Decoded `.vescpkg` archive summary, if present.
-    pub package: Option<PackageSizeSummary>,
-    /// Allocated ELF sections sorted by descending byte size.
-    pub sections: Vec<ElfSectionSize>,
-    /// Total allocated ELF section bytes.
-    pub total_alloc_bytes: u64,
-    /// Total bytes attributed to deduplicated loaded symbols.
-    pub attributed_symbol_bytes: u64,
-    /// Difference between allocated section bytes and attributed symbol bytes (padding/unmarked literals).
-    pub unattributed_bytes: u64,
-    /// Whether any non-empty unwind section was present in the ELF.
-    pub has_unwind_sections: bool,
-    /// Whether the inspected ELF contained a `.symtab` section (`None` when no ELF was inspected).
-    pub has_symbol_table: Option<bool>,
-    /// Status of `arm-none-eabi-objdump` disassembly for call-path attribution.
-    pub disassembly_status: DisassemblyStatus,
-    /// Number of loaded symbols classified as config XML blobs (expected 1 for single-copy XML).
-    pub config_xml_symbol_count: usize,
-    /// Total bytes across all double soft-float helper symbols.
-    pub double_soft_float_bytes: u64,
-    /// Category breakdown covering every attributed symbol.
-    pub categories: Vec<CategoryBreakdown>,
-    /// Top N loaded symbols sorted by descending byte size.
-    pub top_symbols: Vec<CategorizedSymbol>,
-    /// Owning call paths for every double soft-float helper present in the ELF.
-    pub double_float_call_paths: Vec<DoubleFloatCallPath>,
-    /// Major thread/callback entrypoints and their largest direct children.
-    pub thread_entries: Vec<ThreadEntryBreakdown>,
+    label: String,
+    elf: Option<ElfReport>,
+    flat_binary: Option<FlatBinaryReport>,
+    package: Option<PackageSizeSummary>,
     /// Optional comparison against a supplied upstream `.vescpkg` file.
-    pub comparison: Option<UpstreamComparison>,
+    comparison: Option<UpstreamComparison>,
+}
+
+impl SizeReport {
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    #[must_use]
+    pub fn elf(&self) -> Option<&ElfReport> {
+        self.elf.as_ref()
+    }
+    #[must_use]
+    pub fn flat_binary(&self) -> Option<&FlatBinaryReport> {
+        self.flat_binary.as_ref()
+    }
+    #[must_use]
+    pub fn package(&self) -> Option<&PackageSizeSummary> {
+        self.package.as_ref()
+    }
+    #[must_use]
+    pub fn comparison(&self) -> Option<&UpstreamComparison> {
+        self.comparison.as_ref()
+    }
 }
 
 /// How a `.vescpkg` archive path should be resolved for a [`SizeReportRequest`].
@@ -298,21 +401,15 @@ pub(crate) fn build_size_report_from_parts(parts: SizeReportParts<'_>) -> SizeRe
         compare,
         top_symbols_limit,
     } = parts;
-    let mut sections = Vec::new();
-    let mut total_alloc_bytes = 0_u64;
-    let mut attributed_symbol_bytes = 0_u64;
-    let mut has_unwind_sections = false;
-    let mut has_symbol_table = None;
-    let mut config_xml_symbol_count = 0_usize;
-    let mut categorized = Vec::new();
-    let mut raw_symbols = Vec::new();
-
-    if let Some(inspection) = elf {
-        sections = inspection.alloc_sections;
-        total_alloc_bytes = inspection.total_alloc_bytes;
-        has_unwind_sections = inspection.has_unwind_sections;
-        has_symbol_table = Some(inspection.has_symbol_table);
-        raw_symbols = inspection.symbols;
+    let elf_report = elf.map(|inspection| {
+        let sections = inspection.alloc_sections;
+        let total_alloc_bytes = inspection.total_alloc_bytes;
+        let has_unwind_sections = inspection.has_unwind_sections;
+        let has_symbol_table = inspection.has_symbol_table;
+        let raw_symbols = inspection.symbols;
+        let mut attributed_symbol_bytes = 0_u64;
+        let mut config_xml_symbol_count = 0_usize;
+        let mut categorized = Vec::new();
 
         for sym in &raw_symbols {
             if is_config_xml_symbol(sym) {
@@ -329,48 +426,65 @@ pub(crate) fn build_size_report_from_parts(parts: SizeReportParts<'_>) -> SizeRe
                 category,
             });
         }
-    }
 
-    let mut totals: BTreeMap<SymbolCategory, (u64, usize)> = BTreeMap::new();
-    for category in SymbolCategory::ALL {
-        totals.insert(category, (0, 0));
-    }
-    for sym in &categorized {
-        let entry = totals.entry(sym.category).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(u64::from(sym.size));
-        entry.1 += 1;
-    }
-    let double_soft_float_bytes = totals
-        .get(&SymbolCategory::DoubleSoftFloat)
-        .map_or(0, |(bytes, _)| *bytes);
-    let categories: Vec<CategoryBreakdown> = SymbolCategory::ALL
-        .into_iter()
-        .map(|category| {
-            let (bytes, symbol_count) = totals.get(&category).copied().unwrap_or((0, 0));
-            CategoryBreakdown {
-                category,
-                bytes,
-                symbol_count,
-            }
-        })
-        .collect();
+        let mut totals: BTreeMap<SymbolCategory, (u64, usize)> = BTreeMap::new();
+        for category in SymbolCategory::ALL {
+            totals.insert(category, (0, 0));
+        }
+        for sym in &categorized {
+            let entry = totals.entry(sym.category).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(u64::from(sym.size));
+            entry.1 += 1;
+        }
+        let double_soft_float_bytes = totals
+            .get(&SymbolCategory::DoubleSoftFloat)
+            .map_or(0, |(bytes, _)| *bytes);
+        let categories: Vec<CategoryBreakdown> = SymbolCategory::ALL
+            .into_iter()
+            .map(|category| {
+                let (bytes, symbol_count) = totals.get(&category).copied().unwrap_or((0, 0));
+                CategoryBreakdown {
+                    category,
+                    bytes,
+                    symbol_count,
+                }
+            })
+            .collect();
 
-    let disasm_nodes = disassembly
-        .map(parse_disassembly_call_graph)
-        .unwrap_or_default();
-    let double_float_call_paths = trace_double_float_call_paths(&categorized, &disasm_nodes);
-    let thread_entries = collect_thread_entry_breakdowns(&raw_symbols, &disasm_nodes);
+        let disasm_nodes = disassembly
+            .map(parse_disassembly_call_graph)
+            .unwrap_or_default();
+        let double_float_call_paths = trace_double_float_call_paths(&categorized, &disasm_nodes);
+        let thread_entries = collect_thread_entry_breakdowns(&raw_symbols, &disasm_nodes);
 
-    let mut top_symbols = categorized;
-    top_symbols.truncate(top_symbols_limit);
+        let mut top_symbols = categorized;
+        top_symbols.truncate(top_symbols_limit);
 
-    let unattributed_bytes = total_alloc_bytes.saturating_sub(attributed_symbol_bytes);
-    let (flat_bin_path, flat_bin_bytes, flat_bin_sha256) = match flat_bin {
-        Some((path, bytes, sha)) => (Some(path), Some(bytes), Some(sha)),
-        None => (None, None, None),
-    };
+        let unattributed_bytes = total_alloc_bytes.saturating_sub(attributed_symbol_bytes);
+        ElfReport {
+            path: elf_path,
+            sections,
+            total_alloc_bytes,
+            attributed_symbol_bytes,
+            unattributed_bytes,
+            has_unwind_sections,
+            has_symbol_table,
+            disassembly_status,
+            config_xml_symbol_count,
+            double_soft_float_bytes,
+            categories,
+            top_symbols,
+            double_float_call_paths,
+            thread_entries,
+        }
+    });
+    let flat_binary = flat_bin.map(|(path, bytes, sha256)| FlatBinaryReport {
+        path,
+        bytes,
+        sha256,
+    });
 
-    let current_native_bytes = flat_bin_bytes.or_else(|| {
+    let current_native_bytes = flat_binary.as_ref().map(|flat| flat.bytes).or_else(|| {
         package
             .as_ref()
             .and_then(|summary| summary.native_import_bytes)
@@ -398,24 +512,9 @@ pub(crate) fn build_size_report_from_parts(parts: SizeReportParts<'_>) -> SizeRe
 
     SizeReport {
         label,
-        elf_path,
-        flat_bin_path,
-        flat_bin_bytes,
-        flat_bin_sha256,
+        elf: elf_report,
+        flat_binary,
         package,
-        sections,
-        total_alloc_bytes,
-        attributed_symbol_bytes,
-        unattributed_bytes,
-        has_unwind_sections,
-        has_symbol_table,
-        disassembly_status,
-        config_xml_symbol_count,
-        double_soft_float_bytes,
-        categories,
-        top_symbols,
-        double_float_call_paths,
-        thread_entries,
         comparison,
     }
 }

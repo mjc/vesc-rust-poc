@@ -691,6 +691,31 @@ requires_default::<vescpkg_rs::Plot>();
 ```
 
 ```compile_fail
+fn uninitialized_plot_cannot_add_graph(mut plot: vescpkg_rs::Plot) {
+    let _ = plot.add_graph(c"Pitch");
+}
+```
+
+```compile_fail
+fn initialized_plot_cannot_send_point_without_selecting_graph(
+    mut plot: vescpkg_rs::InitializedPlot,
+    point: vescpkg_rs::FinitePlotPoint,
+) {
+    let _ = plot.send_point(point);
+}
+```
+
+```compile_fail
+fn write_token_is_not_clone<T: Clone>() {}
+write_token_is_not_clone::<vescpkg_rs::WriteToken>();
+```
+
+```compile_fail
+fn read_token_is_not_clone<T: Clone>() {}
+read_token_is_not_clone::<vescpkg_rs::ReadToken>();
+```
+
+```compile_fail
 let _ = vescpkg_rs::AdvancedFoc;
 ```
 

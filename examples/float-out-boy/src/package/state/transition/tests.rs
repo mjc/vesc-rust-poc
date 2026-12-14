@@ -14,19 +14,15 @@ fn transition_input(previous: FloatOutBoyRideState) -> FloatOutBoyStateTransitio
     FloatOutBoyStateTransitionInput {
         previous,
         run_state: previous.run_state(),
-        ready_flywheel_stop: false,
-        flywheel_footpad_stop: false,
-        state_engage: false,
-        stop_condition: None,
+        action: FloatOutBoyStateTransitionAction::None,
     }
 }
 
 #[test]
-fn state_transition_stop_wins_over_engage_like_float_out_boy_state_stop() {
+fn state_transition_stop_action_sets_ready_and_clears_wheelslip() {
     let previous = running_normal().with_wheelslip(FloatOutBoyWheelSlipState::Detected);
     let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        state_engage: true,
-        stop_condition: Some(FloatOutBoyStopCondition::QuickStop),
+        action: FloatOutBoyStateTransitionAction::Stop(FloatOutBoyStopReason::QuickStop),
         ..transition_input(previous)
     });
 
@@ -50,6 +46,40 @@ fn state_transition_stop_wins_over_engage_like_float_out_boy_state_stop() {
 }
 
 #[test]
+fn stop_and_flywheel_abort_preserves_both_stop_effects() {
+    let action =
+        FloatOutBoyStateTransitionAction::StopAndAbortFlywheel(FloatOutBoyStopReason::Roll);
+
+    assert_eq!(
+        action.stop_condition(),
+        Some(FloatOutBoyStopCondition::Roll)
+    );
+    assert!(action.aborts_flywheel());
+}
+
+#[test]
+fn state_transition_flywheel_footpad_stop_preserves_stop_reason() {
+    let previous = running_normal()
+        .with_stop_condition(FloatOutBoyStopCondition::Pitch)
+        .with_wheelslip(FloatOutBoyWheelSlipState::Detected);
+    let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
+        action: FloatOutBoyStateTransitionAction::FlywheelFootpadStop,
+        ..transition_input(previous)
+    });
+
+    assert_eq!(output.ride_state.run_state(), FloatOutBoyRunState::Ready);
+    assert_eq!(
+        output.ride_state.stop_condition(),
+        FloatOutBoyStopCondition::Pitch
+    );
+    assert_eq!(
+        output.ride_state.wheelslip(),
+        FloatOutBoyWheelSlipState::None
+    );
+    assert_eq!(output.effect, FloatOutBoyStateTransitionEffect::Stopped);
+}
+
+#[test]
 fn state_transition_engage_sets_running_centering_and_clears_stop_like_float_out_boy() {
     let previous = FloatOutBoyRideState::new(
         FloatOutBoyRunState::Ready,
@@ -59,7 +89,7 @@ fn state_transition_engage_sets_running_centering_and_clears_stop_like_float_out
     )
     .with_charging(FloatOutBoyChargingState::NotCharging);
     let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        state_engage: true,
+        action: FloatOutBoyStateTransitionAction::Engage,
         ..transition_input(previous)
     });
 
@@ -86,7 +116,7 @@ fn state_transition_ready_flywheel_stop_returns_to_normal_like_float_out_boy_rea
         FloatOutBoyStopCondition::None,
     );
     let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-        ready_flywheel_stop: true,
+        action: FloatOutBoyStateTransitionAction::RestoreFlywheel,
         ..transition_input(previous)
     });
 
@@ -116,16 +146,31 @@ fn state_transition_preserves_pushback_without_stop_or_engage() {
 
 #[test]
 fn state_transition_records_requested_stop_conditions_as_ready() {
-    for condition in [
-        FloatOutBoyStopCondition::SwitchFull,
-        FloatOutBoyStopCondition::SwitchHalf,
-        FloatOutBoyStopCondition::QuickStop,
-        FloatOutBoyStopCondition::Pitch,
-        FloatOutBoyStopCondition::Roll,
-        FloatOutBoyStopCondition::ReverseStop,
+    for (reason, condition) in [
+        (
+            FloatOutBoyStopReason::SwitchFull,
+            FloatOutBoyStopCondition::SwitchFull,
+        ),
+        (
+            FloatOutBoyStopReason::SwitchHalf,
+            FloatOutBoyStopCondition::SwitchHalf,
+        ),
+        (
+            FloatOutBoyStopReason::QuickStop,
+            FloatOutBoyStopCondition::QuickStop,
+        ),
+        (
+            FloatOutBoyStopReason::Pitch,
+            FloatOutBoyStopCondition::Pitch,
+        ),
+        (FloatOutBoyStopReason::Roll, FloatOutBoyStopCondition::Roll),
+        (
+            FloatOutBoyStopReason::ReverseStop,
+            FloatOutBoyStopCondition::ReverseStop,
+        ),
     ] {
         let output = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
-            stop_condition: Some(condition),
+            action: FloatOutBoyStateTransitionAction::Stop(reason),
             ..transition_input(running_normal())
         });
 

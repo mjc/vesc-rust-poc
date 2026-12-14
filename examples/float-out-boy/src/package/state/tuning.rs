@@ -496,55 +496,99 @@ const FULL_RES_RUNTIME_TUNE_LEN: usize =
     FULL_RES_RUNTIME_TUNE_OFFSET + FULL_RES_RUNTIME_TUNE_FIELD_COUNT * 2;
 
 #[derive(Clone, Copy)]
+struct FullResRange<T> {
+    min: T,
+    max: T,
+}
+
+impl<T: Copy + PartialOrd> FullResRange<T> {
+    const fn new(min: T, max: T) -> Self {
+        Self { min, max }
+    }
+
+    fn clamp(self, value: T) -> T {
+        if value < self.min {
+            self.min
+        } else if value > self.max {
+            self.max
+        } else {
+            value
+        }
+    }
+
+    #[cfg(test)]
+    fn handle(self, value: T, policy: RangeHandling) -> Option<T> {
+        match policy {
+            RangeHandling::Clamp => Some(self.clamp(value)),
+            RangeHandling::Reject => {
+                if value < self.min || value > self.max {
+                    None
+                } else {
+                    Some(value)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum RangeHandling {
+    Clamp,
+    Reject,
+}
+
+#[derive(Clone, Copy)]
 enum FullResRule {
     I16 {
         field: CustomConfigRawField<2>,
-        min: i16,
-        max: i16,
+        range: FullResRange<i16>,
     },
     U16 {
         field: CustomConfigRawField<2>,
-        min: u16,
-        max: u16,
+        range: FullResRange<u16>,
     },
     U8FromU16 {
         field: CustomConfigRawField<1>,
-        min: u8,
-        max: u8,
+        range: FullResRange<u16>,
     },
 }
 
 impl FullResRule {
     const fn i16(field: CustomConfigRawField<2>, min: i16, max: i16) -> Self {
         assert!(min <= max);
-        Self::I16 { field, min, max }
+        Self::I16 {
+            field,
+            range: FullResRange::new(min, max),
+        }
     }
 
     const fn u16(field: CustomConfigRawField<2>, min: u16, max: u16) -> Self {
         assert!(min <= max);
-        Self::U16 { field, min, max }
+        Self::U16 {
+            field,
+            range: FullResRange::new(min, max),
+        }
     }
 
     const fn u8_from_u16(field: CustomConfigRawField<1>, min: u8, max: u8) -> Self {
         assert!(min <= max);
-        Self::U8FromU16 { field, min, max }
+        Self::U8FromU16 {
+            field,
+            range: FullResRange::new(u16::from_le_bytes([min, 0]), u16::from_le_bytes([max, 0])),
+        }
     }
 
     fn apply(self, config: &mut FloatOutBoyConfigEditor<'_>, raw: [u8; 2]) {
         match self {
-            Self::I16 { field, min, max } => {
-                let value = i16::from_be_bytes(raw).min(max).max(min);
-                let _ = config.set_raw_i16(field, value);
+            Self::I16 { field, range } => {
+                let _ = config.set_raw_i16(field, range.clamp(i16::from_be_bytes(raw)));
             }
-            Self::U16 { field, min, max } => {
-                let value = u16::from_be_bytes(raw).min(max).max(min);
-                let _ = config.set_raw_u16(field, value);
+            Self::U16 { field, range } => {
+                let _ = config.set_raw_u16(field, range.clamp(u16::from_be_bytes(raw)));
             }
-            Self::U8FromU16 { field, min, max } => {
-                let clamped = u16::from_be_bytes(raw)
-                    .min(u16::from(max))
-                    .max(u16::from(min));
-                if let Ok(byte) = u8::try_from(clamped) {
+            Self::U8FromU16 { field, range } => {
+                if let Ok(byte) = u8::try_from(range.clamp(u16::from_be_bytes(raw))) {
                     let _ = config.set_raw_u8(field, byte);
                 }
             }

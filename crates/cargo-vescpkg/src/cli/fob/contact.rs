@@ -5,6 +5,43 @@ use std::time::Duration;
 use crate::cli::{FobContactDumpArgs, FobContactLogArgs};
 use crate::{deploy, package_install, package_transport};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ContactDumpAction {
+    Arm {
+        trigger_mask: Option<float_out_boy_protocol::trail_telemetry::ContactFlags>,
+        holdoff_ms: u16,
+        start: bool,
+    },
+    Download {
+        output: std::path::PathBuf,
+        csv: Option<std::path::PathBuf>,
+        stop_first: bool,
+    },
+}
+
+impl FobContactDumpArgs {
+    fn action(&self) -> Result<ContactDumpAction, String> {
+        if self.arm {
+            let trigger_mask = self
+                .trigger_flags
+                .as_deref()
+                .map(parse_contact_flags)
+                .transpose()?;
+            Ok(ContactDumpAction::Arm {
+                trigger_mask,
+                holdoff_ms: self.trigger_holdoff_ms,
+                start: self.start,
+            })
+        } else {
+            Ok(ContactDumpAction::Download {
+                output: self.output.clone(),
+                csv: self.csv.clone(),
+                stop_first: self.stop,
+            })
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct ContactLogEpisodeSummary {
     total_samples: u64,
@@ -186,7 +223,13 @@ pub(in crate::cli) fn run_fob_contact_log(command: FobContactLogArgs) -> ExitCod
         std::cell::RefCell::new(None);
     let outcome =
         match deploy::run_fob_contact_log_stream(
-            command.device.into_target(),
+            match command.device.clone().try_into_loopback_target() {
+                Ok(target) => target,
+                Err(error) => {
+                    eprintln!("contact log failed: {error}");
+                    return ExitCode::FAILURE;
+                }
+            },
             usize::from(command.samples.get()),
             Duration::from_millis(u64::from(command.interval_ms.get())),
             |fw, info, first_sample| {
@@ -396,29 +439,36 @@ fn write_fob_contact_dump_csv(
 }
 
 pub(in crate::cli) fn run_fob_contact_dump(command: FobContactDumpArgs) -> ExitCode {
-    let action = if command.arm {
-        let trigger_mask = match command.trigger_flags.as_deref() {
-            Some(raw) => match parse_contact_flags(raw) {
-                Ok(mask) => Some(mask),
-                Err(error) => {
-                    eprintln!("contact dump failed: {error}");
-                    return ExitCode::from(2);
-                }
-            },
-            None => None,
-        };
-        deploy::ContactDumpAction::Arm {
-            trigger_mask,
-            holdoff_ms: command.trigger_holdoff_ms,
-            start: command.start,
-        }
-    } else {
-        deploy::ContactDumpAction::Download {
-            stop_first: command.stop,
+    let action = match command.action() {
+        Ok(action) => action,
+        Err(error) => {
+            eprintln!("contact dump failed: {error}");
+            return ExitCode::from(2);
         }
     };
+    let deploy_action = match &action {
+        ContactDumpAction::Arm {
+            trigger_mask,
+            holdoff_ms,
+            start,
+        } => deploy::ContactDumpAction::Arm {
+            trigger_mask: *trigger_mask,
+            holdoff_ms: *holdoff_ms,
+            start: *start,
+        },
+        ContactDumpAction::Download { stop_first, .. } => deploy::ContactDumpAction::Download {
+            stop_first: *stop_first,
+        },
+    };
 
-    let report = match deploy::run_fob_contact_dump_probe(command.device.into_target(), action) {
+    let target = match command.device.try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("contact dump failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = match deploy::run_fob_contact_dump_probe(target, deploy_action) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("contact dump failed: {error}");
@@ -428,63 +478,65 @@ pub(in crate::cli) fn run_fob_contact_dump(command: FobContactDumpArgs) -> ExitC
 
     let fw = report.firmware_version();
     let hdr = report.header();
-    if command.arm {
-        println!(
-            "contact dump armed: firmware={}.{} profile=TrailContactInput sample_rate_hz={} decimation={} started={} holdoff_ms={} wheel_radius_m={:.4} rho_body_m={:?}",
-            fw.major(),
-            fw.minor(),
-            hdr.sample_rate_hz,
-            hdr.decimation,
-            command.start,
-            command.trigger_holdoff_ms,
-            hdr.wheel_radius_m,
-            hdr.rho_body_m,
-        );
-        return ExitCode::SUCCESS;
-    }
-
-    let ccm_bytes = report.encode_ccm_bytes();
-    if let Err(error) = std::fs::write(&command.output, &ccm_bytes) {
-        eprintln!(
-            "contact dump failed to write {}: {error}",
-            command.output.display()
-        );
-        return ExitCode::from(1);
-    }
-
-    if let Some(csv_path) = &command.csv {
-        let file = match std::fs::File::create(csv_path) {
-            Ok(file) => file,
-            Err(error) => {
-                eprintln!(
-                    "contact dump failed to create {}: {error}",
-                    csv_path.display()
-                );
+    match action {
+        ContactDumpAction::Arm {
+            holdoff_ms, start, ..
+        } => {
+            println!(
+                "contact dump armed: firmware={}.{} profile=TrailContactInput sample_rate_hz={} decimation={} started={} holdoff_ms={} wheel_radius_m={:.4} rho_body_m={:?}",
+                fw.major(),
+                fw.minor(),
+                hdr.sample_rate_hz,
+                hdr.decimation,
+                start,
+                holdoff_ms,
+                hdr.wheel_radius_m,
+                hdr.rho_body_m,
+            );
+            ExitCode::SUCCESS
+        }
+        ContactDumpAction::Download { output, csv, .. } => {
+            let ccm_bytes = report.encode_ccm_bytes();
+            if let Err(error) = std::fs::write(&output, &ccm_bytes) {
+                eprintln!("contact dump failed to write {}: {error}", output.display());
                 return ExitCode::from(1);
             }
-        };
-        let mut writer = std::io::BufWriter::new(file);
-        if let Err(error) = write_fob_contact_dump_csv(&mut writer, &report) {
-            eprintln!(
-                "contact dump failed to write {}: {error}",
-                csv_path.display()
+
+            if let Some(csv_path) = csv {
+                let file = match std::fs::File::create(&csv_path) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        eprintln!(
+                            "contact dump failed to create {}: {error}",
+                            csv_path.display()
+                        );
+                        return ExitCode::from(1);
+                    }
+                };
+                let mut writer = std::io::BufWriter::new(file);
+                if let Err(error) = write_fob_contact_dump_csv(&mut writer, &report) {
+                    eprintln!(
+                        "contact dump failed to write {}: {error}",
+                        csv_path.display()
+                    );
+                    return ExitCode::from(1);
+                }
+            }
+
+            println!(
+                "contact dump: firmware={}.{} samples={} bytes={} rate_hz={} wheel_radius_m={:.4} rho_body_m={:?} output={}",
+                fw.major(),
+                fw.minor(),
+                report.samples().len(),
+                ccm_bytes.len(),
+                hdr.sample_rate_hz,
+                hdr.wheel_radius_m,
+                hdr.rho_body_m,
+                output.display(),
             );
-            return ExitCode::from(1);
+            ExitCode::SUCCESS
         }
     }
-
-    println!(
-        "contact dump: firmware={}.{} samples={} bytes={} rate_hz={} wheel_radius_m={:.4} rho_body_m={:?} output={}",
-        fw.major(),
-        fw.minor(),
-        report.samples().len(),
-        ccm_bytes.len(),
-        hdr.sample_rate_hz,
-        hdr.wheel_radius_m,
-        hdr.rho_body_m,
-        command.output.display(),
-    );
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]

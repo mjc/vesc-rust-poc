@@ -2,10 +2,10 @@ use core::time::Duration;
 
 use super::{
     Acceleration, AccelerationG, Angle, AngularVelocity, Charge, Current, DeciampCurrent, Distance,
-    DistancePerEnergy, Energy, EnergyPerDistance, Frequency, Latitude, Longitude, Percent, Power,
-    PropulsionGain, PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond,
-    STANDARD_GRAVITY_MPS2, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
-    TimestampTicks, Torque, VescSeconds, Voltage,
+    DistancePerEnergy, Energy, EnergyPerDistance, Finite, Frequency, Latitude, Longitude,
+    NonFiniteValueError, Percent, Power, PropulsionGain, PropulsionGainError, Ratio, Resistance,
+    Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2, SampleRate, SignedRatio, Speed, SystemTicks,
+    Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
 };
 
 macro_rules! assert_f32_eq {
@@ -22,6 +22,35 @@ macro_rules! assert_f64_eq {
         let expected: f64 = $expected;
         assert_eq!(actual.to_bits(), expected.to_bits());
     };
+}
+
+#[test]
+fn finite_values_accept_finite_scalars_and_reject_non_finite_scalars() {
+    let voltage = Voltage::from_volts(12.5);
+    assert_eq!(
+        Finite::try_new(voltage).expect("finite voltage").get(),
+        voltage
+    );
+    assert_eq!(
+        voltage.checked_finite().expect("finite voltage").get(),
+        voltage
+    );
+
+    let latitude = Latitude::from_degrees(40.0);
+    assert_eq!(
+        latitude.checked_finite().expect("finite latitude").get(),
+        latitude
+    );
+
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let voltage = Voltage::from_volts(value);
+        assert_eq!(voltage.checked_finite(), Err(NonFiniteValueError));
+        assert_eq!(Finite::try_new(voltage), Err(NonFiniteValueError));
+
+        let latitude = Latitude::from_degrees(f64::from(value));
+        assert_eq!(latitude.checked_finite(), Err(NonFiniteValueError));
+        assert_eq!(Finite::try_new(latitude), Err(NonFiniteValueError));
+    }
 }
 
 #[test]

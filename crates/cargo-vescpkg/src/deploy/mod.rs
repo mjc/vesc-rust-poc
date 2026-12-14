@@ -14,7 +14,8 @@ pub use control_loop::{
 pub use fob::{
     ContactDumpAction, FobContactDumpReport, FobContactLogReport, FobContactLogSample,
     FobContactLogStreamOutcome, FobLogReport, FobLogSample, FobTrailConfigProbeReport,
-    FobTrailDumpReport, FobTrailLogReport, FobTrailLogSample, decode_trail_contact_data_page,
+    FobTrailDumpReport, FobTrailLogReport, FobTrailLogSample, TrailConfigReadReport,
+    TrailConfigUpdateReport, TrailDumpAction, decode_trail_contact_data_page,
     decode_trail_tuning_data_page, run_fob_contact_dump_probe, run_fob_contact_log_probe,
     run_fob_contact_log_stream, run_fob_log_probe, run_fob_trail_config_get,
     run_fob_trail_config_update, run_fob_trail_dump_probe, run_fob_trail_log_probe,

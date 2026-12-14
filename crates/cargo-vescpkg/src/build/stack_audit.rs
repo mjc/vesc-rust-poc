@@ -43,14 +43,52 @@ pub(super) struct DisassembledCallee {
     name: String,
 }
 
+pub(super) enum DisassembledFunction {
+    Parsed(ParsedFunction),
+    Unparsed(UnparsedFunction),
+}
+
+pub(super) struct ParsedFunction {
+    pub(super) address: Option<u64>,
+    pub(super) name: String,
+    pub(super) instructions: Vec<ParsedInstruction>,
+    pub(super) stack_bytes: usize,
+    pub(super) callees: Vec<DisassembledCallee>,
+}
+
+pub(super) struct UnparsedFunction {
+    pub(super) address: Option<u64>,
+    pub(super) name: String,
+    pub(super) error: String,
+}
+
+impl DisassembledFunction {
+    fn name(&self) -> &str {
+        match self {
+            Self::Parsed(function) => &function.name,
+            Self::Unparsed(function) => &function.name,
+        }
+    }
+    fn address(&self) -> Option<u64> {
+        match self {
+            Self::Parsed(function) => function.address,
+            Self::Unparsed(function) => function.address,
+        }
+    }
+    fn instructions(&self) -> &[ParsedInstruction] {
+        match self {
+            Self::Parsed(function) => &function.instructions,
+            Self::Unparsed(_) => &[],
+        }
+    }
+}
+
 #[derive(Default)]
-pub(super) struct DisassembledFunction {
+struct FunctionBuilder {
     address: Option<u64>,
     name: String,
     instructions: Vec<ParsedInstruction>,
     parse_error: Option<String>,
-    stack_bytes: usize,
-    callees: Vec<DisassembledCallee>,
 }
 
 pub(super) fn validate_native_stack_report(
@@ -111,15 +149,14 @@ fn instruction_mnemonic<'a>(fields: &[&'a str]) -> Option<(usize, &'a str)> {
 fn numbered_register(register: &str) -> Option<(char, usize)> {
     let mut characters = register.chars();
     let class = characters.next()?;
-    matches!(class, 'r' | 's' | 'd' | 'q')
-        .then(|| {
-            characters
-                .as_str()
-                .parse()
-                .ok()
-                .map(|number| (class, number))
-        })
-        .flatten()
+    match class {
+        'r' | 's' | 'd' | 'q' => characters
+            .as_str()
+            .parse()
+            .ok()
+            .map(|number| (class, number)),
+        _ => None,
+    }
 }
 
 fn register_width(class: char) -> usize {
@@ -986,27 +1023,34 @@ fn solve_function_stack_cfg_from(
     Ok((stack_bytes, callees))
 }
 
-fn finalize_disassembled_function(
-    function: &mut DisassembledFunction,
-    instructions: Vec<ParsedInstruction>,
-) {
-    if function.parse_error.is_none() {
-        match solve_function_stack_cfg_from(&function.name, function.address, &instructions, 0) {
-            Ok((stack_bytes, callees)) => {
-                function.stack_bytes = stack_bytes;
-                function.callees = callees;
-            }
-            Err(BuildError(error)) => {
-                function.parse_error = Some(error);
-            }
-        }
+fn finalize_disassembled_function(function: FunctionBuilder) -> DisassembledFunction {
+    if let Some(error) = function.parse_error {
+        return DisassembledFunction::Unparsed(UnparsedFunction {
+            address: function.address,
+            name: function.name,
+            error,
+        });
     }
-    function.instructions = instructions;
+    match solve_function_stack_cfg_from(&function.name, function.address, &function.instructions, 0)
+    {
+        Ok((stack_bytes, callees)) => DisassembledFunction::Parsed(ParsedFunction {
+            address: function.address,
+            name: function.name,
+            instructions: function.instructions,
+            stack_bytes,
+            callees,
+        }),
+        Err(BuildError(error)) => DisassembledFunction::Unparsed(UnparsedFunction {
+            address: function.address,
+            name: function.name,
+            error,
+        }),
+    }
 }
 
 pub(super) fn disassembled_functions(report: &str) -> Vec<DisassembledFunction> {
     let mut functions = Vec::new();
-    let mut current_instructions = Vec::new();
+    let mut current: Option<FunctionBuilder> = None;
 
     for line in report.lines() {
         let line = line.trim_end();
@@ -1017,25 +1061,25 @@ pub(super) fn disassembled_functions(report: &str) -> Vec<DisassembledFunction> 
                 .all(|character| character.is_ascii_hexdigit())
             && let Some(name) = name.strip_suffix(">:")
         {
-            if let Some(prev) = functions.last_mut() {
-                finalize_disassembled_function(prev, std::mem::take(&mut current_instructions));
+            if let Some(prev) = current.take() {
+                functions.push(finalize_disassembled_function(prev));
             }
-            functions.push(DisassembledFunction {
+            current = Some(FunctionBuilder {
                 address: u64::from_str_radix(address, 16).ok(),
                 name: name.to_owned(),
-                ..DisassembledFunction::default()
+                ..FunctionBuilder::default()
             });
             continue;
         }
 
-        let Some(function) = functions.last_mut() else {
+        let Some(function) = current.as_mut() else {
             continue;
         };
         if function.parse_error.is_some() {
             continue;
         }
         match parse_instruction_line(&function.name, line) {
-            Ok(Some(parsed)) => current_instructions.push(parsed),
+            Ok(Some(parsed)) => function.instructions.push(parsed),
             Ok(None) => {}
             Err(BuildError(error)) => {
                 function.parse_error = Some(error);
@@ -1043,8 +1087,8 @@ pub(super) fn disassembled_functions(report: &str) -> Vec<DisassembledFunction> 
         }
     }
 
-    if let Some(last) = functions.last_mut() {
-        finalize_disassembled_function(last, current_instructions);
+    if let Some(last) = current {
+        functions.push(finalize_disassembled_function(last));
     }
 
     functions
@@ -1083,17 +1127,20 @@ impl StackAuditCache {
         let Some(function) = functions.get(node.0) else {
             return Ok((0, Vec::new()));
         };
-        if let Some(error) = &function.parse_error {
-            return Err(BuildError(error.clone()));
-        }
+        let parsed = match function {
+            DisassembledFunction::Parsed(parsed) => parsed,
+            DisassembledFunction::Unparsed(unparsed) => {
+                return Err(BuildError(unparsed.error.clone()));
+            }
+        };
         if node.1 == 0 {
-            return Ok((function.stack_bytes, function.callees.clone()));
+            return Ok((parsed.stack_bytes, parsed.callees.clone()));
         }
         let cached = self.sub_entries.entry(node).or_insert_with(|| {
             solve_function_stack_cfg_from(
-                &function.name,
-                function.address,
-                &function.instructions,
+                &parsed.name,
+                parsed.address,
+                &parsed.instructions,
                 node.1,
             )
             .map(|(stack_bytes, callees)| NodeSummary {
@@ -1117,13 +1164,13 @@ impl StackAuditCache {
             .and_then(|addr| {
                 functions
                     .iter()
-                    .position(|candidate| candidate.address == Some(addr))
+                    .position(|candidate| candidate.address() == Some(addr))
             })
             .or_else(|| {
                 callee.target_address.and_then(|addr| {
                     functions.iter().position(|candidate| {
                         candidate
-                            .instructions
+                            .instructions()
                             .iter()
                             .any(|insn| insn.address == Some(addr))
                     })
@@ -1132,15 +1179,15 @@ impl StackAuditCache {
             .or_else(|| {
                 functions
                     .iter()
-                    .position(|candidate| candidate.name == callee.name)
+                    .position(|candidate| candidate.name() == callee.name)
             })?;
         let target_fn = &functions[target_fn_idx];
         let start_idx = callee
             .target_address
-            .filter(|&addr| Some(addr) != target_fn.address)
+            .filter(|&addr| Some(addr) != target_fn.address())
             .and_then(|addr| {
                 target_fn
-                    .instructions
+                    .instructions()
                     .iter()
                     .position(|insn| insn.address == Some(addr))
             })
@@ -1226,7 +1273,7 @@ impl StackAuditCache {
                             if edge_live > 0 {
                                 let name = functions
                                     .get(member.0)
-                                    .map_or("<unknown>", |f| f.name.as_str());
+                                    .map_or("<unknown>", DisassembledFunction::name);
                                 return Err(BuildError(format!(
                                     "recursive call cycle through `{name}` adds {edge_live} bytes of stack per iteration"
                                 )));
@@ -1264,7 +1311,7 @@ fn find_function_by_audit_addr(
     let target = u64::from(func_addr);
     functions
         .iter()
-        .position(|function| function.address == Some(target))
+        .position(|function| function.address() == Some(target))
         .ok_or_else(|| {
             BuildError(format!(
                 "stack-audit record references missing function at address {func_addr:#x}"
@@ -1287,16 +1334,19 @@ pub(super) fn validate_loader_init_stack_functions(
     for (index, initializer) in functions
         .iter()
         .enumerate()
-        .filter(|(_, function)| ["init", "package_lib_init"].contains(&function.name.as_str()))
+        .filter(|(_, function)| ["init", "package_lib_init"].contains(&function.name()))
     {
         checked = true;
-        if let Some(error) = &initializer.parse_error {
-            return Err(BuildError(error.clone()));
-        }
-        if initializer.stack_bytes > LOADER_INIT_STACK_BUDGET {
+        let parsed = match initializer {
+            DisassembledFunction::Parsed(parsed) => parsed,
+            DisassembledFunction::Unparsed(unparsed) => {
+                return Err(BuildError(unparsed.error.clone()));
+            }
+        };
+        if parsed.stack_bytes > LOADER_INIT_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} uses {} bytes of stack; VESC native library init permits at most the {LOADER_INIT_STACK_BUDGET}-byte package budget within its {VESC_EVALUATOR_USABLE_STACK_BYTES} bytes of usable stack",
-                initializer.name, initializer.stack_bytes,
+                parsed.name, parsed.stack_bytes,
             )));
         }
 
@@ -1304,7 +1354,7 @@ pub(super) fn validate_loader_init_stack_functions(
         if call_chain_bytes > LOADER_INIT_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of stack, exceeding the {LOADER_INIT_STACK_BUDGET}-byte package init budget ({VESC_EVALUATOR_FIRMWARE_STACK_RESERVE_BYTES} bytes reserved for LispBM within VESC's {VESC_EVALUATOR_USABLE_STACK_BYTES}-byte eval_thread_wa)",
-                initializer.name,
+                parsed.name,
             )));
         }
     }
@@ -1336,7 +1386,7 @@ pub(super) fn validate_app_data_callback_stack_functions(
         }
     }
     for (index, function) in functions.iter().enumerate() {
-        let stem = strip_rust_symbol_hash(&function.name);
+        let stem = strip_rust_symbol_hash(function.name());
         if stem.ends_with("app_data_callback")
             || stem.ends_with("custom_config_set")
             || stem.ends_with("custom_config_get")
@@ -1350,7 +1400,7 @@ pub(super) fn validate_app_data_callback_stack_functions(
         if call_chain_bytes > APP_DATA_CALLBACK_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of stack; cargo-vescpkg permits at most {APP_DATA_CALLBACK_STACK_BUDGET} package bytes so {VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES} bytes remain within VESC's {VESC_PACKET_THREAD_STACK_BYTES}-byte UART/USB packet thread",
-                callback.name,
+                callback.name(),
             )));
         }
     }
@@ -1376,7 +1426,7 @@ pub(super) fn validate_imu_callback_stack_functions(
         }
     }
     for (index, function) in functions.iter().enumerate() {
-        if strip_rust_symbol_hash(&function.name).ends_with("imu_read_callback") {
+        if strip_rust_symbol_hash(function.name()).ends_with("imu_read_callback") {
             indices.insert(index);
         }
     }
@@ -1386,7 +1436,7 @@ pub(super) fn validate_imu_callback_stack_functions(
         if call_chain_bytes > VESC_IMU_CALLBACK_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding cargo-vescpkg's {VESC_IMU_CALLBACK_STACK_BUDGET}-byte IMU callback budget; {VESC_IMU_FIRMWARE_STACK_RESERVE_BYTES} bytes remain within VESC's {VESC_IMU_THREAD_STACK_BYTES}-byte IMU thread",
-                callback.name,
+                callback.name(),
             )));
         }
     }
@@ -1420,33 +1470,33 @@ pub(super) fn validate_firmware_thread_stack_functions(
             .ok_or_else(|| {
                 BuildError(format!(
                     "{} declares a {working_area_bytes}-byte working area below the {F407_THREAD_OVERHEAD_BYTES}-byte ChibiOS overhead",
-                    thread.name
+                    thread.name()
                 ))
             })?;
         let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > usable_budget {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding its {usable_budget}-byte usable stack budget ({working_area_bytes}-byte working area minus {F407_THREAD_OVERHEAD_BYTES}-byte ChibiOS overhead)",
-                thread.name,
+                thread.name(),
             )));
         }
         audited_indices.insert(index);
     }
 
     for (index, thread) in functions.iter().enumerate().filter(|(idx, function)| {
-        !audited_indices.contains(idx) && function.name.contains("firmware_thread_entry")
+        !audited_indices.contains(idx) && function.name().contains("firmware_thread_entry")
     }) {
         if require_thread_audit {
             return Err(BuildError(format!(
                 "firmware thread entrypoint `{}` is missing a `.vescpkg.stack_audit` ThreadSpawn record",
-                thread.name
+                thread.name()
             )));
         }
         let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > FIRMWARE_THREAD_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding cargo-vescpkg's {FIRMWARE_THREAD_STACK_BUDGET}-byte spawned thread budget",
-                thread.name,
+                thread.name(),
             )));
         }
     }
@@ -1467,13 +1517,13 @@ pub(super) fn validate_lbm_extension_stack_functions(
     for (index, extension) in functions
         .iter()
         .enumerate()
-        .filter(|(_, function)| function.name.contains("lbm_extension_handler"))
+        .filter(|(_, function)| function.name().contains("lbm_extension_handler"))
     {
         let call_chain_bytes = cache.stack_through_index(index, functions)?;
         if call_chain_bytes > LOADER_INIT_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of stack, exceeding the {LOADER_INIT_STACK_BUDGET}-byte LispBM extension budget within VESC's {VESC_EVALUATOR_USABLE_STACK_BYTES}-byte eval_thread_wa",
-                extension.name,
+                extension.name(),
             )));
         }
     }

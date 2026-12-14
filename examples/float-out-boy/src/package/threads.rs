@@ -9,7 +9,7 @@ use core::time::Duration;
 use vescpkg_rs::prelude::{TimestampTicks, VescSeconds};
 use vescpkg_rs::{
     AdcVoltage, AnalogPin, DigitalPin, FirmwareThreads, FixedRateLoopTiming, Imu, MotorOutput,
-    MotorTelemetry, OdometerMeters, ThreadPriority,
+    MotorTelemetry, OdometerMeters, ReadToken, ThreadPriority,
 };
 
 // C map: `LEDS_REFRESH_RATE` is `30` at `third_party/float-out-boy/src/leds.h:26`;
@@ -48,10 +48,9 @@ pub(crate) struct FloatOutBoyMainThreadTick {
     pub(crate) beeper_pin_level: Option<vescpkg_rs::DigitalOutputLevel>,
 }
 
-#[derive(Clone, Copy)]
 struct FloatOutBoyMainThreadPrepare {
     alert_level: Option<crate::beeper::FloatOutBoyBeeperLevel>,
-    restore_flywheel_config: bool,
+    config_read_token: Option<ReadToken>,
     foc_audio: Option<super::state::FloatOutBoyHapticAudioCommand>,
 }
 
@@ -70,7 +69,7 @@ fn prepare_float_out_boy_main_thread_tick(
     // C calls `beeper_update` before its state switch at
     // `third_party/float-out-boy/src/main.c:776-824`.
     let alert_level = state.tick_beeper_at(system_time_ticks);
-    let (restore_flywheel_config, foc_audio) = state.refresh_main_loop_runtime_state_elapsed(
+    let (config_read_token, foc_audio) = state.refresh_main_loop_runtime_state_elapsed(
         telemetry,
         imu,
         motor,
@@ -80,14 +79,14 @@ fn prepare_float_out_boy_main_thread_tick(
     );
     FloatOutBoyMainThreadPrepare {
         alert_level,
-        restore_flywheel_config,
+        config_read_token,
         foc_audio,
     }
 }
 
 fn finish_float_out_boy_main_thread_tick(
     state: &mut FloatOutBoyPackageState,
-    prepared: FloatOutBoyMainThreadPrepare,
+    prepared: &FloatOutBoyMainThreadPrepare,
 ) -> FloatOutBoyMainThreadTick {
     let beeper_level = state.take_beeper_level().or(prepared.alert_level);
 
@@ -187,7 +186,7 @@ fn prepare_main_thread_state_tick(
     // the unlocked controller-input sample cannot appear to be in the future.
     let system_time_ticks = now();
     state.refresh_controller_input(inputs.input, system_time_ticks, input_elapsed());
-    let mut prepared = prepare_float_out_boy_main_thread_tick(
+    let prepared = prepare_float_out_boy_main_thread_tick(
         state,
         inputs.telemetry,
         inputs.imu,
@@ -196,16 +195,12 @@ fn prepare_main_thread_state_tick(
         system_time_ticks,
         inputs.elapsed,
     );
-    if prepared.restore_flywheel_config {
-        prepared.restore_flywheel_config = state.begin_config_eeprom_read();
-    }
-    if !prepared.restore_flywheel_config
+    if prepared.config_read_token.is_none()
         && !state.deferred_config_persistence_ready(system_time_ticks)
     {
-        MainThreadTickOutcome::Finished(
-            finish_float_out_boy_main_thread_tick(state, prepared),
-            prepared.foc_audio,
-        )
+        let foc_audio = prepared.foc_audio;
+        let tick = finish_float_out_boy_main_thread_tick(state, &prepared);
+        MainThreadTickOutcome::Finished(tick, foc_audio)
     } else {
         MainThreadTickOutcome::Pending {
             system_time_ticks,
@@ -218,29 +213,32 @@ fn prepare_main_thread_state_tick(
 fn finish_pending_main_thread_tick(
     ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
     system_time_ticks: TimestampTicks,
-    prepared: FloatOutBoyMainThreadPrepare,
+    mut prepared: FloatOutBoyMainThreadPrepare,
 ) -> Option<FloatOutBoyMainThreadTick> {
-    if prepared.restore_flywheel_config {
+    if let Some(token) = prepared.config_read_token.take() {
         let loaded = ctx.with_effects(super::state::load_persisted_config);
         let now = ctx.firmware().clock().now();
         let _ = ctx.with_state_mut(|state| {
             state.begin_restore_persisted_config(&loaded, now);
-            state.finish_config_eeprom_read();
+            state.finish_config_eeprom_read(token);
         });
         let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
         let _ = ctx.with_state_mut(|state| state.finish_configure_active(migration));
     }
 
-    if let Some(config) = ctx
+    if let Some((stored, token)) = ctx
         .with_state_mut(|state| state.begin_deferred_config_persistence(system_time_ticks))
         .flatten()
+        .map(|(config, token)| {
+            let stored =
+                ctx.with_effects(|effects| super::state::store_persisted_config(effects, &config));
+            (stored, token)
+        })
     {
-        let stored =
-            ctx.with_effects(|effects| super::state::store_persisted_config(effects, &config));
         let migration = ctx.with_effects(super::state::migrate_legacy_firmware_imu_settings);
         let finished_at = ctx.firmware().clock().now();
         let _ = ctx.with_state_mut(|state| {
-            state.finish_config_persistence(&config, stored, finished_at);
+            state.finish_config_persistence(token, stored, finished_at);
             #[cfg(test)]
             state.record_firmware_imu_migration(migration);
         });
@@ -248,7 +246,7 @@ fn finish_pending_main_thread_tick(
         let _ = migration;
     }
 
-    ctx.with_state_mut(|state| finish_float_out_boy_main_thread_tick(state, prepared))
+    ctx.with_state_mut(|state| finish_float_out_boy_main_thread_tick(state, &prepared))
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -339,7 +337,7 @@ impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
                             elapsed,
                         },
                         || firmware.clock().now(),
-                        || firmware.clock().timer_elapsed_since(input.sampled_at),
+                        || firmware.clock().timer_elapsed_since(input.sampled_at()),
                     )
                 });
 

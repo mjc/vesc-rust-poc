@@ -13,6 +13,41 @@ use super::{
 };
 
 #[test]
+fn builder_only_creates_complete_artifact_subreports() {
+    let report = build_size_report_from_parts(SizeReportParts {
+        label: "artifacts".to_owned(),
+        elf_path: None,
+        flat_bin: None,
+        package: None,
+        elf: None,
+        disassembly: None,
+        disassembly_status: DisassemblyStatus::NotApplicable,
+        compare: None,
+        top_symbols_limit: 0,
+    });
+    assert!(report.elf().is_none());
+    assert!(report.flat_binary().is_none());
+
+    let path = PathBuf::from("package_lib.bin");
+    let report = build_size_report_from_parts(SizeReportParts {
+        label: "flat only".to_owned(),
+        elf_path: None,
+        flat_bin: Some((path.clone(), 3, "digest".to_owned())),
+        package: None,
+        elf: None,
+        disassembly: None,
+        disassembly_status: DisassemblyStatus::NotApplicable,
+        compare: None,
+        top_symbols_limit: 0,
+    });
+    let flat = report.flat_binary().expect("complete flat report");
+    assert_eq!(flat.path(), path);
+    assert_eq!(flat.bytes(), 3);
+    assert_eq!(flat.sha256(), "digest");
+    assert!(report.elf().is_none());
+}
+
+#[test]
 fn sha256_matches_nist_vectors() {
     assert_eq!(
         sha256_hex(b""),
@@ -120,24 +155,25 @@ d00: 4770 bx lr\n";
         top_symbols_limit: 10,
     });
 
-    assert_eq!(report.config_xml_symbol_count, 1);
-    assert_eq!(report.double_soft_float_bytes, 864);
-    assert_eq!(report.double_float_call_paths.len(), 1);
+    let elf_report = report.elf().expect("ELF report present");
+    assert_eq!(elf_report.config_xml_symbol_count(), 1);
+    assert_eq!(elf_report.double_soft_float_bytes(), 864);
+    assert_eq!(elf_report.double_float_call_paths().len(), 1);
     assert_eq!(
-        report.double_float_call_paths[0].direct_callers,
+        elf_report.double_float_call_paths()[0].direct_callers,
         vec!["vesc_example_float_out_boy::balance::balance_step"]
     );
     assert_eq!(
-        report.double_float_call_paths[0].call_chains,
+        elf_report.double_float_call_paths()[0].call_chains,
         vec![vec![
             "vescpkg_rs::thread::firmware_thread_entry".to_owned(),
             "vesc_example_float_out_boy::balance::balance_step".to_owned(),
             "__adddf3".to_owned(),
         ]]
     );
-    assert_eq!(report.thread_entries.len(), 1);
+    assert_eq!(elf_report.thread_entries().len(), 1);
     assert_eq!(
-        report.thread_entries[0].top_children,
+        elf_report.thread_entries()[0].top_children,
         vec![CalleeSize {
             name: "vesc_example_float_out_boy::balance::balance_step".to_owned(),
             size: Some(800),
@@ -201,7 +237,7 @@ fn compares_two_vescpkg_archives_and_unpacks_lisp_imports() {
         compare: Some(upstream),
         top_symbols_limit: 10,
     });
-    let cmp = report.comparison.as_ref().expect("comparison present");
+    let cmp = report.comparison().expect("comparison present");
     assert_eq!(cmp.native_payload_delta_bytes, Some(548));
     let text = format_text_report(&report);
     assert!(text.contains("Upstream Comparison (Refloat)"));
@@ -452,11 +488,15 @@ e00: 4770 bx lr\n";
     });
 
     assert!(
-        report.thread_entries.is_empty(),
+        report
+            .elf()
+            .expect("ELF report present")
+            .thread_entries()
+            .is_empty(),
         "non-func symbol must not be emitted as a thread entry"
     );
-    assert_eq!(report.double_float_call_paths.len(), 2);
-    for entry in &report.double_float_call_paths {
+    assert_eq!(report.elf().unwrap().double_float_call_paths().len(), 2);
+    for entry in report.elf().unwrap().double_float_call_paths() {
         assert_eq!(entry.direct_callers, vec!["pkg::mid_step"]);
         assert_eq!(
             entry.call_chains,
@@ -628,9 +668,9 @@ fn distinguishes_stripped_elf_and_preserves_double_soft_float_alias_on_dedup() {
         compare: None,
         top_symbols_limit: 10,
     });
-    assert_eq!(stripped_report.has_symbol_table, Some(false));
+    assert!(!stripped_report.elf().unwrap().has_symbol_table());
     assert_eq!(
-        stripped_report.disassembly_status,
+        stripped_report.elf().unwrap().disassembly_status(),
         DisassemblyStatus::ToolUnavailable
     );
     let stripped_text = format_text_report(&stripped_report);
@@ -776,9 +816,9 @@ d00: 4770 bx lr\n";
         top_symbols_limit: 10,
     });
 
-    assert_eq!(report.thread_entries.len(), 1);
+    assert_eq!(report.elf().unwrap().thread_entries().len(), 1);
     assert_eq!(
-        report.thread_entries[0].top_children,
+        report.elf().unwrap().thread_entries()[0].top_children,
         vec![
             CalleeSize {
                 name: "pkg::helper".to_owned(),
@@ -790,9 +830,9 @@ d00: 4770 bx lr\n";
             },
         ]
     );
-    assert_eq!(report.double_float_call_paths.len(), 1);
+    assert_eq!(report.elf().unwrap().double_float_call_paths().len(), 1);
     assert_eq!(
-        report.double_float_call_paths[0].call_chains,
+        report.elf().unwrap().double_float_call_paths()[0].call_chains,
         vec![vec![
             "vescpkg_rs::thread::firmware_thread_entry".to_owned(),
             "pkg::helper".to_owned(),

@@ -83,6 +83,15 @@ macro_rules! scalar_unit {
                 self.0.is_finite()
             }
 
+            /// Return a finite-value witness for this measurement.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`crate::NonFiniteValueError`] when this value is `NaN` or infinite.
+            pub fn checked_finite(self) -> Result<crate::Finite<Self>, crate::NonFiniteValueError> {
+                crate::Finite::try_new(self)
+            }
+
             /// Return the smaller same-unit value.
             #[must_use]
             pub fn min(self, rhs: Self) -> Self {
@@ -110,6 +119,12 @@ macro_rules! scalar_unit {
                 } else {
                     self
                 }
+            }
+        }
+
+        impl crate::FiniteScalarValue for $name {
+            fn is_finite_value(self) -> bool {
+                self.is_finite()
             }
         }
 
@@ -243,6 +258,21 @@ macro_rules! scalar_unit_f64 {
             #[must_use]
             pub const fn is_finite(self) -> bool {
                 self.0.is_finite()
+            }
+
+            /// Return a finite-value witness for this measurement.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`crate::NonFiniteValueError`] when this value is `NaN` or infinite.
+            pub fn checked_finite(self) -> Result<crate::Finite<Self>, crate::NonFiniteValueError> {
+                crate::Finite::try_new(self)
+            }
+        }
+
+        impl crate::FiniteScalarValue for $name {
+            fn is_finite_value(self) -> bool {
+                self.is_finite()
             }
         }
     };

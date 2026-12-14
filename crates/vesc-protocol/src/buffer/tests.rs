@@ -1,5 +1,5 @@
 use super::{
-    BeReader, BeWriter, CursorError, FixedBuffer, LeReader, LeWriter, ReadBoolError,
+    BeReader, BeWriter, CursorError, FixedBuffer, LeReader, LeWriter, Overflow, ReadBoolError,
     append_float32_auto, append_i16, append_i32, append_u32, decode_wire_bool, flag_if,
     float16_auto_bits, read_float32_auto, read_i32, read_u32, saturating_round_f32_to_i16,
     saturating_trunc_f32_to_i16, saturating_trunc_f32_to_u8, saturating_trunc_f32_to_u32,
@@ -86,6 +86,54 @@ fn fixed_buffer_preserves_incrementing_partial_overflow_writes() {
 
     assert_eq!(packet.as_bytes(), [0x12, 0x34, 0x56, 0x78, 0x9a]);
     assert_eq!(packet.len(), 7);
+    assert_eq!(packet.stored_len(), 5);
+    assert_eq!(packet.attempted_len(), 7);
+    assert!(packet.is_overflowed());
+    assert_eq!(
+        packet.finish(),
+        Err(Overflow {
+            capacity: 5,
+            stored_len: 5,
+            attempted_len: 7
+        })
+    );
+}
+
+#[test]
+fn fixed_buffer_finish_returns_stored_bytes_when_within_capacity() {
+    let mut packet = FixedBuffer::<4>::new();
+    packet.extend(&[0x12, 0x34, 0x56]);
+
+    assert_eq!(packet.finish(), Ok(&[0x12, 0x34, 0x56][..]));
+    assert_eq!(packet.stored_len(), 3);
+    assert_eq!(packet.attempted_len(), 3);
+    assert!(!packet.is_overflowed());
+    assert_eq!(packet.remaining(), 1);
+}
+
+#[test]
+fn fixed_buffer_overflow_lengths_track_attempts_without_exceeding_capacity() {
+    let mut empty = FixedBuffer::<0>::new();
+    empty.push(0xaa);
+    assert_eq!(empty.stored_len(), 0);
+    assert_eq!(empty.attempted_len(), 1);
+    assert!(empty.is_overflowed());
+    assert_eq!(
+        empty.finish(),
+        Err(Overflow {
+            capacity: 0,
+            stored_len: 0,
+            attempted_len: 1
+        })
+    );
+
+    let mut packet = FixedBuffer::<2>::new();
+    packet.extend_fixed::<5>(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+    assert_eq!(packet.as_bytes(), &[0x01, 0x02]);
+    assert_eq!(packet.stored_len(), 2);
+    assert_eq!(packet.attempted_len(), 5);
+    assert!(packet.stored_len() <= 2);
+    assert!(packet.is_overflowed());
 }
 
 #[test]

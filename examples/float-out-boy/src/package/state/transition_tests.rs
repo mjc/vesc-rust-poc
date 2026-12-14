@@ -294,6 +294,16 @@ fn app_data_running_flywheel_pressed_footpad_stops_like_upstream_fix() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Flywheel,
     ));
+    state
+        .flywheel
+        .activate(crate::config::FloatOutBoyFlywheelConfig {
+            kp_raw: 0,
+            kp2_raw: 0,
+            duty_angle_raw: 0,
+            duty_threshold_raw: 0,
+            duty_speed_half_deg_s: 10,
+            relaxed_roll: false,
+        });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -1126,7 +1136,7 @@ fn reverse_stop_no_footpads_refreshes_dirty_landing_window_and_ready_ticks_do_no
 
     // An intermediate Ready tick with no footpads must not extend the 1 s dirty-landing window.
     telemetry.set_imu_attitude(Angle::ZERO, Angle::ZERO, Angle::ZERO);
-    let mut expiring_state = state;
+    let mut expiring_state = state.clone();
     assert_eq!(
         tick_ready_engagement(&mut state, &telemetry, TimestampTicks::from_ticks(105_000),),
         FloatOutBoyRunState::Ready
@@ -1445,6 +1455,16 @@ fn flywheel_footpad_press_latches_abort_even_when_roll_fault_expires() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Flywheel,
     ));
+    state
+        .flywheel
+        .activate(crate::config::FloatOutBoyFlywheelConfig {
+            kp_raw: 0,
+            kp2_raw: 0,
+            duty_angle_raw: 0,
+            duty_threshold_raw: 0,
+            duty_speed_half_deg_s: 10,
+            relaxed_roll: false,
+        });
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,

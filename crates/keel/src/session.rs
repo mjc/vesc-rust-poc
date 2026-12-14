@@ -139,9 +139,8 @@ impl Session {
         self.sync_config_image();
         self.generation = self.generation.wrapping_add(1);
         self.config_revision = self.config_revision.wrapping_add(1);
-        let _replaced = self
-            .eeprom_persist
-            .request((self.settings, self.config_revision), false);
+        self.eeprom_persist
+            .request((self.settings, self.config_revision));
         Ok(())
     }
     pub(crate) fn apply_loaded_settings(&mut self, loaded: settings::LoadedSettings) {
@@ -178,13 +177,13 @@ impl Session {
 
     pub(crate) fn record_persistence_result(
         &mut self,
-        saved_settings: settings::KeelSettings,
+        token: vescpkg_rs::WriteToken,
         saved_revision: u32,
-        stored: bool,
+        outcome: vescpkg_rs::WriteOutcome,
     ) {
-        self.eeprom_persist
-            .finish((saved_settings, saved_revision), stored);
-        if stored {
+        if self.eeprom_persist.finish(token, outcome).is_ok()
+            && outcome == vescpkg_rs::WriteOutcome::Stored
+        {
             self.saved_config_revision = Some(saved_revision);
         }
     }

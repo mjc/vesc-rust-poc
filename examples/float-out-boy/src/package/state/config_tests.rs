@@ -29,12 +29,19 @@ fn persist_deferred_config_for_test(
     firmware: &FirmwareTest,
     now: TimestampTicks,
 ) -> bool {
-    let Some(config) = state.begin_deferred_config_persistence(now) else {
+    let Some((stored, token)) =
+        state
+            .begin_deferred_config_persistence(now)
+            .map(|(config, token)| {
+                let stored = firmware
+                    .with_effects(|effects| super::store_persisted_config(effects, &config));
+                (stored, token)
+            })
+    else {
         return false;
     };
-    let stored = firmware.with_effects(|effects| super::store_persisted_config(effects, &config));
     let migration = firmware.with_effects(super::migrate_legacy_firmware_imu_settings);
-    state.finish_config_persistence(&config, stored, now);
+    state.finish_config_persistence(token, stored, now);
     state.record_firmware_imu_migration(migration);
     true
 }
@@ -136,18 +143,20 @@ fn eeprom_read_and_write_phases_are_mutually_exclusive() {
         FloatOutBoyMode::Normal,
     ));
 
-    assert!(state.begin_config_eeprom_read());
+    let read_token = state.begin_config_eeprom_read().expect("read can begin");
     assert!(state.begin_active_config_persistence(now).is_none());
-    state.finish_config_eeprom_read();
+    state.finish_config_eeprom_read(read_token);
 
-    let config = state
+    let (_, write_token) = state
         .begin_active_config_persistence(now)
         .expect("a stopped state can begin a write");
-    assert!(!state.begin_config_eeprom_read());
-    state.finish_config_persistence(&config, true, now);
+    assert!(state.begin_config_eeprom_read().is_none());
+    state.finish_config_persistence(write_token, true, now);
 
-    assert!(state.begin_config_eeprom_read());
-    state.finish_config_eeprom_read();
+    let read_token = state
+        .begin_config_eeprom_read()
+        .expect("read can begin after write");
+    state.finish_config_eeprom_read(read_token);
 }
 
 #[test]
@@ -157,21 +166,26 @@ fn flywheel_and_handtest_restore_claim_eeprom_read_lock() {
             FloatOutBoyRunState::Ready,
             FloatOutBoyMode::Flywheel,
         ));
-    assert_eq!(
-        flywheel_state.prepare_flywheel_command(&[0x80, 0, 0, 0, 0, 0]),
-        Some(true)
-    );
+    let Some(super::PreparedConfigRestore::Read(token)) =
+        flywheel_state.prepare_flywheel_command(&[0x80, 0, 0, 0, 0, 0])
+    else {
+        panic!("flywheel stop should reserve a config read");
+    };
     assert!(flywheel_state.config_eeprom_operation_in_progress());
-    flywheel_state.finish_config_eeprom_read();
+    flywheel_state.finish_config_eeprom_read(token);
 
     let mut handtest_state =
         FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
             FloatOutBoyRunState::Ready,
             FloatOutBoyMode::HandTest,
         ));
-    assert_eq!(handtest_state.prepare_handtest_command(&[0]), Some(true));
+    let Some(super::PreparedConfigRestore::Read(token)) =
+        handtest_state.prepare_handtest_command(&[0])
+    else {
+        panic!("handtest disable should reserve a config read");
+    };
     assert!(handtest_state.config_eeprom_operation_in_progress());
-    handtest_state.finish_config_eeprom_read();
+    handtest_state.finish_config_eeprom_read(token);
 
     let telemetry = FirmwareTest::new();
     let imu = telemetry.imu();
@@ -199,7 +213,7 @@ fn config_restore_is_skipped_while_an_eeprom_write_is_in_progress() {
         FloatOutBoyRunState::Disabled,
         FloatOutBoyMode::Normal,
     ));
-    let config = state
+    let (_, write_token) = state
         .begin_active_config_persistence(now)
         .expect("a stopped state can begin a write");
     let active = state.active_config_image();
@@ -212,7 +226,7 @@ fn config_restore_is_skipped_while_an_eeprom_write_is_in_progress() {
     ));
     assert_eq!(state.active_config_image(), active);
 
-    state.finish_config_persistence(&config, true, now);
+    state.finish_config_persistence(write_token, true, now);
 }
 
 #[test]

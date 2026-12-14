@@ -12,6 +12,7 @@ use keel_sim::{
     units::{Distance, Mass},
 };
 use std::fmt::Write;
+use std::ops::RangeInclusive;
 
 #[cfg(test)]
 mod tests;
@@ -217,22 +218,33 @@ impl Trace {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Forward {
+pub(super) struct ForwardSetup {
     rider: f64,
     board: f64,
     height: f64,
     radius: f64,
 }
 
-impl Forward {
-    pub(super) fn parse(args: [&str; 4]) -> Option<Self> {
-        let [Some(rider), Some(board), Some(height), Some(radius)] =
-            args.map(|v| v.parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.))
-        else {
-            return None;
-        };
-        let total = rider + board;
-        (total.is_finite() && total > rider && total > board).then_some(Self {
+impl ForwardSetup {
+    const RIDER_RANGE: RangeInclusive<f64> = 1.0..=500.0;
+    const BOARD_RANGE: RangeInclusive<f64> = 1.0..=100.0;
+    const HEIGHT_RANGE: RangeInclusive<f64> = 0.1..=3.0;
+    const RADIUS_RANGE: RangeInclusive<f64> = 0.05..=1.0;
+
+    fn parse_field(raw: &str, range: &RangeInclusive<f64>, field: &str) -> Result<f64, String> {
+        raw.parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && range.contains(value))
+            .ok_or_else(|| format!("expected {field} in {range:?}, got {raw}"))
+    }
+
+    pub(super) fn parse(args: [&str; 4]) -> Result<Self, String> {
+        let [rider, board, height, radius] = args;
+        let rider = Self::parse_field(rider, &Self::RIDER_RANGE, "rider mass")?;
+        let board = Self::parse_field(board, &Self::BOARD_RANGE, "board mass")?;
+        let height = Self::parse_field(height, &Self::HEIGHT_RANGE, "COM height")?;
+        let radius = Self::parse_field(radius, &Self::RADIUS_RANGE, "rolling radius")?;
+        Ok(Self {
             rider,
             board,
             height,
@@ -267,7 +279,7 @@ impl Forward {
     }
 }
 
-fn sweep<const R: usize>(case: Case, setup: Option<Forward>) {
+fn sweep<const R: usize>(case: Case, setup: Option<ForwardSetup>) {
     for profile in [Profile::Original, Profile::Reduced] {
         for (name, mode) in [
             ("Predictive", Mode::Predictive),
@@ -360,7 +372,7 @@ fn matches_maneuver_for_grade(maneuver: Maneuver) -> bool {
 
 const HEADER: &str = "mass_kg,direction,rider_ms,rider_rate_gain_s,profile,controller,terrain,maneuver,status,peak_deck_deg,rms_a,limit_ms,release_ms,final_mean_deg,final_range_deg,final_peak_rate_deg_s,ankle_abs_work_j,settle_ms,paired_com_dv_mps,paired_ankle_rms_nm,paired_signed_ns,paired_abs_ns,final_axle_dv_mps,final_mean_accel_mps2";
 
-fn sweep_riders(mut case: Case, setup: Option<Forward>) {
+fn sweep_riders(mut case: Case, setup: Option<ForwardSetup>) {
     for gain in [0.05, 0.1, 0.2, 0.4] {
         case.rider_rate_gain = gain;
         sweep::<0>(case, setup);

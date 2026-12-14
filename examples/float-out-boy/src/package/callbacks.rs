@@ -99,11 +99,13 @@ fn handle_config_save_packet(
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
     let config = context.with_state_mut(|state| state.begin_active_config_persistence(now()));
-    if let Some(config) = config {
+    if let Some((stored, token)) = config.map(|(config, token)| {
         let stored =
             context.with_effects(|effects| super::state::store_persisted_config(effects, &config));
+        (stored, token)
+    }) {
         context.with_state_mut(|state| {
-            state.finish_config_persistence(&config, stored, now());
+            state.finish_config_persistence(token, stored, now());
         });
     }
     true
@@ -112,6 +114,7 @@ fn handle_config_save_packet(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn restore_persisted_config_in_context(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    token: vescpkg_rs::ReadToken,
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
     handtest_only: bool,
 ) {
@@ -124,7 +127,7 @@ fn restore_persisted_config_in_context(
             state.begin_restore_persisted_config(&loaded, restored_at);
             true
         };
-        state.finish_config_eeprom_read();
+        state.finish_config_eeprom_read(token);
         committed
     });
     finish_restored_config(context, committed);
@@ -135,10 +138,12 @@ fn handle_config_restore_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
-    if !context.with_state_mut(super::state::FloatOutBoyPackageState::begin_config_eeprom_read) {
+    let Some(token) =
+        context.with_state_mut(super::state::FloatOutBoyPackageState::begin_config_eeprom_read)
+    else {
         return true;
-    }
-    restore_persisted_config_in_context(context, now, false);
+    };
+    restore_persisted_config_in_context(context, token, now, false);
     true
 }
 
@@ -151,27 +156,36 @@ fn handle_lock_packet(
     let Some(disabled) = payload.first() else {
         return false;
     };
-    let can_read =
-        context.with_state_mut(|state| !state.is_running() && state.begin_config_eeprom_read());
-    if can_read {
+    let token = context.with_state_mut(|state| {
+        if state.is_running() {
+            None
+        } else {
+            state.begin_config_eeprom_read()
+        }
+    });
+    if let Some(read_token) = token {
         let mut loaded = context.with_effects(super::state::load_persisted_config);
-        let applied = context.with_state_mut(|state| {
+        let (applied, write_token) = context.with_state_mut(|state| {
             let applied = state.apply_lock_from_persisted(&mut loaded, *disabled != 0, now());
-            if !applied {
-                state.finish_config_eeprom_read();
-            }
-            applied
+            state.finish_config_eeprom_read(read_token);
+            let write_token = if applied {
+                state.begin_pending_config_write()
+            } else {
+                None
+            };
+            (applied, write_token)
         });
         if applied {
-            let stored = context.with_effects(|effects| {
-                super::state::store_persisted_config(effects, loaded.value())
+            let write_outcome = write_token.map(|(config, token)| {
+                let stored = context
+                    .with_effects(|effects| super::state::store_persisted_config(effects, &config));
+                (token, stored)
             });
             let migration =
                 context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
             context.with_state_mut(|state| {
-                state.finish_config_eeprom_read();
-                if stored {
-                    state.acknowledge_command_config_write(now());
+                if let Some((token, stored)) = write_outcome {
+                    state.finish_config_persistence(token, stored, now());
                 }
                 state.finish_configure_active(migration);
             });
@@ -186,12 +200,12 @@ fn handle_handtest_packet(
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
-    let Some(restore) = context.with_state_mut(|state| state.prepare_handtest_command(payload))
+    let Some(action) = context.with_state_mut(|state| state.prepare_handtest_command(payload))
     else {
         return false;
     };
-    if restore {
-        restore_persisted_config_in_context(context, now, true);
+    if let super::state::PreparedConfigRestore::Read(token) = action {
+        restore_persisted_config_in_context(context, token, now, true);
     }
     true
 }
@@ -202,12 +216,12 @@ fn handle_flywheel_packet(
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
 ) -> bool {
-    let Some(restore) = context.with_state_mut(|state| state.prepare_flywheel_command(payload))
+    let Some(action) = context.with_state_mut(|state| state.prepare_flywheel_command(payload))
     else {
         return false;
     };
-    if restore {
-        restore_persisted_config_in_context(context, now, false);
+    if let super::state::PreparedConfigRestore::Read(token) = action {
+        restore_persisted_config_in_context(context, token, now, false);
     }
     true
 }

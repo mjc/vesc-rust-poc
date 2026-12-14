@@ -9,28 +9,49 @@ use crate::loopback::LoopbackTarget;
 use crate::package_install::PackageInstallError;
 use crate::package_transport::{BtlePackageInstallTransport, FirmwareVersion};
 
-/// Decoded Trail Feel configuration response plus preflight firmware identity.
+/// Trail Feel configuration returned by a read operation.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FobTrailConfigProbeReport {
+pub struct TrailConfigReadReport {
     firmware_version: FirmwareVersion,
-    ack_status: Option<TrailConfigAckStatus>,
     config: TrailConfigV1,
 }
 
-impl FobTrailConfigProbeReport {
+impl TrailConfigReadReport {
     /// Return the firmware version captured before the request.
     #[must_use]
     pub const fn firmware_version(&self) -> FirmwareVersion {
         self.firmware_version
     }
 
-    /// Return the `SetTrailConfig` acknowledgement status when an update was sent.
+    /// Return the active device `TrailConfigV1`.
     #[must_use]
-    pub const fn ack_status(&self) -> Option<TrailConfigAckStatus> {
+    pub const fn config(&self) -> TrailConfigV1 {
+        self.config
+    }
+}
+
+/// Trail Feel configuration returned by an update operation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailConfigUpdateReport {
+    firmware_version: FirmwareVersion,
+    ack_status: TrailConfigAckStatus,
+    config: TrailConfigV1,
+}
+
+impl TrailConfigUpdateReport {
+    /// Return the firmware version captured before the update.
+    #[must_use]
+    pub const fn firmware_version(&self) -> FirmwareVersion {
+        self.firmware_version
+    }
+
+    /// Return the acknowledgement status for the update.
+    #[must_use]
+    pub const fn ack_status(&self) -> TrailConfigAckStatus {
         self.ack_status
     }
 
-    /// Return the active device `TrailConfigV1`.
+    /// Return the active device `TrailConfigV1` after the update.
     #[must_use]
     pub const fn config(&self) -> TrailConfigV1 {
         self.config
@@ -44,7 +65,7 @@ impl FobTrailConfigProbeReport {
 /// Returns an error when BLE, firmware preflight, transport, or decoding fails.
 pub fn run_fob_trail_config_get(
     target: LoopbackTarget,
-) -> Result<FobTrailConfigProbeReport, DeployError> {
+) -> Result<TrailConfigReadReport, DeployError> {
     let transport = BtlePackageInstallTransport::new().map_err(DeployError::Transport)?;
     transport.open(target).map_err(DeployError::Transport)?;
     let result = (|| {
@@ -62,9 +83,8 @@ pub fn run_fob_trail_config_get(
                 "invalid Trail Feel config response: {error}"
             )))
         })?;
-        Ok(FobTrailConfigProbeReport {
+        Ok(TrailConfigReadReport {
             firmware_version,
-            ack_status: None,
             config,
         })
     })();
@@ -80,7 +100,7 @@ pub fn run_fob_trail_config_get(
 pub fn run_fob_trail_config_update(
     target: LoopbackTarget,
     update: impl FnOnce(TrailConfigV1) -> Result<TrailConfigV1, String>,
-) -> Result<FobTrailConfigProbeReport, DeployError> {
+) -> Result<TrailConfigUpdateReport, DeployError> {
     let transport = BtlePackageInstallTransport::new().map_err(DeployError::Transport)?;
     transport.open(target).map_err(DeployError::Transport)?;
     let result = (|| {
@@ -112,9 +132,9 @@ pub fn run_fob_trail_config_update(
                     "invalid Trail Feel config ack response: {error}"
                 )))
             })?;
-        Ok(FobTrailConfigProbeReport {
+        Ok(TrailConfigUpdateReport {
             firmware_version,
-            ack_status: Some(ack_status),
+            ack_status,
             config: active,
         })
     })();

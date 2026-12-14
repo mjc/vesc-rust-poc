@@ -317,7 +317,7 @@ fn the_same_rider_can_damp_a_small_perturbation_and_fail_the_climb() {
 
 #[test]
 fn forward_inputs_preserve_separate_masses_and_geometry_on_a_rise() {
-    let setup = Forward::parse(["65", "12", "0.94", "0.128"]).unwrap();
+    let setup = ForwardSetup::parse(["65", "12", "0.94", "0.128"]).unwrap();
     let case = setup.case();
     let plant = setup.plant(Terrain::Rise, case);
     assert!((case.direction - 1.).abs() < 1e-12);
@@ -335,18 +335,18 @@ fn forward_inputs_preserve_separate_masses_and_geometry_on_a_rise() {
 
 #[test]
 fn invalid_forward_parameters_are_rejected_before_simulation() {
-    for value in ["NaN", "inf", "0", "-2", "oops"] {
+    for value in ["NaN", "inf", "0", "-2", "501", "oops"] {
         for index in 0..4 {
             let mut args = ["70", "15", "1", "0.1325"];
             args[index] = value;
-            assert!(Forward::parse(args).is_none());
+            assert!(ForwardSetup::parse(args).is_err());
         }
     }
 }
 
 #[test]
 fn forward_plant_builds_light_setups_across_all_terrains_without_panicking() {
-    let setup = Forward::parse(["5", "5", "1", "0.1325"]).unwrap();
+    let setup = ForwardSetup::parse(["5", "5", "1", "0.1325"]).unwrap();
     let case = setup.case();
     for terrain in [
         Terrain::Level,

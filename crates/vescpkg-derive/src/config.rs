@@ -1,5 +1,6 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
+use std::collections::HashSet;
 use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Expr, Field, Fields, Ident, Path, Result, Token, Type};
 
@@ -9,7 +10,7 @@ use crate::common::{
     scale_const_assert, upper_field_const_ident,
 };
 
-struct ConfigContainerAttrs {
+struct ConfigContainerIr {
     len: Option<Expr>,
     signature: Option<[Expr; 4]>,
     view: Option<Ident>,
@@ -18,7 +19,7 @@ struct ConfigContainerAttrs {
     crate_path: Path,
 }
 
-impl ConfigContainerAttrs {
+impl ConfigContainerIr {
     fn parse(attrs: &[Attribute]) -> Result<Self> {
         let mut len = None;
         let mut signature = None;
@@ -26,12 +27,17 @@ impl ConfigContainerAttrs {
         let mut editor = None;
         let mut image = None;
         let mut crate_path = None;
+        let mut seen = HashSet::new();
 
         for attr in attrs {
             if !attr.path().is_ident("vesc_config") {
                 continue;
             }
             attr.parse_nested_meta(|meta| {
+                let key = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
+                if !seen.insert(key.clone()) {
+                    return Err(syn::Error::new(meta.path.span(), format!("duplicate `{key}` attribute")));
+                }
                 if meta.path.is_ident("len") {
                     let value = meta.value()?;
                     len = Some(value.parse()?);
@@ -92,6 +98,22 @@ enum SpecialKind {
     WireByte,
 }
 
+fn set_special_kind(
+    special: &mut Option<SpecialKind>,
+    kind: SpecialKind,
+    span: Span,
+) -> Result<()> {
+    if special.is_some() {
+        return Err(syn::Error::new(
+            span,
+            "conflicting custom-config field kind attributes",
+        ));
+    }
+    *special = Some(kind);
+    Ok(())
+}
+
+#[derive(Default)]
 struct ConfigFieldAttrs {
     section: bool,
     offset: Option<Expr>,
@@ -106,110 +128,128 @@ struct ConfigFieldAttrs {
 }
 
 impl ConfigFieldAttrs {
-    fn parse(attrs: &[Attribute]) -> Result<Self> {
-        let mut offset = None;
-        let mut section = false;
-        let mut const_name = None;
-        let mut scale = None;
-        let mut raw_ty = None;
-        let mut wire = None;
-        let mut special: Option<SpecialKind> = None;
-        let mut read = None;
-        let mut try_read = None;
-        let mut write = None;
+    fn has_non_section_attrs(&self) -> bool {
+        self.offset.is_some()
+            || self.const_name.is_some()
+            || self.scale.is_some()
+            || self.raw_ty.is_some()
+            || self.wire.is_some()
+            || self.special.is_some()
+            || self.read.is_some()
+            || self.try_read.is_some()
+            || self.write.is_some()
+    }
 
+    fn parse_special_kind(path: &syn::Path) -> Option<SpecialKind> {
+        if path.is_ident("duration") {
+            Some(SpecialKind::Duration)
+        } else if path.is_ident("voltage") {
+            Some(SpecialKind::Voltage)
+        } else if path.is_ident("erpm") {
+            Some(SpecialKind::Erpm)
+        } else if path.is_ident("sample_rate") {
+            Some(SpecialKind::SampleRate)
+        } else if path.is_ident("enum_byte") {
+            Some(SpecialKind::EnumByte)
+        } else if path.is_ident("wire_byte") {
+            Some(SpecialKind::WireByte)
+        } else {
+            None
+        }
+    }
+
+    fn apply_meta(
+        &mut self,
+        meta: &syn::meta::ParseNestedMeta<'_>,
+        seen: &mut HashSet<String>,
+    ) -> Result<()> {
+        let key = meta
+            .path
+            .get_ident()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if !seen.insert(key.clone()) {
+            return Err(syn::Error::new(
+                meta.path.span(),
+                format!("duplicate `{key}` attribute"),
+            ));
+        }
+        let is_section = meta.path.is_ident("section");
+        if (is_section && self.has_non_section_attrs()) || (!is_section && self.section) {
+            return Err(syn::Error::new(
+                meta.path.span(),
+                "`section` cannot be combined with other field attributes",
+            ));
+        }
+        if is_section {
+            self.section = true;
+            return Ok(());
+        }
+        if let Some(kind) = Self::parse_special_kind(&meta.path) {
+            if self.scale.is_some() || self.wire.is_some() {
+                return Err(syn::Error::new(
+                    meta.path.span(),
+                    "specialized descriptor attributes cannot be combined with `scale` or `wire`",
+                ));
+            }
+            return set_special_kind(&mut self.special, kind, meta.path.span());
+        }
+        if meta.path.is_ident("offset") {
+            self.offset = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("const_name") {
+            self.const_name = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("scale") {
+            if self.special.is_some() {
+                return Err(syn::Error::new(
+                    meta.path.span(),
+                    "specialized descriptor attributes cannot be combined with `scale`",
+                ));
+            }
+            self.scale = Some(parse_f32_expr(meta.value()?, true)?);
+        } else if meta.path.is_ident("raw") {
+            self.raw_ty = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("wire") {
+            if self.special.is_some() {
+                return Err(syn::Error::new(
+                    meta.path.span(),
+                    "specialized descriptor attributes cannot be combined with `wire`",
+                ));
+            }
+            self.wire = Some(parse_wire_prim_after_eq(meta.input)?);
+        } else if meta.path.is_ident("map") || meta.path.is_ident("read") {
+            if self.read.is_some() || self.try_read.is_some() {
+                return Err(
+                    meta.error("cannot specify multiple `map`/`read`/`try_read` attributes")
+                );
+            }
+            self.read = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("try_read") {
+            if self.read.is_some() || self.try_read.is_some() {
+                return Err(
+                    meta.error("cannot specify multiple `map`/`read`/`try_read` attributes")
+                );
+            }
+            self.try_read = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("write") {
+            self.write = Some(meta.value()?.parse()?);
+        } else {
+            return Err(meta.error(
+                "unsupported field `#[vesc_config(...)]` attribute; expected `offset`, `const_name`, `scale`, `raw`, `wire`, `duration`, `voltage`, `erpm`, `sample_rate`, `enum_byte`, `wire_byte`, `map`, `read`, `try_read`, or `write`",
+            ));
+        }
+        Ok(())
+    }
+
+    fn parse(attrs: &[Attribute]) -> Result<Self> {
+        let mut parsed = Self::default();
+        let mut seen = HashSet::new();
         for attr in attrs {
             if !attr.path().is_ident("vesc_config") {
                 continue;
             }
-            attr.parse_nested_meta(|meta| {
-                let mut set_special = |kind: SpecialKind| -> Result<()> {
-                    if special.is_some() {
-                        return Err(meta.error("conflicting custom-config field kind attributes"));
-                    }
-                    special = Some(kind);
-                    Ok(())
-                };
-
-                if meta.path.is_ident("section") {
-                    section = true;
-                    Ok(())
-                } else if meta.path.is_ident("offset") {
-                    let value = meta.value()?;
-                    offset = Some(value.parse()?);
-                    Ok(())
-                } else if meta.path.is_ident("const_name") {
-                    let value = meta.value()?;
-                    const_name = Some(value.parse()?);
-                    Ok(())
-                } else if meta.path.is_ident("scale") {
-                    let value = meta.value()?;
-                    scale = Some(parse_f32_expr(value, true)?);
-                    Ok(())
-                } else if meta.path.is_ident("raw") {
-                    let value = meta.value()?;
-                    raw_ty = Some(value.parse()?);
-                    Ok(())
-                } else if meta.path.is_ident("wire") {
-                    wire = Some(parse_wire_prim_after_eq(meta.input)?);
-                    Ok(())
-                } else if meta.path.is_ident("duration") {
-                    set_special(SpecialKind::Duration)
-                } else if meta.path.is_ident("voltage") {
-                    set_special(SpecialKind::Voltage)
-                } else if meta.path.is_ident("erpm") {
-                    set_special(SpecialKind::Erpm)
-                } else if meta.path.is_ident("sample_rate") {
-                    set_special(SpecialKind::SampleRate)
-                } else if meta.path.is_ident("enum_byte") {
-                    set_special(SpecialKind::EnumByte)
-                } else if meta.path.is_ident("wire_byte") {
-                    set_special(SpecialKind::WireByte)
-                } else if meta.path.is_ident("map") || meta.path.is_ident("read") {
-                    if read.is_some() || try_read.is_some() {
-                        return Err(meta.error("cannot specify multiple `map`/`read`/`try_read` attributes"));
-                    }
-                    let value = meta.value()?;
-                    read = Some(value.parse()?);
-                    Ok(())
-                } else if meta.path.is_ident("try_read") {
-                    if read.is_some() || try_read.is_some() {
-                        return Err(meta.error("cannot specify multiple `map`/`read`/`try_read` attributes"));
-                    }
-                    let value = meta.value()?;
-                    try_read = Some(value.parse()?);
-                    Ok(())
-                } else if meta.path.is_ident("write") {
-                    let value = meta.value()?;
-                    write = Some(value.parse()?);
-                    Ok(())
-                } else {
-                    Err(meta.error(
-                        "unsupported field `#[vesc_config(...)]` attribute; expected `offset`, `const_name`, `scale`, `raw`, `wire`, `duration`, `voltage`, `erpm`, `sample_rate`, `enum_byte`, `wire_byte`, `map`, `read`, `try_read`, or `write`",
-                    ))
-                }
-            })?;
+            attr.parse_nested_meta(|meta| parsed.apply_meta(&meta, &mut seen))?;
         }
-
-        if special.is_some() && (scale.is_some() || wire.is_some()) {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "specialized descriptor attributes (`duration`, `voltage`, `erpm`, `sample_rate`, `enum_byte`, `wire_byte`) cannot be combined with `scale` or `wire`",
-            ));
-        }
-
-        Ok(Self {
-            section,
-            offset,
-            const_name,
-            scale,
-            raw_ty,
-            wire,
-            special,
-            read,
-            try_read,
-            write,
-        })
+        Ok(parsed)
     }
 }
 
@@ -278,7 +318,7 @@ fn schema_trait_for_type(ty: &Type) -> Option<Path> {
     Some(path)
 }
 
-enum ConfigFieldPlan<'a> {
+enum ConfigFieldIr<'a> {
     Codec,
     Section,
     Flag,
@@ -330,7 +370,7 @@ enum ConfigFieldPlan<'a> {
     },
 }
 
-impl<'a> ConfigFieldPlan<'a> {
+impl<'a> ConfigFieldIr<'a> {
     fn width(&self) -> FieldWidth<'a> {
         match self {
             Self::Section | Self::Codec => FieldWidth::Const(0),
@@ -342,6 +382,40 @@ impl<'a> ConfigFieldPlan<'a> {
             | Self::ScaledRaw { wire: prim, .. }
             | Self::WireConvert { wire: prim, .. } => FieldWidth::Const(prim.byte_len()),
             Self::ByteArray(expr) => FieldWidth::Expr(expr),
+        }
+    }
+
+    const fn is_codec(&self) -> bool {
+        match self {
+            Self::Codec => true,
+            Self::Section
+            | Self::Flag
+            | Self::WireByte { .. }
+            | Self::WireU16 { .. }
+            | Self::EnumByte { .. }
+            | Self::UnsignedU16Descriptor { .. }
+            | Self::ScaledDescriptor { .. }
+            | Self::ScaledRaw { .. }
+            | Self::DirectPrim(_)
+            | Self::ByteArray(_)
+            | Self::WireConvert { .. } => false,
+        }
+    }
+
+    const fn is_section(&self) -> bool {
+        match self {
+            Self::Section => true,
+            Self::Codec
+            | Self::Flag
+            | Self::WireByte { .. }
+            | Self::WireU16 { .. }
+            | Self::EnumByte { .. }
+            | Self::UnsignedU16Descriptor { .. }
+            | Self::ScaledDescriptor { .. }
+            | Self::ScaledRaw { .. }
+            | Self::DirectPrim(_)
+            | Self::ByteArray(_)
+            | Self::WireConvert { .. } => false,
         }
     }
 
@@ -405,14 +479,14 @@ struct CompiledConfigField<'a> {
     cursor_const: Ident,
     off_init: TokenStream,
     cursor_init: TokenStream,
-    plan: ConfigFieldPlan<'a>,
+    plan: ConfigFieldIr<'a>,
 }
 
 fn plan_scaled_field(
     field: &Field,
     attrs: &ConfigFieldAttrs,
     scale: ParsedF32,
-) -> Result<ConfigFieldPlan<'static>> {
+) -> Result<ConfigFieldIr<'static>> {
     let wire = attrs.wire.unwrap_or(WirePrim::I16);
     if !wire.is_scaled_int() {
         return Err(syn::Error::new(
@@ -427,7 +501,7 @@ fn plan_scaled_field(
     let use_scaled_descriptor =
         attrs.wire.is_none() && !is_plain_f32 && (attrs.raw_ty.is_some() || !has_custom_codec);
     if use_scaled_descriptor {
-        Ok(ConfigFieldPlan::ScaledDescriptor {
+        Ok(ConfigFieldIr::ScaledDescriptor {
             raw_ty: attrs.raw_ty.clone().unwrap_or_else(|| ty.clone()),
             scale,
             read: attrs.read.clone(),
@@ -435,7 +509,7 @@ fn plan_scaled_field(
             write: attrs.write.clone(),
         })
     } else {
-        Ok(ConfigFieldPlan::ScaledRaw {
+        Ok(ConfigFieldIr::ScaledRaw {
             wire,
             scale,
             is_plain_f32,
@@ -446,7 +520,7 @@ fn plan_scaled_field(
     }
 }
 
-fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan<'_>)> {
+fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldIr<'_>)> {
     let attrs = ConfigFieldAttrs::parse(&field.attrs)?;
     let ty = &field.ty;
 
@@ -457,22 +531,7 @@ fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan
                 "`section` requires a named config struct type",
             ));
         }
-        if attrs.offset.is_some()
-            || attrs.const_name.is_some()
-            || attrs.scale.is_some()
-            || attrs.raw_ty.is_some()
-            || attrs.wire.is_some()
-            || attrs.special.is_some()
-            || attrs.read.is_some()
-            || attrs.try_read.is_some()
-            || attrs.write.is_some()
-        {
-            return Err(syn::Error::new(
-                field.span(),
-                "`section` cannot be combined with field attributes",
-            ));
-        }
-        return Ok((attrs, ConfigFieldPlan::Section));
+        return Ok((attrs, ConfigFieldIr::Section));
     }
 
     let plan = if let Some(kind) = attrs.special {
@@ -480,19 +539,19 @@ fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan
             SpecialKind::Duration
             | SpecialKind::Voltage
             | SpecialKind::Erpm
-            | SpecialKind::SampleRate => ConfigFieldPlan::UnsignedU16Descriptor {
+            | SpecialKind::SampleRate => ConfigFieldIr::UnsignedU16Descriptor {
                 kind,
                 read: attrs.read.clone(),
                 try_read: attrs.try_read.clone(),
                 write: attrs.write.clone(),
             },
-            SpecialKind::EnumByte => ConfigFieldPlan::EnumByte {
+            SpecialKind::EnumByte => ConfigFieldIr::EnumByte {
                 raw_ty: attrs.raw_ty.clone().unwrap_or_else(|| ty.clone()),
                 read: attrs.read.clone(),
                 try_read: attrs.try_read.clone(),
                 write: attrs.write.clone(),
             },
-            SpecialKind::WireByte => ConfigFieldPlan::WireByte {
+            SpecialKind::WireByte => ConfigFieldIr::WireByte {
                 is_u8: false,
                 read: attrs.read.clone(),
                 try_read: attrs.try_read.clone(),
@@ -502,7 +561,7 @@ fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan
     } else if let Some(scale) = attrs.scale.clone() {
         plan_scaled_field(field, &attrs, scale)?
     } else if let Some(wire) = attrs.wire {
-        ConfigFieldPlan::WireConvert {
+        ConfigFieldIr::WireConvert {
             wire,
             read: attrs.read.clone(),
             try_read: attrs.try_read.clone(),
@@ -515,31 +574,31 @@ fn plan_config_field(field: &Field) -> Result<(ConfigFieldAttrs, ConfigFieldPlan
         ));
     } else if let Some(prim) = WirePrim::from_type(ty) {
         match prim {
-            WirePrim::Bool => ConfigFieldPlan::Flag,
-            WirePrim::U8 => ConfigFieldPlan::WireByte {
+            WirePrim::Bool => ConfigFieldIr::Flag,
+            WirePrim::U8 => ConfigFieldIr::WireByte {
                 is_u8: true,
                 read: None,
                 try_read: None,
                 write: None,
             },
-            WirePrim::U16 => ConfigFieldPlan::WireU16 {
+            WirePrim::U16 => ConfigFieldIr::WireU16 {
                 read: None,
                 try_read: None,
                 write: None,
             },
-            other => ConfigFieldPlan::DirectPrim(other),
+            other => ConfigFieldIr::DirectPrim(other),
         }
     } else if is_wire_byte_type(ty) {
-        ConfigFieldPlan::WireByte {
+        ConfigFieldIr::WireByte {
             is_u8: false,
             read: None,
             try_read: None,
             write: None,
         }
     } else if let Some(len_expr) = parse_byte_array_len(ty) {
-        ConfigFieldPlan::ByteArray(len_expr)
+        ConfigFieldIr::ByteArray(len_expr)
     } else {
-        ConfigFieldPlan::Codec
+        ConfigFieldIr::Codec
     };
 
     Ok((attrs, plan))
@@ -553,38 +612,38 @@ fn descriptor_type_and_init(
     let off_const = &field.off_const;
     let off = quote!(Self::#off_const);
     match &field.plan {
-        ConfigFieldPlan::Codec => Some((
+        ConfigFieldIr::Codec => Some((
             quote!(#crate_path::CustomConfigCodecField<#ty>),
             quote!(#crate_path::CustomConfigCodecField::<#ty>::new(#off)),
         )),
-        ConfigFieldPlan::Flag
-        | ConfigFieldPlan::WireConvert {
+        ConfigFieldIr::Flag
+        | ConfigFieldIr::WireConvert {
             wire: WirePrim::Bool,
             ..
         } => Some((
             quote!(#crate_path::CustomConfigFlagField),
             quote!(#crate_path::CustomConfigFlagField::__from_generated::<{ Self::CONFIG_LEN }>(#off)),
         )),
-        ConfigFieldPlan::WireByte { .. }
-        | ConfigFieldPlan::WireConvert {
+        ConfigFieldIr::WireByte { .. }
+        | ConfigFieldIr::WireConvert {
             wire: WirePrim::U8, ..
         } => Some((
             quote!(#crate_path::CustomConfigWireByteField),
             quote!(#crate_path::CustomConfigWireByteField::__from_generated::<{ Self::CONFIG_LEN }>(#off)),
         )),
-        ConfigFieldPlan::WireU16 { .. }
-        | ConfigFieldPlan::WireConvert {
+        ConfigFieldIr::WireU16 { .. }
+        | ConfigFieldIr::WireConvert {
             wire: WirePrim::U16,
             ..
         } => Some((
             quote!(#crate_path::CustomConfigWireU16Field),
             quote!(#crate_path::CustomConfigWireU16Field::__from_generated::<{ Self::CONFIG_LEN }>(#off)),
         )),
-        ConfigFieldPlan::EnumByte { raw_ty, .. } => Some((
+        ConfigFieldIr::EnumByte { raw_ty, .. } => Some((
             quote!(#crate_path::CustomConfigEnumField<#raw_ty>),
             quote!(#crate_path::CustomConfigEnumField::<#raw_ty>::__from_generated::<{ Self::CONFIG_LEN }>(#off)),
         )),
-        ConfigFieldPlan::UnsignedU16Descriptor { kind, .. } => {
+        ConfigFieldIr::UnsignedU16Descriptor { kind, .. } => {
             let desc = match kind {
                 SpecialKind::Duration => quote!(#crate_path::CustomConfigDurationField),
                 SpecialKind::Voltage => quote!(#crate_path::CustomConfigVoltageField),
@@ -597,7 +656,7 @@ fn descriptor_type_and_init(
                 quote!(#desc::__from_generated::<{ Self::CONFIG_LEN }>(#off)),
             ))
         }
-        ConfigFieldPlan::ScaledDescriptor { raw_ty, scale, .. } => {
+        ConfigFieldIr::ScaledDescriptor { raw_ty, scale, .. } => {
             let scale_tokens = &scale.tokens;
             Some((
                 quote!(#crate_path::CustomConfigScaledField<#raw_ty>),
@@ -759,7 +818,7 @@ fn gen_scaled_raw_view_getter(
     allow_dead_code: &TokenStream,
     doc: &str,
 ) -> TokenStream {
-    let ConfigFieldPlan::ScaledRaw {
+    let ConfigFieldIr::ScaledRaw {
         wire,
         scale,
         is_plain_f32,
@@ -827,7 +886,7 @@ fn gen_wire_convert_view_getter(
     allow_dead_code: &TokenStream,
     doc: &str,
 ) -> TokenStream {
-    let ConfigFieldPlan::WireConvert {
+    let ConfigFieldIr::WireConvert {
         wire,
         read,
         try_read,
@@ -880,23 +939,23 @@ fn gen_wire_convert_view_getter(
 fn view_getter_return_type(field: &CompiledConfigField<'_>) -> TokenStream {
     let ty = field.ty;
     let is_option = match &field.plan {
-        ConfigFieldPlan::Flag
-        | ConfigFieldPlan::DirectPrim(_)
-        | ConfigFieldPlan::ByteArray(_)
-        | ConfigFieldPlan::Codec
-        | ConfigFieldPlan::Section => false,
-        ConfigFieldPlan::WireByte { try_read, .. }
-        | ConfigFieldPlan::WireU16 { try_read, .. }
-        | ConfigFieldPlan::EnumByte { try_read, .. }
-        | ConfigFieldPlan::UnsignedU16Descriptor { try_read, .. }
-        | ConfigFieldPlan::ScaledDescriptor { try_read, .. } => try_read.is_some(),
-        ConfigFieldPlan::ScaledRaw {
+        ConfigFieldIr::Flag
+        | ConfigFieldIr::DirectPrim(_)
+        | ConfigFieldIr::ByteArray(_)
+        | ConfigFieldIr::Codec
+        | ConfigFieldIr::Section => false,
+        ConfigFieldIr::WireByte { try_read, .. }
+        | ConfigFieldIr::WireU16 { try_read, .. }
+        | ConfigFieldIr::EnumByte { try_read, .. }
+        | ConfigFieldIr::UnsignedU16Descriptor { try_read, .. }
+        | ConfigFieldIr::ScaledDescriptor { try_read, .. } => try_read.is_some(),
+        ConfigFieldIr::ScaledRaw {
             is_plain_f32,
             read,
             try_read,
             ..
         } => try_read.is_some() || (read.is_none() && !*is_plain_f32),
-        ConfigFieldPlan::WireConvert { read, .. } => read.is_none(),
+        ConfigFieldIr::WireConvert { read, .. } => read.is_none(),
     };
     if is_option {
         quote!(::core::option::Option<#ty>)
@@ -941,7 +1000,7 @@ fn gen_view_getter(
         .unwrap_or_else(|| Path::from(Ident::new("__InvalidSectionType", ty.span())));
 
     match &field.plan {
-        ConfigFieldPlan::Section => quote! {
+        ConfigFieldIr::Section => quote! {
             #[doc = #doc]
             #allow_dead_code
             #[must_use]
@@ -949,7 +1008,7 @@ fn gen_view_getter(
                 <#ty>::view(self.0)
             }
         },
-        ConfigFieldPlan::Codec => quote! {
+        ConfigFieldIr::Codec => quote! {
             #[doc = #doc]
             #allow_dead_code
             #[must_use]
@@ -957,10 +1016,10 @@ fn gen_view_getter(
                 Self::#const_name.read_or_default(self.0)
             }
         },
-        ConfigFieldPlan::Flag => {
+        ConfigFieldIr::Flag => {
             gen_descriptor_view_getter(field, crate_path, allow_dead_code, &doc, None, None, false)
         }
-        ConfigFieldPlan::WireByte {
+        ConfigFieldIr::WireByte {
             is_u8,
             read,
             try_read,
@@ -974,10 +1033,10 @@ fn gen_view_getter(
             try_read.as_ref(),
             *is_u8,
         ),
-        ConfigFieldPlan::WireU16 { read, try_read, .. }
-        | ConfigFieldPlan::EnumByte { read, try_read, .. }
-        | ConfigFieldPlan::UnsignedU16Descriptor { read, try_read, .. }
-        | ConfigFieldPlan::ScaledDescriptor { read, try_read, .. } => gen_descriptor_view_getter(
+        ConfigFieldIr::WireU16 { read, try_read, .. }
+        | ConfigFieldIr::EnumByte { read, try_read, .. }
+        | ConfigFieldIr::UnsignedU16Descriptor { read, try_read, .. }
+        | ConfigFieldIr::ScaledDescriptor { read, try_read, .. } => gen_descriptor_view_getter(
             field,
             crate_path,
             allow_dead_code,
@@ -986,10 +1045,10 @@ fn gen_view_getter(
             try_read.as_ref(),
             false,
         ),
-        ConfigFieldPlan::ScaledRaw { .. } => {
+        ConfigFieldIr::ScaledRaw { .. } => {
             gen_scaled_raw_view_getter(field, struct_name, crate_path, allow_dead_code, &doc)
         }
-        ConfigFieldPlan::DirectPrim(prim) => {
+        ConfigFieldIr::DirectPrim(prim) => {
             let raw_opt = read_prim_be_from_image(*prim, crate_path, &quote!(self.0), &off);
             quote! {
                 #[doc = #doc]
@@ -1000,7 +1059,7 @@ fn gen_view_getter(
                 }
             }
         }
-        ConfigFieldPlan::ByteArray(len_expr) => quote! {
+        ConfigFieldIr::ByteArray(len_expr) => quote! {
             #[doc = #doc]
             #allow_dead_code
             #[must_use]
@@ -1009,7 +1068,7 @@ fn gen_view_getter(
                     .unwrap_or([0_u8; { #len_expr }])
             }
         },
-        ConfigFieldPlan::WireConvert { .. } => {
+        ConfigFieldIr::WireConvert { .. } => {
             gen_wire_convert_view_getter(field, struct_name, crate_path, allow_dead_code, &doc)
         }
     }
@@ -1057,16 +1116,16 @@ fn gen_decode_field_stmt(
     let off = quote!(Self::#off_const);
 
     match &field.plan {
-        ConfigFieldPlan::Codec => quote! {
+        ConfigFieldIr::Codec => quote! {
             let #local_ident: #ty = Self::#const_name.read(__vesc_image)?;
         },
-        ConfigFieldPlan::Section => quote! {
+        ConfigFieldIr::Section => quote! {
             let #local_ident: #ty = #ty::decode_from_image(__vesc_image)?;
         },
-        ConfigFieldPlan::Flag => {
+        ConfigFieldIr::Flag => {
             gen_descriptor_decode_stmt(field, local_ident, crate_path, None, None, false)
         }
-        ConfigFieldPlan::WireByte {
+        ConfigFieldIr::WireByte {
             is_u8,
             read,
             try_read,
@@ -1079,10 +1138,10 @@ fn gen_decode_field_stmt(
             try_read.as_ref(),
             *is_u8,
         ),
-        ConfigFieldPlan::WireU16 { read, try_read, .. }
-        | ConfigFieldPlan::EnumByte { read, try_read, .. }
-        | ConfigFieldPlan::UnsignedU16Descriptor { read, try_read, .. }
-        | ConfigFieldPlan::ScaledDescriptor { read, try_read, .. } => gen_descriptor_decode_stmt(
+        ConfigFieldIr::WireU16 { read, try_read, .. }
+        | ConfigFieldIr::EnumByte { read, try_read, .. }
+        | ConfigFieldIr::UnsignedU16Descriptor { read, try_read, .. }
+        | ConfigFieldIr::ScaledDescriptor { read, try_read, .. } => gen_descriptor_decode_stmt(
             field,
             local_ident,
             crate_path,
@@ -1090,7 +1149,7 @@ fn gen_decode_field_stmt(
             try_read.as_ref(),
             false,
         ),
-        ConfigFieldPlan::ScaledRaw {
+        ConfigFieldIr::ScaledRaw {
             wire,
             scale,
             is_plain_f32,
@@ -1115,16 +1174,16 @@ fn gen_decode_field_stmt(
                 let #local_ident: #ty = #val_expr;
             }
         }
-        ConfigFieldPlan::DirectPrim(prim) => {
+        ConfigFieldIr::DirectPrim(prim) => {
             let raw_opt = read_prim_be_from_image(*prim, crate_path, &quote!(__vesc_image), &off);
             quote! {
                 let #local_ident: #ty = (#raw_opt)?;
             }
         }
-        ConfigFieldPlan::ByteArray(len_expr) => quote! {
+        ConfigFieldIr::ByteArray(len_expr) => quote! {
             let #local_ident: #ty = #crate_path::__wire_support::read_config_bytes::<_, { #len_expr }>(__vesc_image, #off)?;
         },
-        ConfigFieldPlan::WireConvert {
+        ConfigFieldIr::WireConvert {
             wire,
             read,
             try_read,
@@ -1168,16 +1227,16 @@ fn gen_editor_setter(
     let doc = format!("Write the `{ident}` config field into the image.");
 
     let body = match &field.plan {
-        ConfigFieldPlan::Codec => quote!(
+        ConfigFieldIr::Codec => quote!(
             #crate_path::CustomConfigEditableField::write_field(
                 #struct_name::#const_name,
                 &mut self.0,
                 value,
             )
         ),
-        ConfigFieldPlan::Section => return None,
-        ConfigFieldPlan::Flag => quote!(self.0.set(#struct_name::#const_name, value)),
-        ConfigFieldPlan::WireByte { is_u8, write, .. } => {
+        ConfigFieldIr::Section => return None,
+        ConfigFieldIr::Flag => quote!(self.0.set(#struct_name::#const_name, value)),
+        ConfigFieldIr::WireByte { is_u8, write, .. } => {
             if let Some(write_fn) = write {
                 quote!(self.0.set(#struct_name::#const_name, (#write_fn)(value)))
             } else if *is_u8 {
@@ -1186,21 +1245,21 @@ fn gen_editor_setter(
                 quote!(self.0.set(#struct_name::#const_name, value))
             }
         }
-        ConfigFieldPlan::WireU16 { write, .. }
-        | ConfigFieldPlan::UnsignedU16Descriptor { write, .. }
-        | ConfigFieldPlan::ScaledDescriptor { write, .. } => {
+        ConfigFieldIr::WireU16 { write, .. }
+        | ConfigFieldIr::UnsignedU16Descriptor { write, .. }
+        | ConfigFieldIr::ScaledDescriptor { write, .. } => {
             let val = write
                 .as_ref()
                 .map_or_else(|| quote!(value), |f| quote!((#f)(value)));
             quote!(self.0.set(#struct_name::#const_name, #val))
         }
-        ConfigFieldPlan::EnumByte { write, .. } => {
+        ConfigFieldIr::EnumByte { write, .. } => {
             let val = write
                 .as_ref()
                 .map_or_else(|| quote!(value), |f| quote!((#f)(value)));
             quote!(#struct_name::#const_name.write(&mut self.0, #val).is_some())
         }
-        ConfigFieldPlan::ScaledRaw {
+        ConfigFieldIr::ScaledRaw {
             wire,
             scale,
             is_plain_f32,
@@ -1219,13 +1278,13 @@ fn gen_editor_setter(
                 wire.f32_to_scaled_int(crate_path, &quote!((#float_val) * (#scale_tokens)));
             write_prim_be_to_editor(*wire, crate_path, &editor, &len_ts, &off, &scaled_int)
         }
-        ConfigFieldPlan::DirectPrim(prim) => {
+        ConfigFieldIr::DirectPrim(prim) => {
             write_prim_be_to_editor(*prim, crate_path, &editor, &len_ts, &off, &quote!(value))
         }
-        ConfigFieldPlan::ByteArray(_) => quote! {
+        ConfigFieldIr::ByteArray(_) => quote! {
             #crate_path::__wire_support::write_config_bytes(&mut self.0, #off, &value)
         },
-        ConfigFieldPlan::WireConvert { wire, write, .. } => {
+        ConfigFieldIr::WireConvert { wire, write, .. } => {
             let wire_ty = wire.rust_type();
             let raw_val = write.as_ref().map_or_else(
                 || quote!(<#wire_ty as ::core::convert::From<_>>::from(value)),
@@ -1253,7 +1312,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         ));
     }
 
-    let container = ConfigContainerAttrs::parse(&input.attrs)?;
+    let container = ConfigContainerIr::parse(&input.attrs)?;
     let struct_name = &input.ident;
     let vis = &input.vis;
     let crate_path = &container.crate_path;
@@ -1317,7 +1376,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             (prev_cursor_ts.clone(), host_cursor)
         };
 
-        let literal_width = if matches!(plan, ConfigFieldPlan::Codec) {
+        let literal_width = if plan.is_codec() {
             None
         } else {
             width.as_usize()
@@ -1421,7 +1480,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let mut section_image_getters = Vec::new();
     let section_fields = compiled_fields
         .iter()
-        .filter(|field| matches!(field.plan, ConfigFieldPlan::Section))
+        .filter(|field| field.plan.is_section())
         .collect::<Vec<_>>();
 
     let all_writable = compiled_fields.iter().all(|field| field.plan.is_writable());
@@ -1436,7 +1495,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         let cursor_const = &field.cursor_const;
         let off_init = &field.off_init;
         let cursor_init = &field.cursor_init;
-        let width_ts = if matches!(field.plan, ConfigFieldPlan::Codec) {
+        let width_ts = if field.plan.is_codec() {
             let ty = field.ty;
             quote!(<#ty as #crate_path::CustomConfigCodec>::WIDTH)
         } else {
@@ -1455,7 +1514,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             const #cursor_const: usize = #cursor_init;
         });
 
-        if matches!(field.plan, ConfigFieldPlan::Section) {
+        if field.plan.is_section() {
             if container.image.is_some() {
                 let ty = field.ty;
                 let schema_trait = schema_trait_for_type(ty)
@@ -1508,8 +1567,8 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
 
         match &field.plan {
-            ConfigFieldPlan::ScaledDescriptor { scale, .. }
-            | ConfigFieldPlan::ScaledRaw { scale, .. } => {
+            ConfigFieldIr::ScaledDescriptor { scale, .. }
+            | ConfigFieldIr::ScaledRaw { scale, .. } => {
                 if let Some(assert_ts) = scale_const_assert(scale) {
                     bounds_asserts.push(assert_ts);
                 }
@@ -1784,7 +1843,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
 
     let own_ranges = compiled_fields
         .iter()
-        .filter(|field| !matches!(field.plan, ConfigFieldPlan::Section))
+        .filter(|field| !field.plan.is_section())
         .map(|field| {
             let off = &field.off_const;
             let end = &field.end_const;
@@ -2076,5 +2135,33 @@ mod tests {
         assert!(expanded.contains("65535usize"));
         assert!(expanded.contains("scale must be finite and positive"));
         assert!(expanded.contains("__VESCPKG_OFF_0 : usize = Self :: START"));
+    }
+
+    #[test]
+    fn rejects_duplicate_container_and_field_attributes() {
+        for src in [
+            "#[vesc_config(len = 8, len = 9)] struct DuplicateContainer { value: u8 }",
+            "struct DuplicateField { #[vesc_config(offset = 1, offset = 2)] value: u8 }",
+            "struct DuplicateScale { #[vesc_config(scale = 1.0, scale = 2.0)] value: f32 }",
+        ] {
+            let input: DeriveInput = syn::parse_str(src).expect("parse input");
+            let err = expand(&input).expect_err("duplicate attributes must fail");
+            assert!(err.to_string().contains("duplicate"), "{err}");
+        }
+    }
+
+    #[test]
+    fn valid_config_attributes_parse_into_codegen_ir() {
+        let input: DeriveInput = syn::parse_str(
+            "#[vesc_config(len = 8, signature = [1, 2, 3, 4], image = ExampleImage)] struct Example { #[vesc_config(offset = 4, scale = 10.0, wire = i16)] value: f32 }",
+        )
+        .expect("parse input");
+        let expanded = expand(&input)
+            .expect("valid config attributes must expand")
+            .to_string();
+        assert!(expanded.contains("CONFIG_LEN"));
+        assert!(expanded.contains("SIGNATURE"));
+        assert!(expanded.contains("ExampleImage"));
+        assert!(expanded.contains("value"));
     }
 }

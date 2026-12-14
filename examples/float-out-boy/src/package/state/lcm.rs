@@ -17,6 +17,52 @@ const MAX_LCM_NAME_LENGTH: usize = 20;
 const MAX_LCM_PAYLOAD_LENGTH: usize = 64;
 const POLL_RESPONSE_CAPACITY: usize = LcmPollHeader::WIRE_LEN + MAX_LCM_PAYLOAD_LENGTH;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Brightness(u8);
+
+impl Brightness {
+    const ZERO: Self = Self(0);
+
+    const fn from_percent_clamped(percent: u8) -> Self {
+        Self(if percent > 100 { 100 } else { percent })
+    }
+
+    fn from_ratio_clamped(ratio: f32) -> Self {
+        Self::from_percent_clamped(crate::protocol::saturating_trunc_f32_to_u8(
+            (ratio * 100.0).clamp(0.0, 100.0),
+        ))
+    }
+
+    const fn as_percent(self) -> u8 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LcmPayload {
+    bytes: [u8; MAX_LCM_PAYLOAD_LENGTH],
+    size: usize,
+}
+
+impl LcmPayload {
+    const EMPTY: Self = Self {
+        bytes: [0; MAX_LCM_PAYLOAD_LENGTH],
+        size: 0,
+    };
+
+    fn replace(&mut self, bytes: &[u8]) {
+        self.size = copy_prefix(&mut self.bytes, bytes);
+    }
+
+    fn clear(&mut self) {
+        self.size = 0;
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        self.bytes.get(..self.size).unwrap_or(&[])
+    }
+}
+
 #[derive(VescMessage)]
 #[vesc_message(prefix = [
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -70,9 +116,9 @@ fn copy_prefix(dst: &mut [u8], src: &[u8]) -> usize {
     copied
 }
 
-fn configured_brightness(config: &crate::leds::FloatOutBoyLedsConfig) -> [u8; 3] {
+fn configured_brightness(config: &crate::leds::FloatOutBoyLedsConfig) -> [Brightness; 3] {
     if !config.on {
-        return [0; 3];
+        return [Brightness::ZERO; 3];
     }
 
     let front = config.front.brightness;
@@ -84,19 +130,16 @@ fn configured_brightness(config: &crate::leds::FloatOutBoyLedsConfig) -> [u8; 3]
     } else {
         (front, config.status.brightness_headlights_off)
     };
-    [active, front, status].map(|ratio| {
-        crate::protocol::saturating_trunc_f32_to_u8((ratio.as_ratio() * 100.0).clamp(0.0, 100.0))
-    })
+    [active, front, status].map(|ratio| Brightness::from_ratio_clamped(ratio.as_ratio()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LcmState {
     hardware_mode: FloatOutBoyLedMode,
-    brightness: [u8; 3],
+    brightness: [Brightness; 3],
     lights_off_when_lifted: bool,
     name: [u8; MAX_LCM_NAME_LENGTH],
-    payload: [u8; MAX_LCM_PAYLOAD_LENGTH],
-    payload_size: usize,
+    payload: LcmPayload,
 }
 
 impl Default for LcmState {
@@ -115,11 +158,10 @@ impl LcmState {
     pub(super) fn new(hardware_mode: FloatOutBoyLedMode, lights_off_when_lifted: bool) -> Self {
         Self {
             hardware_mode,
-            brightness: [0; 3],
+            brightness: [Brightness::ZERO; 3],
             lights_off_when_lifted,
             name: [0; MAX_LCM_NAME_LENGTH],
-            payload: [0; MAX_LCM_PAYLOAD_LENGTH],
-            payload_size: 0,
+            payload: LcmPayload::EMPTY,
         }
     }
 
@@ -165,8 +207,8 @@ impl LcmState {
             return;
         }
 
-        self.brightness = [*b0, *b1, *b2].map(|value| value.min(100));
-        self.payload_size = copy_prefix(&mut self.payload, extra);
+        self.brightness = [*b0, *b1, *b2].map(Brightness::from_percent_clamped);
+        self.payload.replace(extra);
     }
 
     #[cfg(test)]
@@ -215,9 +257,8 @@ impl LcmPollTelemetrySnapshot {
 pub(in crate::package) struct LcmPollSnapshot {
     enabled: bool,
     lights_off_when_lifted: bool,
-    brightness: [u8; 3],
-    payload: [u8; MAX_LCM_PAYLOAD_LENGTH],
-    payload_size: usize,
+    brightness: [Brightness; 3],
+    payload: LcmPayload,
     ride_state: FloatOutBoyRideState,
     footpad_state: FloatOutBoyFootpadState,
     duty_cycle_abs_percent: u8,
@@ -227,7 +268,7 @@ pub(in crate::package) struct LcmPollSnapshot {
 #[derive(Clone, Copy)]
 pub(in crate::package) struct LcmLightInfoSnapshot {
     enabled: bool,
-    brightness: [u8; 3],
+    brightness: [Brightness; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -268,15 +309,11 @@ impl LcmPollSnapshot {
                 electrical_speed_rpm: telemetry.electrical_speed_rpm,
                 battery_current_amps: telemetry.battery_current_amps,
                 input_voltage_volts: telemetry.input_voltage_volts,
-                brightness: self.brightness,
+                brightness: self.brightness.map(Brightness::as_percent),
             }
             .to_wire_bytes(),
         );
-        packet.extend(
-            self.payload
-                .get(..self.payload_size)
-                .unwrap_or(&self.payload),
-        );
+        packet.extend(self.payload.as_slice());
         packet
     }
 }
@@ -288,7 +325,7 @@ impl LcmLightInfoSnapshot {
         // Refloat's Float-specific LED fields are intentionally not sent through this LCM interface.
         let response = if self.enabled {
             LcmResponse::LightInfoEnabled {
-                brightness: self.brightness,
+                brightness: self.brightness.map(Brightness::as_percent),
                 reserved: [0; 6],
             }
         } else {
@@ -364,7 +401,6 @@ impl FloatOutBoyPackageState {
             lights_off_when_lifted: self.lcm.lights_off_when_lifted,
             brightness: self.lcm.brightness,
             payload: self.lcm.payload,
-            payload_size: self.lcm.payload_size,
             ride_state: self.all_data_payloads.ride_state(),
             footpad_state: self.all_data_payloads.footpad().state(),
             duty_cycle_abs_percent: crate::protocol::saturating_trunc_f32_to_u8(
@@ -374,7 +410,7 @@ impl FloatOutBoyPackageState {
             pitch: self.all_data_payloads.pitch(),
         };
         if enabled {
-            self.lcm.payload_size = 0;
+            self.lcm.payload.clear();
         }
         snapshot
     }
