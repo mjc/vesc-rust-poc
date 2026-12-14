@@ -20,21 +20,10 @@ impl Rolling {
         Self::with_ride(Ride::new(mode))
     }
 
-    /// Create a rolling session with a validated board profile.
+    /// Create a rolling session with a proven-valid board profile.
     #[must_use]
-    pub fn with_params(params: BoardParams) -> Option<Self> {
-        let controller = Ride::with_params(params)?;
-        Some(Self {
-            session: Fixture {
-                controller,
-                ..Fixture::default()
-            },
-            contact_lost: None,
-            pushback: 0.,
-            one_sided: false,
-            timing_glitches: 0,
-            unloaded_since: None,
-        })
+    pub fn with_params(params: BoardParams) -> Self {
+        Self::with_ride(Ride::with_params(params))
     }
 
     /// Board and rider configuration for this session.
@@ -91,7 +80,7 @@ impl Rolling {
 
     /// Hold a zero-current proposal during brief unloading, stopping after 150 ms.
     pub fn tick_unloaded(&mut self, f: Frame, now: u32) -> Decision {
-        if !matches!(self.session.phase, Phase::Engaged) {
+        if !self.session.phase.engaged() {
             return Decision::Stopped(Stop::Limits);
         }
         if let Err(reason) = self.validate_timing(f, now) {
@@ -144,9 +133,6 @@ impl Rolling {
         let Protection::Available(bounds) = f.protection else {
             return Err(Stop::Limits);
         };
-        if !bounds.usable() {
-            return Err(Stop::Limits);
-        }
         let s = f.sample;
         if !(s.pitch.is_finite()
             && f.roll.is_finite()
@@ -199,17 +185,20 @@ impl Rolling {
         let s = f.sample;
         let params = self.params();
         let phase = &mut self.session.phase;
-        if !matches!(phase, Phase::Engaged) {
-            if bounds.low >= 0. || bounds.high <= 0. {
+        if !phase.engaged() {
+            if !bounds.bidirectional() {
                 return Err(Stop::Limits);
             }
             // Clear pads can be observed with the tail resting on the ground.
             // Readiness must survive the rider bringing the deck to level.
-            if (s.speed - s.rate * params.radius_m).abs() > 0.1 {
+            if (s.speed - s.rate * params.radius_m()).abs() > 0.1 {
                 *phase = Phase::Locked;
                 return Ok(Decision::Waiting);
             }
-            if matches!(phase, Phase::Locked | Phase::Releasing(_)) {
+            if match phase {
+                Phase::Locked | Phase::Releasing(_) => true,
+                Phase::Ready | Phase::Settling(_) | Phase::Engaged => false,
+            } {
                 if f.pads != Pads::Released {
                     *phase = Phase::Locked;
                     return Ok(Decision::Waiting);
@@ -260,7 +249,7 @@ impl Rolling {
         if s.pitch.abs() > 0.27 || f.roll.abs() > 60_f32.to_radians() {
             return Err(Stop::Attitude);
         }
-        let rotor_speed = s.speed - params.radius_m * s.rate;
+        let rotor_speed = s.speed - params.radius_m() * s.rate;
         let slow = rotor_speed.abs() < params.heel_lift_mps();
         // Pitch is nose-down positive in Keel. A tail drop while rolling
         // forward has the opposite sign to rotor travel.

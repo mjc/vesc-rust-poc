@@ -3,7 +3,10 @@
 use super::trail_feel::{Preset as TrailPreset, TrailFeel};
 use keel_core::{
     balance::Observation,
-    lifecycle::{Decision, Electrical, Envelope, Frame, Pads, Protection, Rolling, Stop, Supply},
+    lifecycle::{
+        Decision, Electrical, Envelope, Frame, Pads, Protection, RawElectrical, RawEnvelope,
+        RawSupply, Rolling, Stop, Supply,
+    },
     ride::EquilibriumMode,
 };
 use keel_sim::{
@@ -68,7 +71,10 @@ impl Road {
     }
 
     const fn is_cruise_road(self) -> bool {
-        matches!(self, Self::Climb | Self::Crest | Self::Descent)
+        match self {
+            Self::Climb | Self::Crest | Self::Descent => true,
+            Self::Flat | Self::Rise | Self::Dip => false,
+        }
     }
 }
 
@@ -84,11 +90,8 @@ impl SimConfig {
     fn default_for(model: Model, max_abs_duty: f32, warn_abs_duty: f32) -> Self {
         Self {
             model,
-            limits: Envelope {
-                max_abs_duty,
-                ..LIMITS
-            },
-            supply: SUPPLY,
+            limits: envelope(max_abs_duty),
+            supply: supply(),
             warn_abs_duty,
         }
     }
@@ -101,12 +104,12 @@ enum Finish {
 }
 
 const POUND: f64 = 0.453_592_37;
-const SUPPLY: Supply = Supply {
+const SUPPLY: RawSupply = RawSupply {
     discharge_a: 22.,
     charge_a: 6.,
     resistance_ohm: 0.04,
 };
-const LIMITS: Envelope = Envelope {
+const LIMITS: RawEnvelope = RawEnvelope {
     drive_a: 55.,
     brake_a: 35.,
     min_v: 45.,
@@ -115,6 +118,25 @@ const LIMITS: Envelope = Envelope {
     max_fet_c: 75.,
     max_abs_duty: 0.95,
 };
+
+fn supply() -> Supply {
+    Supply::parse(SUPPLY).expect("valid rolling fixture supply")
+}
+
+fn envelope(max_abs_duty: f32) -> Envelope {
+    Envelope::parse(RawEnvelope {
+        max_abs_duty,
+        ..LIMITS
+    })
+    .expect("valid rolling fixture envelope")
+}
+
+fn decision_stopped(decision: Decision) -> bool {
+    match decision {
+        Decision::Stopped(_) => true,
+        Decision::Waiting | Decision::Ready | Decision::Settling | Decision::Request(_) => false,
+    }
+}
 
 #[test]
 fn clear_a_rise_then_heel_lift_from_the_same_engagement() {
@@ -372,14 +394,16 @@ fn vescr_doc_7_locked_holdout_reverse_weak_braking_settles() {
             road,
             SimConfig {
                 model,
-                limits: Envelope {
+                limits: Envelope::parse(RawEnvelope {
                     brake_a: 15.,
                     ..LIMITS
-                },
-                supply: Supply {
+                })
+                .expect("valid rolling fixture envelope"),
+                supply: Supply::parse(RawSupply {
                     charge_a: 5.,
                     ..SUPPLY
-                },
+                })
+                .expect("valid rolling fixture supply"),
                 warn_abs_duty: 0.80,
             },
             |t| -((t - 0.7) * 0.5).clamp(0., 3.0),
@@ -693,16 +717,17 @@ fn capture(
     let iq = loads.motor / KT;
     // Power-consistent terminal voltage for 58 V open circuit, 0.1 ohm pack.
     let watts =
-        loads.motor * imu.rotor_rate + 1.5 * f64::from(config.supply.resistance_ohm) * iq * iq;
+        loads.motor * imu.rotor_rate + 1.5 * f64::from(config.supply.resistance_ohm()) * iq * iq;
     let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
-    let electrical = Electrical {
+    let electrical = Electrical::parse(RawElectrical {
         volts: volts as f32,
         duty: ((KT * imu.rotor_rate + 0.06 * iq) / volts) as f32,
         motor_c: 30.,
         fet_c: 30.,
         traction: true,
         firmware_fault: false,
-    };
+    })
+    .expect("finite rolling fixture telemetry");
     let (protection, margin) = config.limits.rolling_with_warn(
         electrical,
         config.supply,
@@ -926,7 +951,7 @@ fn run_configured<const S: usize, const M: usize>(
         let (frame, margin, electrical) = arrived.value;
         // Withhold the vertical channel only from the controller. Keep the
         // physical road, telemetry and wheel-momentum correction intact.
-        let mut input = if matches!(controller, Controller::WithoutVertical) {
+        let mut input = if let Controller::WithoutVertical = controller {
             Frame {
                 vertical: 0.,
                 ..frame
@@ -949,14 +974,14 @@ fn run_configured<const S: usize, const M: usize>(
                 a,
             ),
             Decision::Stopped(Stop::Contact) if lifting => return Ok(Finish::HeelLift),
-            other if t < 0.4 && !matches!(other, Decision::Stopped(_)) => (0., [0.; 3]),
+            other if t < 0.4 && !decision_stopped(other) => (0., [0.; 3]),
             other => return Err(format!("{other:?} at {t}s {state:?}")),
         };
         let Protection::Available(limits) = instant.0.protection else {
             return Err(format!("power unavailable at {t}s"));
         };
         let delivered = motor
-            .advance(request, (limits.low.into(), limits.high.into()), DT, DT)
+            .advance(request, (limits.low().into(), limits.high().into()), DT, DT)
             .unwrap();
         loads.motor = delivered.mean * KT;
         emit(Row {
@@ -1014,8 +1039,8 @@ impl Oracle {
             s.pitch,
             s.rate,
             s.iq,
-            e.duty,
-            e.volts
+            e.duty(),
+            e.volts()
         )
         .unwrap();
         let mut line = String::new();

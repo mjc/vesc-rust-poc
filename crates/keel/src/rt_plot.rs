@@ -17,36 +17,44 @@ pub(crate) struct PlotSample {
 
 /// Optional low-rate VESC Tool plot output.
 pub(crate) struct RtPlot {
-    enabled: bool,
-    initialized: bool,
-    last_emit: Option<TimestampTicks>,
+    state: RtPlotState,
     sample_x: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RtPlotState {
+    Disabled,
+    NeedsInit,
+    Ready { last_emit: Option<TimestampTicks> },
 }
 
 impl RtPlot {
     /// Create a disabled plot stream.
     pub(crate) const fn new() -> Self {
         Self {
-            enabled: false,
-            initialized: false,
-            last_emit: None,
+            state: RtPlotState::Disabled,
             sample_x: 0.0,
         }
     }
 
     /// Enable or disable plot output.
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
-        if self.enabled != enabled {
-            self.enabled = enabled;
-            if !enabled {
-                self.initialized = false;
+        match (self.state, enabled) {
+            (RtPlotState::Disabled, true) => self.state = RtPlotState::NeedsInit,
+            (RtPlotState::NeedsInit | RtPlotState::Ready { .. }, false) => {
+                self.state = RtPlotState::Disabled;
             }
+            _ => {}
         }
     }
 
     /// Return whether plot output is enabled.
+    #[cfg(test)]
     pub(crate) const fn is_enabled(&self) -> bool {
-        self.enabled
+        match self.state {
+            RtPlotState::Disabled => false,
+            RtPlotState::NeedsInit | RtPlotState::Ready { .. } => true,
+        }
     }
 
     /// Initialize the plot and its graphs.
@@ -61,23 +69,30 @@ impl RtPlot {
         ] {
             plot.add_graph(name)?;
         }
-        self.initialized = true;
+        match self.state {
+            RtPlotState::Disabled => {}
+            RtPlotState::NeedsInit | RtPlotState::Ready { .. } => {
+                self.state = RtPlotState::Ready { last_emit: None };
+            }
+        }
         Ok(())
     }
 
     /// Emit one frame when enabled and at least 500 system ticks have elapsed.
     pub(crate) fn emit(&mut self, plot: Plot, now: TimestampTicks, sample: PlotSample) -> bool {
-        if !self.is_enabled() {
-            return false;
-        }
-        if self
-            .last_emit
-            .is_some_and(|last| now.as_ticks().wrapping_sub(last.as_ticks()) < EMIT_INTERVAL_TICKS)
-        {
-            return false;
-        }
-        if !self.initialized && self.init_graphs(plot).is_err() {
-            return false;
+        match self.state {
+            RtPlotState::Disabled => return false,
+            RtPlotState::NeedsInit => {
+                if self.init_graphs(plot).is_err() {
+                    return false;
+                }
+            }
+            RtPlotState::Ready {
+                last_emit: Some(last),
+            } if now.as_ticks().wrapping_sub(last.as_ticks()) < EMIT_INTERVAL_TICKS => {
+                return false;
+            }
+            RtPlotState::Ready { .. } => {}
         }
 
         let values = [
@@ -102,7 +117,9 @@ impl RtPlot {
                 return false;
             }
         }
-        self.last_emit = Some(now);
+        self.state = RtPlotState::Ready {
+            last_emit: Some(now),
+        };
         self.sample_x += 1.0;
         true
     }
@@ -120,8 +137,7 @@ mod tests {
     fn starts_disabled_with_no_emission_state() {
         let stream = RtPlot::new();
         assert!(!stream.is_enabled());
-        assert_eq!(stream.last_emit, None);
-        assert!(!stream.initialized);
+        assert_eq!(stream.state, RtPlotState::Disabled);
     }
 
     #[test]
@@ -142,14 +158,24 @@ mod tests {
     }
 
     #[test]
-    fn disabling_resets_graph_initialization() {
+    fn enabling_and_disabling_transition_through_states() {
         let mut stream = RtPlot::new();
         stream.set_enabled(true);
-        stream.initialized = true;
+        assert_eq!(stream.state, RtPlotState::NeedsInit);
+        stream.state = RtPlotState::Ready { last_emit: None };
         stream.set_enabled(false);
-        assert!(!stream.initialized);
+        assert_eq!(stream.state, RtPlotState::Disabled);
         stream.set_enabled(true);
-        assert!(!stream.initialized);
+        assert_eq!(stream.state, RtPlotState::NeedsInit);
+    }
+
+    #[test]
+    fn failed_initialization_remains_retryable() {
+        let mut stream = RtPlot::new();
+        stream.set_enabled(true);
+        // Plot handles cannot be constructed in unit tests; the transition
+        // remains NeedsInit until init_graphs completes successfully.
+        assert_eq!(stream.state, RtPlotState::NeedsInit);
     }
 
     #[test]

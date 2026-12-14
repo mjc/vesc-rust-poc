@@ -1,5 +1,15 @@
 use super::*;
 
+fn envelope(raw: RawEnvelope) -> Envelope {
+    Envelope::parse(raw).unwrap()
+}
+fn electrical(raw: RawElectrical) -> Electrical {
+    Electrical::parse(raw).unwrap()
+}
+fn supply(raw: RawSupply) -> Supply {
+    Supply::parse(raw).unwrap()
+}
+
 #[test]
 fn pintv_startup_matches_refloat_and_trail_handtest_feedback() {
     // First ten session 7 inputs, nose-down positive. Expected amps from
@@ -24,7 +34,9 @@ fn pintv_startup_matches_refloat_and_trail_handtest_feedback() {
             dt,
             ..frame().sample
         };
-        let amps = feedback.update(s, 0., Bounds::symmetric(7.)).unwrap();
+        let amps = feedback
+            .update(s, 0., Bounds::try_symmetric(7.).unwrap())
+            .unwrap();
         assert!((amps - trail).abs() < 0.0001);
         assert!((amps - refloat).abs() < 0.1);
     }
@@ -36,7 +48,7 @@ fn free_deck_returns_to_level_and_centering_resets_on_contact_loss() {
         let mut handtest = Handtest::default();
         let mut f = frame();
         f.sample.pitch = sign * 0.01;
-        f.protection = Protection::Available(Bounds::symmetric(7.));
+        f.protection = Protection::Available(Bounds::try_symmetric(7.).unwrap());
         let mut issued = 0.;
         let mut first = None;
         for k in 0..500 {
@@ -105,10 +117,7 @@ fn frame() -> Frame {
         roll: 0.,
         acquired_us: 0,
         pads: Pads::Released,
-        protection: Protection::Available(Bounds {
-            low: -15.,
-            high: 25.,
-        }),
+        protection: Protection::Available(Bounds::parse(-15., 25.).unwrap()),
     }
 }
 
@@ -206,11 +215,10 @@ fn every_rejection_requires_a_new_release() {
         match fault {
             0 => bad.acquired_us = f.acquired_us,
             1 => now += 6000,
-            2 => bad.protection = Protection::Blocked,
+            2 | 6 => bad.protection = Protection::Blocked,
             3 => bad.roll = 0.5,
             4 => bad.pads = Pads::Invalid,
             5 => bad.sample.rate = f32::NAN,
-            6 => bad.protection = Protection::Available(Bounds::symmetric(f32::NAN)),
             7 => bad.sample.speed = 3.,
             8 => bad.sample.dt = 0.,
             9 => bad.acquired_us += 1,
@@ -225,15 +233,14 @@ fn every_rejection_requires_a_new_release() {
 #[test]
 fn asymmetric_limits_follow_each_sample_and_drop_out_on_lost_authority() {
     let (mut bench, mut f) = engaged();
-    f.protection = Protection::Available(Bounds { low: -1., high: 3. });
+    f.protection = Protection::Available(Bounds::parse(-1., 3.).unwrap());
     for i in 0..300 {
         f.sample.pitch = if i % 2 == 0 { 0.12 } else { -0.12 };
         assert!(
             matches!(run(&mut bench,&mut f,1),Decision::Request(a) if (-1.0..=3.).contains(&a))
         );
     }
-    f.protection = Protection::Available(Bounds::symmetric(0.));
-    assert_eq!(run(&mut bench, &mut f, 1), Decision::Stopped(Stop::Limits));
+    assert!(Bounds::try_symmetric(0.).is_err());
 }
 
 #[test]
@@ -247,7 +254,7 @@ fn stalled_stream_cancels_and_stale_arrivals_cannot_rearm() {
 
 #[test]
 fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
-    let ok = Envelope {
+    let ok = envelope(RawEnvelope {
         drive_a: 25.,
         brake_a: 15.,
         min_v: 48.,
@@ -255,8 +262,8 @@ fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
         max_motor_c: 80.,
         max_fet_c: 70.,
         max_abs_duty: 0.7,
-    };
-    let sample = Electrical {
+    });
+    let sample_raw = RawElectrical {
         volts: 60.,
         motor_c: 24.,
         fet_c: 30.,
@@ -264,61 +271,213 @@ fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
         traction: true,
         firmware_fault: false,
     };
+    let sample = electrical(sample_raw);
     for (speed, low, high) in [(0., -15., 15.), (0.5, -15., 25.), (-0.5, -25., 15.)] {
         let Protection::Available(bounds) = ok.check(sample, speed) else {
             panic!("unexpected inhibition")
         };
-        assert!((bounds.low - low).abs() < 1e-6 && (bounds.high - high).abs() < 1e-6);
+        assert!((bounds.low() - low).abs() < 1e-6 && (bounds.high() - high).abs() < 1e-6);
     }
     for bad in [
-        Electrical {
+        electrical(RawElectrical {
             volts: 47.,
-            ..sample
-        },
-        Electrical {
+            ..sample_raw
+        }),
+        electrical(RawElectrical {
             volts: 66.,
-            ..sample
-        },
-        Electrical {
+            ..sample_raw
+        }),
+        electrical(RawElectrical {
             motor_c: 80.,
-            ..sample
-        },
-        Electrical {
+            ..sample_raw
+        }),
+        electrical(RawElectrical {
             fet_c: 70.,
-            ..sample
-        },
-        Electrical {
+            ..sample_raw
+        }),
+        electrical(RawElectrical {
             duty: -0.8,
-            ..sample
-        },
-        Electrical {
+            ..sample_raw
+        }),
+        electrical(RawElectrical {
             traction: false,
-            ..sample
-        },
-        Electrical {
+            ..sample_raw
+        }),
+        electrical(RawElectrical {
             firmware_fault: true,
-            ..sample
-        },
-        Electrical {
-            motor_c: f32::NAN,
-            ..sample
-        },
+            ..sample_raw
+        }),
     ] {
         assert!(matches!(ok.check(bad, 0.), Protection::Blocked));
     }
-    for bad in [
-        Envelope {
+}
+
+#[test]
+fn envelope_parse_rejects_invalid_limits() {
+    let raw = RawEnvelope {
+        drive_a: 25.0,
+        brake_a: 15.0,
+        min_v: 48.0,
+        max_v: 65.0,
+        max_motor_c: 80.0,
+        max_fet_c: 70.0,
+        max_abs_duty: 0.7,
+    };
+    let parsed = Envelope::parse(raw).unwrap();
+    assert!((parsed.drive_a() - 25.0).abs() < f32::EPSILON);
+    assert!((parsed.brake_a() - 15.0).abs() < f32::EPSILON);
+    assert_eq!(
+        Envelope::parse(RawEnvelope {
             drive_a: f32::NAN,
-            ..ok
-        },
-        Envelope { brake_a: 0., ..ok },
-        Envelope {
+            ..raw
+        })
+        .err(),
+        Some(EnvelopeError::DriveOutOfRange)
+    );
+    assert_eq!(
+        Envelope::parse(RawEnvelope {
+            brake_a: 0.0,
+            ..raw
+        })
+        .err(),
+        Some(EnvelopeError::BrakeOutOfRange)
+    );
+    assert_eq!(
+        Envelope::parse(RawEnvelope {
+            min_v: f32::INFINITY,
+            ..raw
+        })
+        .err(),
+        Some(EnvelopeError::VoltageBoundsOutOfRange)
+    );
+    assert_eq!(
+        Envelope::parse(RawEnvelope { max_v: 48.0, ..raw }).err(),
+        Some(EnvelopeError::VoltageBoundsOutOfRange)
+    );
+    assert_eq!(
+        Envelope::parse(RawEnvelope {
+            max_motor_c: -40.0,
+            ..raw
+        })
+        .err(),
+        Some(EnvelopeError::MotorTempLimitOutOfRange)
+    );
+    assert_eq!(
+        Envelope::parse(RawEnvelope {
             max_fet_c: f32::INFINITY,
-            ..ok
-        },
-    ] {
-        assert!(matches!(bad.check(sample, 0.), Protection::Blocked));
-    }
+            ..raw
+        })
+        .err(),
+        Some(EnvelopeError::FetTempLimitOutOfRange)
+    );
+    assert_eq!(
+        Envelope::parse(RawEnvelope {
+            max_abs_duty: 0.0,
+            ..raw
+        })
+        .err(),
+        Some(EnvelopeError::DutyLimitOutOfRange)
+    );
+}
+
+#[test]
+fn supply_parse_rejects_nonfinite_currents_and_resistance() {
+    let raw = RawSupply {
+        discharge_a: 18.0,
+        charge_a: 5.0,
+        resistance_ohm: 0.04,
+    };
+    let parsed = Supply::parse(raw).unwrap();
+    assert!((parsed.discharge_a() - 18.0).abs() < f32::EPSILON);
+    assert!((parsed.charge_a() - 5.0).abs() < f32::EPSILON);
+    assert_eq!(
+        Supply::parse(RawSupply {
+            discharge_a: f32::NAN,
+            ..raw
+        })
+        .err(),
+        Some(SupplyError::DischargeOutOfRange)
+    );
+    assert_eq!(
+        Supply::parse(RawSupply {
+            discharge_a: f32::INFINITY,
+            ..raw
+        })
+        .err(),
+        Some(SupplyError::DischargeOutOfRange)
+    );
+    assert_eq!(
+        Supply::parse(RawSupply {
+            charge_a: f32::NAN,
+            ..raw
+        })
+        .err(),
+        Some(SupplyError::ChargeOutOfRange)
+    );
+    assert_eq!(
+        Supply::parse(RawSupply {
+            charge_a: f32::INFINITY,
+            ..raw
+        })
+        .err(),
+        Some(SupplyError::ChargeOutOfRange)
+    );
+    assert_eq!(
+        Supply::parse(RawSupply {
+            resistance_ohm: f32::NAN,
+            ..raw
+        })
+        .err(),
+        Some(SupplyError::ResistanceOutOfRange)
+    );
+}
+
+#[test]
+fn electrical_parse_rejects_nonfinite_telemetry() {
+    let raw = RawElectrical {
+        volts: 60.0,
+        motor_c: 24.0,
+        fet_c: 30.0,
+        duty: 0.1,
+        traction: true,
+        firmware_fault: false,
+    };
+    let parsed = Electrical::parse(raw).unwrap();
+    assert!((parsed.volts() - 60.0).abs() < f32::EPSILON);
+    assert!(parsed.traction());
+    assert!(!parsed.firmware_fault());
+    assert_eq!(
+        Electrical::parse(RawElectrical {
+            volts: f32::NAN,
+            ..raw
+        })
+        .err(),
+        Some(ElectricalError::NonFinite)
+    );
+    assert_eq!(
+        Electrical::parse(RawElectrical {
+            motor_c: f32::INFINITY,
+            ..raw
+        })
+        .err(),
+        Some(ElectricalError::NonFinite)
+    );
+    assert_eq!(
+        Electrical::parse(RawElectrical {
+            fet_c: f32::NAN,
+            ..raw
+        })
+        .err(),
+        Some(ElectricalError::NonFinite)
+    );
+    assert_eq!(
+        Electrical::parse(RawElectrical {
+            duty: f32::INFINITY,
+            ..raw
+        })
+        .err(),
+        Some(ElectricalError::NonFinite)
+    );
 }
 
 #[test]
@@ -415,7 +574,7 @@ fn delayed_worker_on_previous_tick_cannot_mask_a_callback_gap() {
 fn handtest_uses_ride_control_and_only_limits_current() {
     for sign in [-1., 1.] {
         let mut f = frame();
-        f.protection = Protection::Available(Bounds::symmetric(60.));
+        f.protection = Protection::Available(Bounds::try_symmetric(60.).unwrap());
         f.sample.pitch = 0.;
         let mut bench = Handtest::default();
         let mut ride = Ride::default();
@@ -433,7 +592,7 @@ fn handtest_uses_ride_control_and_only_limits_current() {
                 continue;
             }
             let full = ride
-                .update(f.sample, f.vertical, Bounds::symmetric(60.))
+                .update(f.sample, f.vertical, Bounds::try_symmetric(60.).unwrap())
                 .unwrap();
             let Decision::Request(amps) = output else {
                 panic!("{output:?}")
@@ -490,29 +649,37 @@ fn rolling_mount_carve_and_heel_lift_across_clock_wrap() {
 
 #[test]
 fn pack_authority_uses_relative_rotor_speed_and_preserves_signed_power_limits() {
-    let supply = Supply {
+    let supply = supply(RawSupply {
         discharge_a: 18.,
         charge_a: 5.,
         resistance_ohm: 0.04,
-    };
+    });
     for direction in [-1., 1.] {
         for i in 0_u16..=200 {
             let omega = direction * f32::from(i);
-            let caps = supply.limit(Bounds::symmetric(60.), 57., omega).unwrap();
+            let caps = supply
+                .limit(Bounds::try_symmetric(60.).unwrap(), 57., omega)
+                .unwrap();
             for j in -20_i16..=20 {
-                let amps = (f32::from(j) * 3.).clamp(caps.low, caps.high);
+                let amps = (f32::from(j) * 3.).clamp(caps.low(), caps.high());
                 let power = 0.62775 * omega * amps + 1.5 * 0.04 * amps * amps;
                 assert!((-285.001..=1026.001).contains(&power));
             }
             if i == 0 {
-                assert!(caps.high >= 59.99 && caps.low <= -59.99);
+                assert!(caps.high() >= 59.99 && caps.low() <= -59.99);
             }
             if i == 200 {
-                assert!(caps.high > 2. && caps.low < -2. && caps.high < 9. && caps.low > -9.);
+                assert!(
+                    caps.high() > 2. && caps.low() < -2. && caps.high() < 9. && caps.low() > -9.
+                );
             }
         }
     }
-    assert!(supply.limit(Bounds::symmetric(40.), f32::NAN, 0.).is_none());
+    assert!(
+        supply
+            .limit(Bounds::try_symmetric(40.).unwrap(), f32::NAN, 0.)
+            .is_none()
+    );
 }
 
 #[test]
@@ -527,7 +694,7 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
             runtime.tick(f, f.acquired_us, 1.);
         }
         f.sample.speed = sign * 6.;
-        let envelope = Envelope {
+        let envelope = envelope(RawEnvelope {
             drive_a: 40.,
             brake_a: 30.,
             min_v: 46.,
@@ -535,20 +702,20 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
             max_motor_c: 80.,
             max_fet_c: 75.,
             max_abs_duty: 0.95,
-        };
-        let e = Electrical {
+        });
+        let e = electrical(RawElectrical {
             volts: 58.,
             motor_c: 34.,
             fet_c: 28.,
             duty: sign * 0.81,
             traction: true,
             firmware_fault: false,
-        };
-        let supply = Supply {
+        });
+        let supply = supply(RawSupply {
             discharge_a: 20.,
             charge_a: 5.,
             resistance_ohm: 0.04,
-        };
+        });
         let (protection, margin) = envelope.rolling(e, supply, f.sample.speed);
         f.protection = protection;
         assert!(margin.abs() < f32::EPSILON);
@@ -574,17 +741,18 @@ fn duty_warning_slews_a_mirrored_reference_without_cutting_feedback() {
 
 #[test]
 fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
-    use crate::ride::{BoardParams, EquilibriumMode};
+    use crate::ride::{BoardParams, EquilibriumMode, RawBoardParams};
 
-    let params = BoardParams {
+    let params = BoardParams::parse(RawBoardParams {
         mode: EquilibriumMode::Integral,
         posture_gain_deg_per_grade: 15.,
         radius_m: 0.15,
         kt_nm_per_a: 0.72,
         mass_kg: 95.,
-        ..BoardParams::pint()
-    };
-    let mut runtime = Rolling::with_params(params).unwrap();
+        ..BoardParams::pint().to_raw()
+    })
+    .expect("valid board params");
+    let mut runtime = Rolling::with_params(params);
     let mut f = frame();
     f.sample.pitch = 0.;
     for k in 0..=130 {
@@ -627,16 +795,17 @@ fn rolling_stop_and_expire_clear_history_while_preserving_ride_configuration() {
 
 #[test]
 fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
-    use crate::ride::BoardParams;
+    use crate::ride::{BoardParams, RawBoardParams};
 
-    let params = BoardParams {
+    let params = BoardParams::parse(RawBoardParams {
         radius_m: 0.15,
         kt_nm_per_a: 0.72,
         mass_kg: 95.,
         posture_gain_deg_per_grade: 20.,
-        ..BoardParams::pint()
-    };
-    let mut runtime = Rolling::with_params(params).unwrap();
+        ..BoardParams::pint().to_raw()
+    })
+    .expect("valid board params");
+    let mut runtime = Rolling::with_params(params);
     assert!(
         (runtime.params().heel_lift_mps() - BoardParams::pint().heel_lift_mps() * 0.15 / 0.1325)
             .abs()
@@ -649,7 +818,7 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
         f.pads = if k < 55 { Pads::Released } else { Pads::Both };
         runtime.tick(f, f.acquired_us, 1.);
     }
-    let climb = params.weight() * 0.05 * params.radius_m / params.kt_nm_per_a;
+    let climb = params.weight() * 0.05 * params.radius_m() / params.kt_nm_per_a();
     f.sample.speed = 3.;
     f.sample.iq = climb;
     for _ in 0..1500 {
@@ -675,7 +844,7 @@ fn rolling_pushback_retains_climb_equilibrium_and_uses_custom_heel_lift() {
         runtime.attitude_amps() > 0.,
         "nose-up pushback should add positive nose-down-frame feedback"
     );
-    let expected_attitude = 20. * runtime.pushback_deg() * (0.6075 / params.kt_nm_per_a);
+    let expected_attitude = 20. * runtime.pushback_deg() * (0.6075 / params.kt_nm_per_a());
     assert!(
         (runtime.attitude_amps() - expected_attitude).abs() < 1e-5,
         "optional posture must be shed while pushback is active: {} vs {expected_attitude}",
@@ -781,7 +950,7 @@ fn indeterminate_pads_do_not_mount_or_reset_contact_loss_timer() {
 fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
     let (mut runtime, mut f) = rolling_engaged();
     f.sample.speed = 3.;
-    f.protection = Protection::Available(Bounds { low: 0., high: 25. });
+    f.protection = Protection::Available(Bounds::parse(0., 25.).unwrap());
     f.acquired_us += 2000;
     assert!(matches!(
         runtime.tick(f, f.acquired_us, 1.),
@@ -790,7 +959,7 @@ fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
     assert!(runtime.one_sided_authority());
     assert!(runtime.pushback_deg() > 0.);
 
-    let envelope = Envelope {
+    let envelope = envelope(RawEnvelope {
         drive_a: 40.,
         brake_a: 30.,
         min_v: 46.,
@@ -798,13 +967,13 @@ fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
         max_motor_c: 80.,
         max_fet_c: 75.,
         max_abs_duty: 0.8,
-    };
-    let supply = Supply {
+    });
+    let supply = supply(RawSupply {
         discharge_a: 20.,
         charge_a: 5.,
         resistance_ohm: 0.04,
-    };
-    let electrical = Electrical {
+    });
+    let electrical_raw = RawElectrical {
         volts: 58.,
         motor_c: 30.,
         fet_c: 30.,
@@ -813,7 +982,7 @@ fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
         firmware_fault: false,
     };
     let (_, margin) = envelope.rolling_with_warn(
-        electrical,
+        electrical(electrical_raw),
         supply,
         4.,
         crate::ride::BoardParams::pint(),
@@ -821,10 +990,10 @@ fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
     );
     assert!((margin - 0.5).abs() < 0.001);
     let (blocked, _) = envelope.rolling_with_warn(
-        Electrical {
+        electrical(RawElectrical {
             duty: 0.8,
-            ..electrical
-        },
+            ..electrical_raw
+        }),
         supply,
         4.,
         crate::ride::BoardParams::pint(),

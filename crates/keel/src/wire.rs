@@ -80,6 +80,24 @@ pub struct ConfigReply {
     pub reserved: [u8; 10],
 }
 
+/// Configuration persistence response (`KEEL\x02\x0d`).
+#[derive(Debug, Clone, Copy, PartialEq, vescpkg_rs::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 13], endian = "le")]
+pub struct PersistenceReply {
+    /// Whether the request was accepted.
+    pub accepted: bool,
+    /// Current persistence status code.
+    pub status: u8,
+    /// Session-local configuration revision.
+    pub generation: u32,
+    /// Whether `saved_generation` identifies a revision known to be in EEPROM.
+    pub has_saved_generation: bool,
+    /// Latest Keel config revision known to be stored in EEPROM.
+    pub saved_generation: u32,
+    /// Reserved zero bytes.
+    pub reserved: [u8; 47],
+}
+
 /// Configuration write body following its equilibrium byte.
 #[derive(Debug, Clone, Copy, PartialEq, vescpkg_rs::VescMessage)]
 #[vesc_message(endian = "le")]

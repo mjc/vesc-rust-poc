@@ -51,12 +51,54 @@ impl FixedRecordStorage for Storage {
 
 const ROW_BYTES: usize = 24;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TraceRequest {
+    Summary,
+    Page { id: u32, start: u16, count: u8 },
+    Resume { id: u32 },
+}
+
+impl TraceRequest {
+    pub(super) fn parse(action: &[u8]) -> Option<Self> {
+        match action {
+            [6] => Some(Self::Summary),
+            [7, a, b, c, d, lo, hi] => Some(Self::Page {
+                id: u32::from_le_bytes([*a, *b, *c, *d]),
+                start: u16::from_le_bytes([*lo, *hi]),
+                count: 2,
+            }),
+            [8, a, b, c, d] => Some(Self::Resume {
+                id: u32::from_le_bytes([*a, *b, *c, *d]),
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CaptureState {
+    #[default]
+    Capturing,
+    Frozen {
+        id: u32,
+        stop: Option<u8>,
+    },
+}
+
 pub(super) struct Trace {
     records: Option<FixedRecordRing<Storage, ROW_BYTES>>,
-    id: u32,
-    frozen: bool,
-    stop: Option<u8>,
+    state: CaptureState,
+    next_id: u32,
+}
+
+impl Default for Trace {
+    fn default() -> Self {
+        Self {
+            records: None,
+            state: CaptureState::Capturing,
+            next_id: 0,
+        }
+    }
 }
 
 impl Trace {
@@ -95,19 +137,29 @@ impl Trace {
         if let Some(records) = self.records.as_mut() {
             records.clear();
         }
-        self.frozen = false;
-        self.stop = None;
+        self.state = CaptureState::Capturing;
     }
 
     pub fn frozen(&self) -> bool {
-        self.frozen
+        match self.state {
+            CaptureState::Capturing => false,
+            CaptureState::Frozen { .. } => true,
+        }
     }
 
     pub fn freeze(&mut self, stop: Option<u8>) {
-        if !self.frozen {
-            self.id = self.id.wrapping_add(1);
-            self.frozen = true;
-            self.stop = stop;
+        match self.state {
+            CaptureState::Capturing => {
+                if self.records.is_none() {
+                    return;
+                }
+                self.next_id = self.next_id.wrapping_add(1);
+                self.state = CaptureState::Frozen {
+                    id: self.next_id,
+                    stop,
+                };
+            }
+            CaptureState::Frozen { .. } => {}
         }
     }
 
@@ -144,33 +196,30 @@ impl Trace {
 
     // 06 freezes a passive snapshot or returns the existing stop. 07 reads
     // two rows. 08 resumes passive capture only for the specified snapshot.
-    pub fn packet(&mut self, action: &[u8]) -> Option<[u8; 64]> {
-        let index = match *action {
-            [6] => {
+    pub(super) fn packet(&mut self, request: TraceRequest) -> Option<[u8; 64]> {
+        let (index, row_count) = match request {
+            TraceRequest::Summary => {
                 self.freeze(None);
-                0
+                (0, 2)
             }
-            [7, a, b, c, d, lo, hi]
-                if self.frozen && u32::from_le_bytes([a, b, c, d]) == self.id =>
-            {
-                let offset = u16::from_le_bytes([lo, hi]);
-                if usize::from(offset) >= self.records.as_ref()?.len() {
+            TraceRequest::Page { id, start, count } if self.frozen_id() == Some(id) => {
+                if usize::from(start) >= self.records.as_ref()?.len() {
                     return None;
                 }
-                offset
+                (start, usize::from(count))
             }
-            [8, a, b, c, d] if self.frozen && u32::from_le_bytes([a, b, c, d]) == self.id => {
+            TraceRequest::Resume { id } if self.frozen_id() == Some(id) => {
                 self.reset();
                 let mut ack = [0; 64];
                 crate::copy_bytes(&mut ack, 0, b"KEEL\x02\x08");
-                crate::copy_bytes(&mut ack, 8, &self.id.to_le_bytes());
+                crate::copy_bytes(&mut ack, 8, &id.to_le_bytes());
                 return Some(ack);
             }
             _ => return None,
         };
         let records = self.records.as_ref()?;
         let mut rows = [0; 48];
-        for i in usize::from(index)..usize::from(index) + 2 {
+        for i in usize::from(index)..usize::from(index) + row_count {
             if i < records.len() {
                 let mut row = [0; ROW_BYTES];
                 if !records.read_into(i, &mut row) {
@@ -180,10 +229,13 @@ impl Trace {
                 crate::copy_bytes(&mut rows, start, &row);
             }
         }
+        let CaptureState::Frozen { id, stop } = self.state else {
+            return None;
+        };
         let reply = TraceSummaryReply {
-            stopped: self.stop.is_some(),
-            stop: self.stop.unwrap_or(0),
-            id: self.id,
+            stopped: stop.is_some(),
+            stop: stop.unwrap_or(0),
+            id,
             row_count: u16::try_from(records.len()).ok()?,
             offset: index,
             rows,
@@ -191,5 +243,12 @@ impl Trace {
         let mut out = [0; 64];
         reply.encode(&mut out)?;
         Some(out)
+    }
+
+    fn frozen_id(&self) -> Option<u32> {
+        match self.state {
+            CaptureState::Capturing => None,
+            CaptureState::Frozen { id, .. } => Some(id),
+        }
     }
 }

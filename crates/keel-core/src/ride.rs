@@ -5,9 +5,9 @@ use crate::balance::{Bounds, Observation, relax};
 pub const RADIUS: f32 = 0.1325;
 pub(crate) const KT: f32 = 0.62775;
 
-/// Physical and posture configuration for a board and rider.
+/// Unvalidated physical and posture configuration parsed at an external boundary.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BoardParams {
+pub struct RawBoardParams {
     /// Loaded wheel radius in metres.
     pub radius_m: f32,
     /// Motor torque constant in Nm/A.
@@ -24,9 +24,76 @@ pub struct BoardParams {
     pub mode: EquilibriumMode,
 }
 
+impl Default for RawBoardParams {
+    fn default() -> Self {
+        BoardParams::pint().to_raw()
+    }
+}
+
+/// Reason a [`RawBoardParams`] value could not be parsed into [`BoardParams`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardParamsError {
+    /// Wheel radius is non-finite or outside `0.05..=0.50` m.
+    RadiusOutOfRange,
+    /// Torque constant is non-finite or outside `0.05..=5.0` Nm/A.
+    TorqueConstantOutOfRange,
+    /// Combined mass is non-finite or outside `25.0..=250.0` kg.
+    MassOutOfRange,
+    /// Wheel rotational inertia is non-finite or outside `0.005..=0.50` kg m².
+    WheelInertiaOutOfRange,
+    /// Pole pairs is outside `1..=128`.
+    PolePairsOutOfRange,
+    /// Posture gain is non-finite or outside `-30.0..=30.0` deg/grade.
+    PostureGainOutOfRange,
+}
+
+/// Proven-valid posture response in degrees per unit grade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PostureGain(f32);
+
+impl PostureGain {
+    /// Parse posture gain in the supported `0..=30` degree range.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoardParamsError::PostureGainOutOfRange`] for non-finite or out-of-range values.
+    pub fn parse(deg_per_grade: f32) -> Result<Self, BoardParamsError> {
+        if !(deg_per_grade.is_finite() && (0.0..=30.0).contains(&deg_per_grade)) {
+            return Err(BoardParamsError::PostureGainOutOfRange);
+        }
+        Ok(Self(deg_per_grade))
+    }
+
+    /// Degrees of deck offset per unit grade.
+    #[must_use]
+    pub const fn deg_per_grade(self) -> f32 {
+        self.0
+    }
+}
+
+/// Proven-valid physical and posture configuration for a board and rider.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoardParams {
+    radius_m: f32,
+    kt_nm_per_a: f32,
+    mass_kg: f32,
+    wheel_inertia_kg_m2: f32,
+    pole_pairs: u16,
+    posture_gain_deg_per_grade: f32,
+    mode: EquilibriumMode,
+}
+
 impl Default for BoardParams {
     fn default() -> Self {
         Self::pint()
+    }
+}
+
+impl TryFrom<RawBoardParams> for BoardParams {
+    type Error = BoardParamsError;
+
+    fn try_from(raw: RawBoardParams) -> Result<Self, Self::Error> {
+        Self::parse(raw)
     }
 }
 
@@ -45,21 +112,106 @@ impl BoardParams {
         }
     }
 
-    /// Return this profile when every numeric field is finite and in range.
+    /// Parse raw physical parameters, rejecting non-finite or out-of-range fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`BoardParamsError`] violated by `raw`.
+    pub fn parse(raw: RawBoardParams) -> Result<Self, BoardParamsError> {
+        if !(raw.radius_m.is_finite() && (0.05..=0.50).contains(&raw.radius_m)) {
+            return Err(BoardParamsError::RadiusOutOfRange);
+        }
+        if !(raw.kt_nm_per_a.is_finite() && (0.05..=5.).contains(&raw.kt_nm_per_a)) {
+            return Err(BoardParamsError::TorqueConstantOutOfRange);
+        }
+        if !(raw.mass_kg.is_finite() && (25.0..=250.0).contains(&raw.mass_kg)) {
+            return Err(BoardParamsError::MassOutOfRange);
+        }
+        if !(raw.wheel_inertia_kg_m2.is_finite()
+            && (0.005..=0.50).contains(&raw.wheel_inertia_kg_m2))
+        {
+            return Err(BoardParamsError::WheelInertiaOutOfRange);
+        }
+        if !(1..=128).contains(&raw.pole_pairs) {
+            return Err(BoardParamsError::PolePairsOutOfRange);
+        }
+        if !(raw.posture_gain_deg_per_grade.is_finite()
+            && (-30.0..=30.0).contains(&raw.posture_gain_deg_per_grade))
+        {
+            return Err(BoardParamsError::PostureGainOutOfRange);
+        }
+        Ok(Self {
+            radius_m: raw.radius_m,
+            kt_nm_per_a: raw.kt_nm_per_a,
+            mass_kg: raw.mass_kg,
+            wheel_inertia_kg_m2: raw.wheel_inertia_kg_m2,
+            pole_pairs: raw.pole_pairs,
+            posture_gain_deg_per_grade: raw.posture_gain_deg_per_grade,
+            mode: raw.mode,
+        })
+    }
+
+    /// Copy the validated fields into a mutable [`RawBoardParams`] boundary record.
     #[must_use]
-    pub fn validate(self) -> Option<Self> {
-        (self.radius_m.is_finite()
-            && (0.05..=0.50).contains(&self.radius_m)
-            && self.kt_nm_per_a.is_finite()
-            && (0.05..=5.).contains(&self.kt_nm_per_a)
-            && self.mass_kg.is_finite()
-            && (25.0..=250.0).contains(&self.mass_kg)
-            && self.wheel_inertia_kg_m2.is_finite()
-            && (0.005..=0.50).contains(&self.wheel_inertia_kg_m2)
-            && (1..=128).contains(&self.pole_pairs)
-            && self.posture_gain_deg_per_grade.is_finite()
-            && (-30.0..=30.0).contains(&self.posture_gain_deg_per_grade))
-        .then_some(self)
+    pub const fn to_raw(self) -> RawBoardParams {
+        RawBoardParams {
+            radius_m: self.radius_m,
+            kt_nm_per_a: self.kt_nm_per_a,
+            mass_kg: self.mass_kg,
+            wheel_inertia_kg_m2: self.wheel_inertia_kg_m2,
+            pole_pairs: self.pole_pairs,
+            posture_gain_deg_per_grade: self.posture_gain_deg_per_grade,
+            mode: self.mode,
+        }
+    }
+
+    /// Loaded wheel radius in metres.
+    #[must_use]
+    pub const fn radius_m(self) -> f32 {
+        self.radius_m
+    }
+
+    /// Motor torque constant in Nm/A.
+    #[must_use]
+    pub const fn kt_nm_per_a(self) -> f32 {
+        self.kt_nm_per_a
+    }
+
+    /// Board and rider mass in kilograms.
+    #[must_use]
+    pub const fn mass_kg(self) -> f32 {
+        self.mass_kg
+    }
+
+    /// Wheel rotational inertia in kg m².
+    #[must_use]
+    pub const fn wheel_inertia_kg_m2(self) -> f32 {
+        self.wheel_inertia_kg_m2
+    }
+
+    /// Motor pole pairs.
+    #[must_use]
+    pub const fn pole_pairs(self) -> u16 {
+        self.pole_pairs
+    }
+
+    /// Nose-up posture offset in degrees per unit grade.
+    #[must_use]
+    pub const fn posture_gain_deg_per_grade(self) -> f32 {
+        self.posture_gain_deg_per_grade
+    }
+
+    /// Equilibrium controller strategy.
+    #[must_use]
+    pub const fn mode(self) -> EquilibriumMode {
+        self.mode
+    }
+
+    /// Return a copy with a different equilibrium strategy.
+    #[must_use]
+    pub const fn with_mode(mut self, mode: EquilibriumMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// Rider and board mass plus wheel inertia expressed as translating mass.
@@ -146,19 +298,22 @@ impl Ride {
         }
     }
 
-    /// Create a controller using a validated board profile.
+    /// Create a controller using a proven-valid board profile.
     #[must_use]
-    pub fn with_params(params: BoardParams) -> Option<Self> {
-        let params = params.validate()?;
-        Some(
-            Self::new(params.mode)
-                .with_posture_gain(params.posture_gain_deg_per_grade)
-                .with_full_params(params),
-        )
+    pub const fn with_params(params: BoardParams) -> Self {
+        Self::new(params.mode)
+            .with_validated_posture_gain(params.posture_gain_deg_per_grade)
+            .with_full_params(params)
     }
 
     const fn with_full_params(mut self, params: BoardParams) -> Self {
         self.params = params;
+        self
+    }
+
+    const fn with_validated_posture_gain(mut self, deg_per_grade: f32) -> Self {
+        self.posture_gain_deg_per_grade = deg_per_grade;
+        self.params.posture_gain_deg_per_grade = deg_per_grade;
         self
     }
 
@@ -171,10 +326,8 @@ impl Ride {
     /// Configure an independent nose-up posture offset (degrees per 100% grade,
     /// i.e. per `1.0` of `sin(grade)`). Zero keeps the deck level on steady climbs.
     #[must_use]
-    pub const fn with_posture_gain(mut self, deg_per_grade: f32) -> Self {
-        self.posture_gain_deg_per_grade = deg_per_grade;
-        self.params.posture_gain_deg_per_grade = deg_per_grade;
-        self
+    pub fn with_posture_gain(self, gain: PostureGain) -> Self {
+        self.with_validated_posture_gain(gain.deg_per_grade())
     }
 
     /// Equilibrium torque strategy active on this controller.
@@ -194,7 +347,7 @@ impl Ride {
     #[must_use]
     pub const fn cleared(&self) -> Self {
         Self::new(self.mode)
-            .with_posture_gain(self.posture_gain_deg_per_grade)
+            .with_validated_posture_gain(self.posture_gain_deg_per_grade)
             .with_full_params(self.params)
     }
 
@@ -317,8 +470,9 @@ impl Ride {
         // Reserve >= 30% of live actuator authority for stabilizing attitude feedback,
         // and cap estimated load at a 25% equivalent grade.
         let phys_limit_n = weight * 0.25;
-        let low_n = (0.70 * bounds.low * params.kt_nm_per_a / params.radius_m).max(-phys_limit_n);
-        let high_n = (0.70 * bounds.high * params.kt_nm_per_a / params.radius_m).min(phys_limit_n);
+        let low_n = (0.70 * bounds.low() * params.kt_nm_per_a / params.radius_m).max(-phys_limit_n);
+        let high_n =
+            (0.70 * bounds.high() * params.kt_nm_per_a / params.radius_m).min(phys_limit_n);
         self.load_n = crate::clamp_f32(
             prediction + obs_alpha * (measured_n - prediction),
             low_n,
@@ -333,8 +487,8 @@ impl Ride {
         };
         let eq = crate::clamp_f32(
             self.load_n * params.radius_m / params.kt_nm_per_a,
-            0.70 * bounds.low,
-            0.70 * bounds.high,
+            0.70 * bounds.low(),
+            0.70 * bounds.high(),
         );
         let lead = if in_slip {
             0.
@@ -367,8 +521,7 @@ impl Ride {
             && s.rate.abs() <= 12.
             && s.iq.abs() <= 150.
             && s.speed.abs() <= 40.
-            && vertical.abs() <= 80.
-            && bounds.usable())
+            && vertical.abs() <= 80.)
         {
             *self = self.cleared();
             return None;
@@ -402,7 +555,7 @@ impl Ride {
                         roll,
                     );
                     let opt = crate::clamp_f32(assistance, 0., 1.);
-                    crate::clamp_f32(eq + opt * lead, 0.70 * bounds.low, 0.70 * bounds.high)
+                    crate::clamp_f32(eq + opt * lead, 0.70 * bounds.low(), 0.70 * bounds.high())
                 } else {
                     // Never replay a load after footpad contact is lost.
                     self.speed = s.speed;
@@ -416,8 +569,8 @@ impl Ride {
                 if contact_active && assistance > 0. {
                     let error_deg = pitch - center + pushback_deg;
                     let max_i = 30. * scale;
-                    let low_i = (0.70 * bounds.low).max(-max_i);
-                    let high_i = (0.70 * bounds.high).min(max_i);
+                    let low_i = (0.70 * bounds.low()).max(-max_i);
+                    let high_i = (0.70 * bounds.high()).min(max_i);
                     self.integral_a = crate::clamp_f32(
                         self.integral_a + error_deg * 0.005 * 720. * scale * s.dt,
                         low_i,
@@ -428,8 +581,8 @@ impl Ride {
                     if contact_active {
                         self.integral_a = crate::clamp_f32(
                             self.integral_a,
-                            0.70 * bounds.low,
-                            0.70 * bounds.high,
+                            0.70 * bounds.low(),
+                            0.70 * bounds.high(),
                         );
                     } else {
                         self.integral_a = 0.;
@@ -465,88 +618,163 @@ mod tests {
     const EFFECTIVE_MASS: f32 = 177. * 0.453_592_37 + 0.06 / (0.1325 * 0.1325);
 
     #[test]
-    fn board_params_validate_pint_and_custom_profiles() {
+    fn posture_gain_parse_bounds_values_before_infallible_configuration() {
+        assert!(PostureGain::parse(0.0).unwrap().deg_per_grade().abs() < f32::EPSILON);
+        assert!((PostureGain::parse(30.0).unwrap().deg_per_grade() - 30.0).abs() < f32::EPSILON);
+        assert_eq!(
+            PostureGain::parse(-0.1),
+            Err(BoardParamsError::PostureGainOutOfRange)
+        );
+        assert_eq!(
+            PostureGain::parse(30.1),
+            Err(BoardParamsError::PostureGainOutOfRange)
+        );
+        assert_eq!(
+            PostureGain::parse(f32::NAN),
+            Err(BoardParamsError::PostureGainOutOfRange)
+        );
+        assert!(
+            (Ride::default()
+                .with_posture_gain(PostureGain::parse(20.0).unwrap())
+                .posture_gain()
+                - 20.0)
+                .abs()
+                < f32::EPSILON
+        );
+    }
+
+    #[test]
+    fn board_params_parse_pint_and_custom_profiles() {
         let pint = BoardParams::pint();
-        assert_eq!(pint.validate(), Some(pint));
-        let custom = BoardParams {
+        assert_eq!(BoardParams::parse(pint.to_raw()), Ok(pint));
+        let custom_raw = RawBoardParams {
             radius_m: 0.15,
             kt_nm_per_a: 0.72,
             mass_kg: 95.,
             pole_pairs: 15,
-            ..pint
+            ..pint.to_raw()
         };
-        assert_eq!(custom.validate(), Some(custom));
-        for invalid in [
-            BoardParams {
-                radius_m: f32::NAN,
-                ..pint
-            },
-            BoardParams {
-                radius_m: 0.,
-                ..pint
-            },
-            BoardParams {
-                radius_m: -0.1,
-                ..pint
-            },
-            BoardParams {
-                radius_m: 0.51,
-                ..pint
-            },
-            BoardParams {
-                kt_nm_per_a: f32::INFINITY,
-                ..pint
-            },
-            BoardParams {
-                kt_nm_per_a: 0.,
-                ..pint
-            },
-            BoardParams {
-                mass_kg: f32::NEG_INFINITY,
-                ..pint
-            },
-            BoardParams {
-                mass_kg: 24.,
-                ..pint
-            },
-            BoardParams {
-                wheel_inertia_kg_m2: 0.001,
-                ..pint
-            },
-            BoardParams {
-                pole_pairs: 0,
-                ..pint
-            },
-            BoardParams {
-                pole_pairs: 129,
-                ..pint
-            },
-            BoardParams {
-                posture_gain_deg_per_grade: f32::NAN,
-                ..pint
-            },
-            BoardParams {
-                posture_gain_deg_per_grade: 31.,
-                ..pint
-            },
-        ] {
-            assert_eq!(invalid.validate(), None, "accepted {invalid:?}");
-            assert!(Ride::with_params(invalid).is_none());
-        }
+        let custom = BoardParams::parse(custom_raw).expect("valid custom board params");
+        assert_eq!(custom.to_raw(), custom_raw);
         assert_eq!(Ride::default().params(), pint);
     }
 
     #[test]
+    fn board_params_parse_rejects_out_of_range_fields() {
+        let pint = BoardParams::pint();
+        for (invalid, expected) in [
+            (
+                RawBoardParams {
+                    radius_m: f32::NAN,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::RadiusOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    radius_m: 0.,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::RadiusOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    radius_m: -0.1,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::RadiusOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    radius_m: 0.51,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::RadiusOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    kt_nm_per_a: f32::INFINITY,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::TorqueConstantOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    kt_nm_per_a: 0.,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::TorqueConstantOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    mass_kg: f32::NEG_INFINITY,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::MassOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    mass_kg: 24.,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::MassOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    wheel_inertia_kg_m2: 0.001,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::WheelInertiaOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    pole_pairs: 0,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::PolePairsOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    pole_pairs: 129,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::PolePairsOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    posture_gain_deg_per_grade: f32::NAN,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::PostureGainOutOfRange,
+            ),
+            (
+                RawBoardParams {
+                    posture_gain_deg_per_grade: 31.,
+                    ..pint.to_raw()
+                },
+                BoardParamsError::PostureGainOutOfRange,
+            ),
+        ] {
+            assert_eq!(
+                BoardParams::parse(invalid),
+                Err(expected),
+                "unexpected result for {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
     fn custom_board_parameters_converge_to_steady_climb_current() {
-        let params = BoardParams {
+        let params = BoardParams::parse(RawBoardParams {
             radius_m: 0.15,
             kt_nm_per_a: 0.72,
             mass_kg: 95.,
             pole_pairs: 15,
-            ..BoardParams::pint()
-        };
-        let mut ride = Ride::with_params(params).unwrap();
-        let bounds = Bounds::symmetric(60.);
+            ..BoardParams::pint().to_raw()
+        })
+        .expect("valid board params");
+        let mut ride = Ride::with_params(params);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let expected = params.weight() * 0.05 * params.radius_m / params.kt_nm_per_a;
         let mut current = 0.;
         for _ in 0..2000 {
@@ -580,7 +808,7 @@ mod tests {
         for speed in [0., 7.] {
             let mut level = Ride::default();
             let mut rise = Ride::default();
-            let bounds = Bounds::symmetric(60.);
+            let bounds = Bounds::try_symmetric(60.).unwrap();
             let mut s = Observation {
                 speed,
                 pitch: 0.,
@@ -599,7 +827,7 @@ mod tests {
                 // Proactive vertical acceleration support acts even when attitude feedback is modest,
                 // while staying within the reserved actuator headroom.
                 assert!(loaded > base + 0.1 && rise.equilibrium_amps() > 0.1);
-                assert!(rise.equilibrium_amps() <= 0.70 * bounds.high);
+                assert!(rise.equilibrium_amps() <= 0.70 * bounds.high());
             } else {
                 assert_eq!(base.to_bits(), loaded.to_bits());
             }
@@ -612,7 +840,7 @@ mod tests {
     #[test]
     fn physical_equilibrium_holds_steady_climb_with_level_deck_and_releases_at_crest() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let grade = 0.05_f32;
         let climb_amps = WEIGHT * grade * RADIUS / KT;
 
@@ -659,7 +887,7 @@ mod tests {
     #[test]
     fn vertical_dc_bias_does_not_create_steady_state_equilibrium_offset() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let mut iq = 0_f32;
         for _ in 0..8000 {
             let s = Observation {
@@ -680,8 +908,8 @@ mod tests {
     #[test]
     fn independent_posture_gain_shifts_reference_without_fighting_equilibrium() {
         let mut level = Ride::default();
-        let mut pitched = Ride::default().with_posture_gain(20.0);
-        let bounds = Bounds::symmetric(60.);
+        let mut pitched = Ride::default().with_posture_gain(PostureGain::parse(20.0).unwrap());
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
         for _ in 0..1500 {
             let s = Observation {
@@ -747,7 +975,7 @@ mod tests {
 
     #[test]
     fn physical_equilibrium_converges_for_mismatched_rider_masses_without_flat_windup() {
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         for true_mass_kg in [55.0_f32, 85.0, 115.0] {
             let mut ride = Ride::default();
             let grade = 0.05_f32;
@@ -773,7 +1001,7 @@ mod tests {
     #[test]
     fn integral_baseline_holds_level_climb_but_persists_at_crest_without_pitch_error() {
         let mut integral = Ride::new(EquilibriumMode::Integral);
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         // Accumulate uphill integral from sustained nose-down pitch error.
         for _ in 0..1000 {
             let s = Observation {
@@ -809,7 +1037,7 @@ mod tests {
     #[test]
     fn wheelslip_spike_does_not_drive_equilibrium_negative() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
         for _ in 0..1000 {
             let s = Observation {
@@ -844,7 +1072,7 @@ mod tests {
 
     #[test]
     fn physical_equilibrium_is_continuous_across_assistance_sweep_in_both_directions() {
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         for direction in [-1., 1.] {
             let mut ride = Ride::default();
             let s = Observation {
@@ -877,7 +1105,7 @@ mod tests {
     #[test]
     fn vertical_impulse_and_wheelslip_do_not_corrupt_load_or_bias() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let sample = |speed, iq| Observation {
             pitch: 0.,
             rate: 0.,
@@ -909,7 +1137,7 @@ mod tests {
     #[test]
     fn sustained_carve_gates_vertical_prediction_and_prevents_bias_rebound() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let s = Observation {
             pitch: 0.,
             rate: 0.,
@@ -943,7 +1171,7 @@ mod tests {
     #[test]
     fn rapid_bank_transition_suppresses_crown_radius_dv_spike_while_steady_bank_learns_drag() {
         let mut ride = Ride::default();
-        let bounds = Bounds::symmetric(60.);
+        let bounds = Bounds::try_symmetric(60.).unwrap();
         let mut s = Observation {
             pitch: 0.,
             rate: 0.,

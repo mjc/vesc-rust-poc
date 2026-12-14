@@ -124,7 +124,11 @@ impl<const N: usize> Bench<N> {
             Stress::Spin if burst => wheel += 50.,
             _ => {}
         }
-        let fresh = !(matches!(stress, Stress::Stale) && burst);
+        let fresh = !(if let Stress::Stale = stress {
+            burst
+        } else {
+            false
+        });
         let motor = self.motor.sample(tick, fresh.then_some((wheel, iq)));
         let Some(imu) = self.imu.sample(tick, Some((pitch, rate))) else {
             return 0.;
@@ -195,7 +199,11 @@ pub(super) fn report<const N: usize, const R: usize>(key: &str, case: Case) {
             Policy::Rotor,
             Policy::KnownForce,
         ] {
-            if matches!(policy, Policy::KnownForce) && !matches!(stress, Stress::Drag) {
+            if let Policy::KnownForce = policy
+                && let Stress::Drag = stress
+            {
+                // This is the supported known-force pairing.
+            } else if let Policy::KnownForce = policy {
                 continue;
             }
             riders::report_one::<N, R>(

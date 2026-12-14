@@ -172,11 +172,29 @@ enum WriteState<T> {
     #[default]
     Clean,
     /// A value is waiting until package policy permits a write.
-    Pending(T),
+    Pending { value: T, revision: u32 },
     /// A write is active, optionally with a newer value queued behind it.
-    Writing(Option<T>),
+    Writing {
+        active_revision: u32,
+        pending: Option<(T, u32)>,
+    },
     /// The last write failed and may be retried when package policy permits.
-    Failed(T),
+    Failed { value: T, revision: u32 },
+}
+
+/// Status of the latest value requested from [`DeferredPersistence`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferredPersistenceStatus {
+    /// The latest requested value has been stored successfully.
+    Clean,
+    /// The latest value is waiting for package policy to allow a write.
+    Pending,
+    /// The latest value is currently being written.
+    Writing,
+    /// A write is active and a newer value is queued behind it.
+    WritingWithPending,
+    /// The last write for the latest value failed and can be retried.
+    Failed,
 }
 
 /// Latest-value-wins persistence state with mutually exclusive EEPROM reads.
@@ -184,22 +202,69 @@ enum WriteState<T> {
 pub struct DeferredPersistence<T> {
     write: WriteState<T>,
     reading: bool,
+    requested_revision: u32,
+    stored_revision: Option<u32>,
 }
 
 impl<T> DeferredPersistence<T> {
+    /// Describe whether the latest requested value has reached storage.
+    #[must_use]
+    pub const fn status(&self) -> DeferredPersistenceStatus {
+        match self.write {
+            WriteState::Clean => DeferredPersistenceStatus::Clean,
+            WriteState::Pending { .. } => DeferredPersistenceStatus::Pending,
+            WriteState::Writing { pending: None, .. } => DeferredPersistenceStatus::Writing,
+            WriteState::Writing {
+                pending: Some(_), ..
+            } => DeferredPersistenceStatus::WritingWithPending,
+            WriteState::Failed { .. } => DeferredPersistenceStatus::Failed,
+        }
+    }
+
+    /// Return the most recent revision accepted for persistence.
+    ///
+    /// Revisions wrap as `u32`; they identify requests within a package session
+    /// and are not durable identifiers.
+    ///
+    /// ```
+    /// use vescpkg_rs::DeferredPersistence;
+    ///
+    /// let mut persistence = DeferredPersistence::default();
+    /// assert_eq!(persistence.request(7_u32, false), None);
+    /// assert_eq!(persistence.requested_revision(), 1);
+    /// let value = persistence.begin_pending(true).expect("eligible");
+    /// persistence.finish(value, true);
+    /// assert_eq!(persistence.stored_revision(), Some(1));
+    /// ```
+    #[must_use]
+    pub const fn requested_revision(&self) -> u32 {
+        self.requested_revision
+    }
+
+    /// Return the most recent revision whose EEPROM write completed successfully.
+    #[must_use]
+    pub const fn stored_revision(&self) -> Option<u32> {
+        self.stored_revision
+    }
+
     /// Request persistence, beginning now when allowed and otherwise retaining the latest value.
     #[must_use]
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub fn request(&mut self, value: T, can_begin: bool) -> Option<T> {
-        if let WriteState::Writing(pending) = &mut self.write {
-            *pending = Some(value);
+        self.requested_revision = self.requested_revision.wrapping_add(1);
+        let revision = self.requested_revision;
+        if let WriteState::Writing { pending, .. } = &mut self.write {
+            *pending = Some((value, revision));
             return None;
         }
         if can_begin && !self.reading {
-            self.write = WriteState::Writing(None);
+            self.write = WriteState::Writing {
+                active_revision: revision,
+                pending: None,
+            };
             Some(value)
         } else {
-            self.write = WriteState::Pending(value);
+            self.write = WriteState::Pending { value, revision };
             None
         }
     }
@@ -211,8 +276,11 @@ impl<T> DeferredPersistence<T> {
             return None;
         }
         match core::mem::take(&mut self.write) {
-            WriteState::Pending(value) => {
-                self.write = WriteState::Writing(None);
+            WriteState::Pending { value, revision } => {
+                self.write = WriteState::Writing {
+                    active_revision: revision,
+                    pending: None,
+                };
                 Some(value)
             }
             state => {
@@ -225,9 +293,24 @@ impl<T> DeferredPersistence<T> {
     /// Finish an active write, retaining a newer queued value or the failed value.
     pub fn finish(&mut self, attempted: T, stored: bool) {
         self.write = match core::mem::take(&mut self.write) {
-            WriteState::Writing(Some(pending)) => WriteState::Pending(pending),
-            WriteState::Writing(None) if stored => WriteState::Clean,
-            WriteState::Writing(None) => WriteState::Failed(attempted),
+            WriteState::Writing {
+                active_revision,
+                pending,
+            } => {
+                if stored {
+                    self.stored_revision = Some(active_revision);
+                }
+                if let Some((value, revision)) = pending {
+                    WriteState::Pending { value, revision }
+                } else if stored {
+                    WriteState::Clean
+                } else {
+                    WriteState::Failed {
+                        value: attempted,
+                        revision: active_revision,
+                    }
+                }
+            }
             state => state,
         };
     }
@@ -235,23 +318,41 @@ impl<T> DeferredPersistence<T> {
     /// Discard inactive work, or queue a value behind the write currently in progress.
     pub fn supersede(&mut self, value: T) {
         self.write = match self.write {
-            WriteState::Writing(_) => WriteState::Writing(Some(value)),
-            WriteState::Clean | WriteState::Pending(_) | WriteState::Failed(_) => WriteState::Clean,
+            WriteState::Writing {
+                active_revision,
+                pending: _,
+            } => {
+                self.requested_revision = self.requested_revision.wrapping_add(1);
+                WriteState::Writing {
+                    active_revision,
+                    pending: Some((value, self.requested_revision)),
+                }
+            }
+            WriteState::Clean | WriteState::Pending { .. } | WriteState::Failed { .. } => {
+                WriteState::Clean
+            }
         };
     }
 
     /// Discard pending or failed persistence work without interrupting an active write.
     pub fn drop_pending(&mut self) {
         self.write = match core::mem::take(&mut self.write) {
-            WriteState::Writing(_) => WriteState::Writing(None),
-            WriteState::Clean | WriteState::Pending(_) | WriteState::Failed(_) => WriteState::Clean,
+            WriteState::Writing {
+                active_revision, ..
+            } => WriteState::Writing {
+                active_revision,
+                pending: None,
+            },
+            WriteState::Clean | WriteState::Pending { .. } | WriteState::Failed { .. } => {
+                WriteState::Clean
+            }
         };
     }
 
     /// Move a failed value back to the pending state.
     pub fn retry_failed(&mut self) {
         self.write = match core::mem::take(&mut self.write) {
-            WriteState::Failed(value) => WriteState::Pending(value),
+            WriteState::Failed { value, revision } => WriteState::Pending { value, revision },
             state => state,
         };
     }
@@ -260,8 +361,8 @@ impl<T> DeferredPersistence<T> {
     #[must_use]
     pub const fn is_writing(&self) -> bool {
         match self.write {
-            WriteState::Writing(_) => true,
-            WriteState::Clean | WriteState::Pending(_) | WriteState::Failed(_) => false,
+            WriteState::Writing { .. } => true,
+            WriteState::Clean | WriteState::Pending { .. } | WriteState::Failed { .. } => false,
         }
     }
 
@@ -269,8 +370,13 @@ impl<T> DeferredPersistence<T> {
     #[must_use]
     pub const fn has_pending(&self) -> bool {
         match self.write {
-            WriteState::Pending(_) | WriteState::Writing(Some(_)) => true,
-            WriteState::Clean | WriteState::Writing(None) | WriteState::Failed(_) => false,
+            WriteState::Pending { .. }
+            | WriteState::Writing {
+                pending: Some(_), ..
+            } => true,
+            WriteState::Clean
+            | WriteState::Writing { pending: None, .. }
+            | WriteState::Failed { .. } => false,
         }
     }
 
@@ -299,6 +405,26 @@ impl<T> DeferredPersistence<T> {
     /// Release the EEPROM read lock.
     pub fn finish_read(&mut self) {
         self.reading = false;
+    }
+}
+
+#[cfg(test)]
+mod deferred_persistence_revision_tests {
+    use super::*;
+
+    #[test]
+    fn revisions_wrap_without_changing_write_completion_semantics() {
+        let mut state = DeferredPersistence {
+            requested_revision: u32::MAX,
+            ..DeferredPersistence::default()
+        };
+
+        assert_eq!(state.request(11, false), None);
+        assert_eq!(state.requested_revision(), 0);
+        assert_eq!(state.begin_pending(true), Some(11));
+        state.finish(11, true);
+        assert_eq!(state.stored_revision(), Some(0));
+        assert_eq!(state.status(), DeferredPersistenceStatus::Clean);
     }
 }
 

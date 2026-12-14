@@ -1,18 +1,62 @@
-use super::wire::{ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, StatusReply};
+use super::wire::{ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Output, Pads, Panel, Session,
     StatefulCallbackContext, now,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PanelRequest<'a> {
+    Status,
+    Stop,
+    Timing,
+    Trace(super::trace::TraceRequest),
+    ConfigRead,
+    Persistence,
+    ConfigWrite { eq: u8, payload: &'a [u8] },
+    Diagnostics,
+    Arm { mode: super::ArmedMode, token: u32 },
+}
+
+impl<'a> PanelRequest<'a> {
+    pub(super) fn parse(data: &'a [u8]) -> Option<Self> {
+        let action = data.strip_prefix(b"KEEL\x02")?;
+        match action {
+            [0] => Some(Self::Status),
+            [3] => Some(Self::Stop),
+            [4, a, b, c, d] => Some(Self::Arm {
+                mode: super::ArmedMode::Handtest,
+                token: u32::from_le_bytes([*a, *b, *c, *d]),
+            }),
+            [5] => Some(Self::Timing),
+            [6..=8, ..] => Some(Self::Trace(super::trace::TraceRequest::parse(action)?)),
+            [9, a, b, c, d] => Some(Self::Arm {
+                mode: super::ArmedMode::Ride,
+                token: u32::from_le_bytes([*a, *b, *c, *d]),
+            }),
+            [10] => Some(Self::ConfigRead),
+            [11, eq, payload @ ..] if payload.len() == 49 => {
+                Some(Self::ConfigWrite { eq: *eq, payload })
+            }
+            [12] => Some(Self::Diagnostics),
+            [13] => Some(Self::Persistence),
+            _ => None,
+        }
+    }
+}
+
 impl Session {
-    fn arm(&mut self, time: u32, mode: super::ArmMode) -> bool {
+    fn arm(
+        &mut self,
+        time: u32,
+        mode: super::ArmedMode,
+        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+    ) -> bool {
         let Some(r) = self.reading else {
             return false;
         };
-        if self.armed
-            || self.driving
+        if self.is_armed()
             || r.frame.pads != Pads::Released
-            || r.reject(false, mode == super::ArmMode::Ride).is_some()
+            || r.reject(false, mode == super::ArmedMode::Ride).is_some()
             || time.wrapping_sub(r.frame.acquired_us) > 3000
             || r.erpm.abs() > 70.
             || r.frame.sample.speed.abs() > 0.1
@@ -21,12 +65,14 @@ impl Session {
             return false;
         }
         self.generation = self.generation.wrapping_add(1);
-        self.selected = time;
-        self.selected_timer = None;
         self.timing.stop = super::timing::Cause::None;
         self.trace.reset();
-        self.armed = true;
-        self.mode = mode;
+        self.control = super::ControlState::Armed {
+            mode,
+            driving: false,
+            selected_us: time,
+            selected_timer: now_ticks.map(vescpkg_rs::WrappingTimer::started_at),
+        };
         self.stage = 1;
         self.predicted = 0.;
         true
@@ -59,67 +105,51 @@ impl Session {
         now_ticks: Option<vescpkg_rs::TimestampTicks>,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
+        let request = PanelRequest::parse(data)?;
         self.watchdog_at(time, now_ticks, motor);
-        let action = data.strip_prefix(b"KEEL\x02")?;
         let mut accepted = true;
-        match action {
-            [0] => {}
-            [3] => self.stop(0, motor),
-            [5] => return Some(self.timing.encode(self.count, self.armed)),
-            [6..=8, ..]
-                if !self.armed
-                    || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3) =>
-            {
-                return self.trace.packet(action);
+        match request {
+            PanelRequest::Status => {}
+            PanelRequest::Stop => self.stop(0, motor),
+            PanelRequest::Timing => return Some(self.timing.encode(self.count, self.is_armed())),
+            PanelRequest::Trace(trace_request) if self.can_edit_or_read_trace() => {
+                return self.trace.packet(trace_request);
             }
-            [10] => return Some(self.encode_config(10, true)),
-            [11, eq, ..] => {
-                let accepted = (!self.armed
-                    || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3))
-                    && self.decode_config(*eq, action.get(2..).unwrap_or_default());
+            PanelRequest::Trace(_) => return None,
+            PanelRequest::ConfigRead => return Some(self.encode_config(10, true)),
+            PanelRequest::Persistence => return Some(self.encode_persistence(true)),
+            PanelRequest::ConfigWrite { eq, payload } => {
+                let accepted = self.can_edit_or_read_trace() && self.decode_config(eq, payload);
                 return Some(self.encode_config(11, accepted));
             }
-            [12] => return Some(self.encode_diagnostics(time)),
-            // Old clients label commands 1 and 2 as 2 A and 6 A. Reject both.
-            [4, ..] => {
-                let command = ArmCommand::decode(data)?;
-                let token = command.token;
-                accepted = self.challenge.take() == Some(token)
-                    && self.challenge_valid(token, time, now_ticks)
-                    && self.arm(time, super::ArmMode::Handtest);
-                if accepted {
-                    self.selected_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
-                }
+            PanelRequest::Diagnostics => return Some(self.encode_diagnostics(time)),
+            PanelRequest::Arm { mode, token } => {
+                let challenge = self.challenge();
+                let valid = challenge.is_some_and(|challenge| {
+                    challenge.token == token && Self::challenge_valid(challenge, time, now_ticks)
+                });
+                self.set_challenge(None);
+                accepted = valid && self.arm(time, mode, now_ticks);
             }
-            [9, ..] => {
-                let command = ArmCommand::decode(data)?;
-                let token = command.token;
-                accepted = self.challenge.take() == Some(token)
-                    && self.challenge_valid(token, time, now_ticks)
-                    && self.arm(time, super::ArmMode::Ride);
-                if accepted {
-                    self.selected_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
-                }
-            }
-            _ => return None,
         }
-        if !self.armed {
-            self.challenge = Some(time);
-            self.challenge_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
+        if !self.is_armed() {
+            self.set_challenge(Some(super::ArmChallenge {
+                token: time,
+                timer: now_ticks.map(vescpkg_rs::WrappingTimer::started_at),
+            }));
         }
         Some(self.encode(time, accepted))
     }
 
     fn challenge_valid(
-        &self,
-        token: u32,
+        challenge: super::ArmChallenge,
         time: u32,
         now_ticks: Option<vescpkg_rs::TimestampTicks>,
     ) -> bool {
-        if let (Some(timer), Some(now)) = (self.challenge_timer, now_ticks) {
+        if let (Some(timer), Some(now)) = (challenge.timer, now_ticks) {
             !timer.older_than(now, vescpkg_rs::VescSeconds::from_seconds(0.75))
         } else {
-            time.wrapping_sub(token) < 750_000
+            time.wrapping_sub(challenge.token) < 750_000
         }
     }
 
@@ -127,7 +157,7 @@ impl Session {
         let Some(r) = self.reading else {
             return StatusReply {
                 accepted,
-                mode: self.mode as u8,
+                mode: self.mode_code(),
                 stage: self.stage,
                 time_us: time,
                 count: self.count,
@@ -149,7 +179,7 @@ impl Session {
         let s = r.frame.sample;
         StatusReply {
             accepted,
-            mode: self.mode as u8,
+            mode: self.mode_code(),
             stage: self.stage,
             time_us: time,
             count: self.count,
@@ -170,100 +200,58 @@ impl Session {
     }
 
     fn encode_config(&self, op: u8, accepted: bool) -> [u8; 64] {
-        let c = self.config;
+        let c = self.settings;
+        let board = c.board();
         ConfigReply {
             operation: op,
             accepted,
-            mode: c.board.mode as u8,
-            radius_m: c.board.radius_m,
-            kt_nm_per_a: c.board.kt_nm_per_a,
-            mass_kg: c.board.mass_kg,
-            wheel_inertia_kg_m2: c.board.wheel_inertia_kg_m2,
-            posture_gain_deg_per_grade: c.board.posture_gain_deg_per_grade,
-            drive_a: c.drive_a,
-            brake_a: c.brake_a,
-            discharge_a: c.discharge_a,
-            charge_a: c.charge_a,
-            min_v: c.min_v,
-            max_v: c.max_v,
-            pole_pairs: c.board.pole_pairs,
+            mode: board.mode() as u8,
+            radius_m: board.radius_m(),
+            kt_nm_per_a: board.kt_nm_per_a(),
+            mass_kg: board.mass_kg(),
+            wheel_inertia_kg_m2: board.wheel_inertia_kg_m2(),
+            posture_gain_deg_per_grade: board.posture_gain_deg_per_grade(),
+            drive_a: c.drive_a(),
+            brake_a: c.brake_a(),
+            discharge_a: c.discharge_a(),
+            charge_a: c.charge_a(),
+            min_v: c.min_v(),
+            max_v: c.max_v(),
+            pole_pairs: board.pole_pairs(),
             reserved: [0; 10],
         }
         .to_wire_bytes()
     }
+
+    fn encode_persistence(&self, accepted: bool) -> [u8; 64] {
+        PersistenceReply {
+            accepted,
+            status: self.config_persistence_status() as u8,
+            generation: self.config_revision,
+            has_saved_generation: self.saved_config_revision.is_some(),
+            saved_generation: self.saved_config_revision.unwrap_or_default(),
+            reserved: [0; 47],
+        }
+        .to_wire_bytes()
+    }
+
+    pub(crate) fn apply_app_data_config(
+        &mut self,
+        eq: u8,
+        p: &[u8],
+    ) -> Result<(), super::settings::ConfigApplyError> {
+        let parsed = super::settings::KeelSettings::parse_app_data_edit(eq, p, self.settings)
+            .map_err(super::settings::ConfigApplyError::Parse)?;
+        self.apply_settings(parsed)
+    }
+
     fn decode_config(&mut self, eq: u8, p: &[u8]) -> bool {
-        if p.len() != 49
-            || eq > 1
-            || p.first() != Some(&0)
-            || p.get(47..)
-                .is_none_or(|reserved| reserved.iter().any(|v| *v != 0))
-        {
-            return false;
-        }
-        let Some(payload) = ConfigWritePayload::decode(p) else {
-            return false;
-        };
-        if payload.reserved != [0; 2] {
-            return false;
-        }
-        let mut b = self.config.board;
-        b.mode = if eq == 0 {
-            super::EquilibriumMode::Physical
-        } else {
-            super::EquilibriumMode::Integral
-        };
-        b.radius_m = payload.radius_m;
-        b.kt_nm_per_a = payload.kt_nm_per_a;
-        b.mass_kg = payload.mass_kg;
-        b.wheel_inertia_kg_m2 = payload.wheel_inertia_kg_m2;
-        b.posture_gain_deg_per_grade = payload.posture_gain_deg_per_grade;
-        b.pole_pairs = payload.pole_pairs;
-        let vals = [
-            payload.drive_a,
-            payload.brake_a,
-            payload.discharge_a,
-            payload.charge_a,
-            payload.min_v,
-            payload.max_v,
-        ];
-        let [drive, brake, discharge, charge, min_v, max_v] = vals;
-        let valid = b.validate().is_some()
-            && drive.is_finite()
-            && (1. ..=60.).contains(&drive)
-            && brake.is_finite()
-            && (1. ..=60.).contains(&brake)
-            && discharge.is_finite()
-            && (1. ..=60.).contains(&discharge)
-            && charge.is_finite()
-            && (0. ..=30.).contains(&charge)
-            && min_v.is_finite()
-            && (20. ..=80.).contains(&min_v)
-            && max_v.is_finite()
-            && (24. ..=90.).contains(&max_v)
-            && min_v < max_v - 4.;
-        if valid {
-            self.config = super::Config {
-                board: b,
-                drive_a: drive,
-                brake_a: brake,
-                discharge_a: discharge,
-                charge_a: charge,
-                min_v,
-                max_v,
-            };
-            self.sync_config_image();
-            let _replaced = self
-                .eeprom_persist
-                .request((self.config, self.resistance_ohm), false);
-            self.generation = self.generation.wrapping_add(1);
-            self.challenge = None;
-        }
-        valid
+        self.apply_app_data_config(eq, p).is_ok()
     }
     fn encode_diagnostics(&self, time: u32) -> [u8; 64] {
         let d = self.diagnostics;
         DiagnosticsReply {
-            mode: self.mode as u8,
+            mode: self.mode_code(),
             stage: self.stage,
             time_us: time,
             speed: d.speed,
@@ -294,5 +282,41 @@ impl AppDataHandler for Panel {
         }) {
             let _ = reply.write(&bytes);
         }
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::{super::ArmedMode, PanelRequest};
+
+    #[test]
+    fn parses_supported_requests_and_rejects_malformed_envelopes() {
+        assert_eq!(
+            PanelRequest::parse(b"KEEL\x02\x00"),
+            Some(PanelRequest::Status)
+        );
+        assert_eq!(PanelRequest::parse(b"KEEL\x02\x01"), None);
+        assert_eq!(PanelRequest::parse(b"KEEL\x02\x02"), None);
+        assert_eq!(
+            PanelRequest::parse(b"KEEL\x02\x04\x78\x56\x34\x12"),
+            Some(PanelRequest::Arm {
+                mode: ArmedMode::Handtest,
+                token: 0x1234_5678
+            })
+        );
+        assert_eq!(PanelRequest::parse(b"KEEL\x02\x04\x01"), None);
+        assert_eq!(
+            PanelRequest::parse(b"KEEL\x02\x06"),
+            Some(PanelRequest::Trace(
+                super::super::trace::TraceRequest::Summary
+            ))
+        );
+        assert_eq!(PanelRequest::parse(b"KEEL\x02\x07\0\0\0\0\0"), None);
+        let mut config = [0; 56];
+        config[..7].copy_from_slice(b"KEEL\x02\x0b\x03");
+        assert!(
+            matches!(PanelRequest::parse(&config), Some(PanelRequest::ConfigWrite { eq: 3, payload }) if payload.len() == 49)
+        );
+        assert_eq!(PanelRequest::parse(&config[..55]), None);
     }
 }

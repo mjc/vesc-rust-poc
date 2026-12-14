@@ -540,8 +540,8 @@ pub use can_bus::{
     CanStatus6, CanStatusStore,
 };
 pub use eeprom::{
-    CustomEeprom, DeferredPersistence, Eeprom, EepromError, EepromWord, EepromWordOffset,
-    PersistedLoadOutcome, PersistedValue,
+    CustomEeprom, DeferredPersistence, DeferredPersistenceStatus, Eeprom, EepromError, EepromWord,
+    EepromWordOffset, PersistedLoadOutcome, PersistedValue,
 };
 pub use encoder::{Encoder, EncoderError, EncoderHandler, EncoderRegistration};
 pub use extension::{ExtensionDescriptor, ExtensionName, ExtensionRegistration};

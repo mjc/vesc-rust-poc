@@ -3,8 +3,43 @@
 
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
-    DeferredPersistence, EepromError, EepromWord, EepromWordOffset, PersistedLoadOutcome,
+    DeferredPersistence, DeferredPersistenceStatus, EepromError, EepromWord, EepromWordOffset,
+    PersistedLoadOutcome,
 };
+
+#[test]
+fn deferred_persistence_reports_the_state_of_the_latest_value() {
+    let mut state = DeferredPersistence::default();
+    assert_eq!(state.status(), DeferredPersistenceStatus::Clean);
+    assert_eq!(state.requested_revision(), 0);
+    assert_eq!(state.stored_revision(), None);
+
+    assert_eq!(state.request(1, false), None);
+    assert_eq!(state.requested_revision(), 1);
+    assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
+    assert_eq!(state.begin_pending(true), Some(1));
+    assert_eq!(state.status(), DeferredPersistenceStatus::Writing);
+
+    assert_eq!(state.request(2, true), None);
+    assert_eq!(
+        state.status(),
+        DeferredPersistenceStatus::WritingWithPending
+    );
+    state.finish(1, true);
+    assert_eq!(state.stored_revision(), Some(1));
+    assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
+    assert_eq!(state.begin_pending(true), Some(2));
+    state.finish(2, false);
+    assert_eq!(state.stored_revision(), Some(1));
+    assert_eq!(state.status(), DeferredPersistenceStatus::Failed);
+
+    state.retry_failed();
+    assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
+    assert_eq!(state.begin_pending(true), Some(2));
+    state.finish(2, true);
+    assert_eq!(state.stored_revision(), Some(2));
+    assert_eq!(state.status(), DeferredPersistenceStatus::Clean);
+}
 
 #[test]
 fn deferred_persistence_keeps_the_latest_value_and_retries_failures() {

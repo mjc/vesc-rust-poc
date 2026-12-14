@@ -2,7 +2,9 @@ use super::{
     Firmware, Frame, HANDTEST_AMPS, Observation, Pads, Protection, Reading, Sample, Session,
     StatefulCallbackContext, now,
 };
-use keel_core::lifecycle::{Electrical, Envelope, Handtest, IMU_PERIOD, Supply};
+use keel_core::lifecycle::{
+    Electrical, Envelope, Handtest, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Supply,
+};
 use vescpkg_rs::{
     AdcVoltage, AnalogPin, Current, ImuReadHandler, ImuReadSample, Temperature, Voltage,
 };
@@ -98,8 +100,7 @@ impl Reading {
     fn read(
         fw: Firmware,
         imu: ImuReadSample,
-        config: &super::Config,
-        resistance_ohm: f32,
+        settings: &super::settings::KeelSettings,
         ride: bool,
         config_generation: u32,
         attitude_obs: &mut vescpkg_rs::CentripetalAttitude,
@@ -160,19 +161,27 @@ impl Reading {
             dt,
         };
         let volts = motor.input_voltage().voltage().as_volts();
-        let limits = Envelope {
+        let limits = Envelope::parse(RawEnvelope {
             drive_a: cap_current(
                 Current::from_amps(motor.drive_current_limit().as_amps()),
-                Current::from_amps(if ride { config.drive_a } else { HANDTEST_AMPS }),
+                Current::from_amps(if ride {
+                    settings.drive_a()
+                } else {
+                    HANDTEST_AMPS
+                }),
             )
             .as_amps(),
             brake_a: cap_current(
                 Current::from_amps(motor.brake_current_limit().as_amps()),
-                Current::from_amps(if ride { config.brake_a } else { HANDTEST_AMPS }),
+                Current::from_amps(if ride {
+                    settings.brake_a()
+                } else {
+                    HANDTEST_AMPS
+                }),
             )
             .as_amps(),
-            min_v: if ride { config.min_v } else { 50. },
-            max_v: if ride { config.max_v } else { 65. },
+            min_v: if ride { settings.min_v() } else { 50. },
+            max_v: if ride { settings.max_v() } else { 65. },
             max_motor_c: cap_temp(
                 motor.motor_temperature_limit_start().temperature(),
                 Temperature::from_degrees_celsius(if ride { 85. } else { 65. }),
@@ -188,11 +197,11 @@ impl Reading {
             } else {
                 0.12
             },
-        };
+        });
         let a = imu.acceleration();
         let (ax, ay, az) = (a.x().as_g(), a.y().as_g(), a.z().as_g());
         let n2 = ax * ax + ay * ay + az * az;
-        let electrical = Electrical {
+        let electrical = Electrical::parse(RawElectrical {
             volts,
             motor_c: motor.motor_temperature().temperature().as_degrees_celsius(),
             fet_c: motor
@@ -214,20 +223,39 @@ impl Reading {
                 fault_active,
                 output_disabled,
             ),
+        });
+        let unloaded_safe = match (&limits, &electrical) {
+            (Ok(limits), Ok(electrical)) => {
+                electrical.motor_c().is_finite()
+                    && electrical.motor_c() <= limits.max_motor_c()
+                    && electrical.fet_c().is_finite()
+                    && electrical.fet_c() <= limits.max_fet_c()
+                    && electrical.duty().is_finite()
+                    && electrical.duty().abs() <= limits.max_abs_duty()
+                    && !electrical.firmware_fault()
+            }
+            _ => false,
         };
-        let (protection, margin) = if ride {
-            limits.rolling_with_params(
-                electrical,
-                Supply {
-                    discharge_a: config.discharge_a,
-                    charge_a: config.charge_a,
-                    resistance_ohm,
-                },
-                sample.speed,
-                config.board,
-            )
+        let (protection, margin) = if let (Ok(limits), Ok(electrical)) = (limits, electrical) {
+            if ride {
+                match Supply::parse(RawSupply {
+                    discharge_a: settings.discharge_a(),
+                    charge_a: settings.charge_a(),
+                    resistance_ohm: settings.resistance_ohm(),
+                }) {
+                    Ok(supply) => limits.rolling_with_params(
+                        electrical,
+                        supply,
+                        sample.speed,
+                        settings.board(),
+                    ),
+                    Err(_) => (super::Protection::Blocked, 0.0),
+                }
+            } else {
+                (limits.check(electrical, sample.speed), 1.)
+            }
         } else {
-            (limits.check(electrical, sample.speed), 1.)
+            (super::Protection::Blocked, 0.0)
         };
         Self {
             frame: Frame {
@@ -242,22 +270,13 @@ impl Reading {
             volts,
             erpm,
             margin,
-            duty: electrical.duty,
-            motor_c: electrical.motor_c,
-            fet_c: electrical.fet_c,
-            unloaded: ride
-                && n2.is_finite()
-                && n2 < 0.25
-                && electrical.volts.is_finite()
-                && electrical.volts >= limits.min_v
-                && electrical.volts <= limits.max_v
-                && electrical.motor_c.is_finite()
-                && electrical.motor_c <= limits.max_motor_c
-                && electrical.fet_c.is_finite()
-                && electrical.fet_c <= limits.max_fet_c
-                && electrical.duty.is_finite()
-                && electrical.duty.abs() <= limits.max_abs_duty
-                && !electrical.firmware_fault,
+            duty: motor.duty_cycle().ratio().as_ratio(),
+            motor_c: motor.motor_temperature().temperature().as_degrees_celsius(),
+            fet_c: motor
+                .mosfet_temperature()
+                .temperature()
+                .as_degrees_celsius(),
+            unloaded: ride && n2.is_finite() && n2 < 0.25 && volts.is_finite() && unloaded_safe,
             config_generation,
         }
     }
@@ -299,24 +318,10 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let (ride, generation, resistance, mut attitude) = ctx.with_state(|s| {
-            (
-                s.mode == super::ArmMode::Ride,
-                s.generation,
-                s.resistance_ohm,
-                s.attitude,
-            )
-        });
+        let (ride, generation, mut attitude) =
+            ctx.with_state(|s| (s.is_ride(), s.generation, s.attitude));
         let reading = ctx.with_state(|s| {
-            Reading::read(
-                fw,
-                sample,
-                &s.config,
-                resistance,
-                ride,
-                generation,
-                &mut attitude,
-            )
+            Reading::read(fw, sample, &s.settings, ride, generation, &mut attitude)
         });
         ctx.with_state_mut(|s| {
             let fault = fw.telemetry().firmware_fault();
