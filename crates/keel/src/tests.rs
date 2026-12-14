@@ -14,7 +14,7 @@ impl Session {
         self.armed_mode() == Some(ArmedMode::Ride)
     }
 
-    fn challenge_token(&self) -> Option<u32> {
+    fn challenge_token(&self) -> Option<TimestampUs> {
         match self.control {
             ControlState::Disarmed { challenge } => challenge.map(|c| c.token),
             _ => None,
@@ -39,12 +39,13 @@ struct Recorder {
 }
 impl Output for Recorder {
     fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed> {
+        let amps = current.current().as_amps();
         self.calls.set(self.calls.get() + 1);
-        self.peak.set(self.peak.get().max(current.amps().abs()));
+        self.peak.set(self.peak.get().max(amps.abs()));
         if self.fail.get() {
             Err(OutputFailed)
         } else {
-            self.last.set(Some(current.amps()));
+            self.last.set(Some(amps));
             Ok(())
         }
     }
@@ -89,7 +90,8 @@ impl Default for Rig {
 }
 impl Rig {
     fn arm(&mut self) {
-        let t = self.input.acquired_us.wrapping_add(500);
+        let t =
+            TimestampUs::from_micros(self.input.acquired_us).wrapping_add(Micros::from_micros(500));
         let status = self
             .session
             .packet(b"KEEL\x02\x00", t, &self.motor)
@@ -102,17 +104,17 @@ impl Rig {
         for _ in 0..n {
             self.input.acquired_us = self.input.acquired_us.wrapping_add(2000);
             self.input.pads = pads;
-            let time = self.input.acquired_us;
+            let time = TimestampUs::from_micros(self.input.acquired_us);
             self.session.publish(
                 Reading {
                     frame: self.input,
-                    adc: [0.; 2],
-                    volts: 59.,
-                    erpm: 0.,
-                    margin: 1.,
-                    duty: 0.,
-                    motor_c: 25.,
-                    fet_c: 25.,
+                    adc: [Voltage::ZERO; 2],
+                    volts: Voltage::from_volts(59.),
+                    erpm: Rpm::ZERO,
+                    margin: Ratio::FULL,
+                    duty: SignedRatio::ZERO,
+                    motor_temp: Temperature::from_degrees_celsius(25.),
+                    fet_temp: Temperature::from_degrees_celsius(25.),
                     unloaded: false,
                     config_generation: self.session.generation,
                 },
@@ -132,8 +134,8 @@ impl Rig {
             self.session.finish(
                 &job,
                 result,
-                time.wrapping_add(400),
-                300,
+                time.wrapping_add(Micros::from_micros(400)),
+                Micros::from_micros(300),
                 Diagnostics::default(),
                 &self.motor,
             );
@@ -149,7 +151,8 @@ impl Rig {
     }
 
     fn arm_ride(&mut self) {
-        let t = self.input.acquired_us.wrapping_add(500);
+        let t =
+            TimestampUs::from_micros(self.input.acquired_us).wrapping_add(Micros::from_micros(500));
         let status = self
             .session
             .packet(b"KEEL\x02\x00", t, &self.motor)

@@ -19,8 +19,8 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     session.control = ControlState::Driving {
         mode: ArmedMode::Ride,
         command: Command {
-            time: 1024,
-            issued: 2.,
+            time: TimestampUs::from_micros(1024),
+            issued: Current::from_amps(2.),
         },
     };
     assert!(session.is_armed() && session.is_driving() && session.is_ride());
@@ -30,7 +30,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     assert!(session.can_edit_or_read_trace());
     session.control = ControlState::Disarmed {
         challenge: Some(ArmChallenge {
-            token: 99,
+            token: TimestampUs::from_micros(99),
             timer: None,
         }),
     };
@@ -61,7 +61,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     let warning = haptics.select_warning_full(
         feedback::WarningConditions {
             pads: Pads::Both,
-            margin: 0.5,
+            margin: Ratio::from_ratio_const(0.5),
             duty: Ratio::clamped(0.2),
             motor_temp: Temperature::from_degrees_celsius(25.0),
             fet_temp: Temperature::from_degrees_celsius(25.0),
@@ -156,8 +156,8 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
         state.control = ControlState::Driving {
             mode: ArmedMode::Ride,
             command: Command {
-                time: 0,
-                issued: 0.,
+                time: TimestampUs::ZERO,
+                issued: Current::ZERO,
             },
         };
     });
@@ -239,7 +239,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
     package.with_state_mut(|session| {
         assert!(session.is_armed());
-        session.reading.as_mut().unwrap().volts = 55.5;
+        session.reading.as_mut().unwrap().volts = Voltage::from_volts(55.5);
     });
     let mut worker = package.worker::<Worker>().expect("start worker");
     assert!(worker.step().is_some());
@@ -249,8 +249,8 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
     let snapshot = package
         .with_state_mut(|s| leds::StatusLedSnapshot {
             activity: leds::LedActivity::ArmedIdle {
-                pad_left: s.reading.unwrap().adc[0] >= 1.5,
-                pad_right: s.reading.unwrap().adc[1] >= 1.5,
+                pad_left: s.reading.unwrap().adc[0] >= Voltage::from_volts(1.5),
+                pad_right: s.reading.unwrap().adc[1] >= Voltage::from_volts(1.5),
             },
             fault: false,
             battery_fraction: worker.inner().battery_fraction,
@@ -275,10 +275,10 @@ fn worker_enables_and_emits_real_plot_sample() {
         session.plot_enabled = true;
         let reading = session.reading.as_mut().unwrap();
         reading.frame.sample.pitch = 0.1;
-        session.diagnostics.equilibrium = 12.0;
-        session.diagnostics.attitude = -3.0;
-        session.diagnostics.margin = 0.4;
-        session.diagnostics.pushback = 1.5;
+        session.diagnostics.equilibrium = Current::from_amps(12.0);
+        session.diagnostics.attitude = Current::from_amps(-3.0);
+        session.diagnostics.margin = Ratio::from_ratio_const(0.4);
+        session.diagnostics.pushback = Angle::from_degrees(1.5);
     });
     let mut worker = package.worker::<Worker>().expect("start worker");
     worker.inner_mut().last = package.with_state_mut(|session| session.count).unwrap();
@@ -289,10 +289,10 @@ fn worker_enables_and_emits_real_plot_sample() {
             .with_state_mut(|session| {
                 let sample = rt_plot::PlotSample {
                     pitch_deg: session.reading.unwrap().frame.sample.pitch.to_degrees(),
-                    eq_amps: session.diagnostics.equilibrium,
-                    att_amps: session.diagnostics.attitude,
-                    margin: session.diagnostics.margin,
-                    pushback_deg: session.diagnostics.pushback,
+                    eq_amps: session.diagnostics.equilibrium.as_amps(),
+                    att_amps: session.diagnostics.attitude.as_amps(),
+                    margin: session.diagnostics.margin.as_ratio(),
+                    pushback_deg: session.diagnostics.pushback.as_degrees(),
                 };
                 sample.pitch_deg != 0.0
                     && sample.eq_amps != 0.0
@@ -345,7 +345,7 @@ fn feedback_and_panel_use_current_in_command_direction() {
 fn worker_cannot_relabel_a_pending_preview_as_armed() {
     let mut rig = Rig::default();
     let reading = rig.session.reading.unwrap();
-    let now = reading.frame.acquired_us;
+    let now = TimestampUs::from_micros(reading.frame.acquired_us);
     rig.session.publish(reading, now, &rig.motor);
     rig.arm();
     assert!(rig.session.is_armed());
@@ -359,12 +359,19 @@ fn worker_cannot_relabel_a_pending_preview_as_armed() {
 fn idle_decision_releases_the_live_command_once() {
     for decision in [Decision::Waiting, Decision::Ready, Decision::Settling] {
         let mut rig = Rig::engaged();
-        let now = rig.input.acquired_us.wrapping_add(500);
+        let now =
+            TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
         rig.session
             .publish(rig.session.reading.unwrap(), now, &rig.motor);
         let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
-        rig.session
-            .finish(&job, decision, now, 0, Diagnostics::default(), &rig.motor);
+        rig.session.finish(
+            &job,
+            decision,
+            now,
+            Micros::ZERO,
+            Diagnostics::default(),
+            &rig.motor,
+        );
         assert!(matches!(
             rig.session.control,
             ControlState::ArmedIdle { .. }
@@ -381,15 +388,18 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
     let count = rig.session.count;
     let mut stale = rig.session.reading.unwrap();
     stale.config_generation = rig.session.generation.wrapping_sub(1);
-    rig.session
-        .publish(stale, rig.input.acquired_us, &rig.motor);
+    rig.session.publish(
+        stale,
+        TimestampUs::from_micros(rig.input.acquired_us),
+        &rig.motor,
+    );
     assert_eq!(rig.session.count, count);
     rig.session.diagnostics = Diagnostics {
-        equilibrium: 1.,
-        attitude: 2.,
-        pushback: 3.,
+        equilibrium: Current::from_amps(1.),
+        attitude: Current::from_amps(2.),
+        pushback: Angle::from_degrees(3.),
         grade: 4.,
-        margin: 5.,
+        margin: Ratio::from_ratio_const(0.5),
         ..Diagnostics::default()
     };
     let job = Job {
@@ -398,29 +408,36 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
         count,
         mode: rig.session.armed_mode(),
         settings: rig.session.settings,
-        margin: 1.,
+        margin: Ratio::FULL,
         unloaded: false,
-        speed: 0.,
-        duty: 0.,
-        motor_c: 0.,
-        fet_c: 0.,
+        speed: Speed::ZERO,
+        duty: SignedRatio::ZERO,
+        motor_temp: Temperature::ZERO,
+        fet_temp: Temperature::ZERO,
     };
     rig.session.finish(
         &job,
         Decision::Request(2.),
-        rig.input.acquired_us,
-        10,
+        TimestampUs::from_micros(rig.input.acquired_us),
+        Micros::from_micros(10),
         Diagnostics::default(),
         &rig.motor,
     );
     assert_eq!(
-        rig.session.diagnostics.pushback.to_bits(),
+        rig.session.diagnostics.pushback.as_degrees().to_bits(),
         3.0_f32.to_bits()
     );
     rig.session.stop(&rig.motor);
     let d = rig.session.diagnostics;
     assert_eq!(
-        [d.equilibrium, d.attitude, d.pushback, d.grade, d.margin].map(f32::to_bits),
+        [
+            d.equilibrium.as_amps(),
+            d.attitude.as_amps(),
+            d.pushback.as_degrees(),
+            d.grade,
+            d.margin.as_ratio(),
+        ]
+        .map(f32::to_bits),
         [0.0_f32; 5].map(f32::to_bits)
     );
 }

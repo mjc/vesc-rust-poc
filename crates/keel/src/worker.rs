@@ -4,7 +4,10 @@ use crate::{
     bms_guard, config_store, feedback, leds, now, rt_plot, settings, terminal_cmd, timing,
 };
 use keel_core::lifecycle::{Decision, Handtest, Rolling, Stop};
-use vescpkg_rs::Firmware;
+use keel_core::{Micros, TimestampUs};
+use vescpkg_rs::{Angle, Current, Firmware, Voltage};
+
+const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
 
 pub(crate) struct Worker {
     pub(crate) generation: u32,
@@ -53,7 +56,7 @@ impl Worker {
     pub(crate) fn take(
         &mut self,
         state: &mut Session,
-        time: u32,
+        time: TimestampUs,
         motor: &impl Output,
     ) -> Option<Job> {
         state.watchdog_at(time, motor);
@@ -68,7 +71,11 @@ impl Worker {
         if reading.config_generation != state.generation {
             return None;
         }
-        state.timing.take(time, reading.frame.acquired_us, skipped);
+        state.timing.take(
+            time,
+            TimestampUs::from_micros(reading.frame.acquired_us),
+            skipped,
+        );
         state.transient_timing_faults = match (skipped, state.control) {
             (0, _) | (_, ControlState::Disarmed { .. }) => 0,
             (1..=2, ControlState::Driving { .. }) => state
@@ -89,14 +96,14 @@ impl Worker {
             settings: state.settings,
             margin: reading.margin,
             unloaded: reading.unloaded,
-            speed: reading.frame.sample.speed,
+            speed: reading.wheel_speed(),
             duty: reading.duty,
-            motor_c: reading.motor_c,
-            fet_c: reading.fet_c,
+            motor_temp: reading.motor_temp,
+            fet_temp: reading.fet_temp,
         })
     }
 
-    pub(crate) fn solve(&mut self, job: &Job, time: u32) -> Decision {
+    pub(crate) fn solve(&mut self, job: &Job, time: TimestampUs) -> Decision {
         if self.generation != job.generation {
             self.bench = Handtest::with_params(job.settings.board());
             self.rolling = None;
@@ -112,9 +119,9 @@ impl Worker {
                     .rolling
                     .get_or_insert_with(|| Rolling::with_params(job.settings.board()));
                 if job.unloaded {
-                    rolling.tick_unloaded(frame, time)
+                    rolling.tick_unloaded(frame, time.as_micros())
                 } else {
-                    rolling.tick(frame, time, job.margin)
+                    rolling.tick(frame, time.as_micros(), job.margin.as_ratio())
                 }
             }
             None => self.bench.preview(frame),
@@ -156,9 +163,9 @@ impl Worker {
         let solution = job.as_ref().map(|job| {
             let start = fw.clock().timer_now();
             let result = self.solve(job, now(fw));
-            let elapsed = vesc_protocol::buffer::saturating_trunc_f32_to_u32(
+            let elapsed = Micros::from_micros(vesc_protocol::buffer::saturating_trunc_f32_to_u32(
                 fw.clock().timer_elapsed_since(start).as_seconds() * 1e6,
-            );
+            ));
             (job, result, elapsed, self.diagnostics(job))
         });
         self.live_output = ctx.with_state_mut(|s| {
@@ -179,15 +186,15 @@ impl Worker {
         let mut diagnostics = Diagnostics {
             speed: job.speed,
             duty: job.duty,
-            motor_c: job.motor_c,
-            fet_c: job.fet_c,
+            motor_temp: job.motor_temp,
+            fet_temp: job.fet_temp,
             margin: job.margin,
             ..Diagnostics::default()
         };
         if let Some(r) = &self.rolling {
-            diagnostics.equilibrium = r.equilibrium_amps();
-            diagnostics.attitude = r.attitude_amps();
-            diagnostics.pushback = r.pushback_deg();
+            diagnostics.equilibrium = Current::from_amps(r.equilibrium_amps());
+            diagnostics.attitude = Current::from_amps(r.attitude_amps());
+            diagnostics.pushback = Angle::from_degrees(r.pushback_deg());
             diagnostics.grade = r.estimated_grade();
         }
         diagnostics
@@ -205,19 +212,23 @@ impl Worker {
             control: s.control,
             reading: s.reading,
             diagnostics: s.diagnostics,
-            min_v: s.settings.min_v(),
-            max_v: s.settings.max_v(),
+            min_voltage: s.settings.min_voltage(),
+            max_voltage: s.settings.max_voltage(),
         })?;
         let IndicatorSnapshot {
             control,
             reading,
             diagnostics,
-            min_v,
-            max_v,
+            min_voltage,
+            max_voltage,
         } = snapshot;
-        let volts = reading.map_or(0.0, |r| r.volts);
-        let voltage_fraction = if max_v > min_v {
-            crate::clamp_f32((volts - min_v) / (max_v - min_v), 0.0, 1.0)
+        let volts = reading.map_or(Voltage::ZERO, |r| r.volts);
+        let voltage_fraction = if max_voltage > min_voltage {
+            crate::clamp_f32(
+                (volts - min_voltage) / (max_voltage - min_voltage),
+                0.0,
+                1.0,
+            )
         } else {
             0.0
         };
@@ -230,10 +241,10 @@ impl Worker {
         self.battery_fraction += 0.1 * (target_battery - self.battery_fraction);
         let plot_sample = rt_plot::PlotSample {
             pitch_deg: reading.map_or(0.0, |r| r.frame.sample.pitch.to_degrees()),
-            eq_amps: diagnostics.equilibrium,
-            att_amps: diagnostics.attitude,
-            margin: diagnostics.margin,
-            pushback_deg: diagnostics.pushback,
+            eq_amps: diagnostics.equilibrium.as_amps(),
+            att_amps: diagnostics.attitude.as_amps(),
+            margin: diagnostics.margin.as_ratio(),
+            pushback_deg: diagnostics.pushback.as_degrees(),
         };
         let _ = self.plot.emit(fw.plot(), stamp, plot_sample);
         let activity = match control {
@@ -243,8 +254,8 @@ impl Worker {
                 warning: warning_active,
             },
             ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
-                pad_left: reading.is_some_and(|r| r.adc[0] >= 1.5),
-                pad_right: reading.is_some_and(|r| r.adc[1] >= 1.5),
+                pad_left: reading.is_some_and(|r| r.adc[0] >= PAD_ACTIVE),
+                pad_right: reading.is_some_and(|r| r.adc[1] >= PAD_ACTIVE),
             },
         };
         let _ = self.leds.paint(leds::StatusLedSnapshot {
@@ -260,8 +271,8 @@ struct IndicatorSnapshot {
     control: ControlState,
     reading: Option<Reading>,
     diagnostics: Diagnostics,
-    min_v: f32,
-    max_v: f32,
+    min_voltage: Voltage,
+    max_voltage: Voltage,
 }
 
 impl vescpkg_rs::Worker for Worker {

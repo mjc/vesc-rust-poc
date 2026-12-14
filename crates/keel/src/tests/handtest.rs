@@ -21,7 +21,7 @@ fn handtest_requires_release_then_contact_and_disengages_cleanly_on_loss() {
         assert_eq!(rig.motor.calls.get(), 0);
         rig.run(20, Pads::Both);
         assert!(rig.motor.calls.get() > 0);
-        assert!(rig.session.control.issued() * direction > 0.);
+        assert!(rig.session.control.issued().as_amps() * direction > 0.);
         assert!(rig.motor.peak.get() <= 7.);
         rig.run(126, Pads::One);
         assert!(rig.session.is_armed() && !rig.session.is_driving());
@@ -53,7 +53,7 @@ fn handtest_uses_rolling_at_seven_degrees_and_one_meter_per_second_without_timeo
         rig.input.sample.speed
     );
     assert_eq!(rig.session.mode_code(), 1);
-    assert!(rig.motor.peak.get() <= HANDTEST_AMPS);
+    assert!(rig.motor.peak.get() <= HANDTEST_CURRENT.as_amps());
     rig.input.sample.speed = 1.0;
     rig.input.sample.pitch = 7_f32.to_radians();
     rig.run(1, Pads::Both);
@@ -65,9 +65,10 @@ fn handtest_uses_rolling_at_seven_degrees_and_one_meter_per_second_without_timeo
     assert_eq!(rig.session.mode_code(), 1);
     assert_eq!(rig.motor.releases.get(), 1);
 
-    let time = rig.input.acquired_us.wrapping_add(30_000_001);
+    let time = TimestampUs::from_micros(rig.input.acquired_us)
+        .wrapping_add(Micros::from_micros(30_000_001));
     if let Some(reading) = rig.session.reading.as_mut() {
-        reading.frame.acquired_us = time;
+        reading.frame.acquired_us = time.as_micros();
     }
     rig.session.watchdog_at(time, &rig.motor);
     assert!(rig.session.is_armed());
@@ -149,8 +150,8 @@ fn assert_handtest_input_safety_stop(
             s.control = ControlState::Driving {
                 mode: ArmedMode::Handtest,
                 command: Command {
-                    time: 2000,
-                    issued: 0.,
+                    time: TimestampUs::from_micros(2000),
+                    issued: Current::ZERO,
                 },
             }
         })
@@ -201,7 +202,7 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
             ticks += 20;
             fw.set_clock_ticks(ticks);
             package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
-            let time = ticks * 100;
+            let time = TimestampUs::from_micros(ticks * 100);
             let job = package
                 .with_state_mut(|s| worker.take(s, time, &fw.motor()))
                 .unwrap()
@@ -212,8 +213,8 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
                     s.finish(
                         &job,
                         decision,
-                        time + 200,
-                        200,
+                        time.wrapping_add(Micros::from_micros(200)),
+                        Micros::from_micros(200),
                         Diagnostics::default(),
                         &fw.motor(),
                     );
@@ -248,7 +249,7 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
         simulate(2.4, 2.4, 40);
         let issued = fw.commanded_current().current().as_amps();
         assert!((issued.abs() - expected).abs() < 1e-4);
-        assert!(issued.abs() <= HANDTEST_AMPS);
+        assert!(issued.abs() <= HANDTEST_CURRENT.as_amps());
         simulate(a, b, 1);
         assert_eq!(fw.motor_release_count(), releases);
         assert!(package.with_state_mut(|s| s.is_driving()).unwrap());
@@ -261,14 +262,18 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
 #[test]
 fn arming_needs_a_fresh_board_reply_and_cannot_restart_an_active_session() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired_us.wrapping_add(500);
+    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
     let mut request = *b"KEEL\x02\x04\0\0\0\0";
-    request[6..].copy_from_slice(&t.to_le_bytes());
+    request[6..].copy_from_slice(&t.as_micros().to_le_bytes());
     assert_eq!(rig.session.packet(&request, t, &rig.motor).unwrap()[5], 0);
     rig.run(400, Pads::Released);
     assert_eq!(
         rig.session
-            .packet(&request, rig.input.acquired_us, &rig.motor)
+            .packet(
+                &request,
+                TimestampUs::from_micros(rig.input.acquired_us),
+                &rig.motor,
+            )
             .unwrap()[5],
         0
     );
@@ -293,20 +298,20 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
             count: 0,
             mode: Some(mode),
             settings: rig.session.settings,
-            margin: 1.,
+            margin: Ratio::FULL,
             unloaded: false,
-            speed: 0.,
-            duty: 0.,
-            motor_c: 25.,
-            fet_c: 25.,
+            speed: Speed::ZERO,
+            duty: SignedRatio::ZERO,
+            motor_temp: Temperature::from_degrees_celsius(25.),
+            fet_temp: Temperature::from_degrees_celsius(25.),
         };
         job.frame.pads = Pads::One;
         job.frame.protection = Protection::Available(Bounds::try_symmetric(10.).unwrap());
         rig.session.control = ControlState::Driving {
             mode,
             command: Command {
-                time: 0,
-                issued: 1.,
+                time: TimestampUs::ZERO,
+                issued: Current::from_amps(1.),
             },
         };
         let JobAccess::Active(active) = rig.session.job_access(&job) else {
@@ -331,8 +336,8 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
             f32::NAN,
         ] {
             let actual = active
-                .authorize(amps)
-                .map(|current| current.amps().to_bits());
+                .authorize(Current::from_amps(amps))
+                .map(|current| current.current().as_amps().to_bits());
             let expected = (-limit..=limit)
                 .contains(&amps)
                 .then(|| amps.to_bits())
@@ -344,8 +349,8 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
         let JobAccess::Active(active) = rig.session.job_access(&job) else {
             panic!("expected armed job")
         };
-        assert!(active.authorize(0.).is_ok());
-        assert!(active.authorize(1.).is_err());
+        assert!(active.authorize(Current::ZERO).is_ok());
+        assert!(active.authorize(Current::from_amps(1.)).is_err());
         assert!(matches!(
             Session::default().job_access(&job),
             JobAccess::Obsolete
@@ -366,12 +371,12 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
 #[test]
 fn old_panel_requests_cannot_arm_the_higher_limit() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired_us.wrapping_add(500);
+    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
     for op in [1, 2] {
         rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
         let mut request = *b"KEEL\x02\x00\0\0\0\0";
         request[5] = op;
-        request[6..].copy_from_slice(&t.to_le_bytes());
+        request[6..].copy_from_slice(&t.as_micros().to_le_bytes());
         assert!(rig.session.packet(&request, t, &rig.motor).is_none());
         assert!(!rig.session.is_armed());
     }
@@ -401,7 +406,11 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
     request[52..54].copy_from_slice(&15_u16.to_le_bytes());
     assert_eq!(
         rig.session
-            .packet(&request, rig.input.acquired_us, &rig.motor)
+            .packet(
+                &request,
+                TimestampUs::from_micros(rig.input.acquired_us),
+                &rig.motor,
+            )
             .unwrap()[6],
         1
     );

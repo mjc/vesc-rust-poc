@@ -6,7 +6,11 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
     let target = rig.input.acquired_us;
     let status = rig
         .session
-        .packet(b"KEEL\x02\x00", target, &rig.motor)
+        .packet(
+            b"KEEL\x02\x00",
+            TimestampUs::from_micros(target),
+            &rig.motor,
+        )
         .unwrap();
     // A late callback followed by an early one. Both sensor intervals are 2 ms.
     rig.input.acquired_us = target.wrapping_add(300);
@@ -15,7 +19,11 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
     rig.run(1, Pads::Released);
     let bytes = rig
         .session
-        .packet(b"KEEL\x02\x05", rig.input.acquired_us, &rig.motor)
+        .packet(
+            b"KEEL\x02\x05",
+            TimestampUs::from_micros(rig.input.acquired_us),
+            &rig.motor,
+        )
         .unwrap();
     let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
     assert_eq!(&bytes[..8], b"KEEL\x02\x05\0\0");
@@ -26,7 +34,9 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
     assert_eq!(word(32), 0);
     assert_eq!(
         rig.session.challenge_token(),
-        Some(u32::from_le_bytes(status[8..12].try_into().unwrap()))
+        Some(TimestampUs::from_micros(u32::from_le_bytes(
+            status[8..12].try_into().unwrap()
+        )))
     );
     assert_eq!(rig.motor.calls.get(), 0);
 }
@@ -48,7 +58,7 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
         assert!(!rig.session.is_driving());
         assert!(rig.session.is_armed());
         assert_eq!(rig.session.mode_code(), 1);
-        let time = rig.input.acquired_us;
+        let time = TimestampUs::from_micros(rig.input.acquired_us);
         rig.session
             .packet(b"KEEL\x02\x03", time, &rig.motor)
             .unwrap();
@@ -63,7 +73,8 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
             .session
             .packet(
                 b"KEEL\x02\x05",
-                rig.input.acquired_us.wrapping_add(600),
+                TimestampUs::from_micros(rig.input.acquired_us)
+                    .wrapping_add(Micros::from_micros(600)),
                 &rig.motor,
             )
             .unwrap();
@@ -94,7 +105,7 @@ fn callback_jitter_is_reported_without_interrupting_the_handtest() {
         .session
         .packet(
             b"KEEL\x02\x05",
-            rig.input.acquired_us.wrapping_add(500),
+            TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500)),
             &rig.motor,
         )
         .unwrap();
@@ -118,7 +129,7 @@ fn status_pairs_both_angles_with_acquisition_across_clock_wrap() {
         let reply = acquired.wrapping_add(500);
         let packet = rig
             .session
-            .packet(b"KEEL\x02\x00", reply, &rig.motor)
+            .packet(b"KEEL\x02\x00", TimestampUs::from_micros(reply), &rig.motor)
             .unwrap();
         let bytes = packet.as_slice();
         assert_eq!(bytes.len(), 64);
@@ -136,22 +147,23 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
     for cause in 0..8 {
         let mut rig = Rig::engaged();
         let s = &mut rig.session;
-        let t = rig.input.acquired_us.wrapping_add(500);
+        let t =
+            TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
         let old = Job {
             frame: rig.input,
             generation: s.generation,
             count: s.count,
             mode: s.armed_mode(),
             settings: s.settings,
-            margin: 1.,
+            margin: Ratio::FULL,
             unloaded: false,
-            speed: rig.input.sample.speed,
-            duty: 0.,
-            motor_c: 25.,
-            fet_c: 25.,
+            speed: Speed::from_meters_per_second(rig.input.sample.speed),
+            duty: SignedRatio::ZERO,
+            motor_temp: Temperature::from_degrees_celsius(25.),
+            fet_temp: Temperature::from_degrees_celsius(25.),
         };
         match cause {
-            0 => s.watchdog_at(t.wrapping_add(10_001), &rig.motor),
+            0 => s.watchdog_at(t.wrapping_add(Micros::from_micros(10_001)), &rig.motor),
             1 => {
                 s.packet(b"KEEL\x02\x03", t, &rig.motor).unwrap();
             }
@@ -182,7 +194,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             &old,
             Decision::Request(1.),
             t,
-            100,
+            Micros::from_micros(100),
             Diagnostics::default(),
             &rig.motor,
         );
@@ -197,25 +209,25 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
 fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
     for superseded in [true, false] {
         let mut rig = Rig::engaged();
-        let now = rig.input.acquired_us;
+        let now = TimestampUs::from_micros(rig.input.acquired_us);
         let job = Job {
             frame: rig.input,
             generation: rig.session.generation,
             count: rig.session.count,
             mode: rig.session.armed_mode(),
             settings: rig.session.settings,
-            margin: 1.,
+            margin: Ratio::FULL,
             unloaded: false,
-            speed: rig.input.sample.speed,
-            duty: 0.,
-            motor_c: 25.,
-            fet_c: 25.,
+            speed: Speed::from_meters_per_second(rig.input.sample.speed),
+            duty: SignedRatio::ZERO,
+            motor_temp: Temperature::from_degrees_celsius(25.),
+            fet_temp: Temperature::from_degrees_celsius(25.),
         };
         let issued = rig.motor.calls.get();
         if superseded {
             rig.session.count += 1;
         }
-        let delay = if superseded { 500 } else { 1600 };
+        let delay = Micros::from_micros(if superseded { 500 } else { 1600 });
         for _ in 0..3 {
             rig.session.finish(
                 &job,
@@ -251,16 +263,16 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
         mode: ArmedMode::Ride,
         command: rig.session.control.command().unwrap(),
     };
-    let t = rig.input.acquired_us.wrapping_add(2000);
+    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(2000));
     let reading = Reading {
         frame: rig.input,
-        adc: [0.; 2],
-        volts: 59.,
-        erpm: 0.,
-        margin: 1.,
-        duty: 0.,
-        motor_c: 25.,
-        fet_c: 25.,
+        adc: [Voltage::ZERO; 2],
+        volts: Voltage::from_volts(59.),
+        erpm: Rpm::ZERO,
+        margin: Ratio::FULL,
+        duty: SignedRatio::ZERO,
+        motor_temp: Temperature::from_degrees_celsius(25.),
+        fet_temp: Temperature::from_degrees_celsius(25.),
         unloaded: false,
         config_generation: rig.session.generation,
     };
@@ -269,11 +281,11 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
     let _job = rig.worker.take(&mut rig.session, t, &rig.motor).unwrap();
     assert_eq!(rig.session.transient_timing_faults, 1);
     assert!(rig.session.is_armed() && rig.session.is_driving());
-    assert!(rig.session.control.issued().abs() > 0.);
+    assert!(rig.session.control.issued().abs() > Current::ZERO);
     let calls = rig.motor.calls.get();
     let mut time = t;
     for expected_faults in [2, 3] {
-        time = time.wrapping_add(2000);
+        time = time.wrapping_add(Micros::from_micros(2000));
         rig.session.publish(
             Reading {
                 frame: rig.input,
@@ -332,7 +344,8 @@ fn armed_idle_stop_freezes_trace_with_stop_code() {
             .session
             .packet(
                 b"KEEL\x02\x06",
-                rig.input.acquired_us.wrapping_add(500),
+                TimestampUs::from_micros(rig.input.acquired_us)
+                    .wrapping_add(Micros::from_micros(500)),
                 &rig.motor,
             )
             .unwrap();
@@ -342,21 +355,21 @@ fn armed_idle_stop_freezes_trace_with_stop_code() {
 
 #[test]
 fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
-    for delay in [500_u32, 2000] {
+    for delay in [500_u32, 2000].map(Micros::from_micros) {
         let mut rig = Rig::engaged();
-        let now = rig.input.acquired_us;
+        let now = TimestampUs::from_micros(rig.input.acquired_us);
         let job = Job {
             frame: rig.input,
             generation: rig.session.generation,
             count: rig.session.count,
             mode: rig.session.armed_mode(),
             settings: rig.session.settings,
-            margin: 1.,
+            margin: Ratio::FULL,
             unloaded: false,
-            speed: rig.input.sample.speed,
-            duty: 0.,
-            motor_c: 25.,
-            fet_c: 25.,
+            speed: Speed::from_meters_per_second(rig.input.sample.speed),
+            duty: SignedRatio::ZERO,
+            motor_temp: Temperature::from_degrees_celsius(25.),
+            fet_temp: Temperature::from_degrees_celsius(25.),
         };
         let issued = rig.motor.calls.get();
         rig.session.count = rig.session.count.wrapping_add(1);
@@ -382,22 +395,22 @@ fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
     }
 }
 
-fn publish_and_take_step(rig: &mut Rig, unloaded: bool) -> (Job, u32) {
+fn publish_and_take_step(rig: &mut Rig, unloaded: bool) -> (Job, TimestampUs) {
     rig.input.acquired_us = rig.input.acquired_us.wrapping_add(2600);
     if unloaded {
         rig.input.protection = Protection::Blocked;
     }
-    let time = rig.input.acquired_us;
+    let time = TimestampUs::from_micros(rig.input.acquired_us);
     rig.session.publish(
         Reading {
             frame: rig.input,
-            adc: [0.; 2],
-            volts: 59.,
-            erpm: 0.,
-            margin: 1.,
-            duty: 0.,
-            motor_c: 25.,
-            fet_c: 25.,
+            adc: [Voltage::ZERO; 2],
+            volts: Voltage::from_volts(59.),
+            erpm: Rpm::ZERO,
+            margin: Ratio::FULL,
+            duty: SignedRatio::ZERO,
+            motor_temp: Temperature::from_degrees_celsius(25.),
+            fet_temp: Temperature::from_degrees_celsius(25.),
             unloaded,
             config_generation: rig.session.generation,
         },
@@ -411,29 +424,30 @@ fn publish_and_take_step(rig: &mut Rig, unloaded: bool) -> (Job, u32) {
 #[test]
 fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     let mut rig = Rig::engaged();
-    assert!(rig.session.control.issued().abs() > 0.);
+    assert!(rig.session.control.issued().abs() > Current::ZERO);
     let prior_current = rig.session.control.issued();
     assert!(
         rig.motor
             .last
             .get()
-            .is_some_and(|amps| (amps - prior_current).abs() < 1e-6)
+            .is_some_and(|amps| (amps - prior_current.as_amps()).abs() < 1e-6)
     );
 
     let (held_job, held_time) = publish_and_take_step(&mut rig, false);
     let calls_before_hold = rig.motor.calls.get();
+    let delay = Micros::from_micros(2500);
     rig.session.finish(
         &held_job,
-        Decision::Request(prior_current + 0.5),
-        held_time.wrapping_add(2500),
-        2500,
+        Decision::Request(prior_current.as_amps() + 0.5),
+        held_time.wrapping_add(delay),
+        delay,
         Diagnostics::default(),
         &rig.motor,
     );
     assert_eq!(rig.motor.calls.get(), calls_before_hold);
     assert_eq!(
-        rig.session.control.issued().to_bits(),
-        prior_current.to_bits()
+        rig.session.control.issued().as_amps().to_bits(),
+        prior_current.as_amps().to_bits()
     );
     assert_eq!(rig.session.late_timing_faults, 1);
 
@@ -447,8 +461,8 @@ fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     rig.session.finish(
         &unloaded_job,
         decision,
-        unloaded_time.wrapping_add(2500),
-        2500,
+        unloaded_time.wrapping_add(delay),
+        delay,
         Diagnostics::default(),
         &rig.motor,
     );
@@ -457,7 +471,10 @@ fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
         rig.motor.last.get().map(f32::to_bits),
         Some(0.0_f32.to_bits())
     );
-    assert_eq!(rig.session.control.issued().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(
+        rig.session.control.issued().as_amps().to_bits(),
+        0.0_f32.to_bits()
+    );
     assert_eq!(rig.motor.releases.get(), 0);
     assert!(rig.session.is_armed() && rig.session.is_driving());
     assert_eq!(rig.session.late_timing_faults, 2);
@@ -467,8 +484,8 @@ fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     rig.session.finish(
         &third_job,
         third_decision,
-        third_time.wrapping_add(2500),
-        2500,
+        third_time.wrapping_add(delay),
+        delay,
         Diagnostics::default(),
         &rig.motor,
     );
@@ -477,7 +494,7 @@ fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     assert_eq!(rig.session.control.stage(), 5);
     let report = rig
         .session
-        .packet(b"KEEL\x02\x05", third_time.wrapping_add(2500), &rig.motor)
+        .packet(b"KEEL\x02\x05", third_time.wrapping_add(delay), &rig.motor)
         .unwrap();
     assert_eq!(report[7], 5);
 }

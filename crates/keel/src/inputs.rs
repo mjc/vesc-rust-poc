@@ -1,5 +1,5 @@
 use super::{
-    Firmware, Frame, HANDTEST_AMPS, Observation, Pads, Protection, Reading, Sample, Session,
+    Firmware, Frame, HANDTEST_CURRENT, Observation, Pads, Protection, Reading, Sample, Session,
     StatefulCallbackContext, now,
 };
 use keel_core::balance::Bounds;
@@ -8,18 +8,18 @@ use keel_core::lifecycle::{
 };
 use vescpkg_rs::{
     AdcVoltage, AnalogPin, AttitudeEstimate, AttitudeStep, CentripetalAttitude, Current,
-    FirmwareFault, FirmwareImu, ImuReadHandler, ImuReadSample, ImuReadiness, ReadyFirmwareImu,
-    Temperature, Voltage,
+    FirmwareFault, FirmwareImu, ImuReadHandler, ImuReadSample, ImuReadiness, Ratio,
+    ReadyFirmwareImu, SignedRatio, Speed, Temperature, Voltage,
 };
 
-const PAD_MIN_V: f32 = 0.0;
-const PAD_MAX_V: f32 = 3.35;
+const PAD_MIN_V: Voltage = Voltage::ZERO;
+const PAD_MAX_V: Voltage = Voltage::from_volts(3.35);
 const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
 const PAD_RELEASED: Voltage = Voltage::from_volts(0.6);
 
 const MAX_RIDE_DUTY: f32 = 0.95;
-const MAX_MOTOR_TEMP_C: f32 = 85.0;
-const MAX_FET_TEMP_C: f32 = 75.0;
+const MAX_MOTOR_TEMP: Temperature = Temperature::from_degrees_celsius(85.0);
+const MAX_FET_TEMP: Temperature = Temperature::from_degrees_celsius(75.0);
 const MIN_TRACTION_ACCEL_G2: f32 = 0.25;
 const MAX_TRACTION_ACCEL_G2: f32 = 64.0;
 
@@ -35,7 +35,7 @@ enum PadChannel {
 
 fn parse_pad_channel(adc: Option<AdcVoltage>) -> Option<PadChannel> {
     let v = adc?.voltage();
-    if !(PAD_MIN_V..=PAD_MAX_V).contains(&v.as_volts()) {
+    if !(PAD_MIN_V..=PAD_MAX_V).contains(&v) {
         return None;
     }
     if v >= PAD_ACTIVE {
@@ -109,7 +109,7 @@ struct InertialSample {
 }
 
 enum ElectricalAssessment {
-    Available { bounds: Bounds, margin: f32 },
+    Available { bounds: Bounds, margin: Ratio },
     UnloadedSafe,
     Blocked,
 }
@@ -127,13 +127,13 @@ impl Assessment {
         }
     }
 
-    const fn into_frame_fields(self) -> (Protection, f32, bool) {
+    const fn into_frame_fields(self) -> (Protection, Ratio, bool) {
         match self.electrical {
             ElectricalAssessment::Available { bounds, margin } => {
                 (Protection::Available(bounds), margin, false)
             }
-            ElectricalAssessment::UnloadedSafe => (Protection::Blocked, 0.0, true),
-            ElectricalAssessment::Blocked => (Protection::Blocked, 0.0, false),
+            ElectricalAssessment::UnloadedSafe => (Protection::Blocked, Ratio::ZERO, true),
+            ElectricalAssessment::Blocked => (Protection::Blocked, Ratio::ZERO, false),
         }
     }
 }
@@ -171,31 +171,31 @@ impl InertialSample {
         let motor = fw.telemetry();
         let settings = &session.settings;
         let currents = match session.control.mode() {
-            Some(super::ArmedMode::Ride) => (settings.drive_a(), settings.brake_a()),
-            Some(super::ArmedMode::Handtest) | None => (HANDTEST_AMPS, HANDTEST_AMPS),
+            Some(super::ArmedMode::Ride) => (settings.drive_current(), settings.brake_current()),
+            Some(super::ArmedMode::Handtest) | None => (HANDTEST_CURRENT, HANDTEST_CURRENT),
         };
         let configured_duty = motor.duty_cycle_limit().ratio().as_ratio();
         let limits = Envelope::parse(RawEnvelope {
             drive_a: cap_current(
                 Current::from_amps(motor.drive_current_limit().as_amps()),
-                Current::from_amps(currents.0),
+                currents.0,
             )
             .as_amps(),
             brake_a: cap_current(
                 Current::from_amps(motor.brake_current_limit().as_amps()),
-                Current::from_amps(currents.1),
+                currents.1,
             )
             .as_amps(),
-            min_v: settings.min_v(),
-            max_v: settings.max_v(),
+            min_v: settings.min_voltage().as_volts(),
+            max_v: settings.max_voltage().as_volts(),
             max_motor_c: cap_temp(
                 motor.motor_temperature_limit_start().temperature(),
-                Temperature::from_degrees_celsius(MAX_MOTOR_TEMP_C),
+                MAX_MOTOR_TEMP,
             )
             .as_degrees_celsius(),
             max_fet_c: cap_temp(
                 motor.mosfet_temperature_limit_start().temperature(),
-                Temperature::from_degrees_celsius(MAX_FET_TEMP_C),
+                MAX_FET_TEMP,
             )
             .as_degrees_celsius(),
             max_abs_duty: ride_duty_limit(configured_duty),
@@ -213,9 +213,9 @@ impl InertialSample {
             ElectricalAssessment::UnloadedSafe
         } else {
             match Supply::parse(RawSupply {
-                discharge_a: settings.discharge_a(),
-                charge_a: settings.charge_a(),
-                resistance_ohm: settings.resistance_ohm(),
+                discharge_a: settings.discharge_current().as_amps(),
+                charge_a: settings.charge_current().as_amps(),
+                resistance_ohm: settings.resistance().as_ohms(),
             }) {
                 Ok(supply) => match limits.rolling_with_params(
                     electrical,
@@ -223,9 +223,10 @@ impl InertialSample {
                     self.speed,
                     settings.board(),
                 ) {
-                    (Protection::Available(bounds), margin) => {
-                        ElectricalAssessment::Available { bounds, margin }
-                    }
+                    (Protection::Available(bounds), margin) => ElectricalAssessment::Available {
+                        bounds,
+                        margin: Ratio::clamped(margin),
+                    },
                     (Protection::Blocked, _) => ElectricalAssessment::Blocked,
                 },
                 Err(_) => ElectricalAssessment::Blocked,
@@ -240,19 +241,19 @@ impl InertialSample {
 
 impl Reading {
     pub(super) fn bus_voltage(&self) -> Voltage {
-        Voltage::from_volts(self.volts)
+        self.volts
     }
-    pub(super) fn wheel_speed(&self) -> vescpkg_rs::Speed {
-        vescpkg_rs::Speed::from_meters_per_second(self.frame.sample.speed)
+    pub(super) fn wheel_speed(&self) -> Speed {
+        Speed::from_meters_per_second(self.frame.sample.speed)
     }
-    pub(super) fn duty_ratio(&self) -> vescpkg_rs::SignedRatio {
-        vescpkg_rs::SignedRatio::from_ratio_const(self.duty)
+    pub(super) fn duty_ratio(&self) -> SignedRatio {
+        self.duty
     }
     pub(super) fn motor_temp(&self) -> Temperature {
-        Temperature::from_degrees_celsius(self.motor_c)
+        self.motor_temp
     }
     pub(super) fn fet_temp(&self) -> Temperature {
-        Temperature::from_degrees_celsius(self.fet_c)
+        self.fet_temp
     }
     pub(super) fn phase_current(&self) -> Current {
         Current::from_amps(self.frame.sample.iq)
@@ -263,7 +264,7 @@ impl Reading {
         session: &Session,
         observer: &mut CentripetalAttitude,
     ) -> (Self, FirmwareFault) {
-        let acquired_us = now(fw);
+        let acquired_us = now(fw).as_micros();
         let imu_state = fw.imu();
         let readiness = imu_state.readiness();
         let motor = fw.telemetry();
@@ -271,8 +272,8 @@ impl Reading {
         let gpio = fw.gpio();
         let adc_typed =
             [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| gpio.sample_analog(pin).ok().flatten());
-        let adc = adc_typed.map(|v| v.map_or(0.0, AdcVoltage::as_volts));
-        let erpm = motor.electrical_speed().rpm().as_revolutions_per_minute();
+        let adc = adc_typed.map(|v| v.map_or(Voltage::ZERO, AdcVoltage::voltage));
+        let erpm = motor.electrical_speed().rpm();
         let q = imu_state.orientation().quaternion();
         let q = [
             q.w().as_f32(),
@@ -297,14 +298,15 @@ impl Reading {
             speed,
             dt,
         };
+        let volts = motor.input_voltage().voltage();
+        let motor_temp = motor.motor_temperature().temperature();
+        let fet_temp = motor.mosfet_temperature().temperature();
+        let duty = motor.duty_cycle().ratio();
         let raw = RawElectrical {
-            volts: motor.input_voltage().voltage().as_volts(),
-            motor_c: motor.motor_temperature().temperature().as_degrees_celsius(),
-            fet_c: motor
-                .mosfet_temperature()
-                .temperature()
-                .as_degrees_celsius(),
-            duty: motor.duty_cycle().ratio().as_ratio(),
+            volts: volts.as_volts(),
+            motor_c: motor_temp.as_degrees_celsius(),
+            fet_c: fet_temp.as_degrees_celsius(),
+            duty: duty.as_ratio(),
             traction: false,
             firmware_fault: firmware_faulted(
                 fw.motor().dc_calibration_done(),
@@ -339,12 +341,12 @@ impl Reading {
                     protection,
                 },
                 adc,
-                volts: raw.volts,
+                volts,
                 erpm,
                 margin,
-                duty: raw.duty,
-                motor_c: raw.motor_c,
-                fet_c: raw.fet_c,
+                duty,
+                motor_temp,
+                fet_temp,
                 unloaded,
                 config_generation: session.generation,
             },

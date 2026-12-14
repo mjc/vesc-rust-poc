@@ -1,7 +1,7 @@
 use super::wire::{ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
 use super::{
-    AppDataHandler, AppDataPacket, AppDataReply, Output, Pads, Panel, Session,
-    StatefulCallbackContext, now,
+    AppDataHandler, AppDataPacket, AppDataReply, Current, Micros, Output, Pads, Panel, Session,
+    StatefulCallbackContext, TimestampUs, now,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,9 +12,15 @@ pub(super) enum PanelRequest<'a> {
     Trace(super::trace::TraceRequest),
     ConfigRead,
     Persistence,
-    ConfigWrite { eq: u8, payload: &'a [u8] },
+    ConfigWrite {
+        eq: u8,
+        payload: &'a [u8],
+    },
     Diagnostics,
-    Arm { mode: super::ArmedMode, token: u32 },
+    Arm {
+        mode: super::ArmedMode,
+        token: TimestampUs,
+    },
 }
 
 impl<'a> PanelRequest<'a> {
@@ -25,13 +31,13 @@ impl<'a> PanelRequest<'a> {
             [3] => Some(Self::Stop),
             [4, a, b, c, d] => Some(Self::Arm {
                 mode: super::ArmedMode::Handtest,
-                token: u32::from_le_bytes([*a, *b, *c, *d]),
+                token: TimestampUs::from_micros(u32::from_le_bytes([*a, *b, *c, *d])),
             }),
             [5] => Some(Self::Timing),
             [6..=8, ..] => Some(Self::Trace(super::trace::TraceRequest::parse(action)?)),
             [9, a, b, c, d] => Some(Self::Arm {
                 mode: super::ArmedMode::Ride,
-                token: u32::from_le_bytes([*a, *b, *c, *d]),
+                token: TimestampUs::from_micros(u32::from_le_bytes([*a, *b, *c, *d])),
             }),
             [10] => Some(Self::ConfigRead),
             [11, eq, payload @ ..] if payload.len() == 49 => {
@@ -51,10 +57,10 @@ struct ValidatedArmRequest {
 impl Session {
     fn validate_arm_request(
         &mut self,
-        time: u32,
+        time: TimestampUs,
         now_ticks: Option<vescpkg_rs::TimestampTicks>,
         mode: super::ArmedMode,
-        token: u32,
+        token: TimestampUs,
     ) -> Option<ValidatedArmRequest> {
         let super::ControlState::Disarmed {
             challenge: Some(challenge),
@@ -72,8 +78,9 @@ impl Session {
         let r = self.reading?;
         if r.frame.pads != Pads::Released
             || r.reject(super::Motion::Idle).is_some()
-            || time.wrapping_sub(r.frame.acquired_us) > 3000
-            || r.erpm.abs() > 70.
+            || time.elapsed_since(TimestampUs::from_micros(r.frame.acquired_us))
+                > Micros::from_millis(3)
+            || r.erpm.as_revolutions_per_minute().abs() > 70.0
             || r.frame.sample.speed.abs() > 0.1
             || r.frame.sample.iq.abs() > 0.5
         {
@@ -87,14 +94,14 @@ impl Session {
         self.timing.stop = super::timing::Cause::None;
         self.trace.reset();
         self.control = super::ControlState::waiting(request.mode);
-        self.predicted = 0.;
+        self.predicted = Current::ZERO;
     }
 
     #[cfg(test)]
     pub(super) fn packet(
         &mut self,
         data: &[u8],
-        time: u32,
+        time: TimestampUs,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
         self.packet_inner(data, time, None, motor)
@@ -103,7 +110,7 @@ impl Session {
     fn packet_at(
         &mut self,
         data: &[u8],
-        time: u32,
+        time: TimestampUs,
         now_ticks: vescpkg_rs::TimestampTicks,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
@@ -113,7 +120,7 @@ impl Session {
     fn packet_inner(
         &mut self,
         data: &[u8],
-        time: u32,
+        time: TimestampUs,
         now_ticks: Option<vescpkg_rs::TimestampTicks>,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
@@ -165,30 +172,30 @@ impl Session {
 
     fn challenge_valid(
         challenge: super::ArmChallenge,
-        time: u32,
+        time: TimestampUs,
         now_ticks: Option<vescpkg_rs::TimestampTicks>,
     ) -> bool {
         if let (Some(timer), Some(now)) = (challenge.timer, now_ticks) {
             !timer.older_than(now, vescpkg_rs::VescSeconds::from_seconds(0.75))
         } else {
-            time.wrapping_sub(challenge.token) < 750_000
+            time.elapsed_since(challenge.token) < Micros::from_millis(750)
         }
     }
 
-    fn encode(&self, time: u32, accepted: bool) -> [u8; 64] {
+    fn encode(&self, time: TimestampUs, accepted: bool) -> [u8; 64] {
         let fields = self.reading.as_ref().map_or_else(
             || (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
             |r| {
                 let s = r.frame.sample;
                 (
-                    r.adc[0],
-                    r.adc[1],
+                    r.adc[0].as_volts(),
+                    r.adc[1].as_volts(),
                     -s.pitch.to_degrees(),
-                    r.erpm,
+                    r.erpm.as_revolutions_per_minute(),
                     s.iq,
-                    self.control.issued(),
-                    r.volts,
-                    self.predicted,
+                    self.control.issued().as_amps(),
+                    r.volts.as_volts(),
+                    self.predicted.as_amps(),
                     r.frame.roll.to_degrees(),
                     r.frame.acquired_us,
                 )
@@ -199,10 +206,10 @@ impl Session {
             accepted,
             mode: self.mode_code(),
             stage: self.control.stage(),
-            time_us: time,
+            time_us: time.as_micros(),
             count: self.count,
             processed: self.processed,
-            max_work_us: self.max_work_us,
+            max_work_us: self.max_work.as_micros(),
             adc0,
             adc1,
             pitch,
@@ -263,20 +270,20 @@ impl Session {
         self.apply_settings(parsed)
     }
 
-    fn encode_diagnostics(&self, time: u32) -> [u8; 64] {
+    fn encode_diagnostics(&self, time: TimestampUs) -> [u8; 64] {
         let d = self.diagnostics;
         DiagnosticsReply {
             mode: self.mode_code(),
             stage: self.control.stage(),
-            time_us: time,
-            speed: d.speed,
-            equilibrium: d.equilibrium,
-            attitude: d.attitude,
-            pushback: d.pushback,
-            margin: d.margin,
-            duty: d.duty,
-            motor_c: d.motor_c,
-            fet_c: d.fet_c,
+            time_us: time.as_micros(),
+            speed: d.speed.as_meters_per_second(),
+            equilibrium: d.equilibrium.as_amps(),
+            attitude: d.attitude.as_amps(),
+            pushback: d.pushback.as_degrees(),
+            margin: d.margin.as_ratio(),
+            duty: d.duty.as_ratio(),
+            motor_c: d.motor_temp.as_degrees_celsius(),
+            fet_c: d.fet_temp.as_degrees_celsius(),
             grade_x100: d.grade * 100.,
             reserved: [0; 16],
         }
@@ -302,7 +309,7 @@ impl AppDataHandler for Panel {
 
 #[cfg(test)]
 mod request_tests {
-    use super::{super::ArmedMode, PanelRequest};
+    use super::{super::ArmedMode, PanelRequest, TimestampUs};
 
     #[test]
     fn parses_supported_requests_and_rejects_malformed_envelopes() {
@@ -316,7 +323,7 @@ mod request_tests {
             PanelRequest::parse(b"KEEL\x02\x04\x78\x56\x34\x12"),
             Some(PanelRequest::Arm {
                 mode: ArmedMode::Handtest,
-                token: 0x1234_5678
+                token: TimestampUs::from_micros(0x1234_5678),
             })
         );
         assert_eq!(PanelRequest::parse(b"KEEL\x02\x04\x01"), None);

@@ -2,20 +2,23 @@ use crate::control::{
     ActiveJob, ArmedMode, AuthorizedCurrent, ControlState, IdleStage, JobAccess, Motion,
     OutputFailed,
 };
-use crate::{config_store, settings, timing, trace};
+use crate::{
+    Angle, Current, Micros, Ratio, Rpm, SignedRatio, Speed, Temperature, TimestampUs, Voltage,
+    config_store, settings, timing, trace,
+};
 use keel_core::lifecycle::{Decision, Frame, Stop};
-use vescpkg_rs::{Current, MotorCurrent, PackageStartError};
+use vescpkg_rs::{MotorCurrent, PackageStartError};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reading {
     pub(crate) frame: Frame,
-    pub(crate) adc: [f32; 2],
-    pub(crate) volts: f32,
-    pub(crate) erpm: f32,
-    pub(crate) margin: f32,
-    pub(crate) duty: f32,
-    pub(crate) motor_c: f32,
-    pub(crate) fet_c: f32,
+    pub(crate) adc: [Voltage; 2],
+    pub(crate) volts: Voltage,
+    pub(crate) erpm: Rpm,
+    pub(crate) margin: Ratio,
+    pub(crate) duty: SignedRatio,
+    pub(crate) motor_temp: Temperature,
+    pub(crate) fet_temp: Temperature,
     pub(crate) unloaded: bool,
     pub(crate) config_generation: u32,
 }
@@ -35,8 +38,8 @@ pub struct Session {
     pub(crate) control: ControlState,
     pub(crate) settings: settings::KeelSettings,
     pub(crate) vesc_tool_config: config_store::VescToolConfigBytes,
-    pub(crate) max_work_us: u32,
-    pub(crate) predicted: f32,
+    pub(crate) max_work: Micros,
+    pub(crate) predicted: Current,
     pub(crate) processed: u32,
     pub(crate) diagnostics: Diagnostics,
     pub(crate) transient_timing_faults: u8,
@@ -64,14 +67,14 @@ pub(crate) enum ConfigPersistenceStatus {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Diagnostics {
-    pub(crate) speed: f32,
-    pub(crate) equilibrium: f32,
-    pub(crate) attitude: f32,
-    pub(crate) pushback: f32,
-    pub(crate) margin: f32,
-    pub(crate) duty: f32,
-    pub(crate) motor_c: f32,
-    pub(crate) fet_c: f32,
+    pub(crate) speed: Speed,
+    pub(crate) equilibrium: Current,
+    pub(crate) attitude: Current,
+    pub(crate) pushback: Angle,
+    pub(crate) margin: Ratio,
+    pub(crate) duty: SignedRatio,
+    pub(crate) motor_temp: Temperature,
+    pub(crate) fet_temp: Temperature,
     pub(crate) grade: f32,
 }
 
@@ -82,7 +85,7 @@ pub(crate) trait Output {
 
 impl Output for vescpkg_rs::FirmwareMotorOutput {
     fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed> {
-        self.set_current(MotorCurrent::new(Current::from_amps(current.amps())))
+        self.set_current(MotorCurrent::new(current.current()))
             .map_err(|_| OutputFailed)?;
         self.reset_timeout();
         Ok(())
@@ -164,8 +167,8 @@ impl Session {
             vesc_tool_config: config_store::VescToolConfigBytes(
                 config_store::encode_vesc_tool_config(settings::KeelSettings::DEFAULT),
             ),
-            max_work_us: 0,
-            predicted: 0.0,
+            max_work: Micros::ZERO,
+            predicted: Current::ZERO,
             processed: 0,
             diagnostics: Diagnostics::default(),
             transient_timing_faults: 0,
@@ -229,11 +232,11 @@ impl Session {
         self.control = next;
         self.transient_timing_faults = 0;
         self.late_timing_faults = 0;
-        self.diagnostics.equilibrium = 0.;
-        self.diagnostics.attitude = 0.;
-        self.diagnostics.pushback = 0.;
+        self.diagnostics.equilibrium = Current::ZERO;
+        self.diagnostics.attitude = Current::ZERO;
+        self.diagnostics.pushback = Angle::ZERO;
         self.diagnostics.grade = 0.;
-        self.diagnostics.margin = 0.;
+        self.diagnostics.margin = Ratio::ZERO;
     }
 
     pub(crate) fn stop(&mut self, motor: &impl Output) {
@@ -248,18 +251,17 @@ impl Session {
         self.reset_active_state(ControlState::default());
     }
 
-    pub(crate) fn watchdog_at(&mut self, time: u32, motor: &impl Output) {
+    pub(crate) fn watchdog_at(&mut self, time: TimestampUs, motor: &impl Output) {
         let (limit, command) = match self.control {
             ControlState::Disarmed { .. } => return,
-            ControlState::ArmedIdle { .. } => (3000, None),
-            ControlState::Driving { command, .. } => (10_000, Some(command)),
+            ControlState::ArmedIdle { .. } => (Micros::from_millis(3), None),
+            ControlState::Driving { command, .. } => (Micros::from_millis(10), Some(command)),
         };
-        self.timing.stop = if self
-            .reading
-            .is_none_or(|r| time.wrapping_sub(r.frame.acquired_us) > limit)
-        {
+        self.timing.stop = if self.reading.is_none_or(|r| {
+            time.elapsed_since(TimestampUs::from_micros(r.frame.acquired_us)) > limit
+        }) {
             timing::Cause::Acquisition
-        } else if command.is_some_and(|cmd| time.wrapping_sub(cmd.time) > limit) {
+        } else if command.is_some_and(|cmd| time.elapsed_since(cmd.time) > limit) {
             timing::Cause::Command
         } else {
             return;
@@ -268,11 +270,11 @@ impl Session {
     }
 
     #[cfg(test)]
-    pub(crate) fn publish(&mut self, reading: Reading, time: u32, motor: &impl Output) {
+    pub(crate) fn publish(&mut self, reading: Reading, time: TimestampUs, motor: &impl Output) {
         self.publish_at(reading, time, motor);
     }
 
-    pub(crate) fn publish_at(&mut self, reading: Reading, time: u32, motor: &impl Output) {
+    pub(crate) fn publish_at(&mut self, reading: Reading, time: TimestampUs, motor: &impl Output) {
         if reading.config_generation != self.generation {
             return;
         }
@@ -282,7 +284,10 @@ impl Session {
         let previous = self.control.command().map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
         if let Some(last) = self.reading {
-            self.timing.acquire(last.frame.acquired_us, &reading.frame);
+            self.timing.acquire(
+                TimestampUs::from_micros(last.frame.acquired_us),
+                &reading.frame,
+            );
         }
         self.count = self.count.wrapping_add(1);
         self.reading = Some(reading);
@@ -307,13 +312,13 @@ impl Session {
         &mut self,
         job: &Job,
         result: Decision,
-        time: u32,
-        elapsed: u32,
+        time: TimestampUs,
+        elapsed: Micros,
         diagnostics: Diagnostics,
         motor: &impl Output,
     ) {
-        self.max_work_us = self.max_work_us.max(elapsed);
-        let age = time.wrapping_sub(job.frame.acquired_us);
+        self.max_work = self.max_work.max(elapsed);
+        let age = time.elapsed_since(TimestampUs::from_micros(job.frame.acquired_us));
         self.timing.finish(age, job.count != self.count);
         if job.generation != self.generation {
             return;
@@ -323,7 +328,7 @@ impl Session {
         // still-current armed session may proceed to motor authorization.
         let active = match self.job_access(job) {
             JobAccess::Preview => {
-                self.predicted = result.preview_amps();
+                self.predicted = result.preview_current();
                 self.processed = self.processed.wrapping_add(1);
                 return;
             }
@@ -355,22 +360,28 @@ impl Session {
     fn classify_completion(
         &mut self,
         active: &ActiveJob<'_>,
-        age: u32,
+        age: Micros,
         unloaded: bool,
     ) -> Completion {
         let current = active.count() == self.count;
-        match (active.motion, age, unloaded) {
-            (_, 0..=1500, _) if current => Completion::Current,
-            (Motion::Driving, 0..=8000, true) if current && self.late_timing_faults < 2 => {
-                self.late_timing_faults += 1;
+        if !current {
+            return Completion::Superseded;
+        }
+        if age <= Micros::from_micros(1500) {
+            return Completion::Current;
+        }
+        if active.motion == Motion::Driving
+            && age <= Micros::from_millis(8)
+            && self.late_timing_faults < 2
+        {
+            self.late_timing_faults += 1;
+            if unloaded {
                 Completion::TransientlyLateUnloaded
-            }
-            (Motion::Driving, 0..=8000, false) if current && self.late_timing_faults < 2 => {
-                self.late_timing_faults += 1;
+            } else {
                 Completion::TransientlyLateHold
             }
-            _ if current => Completion::Late,
-            _ => Completion::Superseded,
+        } else {
+            Completion::Late
         }
     }
 
@@ -378,7 +389,7 @@ impl Session {
         &mut self,
         active: &ActiveJob<'_>,
         result: Decision,
-        time: u32,
+        time: TimestampUs,
         motor: &impl Output,
     ) {
         let mode = active.mode;
@@ -397,7 +408,7 @@ impl Session {
                 if active.motion == Motion::Idle && self.trace.frozen() {
                     self.trace.reset();
                 }
-                let current = match active.authorize(amps) {
+                let current = match active.authorize(Current::from_amps(amps)) {
                     Ok(current) => current,
                     Err(reason) => return self.lifecycle_stop(reason, motor),
                 };
@@ -430,14 +441,14 @@ enum Completion {
 }
 
 trait DecisionPreview {
-    fn preview_amps(self) -> f32;
+    fn preview_current(self) -> Current;
 }
 
 impl DecisionPreview for Decision {
-    fn preview_amps(self) -> f32 {
+    fn preview_current(self) -> Current {
         match self {
-            Self::Request(amps) => amps,
-            Self::Waiting | Self::Ready | Self::Settling | Self::Stopped(_) => 0.,
+            Self::Request(amps) => Current::from_amps(amps),
+            Self::Waiting | Self::Ready | Self::Settling | Self::Stopped(_) => Current::ZERO,
         }
     }
 }
@@ -448,10 +459,10 @@ pub(crate) struct Job {
     pub(crate) count: u32,
     pub(crate) mode: Option<ArmedMode>,
     pub(crate) settings: settings::KeelSettings,
-    pub(crate) margin: f32,
+    pub(crate) margin: Ratio,
     pub(crate) unloaded: bool,
-    pub(crate) speed: f32,
-    pub(crate) duty: f32,
-    pub(crate) motor_c: f32,
-    pub(crate) fet_c: f32,
+    pub(crate) speed: Speed,
+    pub(crate) duty: SignedRatio,
+    pub(crate) motor_temp: Temperature,
+    pub(crate) fet_temp: Temperature,
 }

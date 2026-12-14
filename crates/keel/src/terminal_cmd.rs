@@ -2,9 +2,10 @@
 //! Allocation-free terminal reporting for Keel Balance.
 
 use core::ffi::CStr;
+use keel_core::Micros;
 use vescpkg_rs::{
-    FirmwareFaultWireCode, FirmwareLog, StatefulCallbackContext, StatefulTerminalHandler,
-    TerminalArgs,
+    Current, FirmwareFaultWireCode, FirmwareLog, Resistance, StatefulCallbackContext,
+    StatefulTerminalHandler, TerminalArgs, Voltage,
 };
 
 const USAGE: &[u8] = b"keel [status|config|plot on|plot off]";
@@ -43,19 +44,19 @@ struct Status {
     persistence: super::ConfigPersistenceStatus,
     config_revision: u32,
     saved_config_revision: Option<u32>,
-    max_work_us: u32,
+    max_work: Micros,
 }
 
 #[derive(Clone, Copy)]
 struct ConfigSnapshot {
     board: keel_core::ride::BoardParams,
-    resistance_ohm: f32,
-    drive_a: f32,
-    brake_a: f32,
-    discharge_a: f32,
-    charge_a: f32,
-    min_v: f32,
-    max_v: f32,
+    resistance: Resistance,
+    drive: Current,
+    brake: Current,
+    discharge: Current,
+    charge: Current,
+    min_voltage: Voltage,
+    max_voltage: Voltage,
 }
 
 impl StatefulTerminalHandler for KeelTerminal {
@@ -79,7 +80,7 @@ impl StatefulTerminalHandler for KeelTerminal {
                     persistence: s.config_persistence_status(),
                     config_revision: s.config_revision,
                     saved_config_revision: s.saved_config_revision,
-                    max_work_us: s.max_work_us,
+                    max_work: s.max_work,
                 });
                 let fw = ctx.firmware();
                 let telemetry = fw.telemetry();
@@ -96,13 +97,13 @@ impl StatefulTerminalHandler for KeelTerminal {
             Command::Config => {
                 let snapshot = ctx.with_state(|s| ConfigSnapshot {
                     board: s.settings.board(),
-                    resistance_ohm: s.settings.resistance_ohm(),
-                    drive_a: s.settings.drive_a(),
-                    brake_a: s.settings.brake_a(),
-                    discharge_a: s.settings.discharge_a(),
-                    charge_a: s.settings.charge_a(),
-                    min_v: s.settings.min_v(),
-                    max_v: s.settings.max_v(),
+                    resistance: s.settings.resistance(),
+                    drive: s.settings.drive_current(),
+                    brake: s.settings.brake_current(),
+                    discharge: s.settings.discharge_current(),
+                    charge: s.settings.charge_current(),
+                    min_voltage: s.settings.min_voltage(),
+                    max_voltage: s.settings.max_voltage(),
                 });
                 format_config_line(&mut log, snapshot);
             }
@@ -208,7 +209,7 @@ fn format_status_line<const N: usize>(
         log.write_bytes(b"unknown");
     }
     log.write_bytes(b" max_work_us=");
-    log.write_u32(s.max_work_us);
+    log.write_u32(s.max_work.as_micros());
 }
 
 fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapshot) {
@@ -221,19 +222,19 @@ fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapsho
     log.write_bytes(b" pole_pairs=");
     log.write_u32(u32::from(c.board.pole_pairs()));
     log.write_bytes(b" resistance_ohm=");
-    write_fixed(log, c.resistance_ohm);
+    write_fixed(log, c.resistance.as_ohms());
     log.write_bytes(b" drive_a=");
-    write_fixed(log, c.drive_a);
+    write_fixed(log, c.drive.as_amps());
     log.write_bytes(b" brake_a=");
-    write_fixed(log, c.brake_a);
+    write_fixed(log, c.brake.as_amps());
     log.write_bytes(b" discharge_a=");
-    write_fixed(log, c.discharge_a);
+    write_fixed(log, c.discharge.as_amps());
     log.write_bytes(b" charge_a=");
-    write_fixed(log, c.charge_a);
+    write_fixed(log, c.charge.as_amps());
     log.write_bytes(b" min_v=");
-    write_fixed(log, c.min_v);
+    write_fixed(log, c.min_voltage.as_volts());
     log.write_bytes(b" max_v=");
-    write_fixed(log, c.max_v);
+    write_fixed(log, c.max_voltage.as_volts());
 }
 
 #[cfg(test)]
@@ -243,6 +244,8 @@ mod tests {
         Command, ConfigSnapshot, Status, format_config_line, format_plot_line, format_status_line,
         parse_command,
     };
+    use keel_core::Micros;
+    use vescpkg_rs::{Current, Resistance, Voltage};
 
     #[test]
     fn formats_status_fields() {
@@ -261,7 +264,7 @@ mod tests {
                 persistence: ConfigPersistenceStatus::Saved,
                 config_revision: 0,
                 saved_config_revision: Some(0),
-                max_work_us: 1200,
+                max_work: Micros::from_micros(1200),
             },
             None,
             None,
@@ -286,7 +289,7 @@ mod tests {
                 persistence: ConfigPersistenceStatus::Pending,
                 config_revision: 0,
                 saved_config_revision: None,
-                max_work_us: 0,
+                max_work: Micros::ZERO,
             },
             Some("OVER_VOLTAGE"),
             Some(123),
@@ -307,13 +310,13 @@ mod tests {
             &mut log,
             ConfigSnapshot {
                 board: keel_core::ride::BoardParams::pint(),
-                resistance_ohm: 0.05,
-                drive_a: 55.,
-                brake_a: 35.,
-                discharge_a: 22.,
-                charge_a: 6.,
-                min_v: 45.,
-                max_v: 66.,
+                resistance: Resistance::from_ohms(0.05),
+                drive: Current::from_amps(55.),
+                brake: Current::from_amps(35.),
+                discharge: Current::from_amps(22.),
+                charge: Current::from_amps(6.),
+                min_voltage: Voltage::from_volts(45.),
+                max_voltage: Voltage::from_volts(66.),
             },
         );
         assert!(log.as_bytes().starts_with(b"radius_m="));

@@ -1,8 +1,11 @@
 use super::*;
 
 fn request(r: &mut Rig, op: &[u8]) -> Option<[u8; 64]> {
-    r.session
-        .packet(op, r.input.acquired_us.wrapping_add(600), &r.motor)
+    r.session.packet(
+        op,
+        TimestampUs::from_micros(r.input.acquired_us).wrapping_add(Micros::from_micros(600)),
+        &r.motor,
+    )
 }
 fn page(header: &[u8; 64], index: u16) -> [u8; 12] {
     let mut op = *b"KEEL\x02\x07\0\0\0\0\0\0";
@@ -80,17 +83,17 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     r.session.publish(
         Reading {
             frame: f,
-            adc: [0.125, 3.125],
-            erpm: -201.5,
-            volts: 59.,
-            margin: 1.,
-            duty: 0.,
-            motor_c: 25.,
-            fet_c: 25.,
+            adc: [Voltage::from_volts(0.125), Voltage::from_volts(3.125)],
+            erpm: Rpm::from_revolutions_per_minute(-201.5),
+            volts: Voltage::from_volts(59.),
+            margin: Ratio::FULL,
+            duty: SignedRatio::ZERO,
+            motor_temp: Temperature::from_degrees_celsius(25.),
+            fet_temp: Temperature::from_degrees_celsius(25.),
             unloaded: false,
             config_generation: r.session.generation,
         },
-        f.acquired_us,
+        TimestampUs::from_micros(f.acquired_us),
         &r.motor,
     );
     r.session.lifecycle_stop(Stop::Contact, &r.motor);
@@ -104,7 +107,7 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     assert_eq!(word(&last, 16), f.acquired_us);
     assert_eq!(signed(&last, 22), 1600);
     assert_eq!(signed(&last, 30), -201);
-    assert!((f32::from(signed(&last, 34)) * 0.005 - command).abs() < 0.0026);
+    assert!((f32::from(signed(&last, 34)) * 0.005 - command.as_amps()).abs() < 0.0026);
     assert_eq!(signed(&last, 36), 125);
     assert_eq!(signed(&last, 38), 3125);
     assert_eq!(r.motor.releases.get(), 1);
@@ -164,13 +167,13 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
         trace.record(
             Reading {
                 frame,
-                adc: [0.; 2],
-                erpm: 0.,
-                volts: 0.,
-                margin: 0.,
-                duty: 0.,
-                motor_c: 0.,
-                fet_c: 0.,
+                adc: [Voltage::ZERO; 2],
+                erpm: Rpm::ZERO,
+                volts: Voltage::ZERO,
+                margin: Ratio::ZERO,
+                duty: SignedRatio::ZERO,
+                motor_temp: Temperature::ZERO,
+                fet_temp: Temperature::ZERO,
                 unloaded: false,
                 config_generation: 0,
             },
@@ -210,13 +213,13 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
     fallback.record(
         Reading {
             frame,
-            adc: [0.; 2],
-            erpm: 0.,
-            volts: 0.,
-            margin: 0.,
-            duty: 0.,
-            motor_c: 0.,
-            fet_c: 0.,
+            adc: [Voltage::ZERO; 2],
+            erpm: Rpm::ZERO,
+            volts: Voltage::ZERO,
+            margin: Ratio::ZERO,
+            duty: SignedRatio::ZERO,
+            motor_temp: Temperature::ZERO,
+            fet_temp: Temperature::ZERO,
             unloaded: false,
             config_generation: 0,
         },
@@ -236,13 +239,13 @@ fn trace_capture_state_freezes_once_and_resume_returns_to_capture() {
     trace.record(
         Reading {
             frame: Rig::default().input,
-            adc: [0., 0.],
-            erpm: 0.,
-            volts: 58.,
-            margin: 1.,
-            duty: 0.,
-            motor_c: 25.,
-            fet_c: 25.,
+            adc: [Voltage::ZERO, Voltage::ZERO],
+            erpm: Rpm::ZERO,
+            volts: Voltage::from_volts(58.),
+            margin: Ratio::FULL,
+            duty: SignedRatio::ZERO,
+            motor_temp: Temperature::from_degrees_celsius(25.),
+            fet_temp: Temperature::from_degrees_celsius(25.),
             unloaded: false,
             config_generation: 0,
         },

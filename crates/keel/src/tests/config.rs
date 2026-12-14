@@ -118,7 +118,7 @@ fn deferred_eeprom_persist_waits_until_stationary_and_retries_failures() {
 #[test]
 fn config_read_write_is_atomic_and_ram_only() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired_us.wrapping_add(500);
+    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
     let before = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
     assert_eq!(&before[..7], b"KEEL\x02\x0a\x01");
     let mut req = [0; 56];
@@ -158,7 +158,7 @@ fn config_read_write_is_atomic_and_ram_only() {
     rig.arm();
     rig.run(55, Pads::Released);
     rig.run(85, Pads::Both);
-    let t = rig.input.acquired_us.wrapping_add(500);
+    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
     let armed = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
     assert_eq!(&armed[54..], &[0; 10]);
     let mut write = req;
@@ -199,7 +199,11 @@ fn app_data_config_edit_preserves_a_vesc_charge_limit_above_panel_range() {
 
     let reply = rig
         .session
-        .packet(&request, rig.input.acquired_us, &rig.motor)
+        .packet(
+            &request,
+            TimestampUs::from_micros(rig.input.acquired_us),
+            &rig.motor,
+        )
         .unwrap();
 
     assert_eq!(reply[6], 1);
@@ -217,7 +221,11 @@ fn app_data_config_edit_preserves_a_vesc_charge_limit_above_panel_range() {
 fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
     let mut rig = Rig::default();
     rig.session
-        .packet(b"KEEL\x02\x00", rig.input.acquired_us, &rig.motor)
+        .packet(
+            b"KEEL\x02\x00",
+            TimestampUs::from_micros(rig.input.acquired_us),
+            &rig.motor,
+        )
         .unwrap();
     assert!(rig.session.challenge_token().is_some());
     let settings_before = rig.session.settings;
@@ -241,7 +249,11 @@ fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
     request[52..54].copy_from_slice(&15_u16.to_le_bytes());
     let reply = rig
         .session
-        .packet(&request, rig.input.acquired_us, &rig.motor)
+        .packet(
+            &request,
+            TimestampUs::from_micros(rig.input.acquired_us),
+            &rig.motor,
+        )
         .unwrap();
 
     assert_eq!(reply[6], 0, "invalid edit must be rejected");
@@ -258,7 +270,11 @@ fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
 fn accepted_app_data_edit_updates_settings_image_revision_and_persistence_once() {
     let mut rig = Rig::default();
     rig.session
-        .packet(b"KEEL\x02\x00", rig.input.acquired_us, &rig.motor)
+        .packet(
+            b"KEEL\x02\x00",
+            TimestampUs::from_micros(rig.input.acquired_us),
+            &rig.motor,
+        )
         .unwrap();
     let generation = rig.session.generation;
     let revision = rig.session.config_revision;
@@ -276,7 +292,11 @@ fn accepted_app_data_edit_updates_settings_image_revision_and_persistence_once()
     request[52..54].copy_from_slice(&15_u16.to_le_bytes());
     let reply = rig
         .session
-        .packet(&request, rig.input.acquired_us, &rig.motor)
+        .packet(
+            &request,
+            TimestampUs::from_micros(rig.input.acquired_us),
+            &rig.motor,
+        )
         .unwrap();
 
     assert_eq!(reply[6], 1);
@@ -305,14 +325,18 @@ fn app_data_edit_while_driving_is_rejected_without_state_changes() {
     rig.session.control = ControlState::Driving {
         mode: ArmedMode::Ride,
         command: Command {
-            time: rig.input.acquired_us,
-            issued: 0.,
+            time: TimestampUs::from_micros(rig.input.acquired_us),
+            issued: Current::ZERO,
         },
     };
     assert!(rig.session.is_armed() && rig.session.is_driving() && rig.session.is_ride());
     assert!(!rig.session.can_edit_or_read_trace());
     rig.session
-        .packet(b"KEEL\x02\x00", rig.input.acquired_us, &rig.motor)
+        .packet(
+            b"KEEL\x02\x00",
+            TimestampUs::from_micros(rig.input.acquired_us),
+            &rig.motor,
+        )
         .unwrap();
     let settings_before = rig.session.settings;
     let image_before = *rig.session.vesc_tool_config.as_bytes();
@@ -335,7 +359,11 @@ fn app_data_edit_while_driving_is_rejected_without_state_changes() {
 
     let reply = rig
         .session
-        .packet(&request, rig.input.acquired_us, &rig.motor)
+        .packet(
+            &request,
+            TimestampUs::from_micros(rig.input.acquired_us),
+            &rig.motor,
+        )
         .unwrap();
     assert_eq!(reply[6], 0);
     assert_eq!(rig.session.settings, settings_before);
@@ -380,7 +408,7 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
         ConfigPersistenceStatus::Pending
     );
     let reply = session
-        .packet(b"KEEL\x02\x0d", 0, &Recorder::default())
+        .packet(b"KEEL\x02\x0d", TimestampUs::ZERO, &Recorder::default())
         .expect("persistence status reply");
     assert_eq!(reply[7], ConfigPersistenceStatus::Pending as u8);
     assert_eq!(u32::from_le_bytes(reply[8..12].try_into().unwrap()), 1);
@@ -391,7 +419,7 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
 #[test]
 fn config_write_invalidates_challenge_and_reload_resets_defaults() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired_us.wrapping_add(500);
+    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
     let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
     let mut write = [0; 56];
     write[..6].copy_from_slice(b"KEEL\x02\x0b");

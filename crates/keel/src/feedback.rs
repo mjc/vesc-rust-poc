@@ -48,7 +48,7 @@ impl BmsWarningFlags {
 #[derive(Clone, Copy)]
 pub(crate) struct WarningConditions {
     pub pads: crate::Pads,
-    pub margin: f32,
+    pub margin: Ratio,
     pub duty: Ratio,
     pub motor_temp: Temperature,
     pub fet_temp: Temperature,
@@ -130,7 +130,7 @@ impl HapticFeedback {
             (thermal, WarningKind::Thermal),
             (low_voltage || high_voltage, WarningKind::Voltage),
             (
-                input.margin <= 0.0 && volts < max_v - 1.0,
+                input.margin.is_zero() && volts < max_v - 1.0,
                 WarningKind::Duty,
             ),
         ]
@@ -303,7 +303,7 @@ mod tests {
         feedback.select_warning_full(
             WarningConditions {
                 pads: crate::Pads::Both,
-                margin: 0.5,
+                margin: Ratio::clamped(0.5),
                 duty: Ratio::clamped(duty),
                 motor_temp: Temperature::from_degrees_celsius(25.0),
                 fet_temp: Temperature::from_degrees_celsius(25.0),
@@ -333,7 +333,7 @@ mod tests {
         feedback.select_warning_full(
             WarningConditions {
                 pads: crate::Pads::Both,
-                margin: 0.5,
+                margin: Ratio::clamped(0.5),
                 duty: Ratio::clamped(0.2),
                 motor_temp: Temperature::from_degrees_celsius(25.0),
                 fet_temp: Temperature::from_degrees_celsius(25.0),
@@ -492,7 +492,7 @@ mod tests {
             feedback.select_warning_full(
                 WarningConditions {
                     pads: crate::Pads::Both,
-                    margin: 0.5,
+                    margin: Ratio::clamped(0.5),
                     duty: Ratio::clamped(0.81),
                     motor_temp: Temperature::from_degrees_celsius(25.0),
                     fet_temp: Temperature::from_degrees_celsius(25.0),
@@ -511,7 +511,7 @@ mod tests {
             feedback.select_warning_full(
                 WarningConditions {
                     pads: crate::Pads::One,
-                    margin: 0.5,
+                    margin: Ratio::clamped(0.5),
                     duty: Ratio::clamped(0.1),
                     motor_temp: Temperature::from_degrees_celsius(25.0),
                     fet_temp: Temperature::from_degrees_celsius(25.0),
@@ -536,7 +536,7 @@ mod tests {
         let warning = feedback.select_warning_full(
             WarningConditions {
                 pads: crate::Pads::One,
-                margin: -1.0,
+                margin: Ratio::clamped(-1.0),
                 duty: Ratio::clamped(0.81),
                 motor_temp: Temperature::from_degrees_celsius(85.0),
                 fet_temp: Temperature::from_degrees_celsius(75.0),

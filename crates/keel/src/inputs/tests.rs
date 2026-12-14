@@ -1,4 +1,5 @@
 use super::*;
+use vescpkg_rs::Rpm;
 
 #[test]
 fn both_channels_must_cross_the_active_threshold() {
@@ -48,7 +49,7 @@ fn assessment_maps_each_electrical_state_to_frame_fields() {
         attitude,
         electrical: ElectricalAssessment::Available {
             bounds,
-            margin: 0.42,
+            margin: Ratio::from_ratio_const(0.42),
         },
     };
     let (protection, margin, unloaded) = available.into_frame_fields();
@@ -59,7 +60,7 @@ fn assessment_maps_each_electrical_state_to_frame_fields() {
         },
         "expected Protection::Available, got {protection:?}"
     );
-    assert_eq!(margin.to_bits(), 0.42_f32.to_bits());
+    assert_eq!(margin.as_ratio().to_bits(), 0.42_f32.to_bits());
     assert!(!unloaded);
 
     let unloaded_safe = Assessment {
@@ -74,7 +75,7 @@ fn assessment_maps_each_electrical_state_to_frame_fields() {
         },
         "expected Protection::Blocked, got {protection:?}"
     );
-    assert_eq!(margin.to_bits(), 0.0_f32.to_bits());
+    assert_eq!(margin.as_ratio().to_bits(), 0.0_f32.to_bits());
     assert!(unloaded);
 
     let (protection, margin, unloaded) = Assessment::blocked(attitude).into_frame_fields();
@@ -85,7 +86,7 @@ fn assessment_maps_each_electrical_state_to_frame_fields() {
         },
         "expected Protection::Blocked, got {protection:?}"
     );
-    assert_eq!(margin.to_bits(), 0.0_f32.to_bits());
+    assert_eq!(margin.as_ratio().to_bits(), 0.0_f32.to_bits());
     assert!(!unloaded);
 }
 
@@ -106,13 +107,13 @@ fn reject_validates_contact_sensors_and_protection_individually() {
             pads: Pads::Both,
             protection: Protection::Available(Bounds::try_symmetric(10.0).unwrap()),
         },
-        adc: [2.0; 2],
-        volts: 58.0,
-        erpm: 0.0,
-        margin: 0.5,
-        duty: 0.0,
-        motor_c: 30.0,
-        fet_c: 30.0,
+        adc: [Voltage::from_volts(2.0); 2],
+        volts: Voltage::from_volts(58.0),
+        erpm: Rpm::ZERO,
+        margin: Ratio::from_ratio_const(0.5),
+        duty: SignedRatio::ZERO,
+        motor_temp: Temperature::from_degrees_celsius(30.0),
+        fet_temp: Temperature::from_degrees_celsius(30.0),
         unloaded: false,
         config_generation: 0,
     };
@@ -237,13 +238,13 @@ fn reading_exposes_typed_units_without_changing_values() {
             pads: Pads::Both,
             protection: Protection::Blocked,
         },
-        adc: [0.0; 2],
-        volts: 58.0,
-        erpm: 0.0,
-        margin: 0.0,
-        duty: -0.25,
-        motor_c: 42.0,
-        fet_c: 51.0,
+        adc: [Voltage::ZERO; 2],
+        volts: Voltage::from_volts(58.0),
+        erpm: Rpm::ZERO,
+        margin: Ratio::ZERO,
+        duty: SignedRatio::from_ratio_const(-0.25),
+        motor_temp: Temperature::from_degrees_celsius(42.0),
+        fet_temp: Temperature::from_degrees_celsius(51.0),
         unloaded: false,
         config_generation: 0,
     };

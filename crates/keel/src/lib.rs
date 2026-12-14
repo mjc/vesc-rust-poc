@@ -22,10 +22,10 @@ use keel_core::lifecycle::{Decision, Stop};
 use keel_core::lifecycle::{Frame, Handtest, Pads, Protection};
 #[cfg(test)]
 use keel_core::ride::BoardParams;
+use keel_core::{Micros, TimestampUs};
 use vescpkg_rs::Firmware;
 use vescpkg_rs::prelude::*;
-#[cfg(test)]
-use vescpkg_rs::{Current, Ratio, Temperature, Voltage};
+use vescpkg_rs::{Angle, Current, Ratio, Rpm, SignedRatio, Speed, Temperature, Voltage};
 mod bms_guard;
 mod config_store;
 mod control;
@@ -74,10 +74,10 @@ pub(crate) fn copy_bytes(dst: &mut [u8], offset: usize, src: &[u8]) {
 }
 
 // Refloat e96ddab, src/main.c pid_control, MODE_HANDTEST.
-const HANDTEST_AMPS: f32 = Handtest::CURRENT_LIMIT;
+pub(crate) const HANDTEST_CURRENT: Current = Current::from_amps(Handtest::CURRENT_LIMIT);
 
-pub(crate) fn now(fw: Firmware) -> u32 {
-    fw.clock().now().as_ticks().wrapping_mul(100)
+pub(crate) fn now(fw: Firmware) -> TimestampUs {
+    TimestampUs::from_system_ticks(fw.clock().now())
 }
 
 /// Keel balance package.

@@ -3,7 +3,7 @@
 extern crate alloc;
 use self::alloc::vec::Vec;
 use super::wire::{TraceRow, TraceSummaryReply};
-use super::{PackageStartError, Reading};
+use super::{Current, PackageStartError, Reading, TimestampUs};
 use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
 use vescpkg_rs::{FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
 
@@ -166,15 +166,16 @@ impl Trace {
         }
     }
 
-    pub fn record(&mut self, r: Reading, previous: Option<(u32, f32)>) {
+    pub fn record(&mut self, r: Reading, previous: Option<(TimestampUs, Current)>) {
         let Some(records) = self.records.as_mut() else {
             return;
         };
         let s = r.frame.sample;
         let time = r.frame.acquired_us;
-        let (age, amps) = previous.map_or((u16::MAX, 0.), |(issued, amps)| {
+        let acquired = TimestampUs::from_micros(time);
+        let (age, amps) = previous.map_or((u16::MAX, Current::ZERO), |(issued, amps)| {
             (
-                u16::try_from(time.wrapping_sub(issued))
+                u16::try_from(acquired.elapsed_since(issued).as_micros())
                     .unwrap_or(u16::MAX - 1)
                     .min(u16::MAX - 1),
                 amps,
@@ -187,11 +188,11 @@ impl Trace {
             pitch: quantize(s.pitch * 10_000.),
             rate: quantize(s.rate * 1_000.),
             speed: quantize(s.speed * 1_000.),
-            erpm: quantize(r.erpm),
+            erpm: quantize(r.erpm.as_revolutions_per_minute()),
             iq: quantize(s.iq * 200.),
-            amps: quantize(amps * 200.),
-            adc0: quantize(r.adc[0] * 1000.),
-            adc1: quantize(r.adc[1] * 1000.),
+            amps: quantize(amps.as_amps() * 200.),
+            adc0: quantize(r.adc[0].as_volts() * 1000.),
+            adc1: quantize(r.adc[1].as_volts() * 1000.),
         }
         .to_wire_bytes();
         let _ = records.push(&row);
