@@ -576,7 +576,10 @@ pub use numeric::{
 pub mod __macro_support;
 
 #[cfg(feature = "math")]
-pub use ahrs::{Ahrs, AhrsParameterError, AxisMahony, CentripetalAttitude, Madgwick};
+pub use ahrs::{
+    Ahrs, AhrsParameterError, AttitudeEstimate, AttitudeStep, AxisMahony, CentripetalAttitude,
+    Madgwick,
+};
 pub use audio::{FocAudio, FocAudioError, FocAudioSampleTable, FocAudioStopMode};
 pub use bms::{
     BmsFaults, BmsMonitor, BmsPolicy, BmsSample, BmsStartupGrace, BmsTemperature,
@@ -596,7 +599,8 @@ pub use haptic::{
 pub use imu::{
     FirmwareAhrs, FirmwareAhrsError, FirmwareAhrsParameters, FirmwareAhrsSnapshot, FirmwareImu,
     Imu, ImuCalibration, ImuCalibrationError, ImuReadCallback, ImuReadCallbackError,
-    ImuReadCallbackLease, ImuReadHandler, register_imu_read_callback,
+    ImuReadCallbackLease, ImuReadHandler, ImuReadiness, ReadyFirmwareImu,
+    register_imu_read_callback,
 };
 pub use init::{PackageStart, PackageStartError, StatefulPackageStart, VescPackage};
 pub use motor::{

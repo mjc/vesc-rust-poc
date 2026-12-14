@@ -861,6 +861,16 @@ impl FirmwareImu {
         Self { _private: () }
     }
 
+    /// Return an exhaustive readiness state for this firmware IMU.
+    #[must_use]
+    pub fn readiness(&self) -> ImuReadiness {
+        if self.is_ready() {
+            ImuReadiness::Ready(ReadyFirmwareImu(*self))
+        } else {
+            ImuReadiness::Initializing(*self)
+        }
+    }
+
     /// Return whether firmware IMU startup has completed.
     #[must_use]
     pub fn is_ready(&self) -> bool {
@@ -1021,6 +1031,68 @@ impl FirmwareImu {
     }
 }
 
+/// Firmware IMU handle carrying proof that startup has completed.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadyFirmwareImu(FirmwareImu);
+
+impl ReadyFirmwareImu {
+    /// Recover the underlying firmware IMU handle.
+    #[must_use]
+    pub const fn as_imu(self) -> FirmwareImu {
+        self.0
+    }
+
+    /// Return the current roll angle.
+    #[must_use]
+    pub fn roll(&self) -> Angle {
+        self.0.roll()
+    }
+    /// Return the current pitch angle.
+    #[must_use]
+    pub fn pitch(&self) -> Angle {
+        self.0.pitch()
+    }
+    /// Return roll, pitch, and yaw from one firmware snapshot call.
+    #[must_use]
+    pub fn rpy(&self) -> ImuAttitude {
+        self.0.rpy()
+    }
+    /// Return firmware IMU attitude.
+    #[must_use]
+    pub fn attitude(&self) -> ImuAttitude {
+        self.0.attitude()
+    }
+    /// Return firmware IMU gyro axes in degrees/sec.
+    #[must_use]
+    pub fn angular_rate(&self) -> ImuAngularRate {
+        self.0.angular_rate()
+    }
+    /// Return firmware IMU orientation.
+    #[must_use]
+    pub fn orientation(&self) -> ImuOrientation {
+        self.0.orientation()
+    }
+    /// Return firmware acceleration axes in g units.
+    #[must_use]
+    pub fn acceleration(&self) -> ImuAcceleration {
+        self.0.acceleration()
+    }
+    /// Return firmware magnetic-field axes in microteslas.
+    #[must_use]
+    pub fn magnetic_field(&self) -> ImuMagneticField {
+        self.0.magnetic_field()
+    }
+}
+
+/// Firmware IMU startup state.
+#[derive(Debug, Clone, Copy)]
+pub enum ImuReadiness {
+    /// Firmware IMU startup has not completed.
+    Initializing(FirmwareImu),
+    /// Firmware IMU startup has completed.
+    Ready(ReadyFirmwareImu),
+}
+
 impl private::Imu for FirmwareImu {}
 
 impl Imu for FirmwareImu {
@@ -1126,8 +1198,8 @@ pub trait Imu: private::Imu {
 #[cfg(test)]
 mod tests {
     use super::{
-        IMU_LEASE_CALLBACK_ACTIVE, ImuReadCallback, ImuReadHandler, PackageImuReadCallback,
-        imu_read_callback, leased_imu_read_callback,
+        FirmwareImu, IMU_LEASE_CALLBACK_ACTIVE, ImuReadCallback, ImuReadHandler, ImuReadiness,
+        PackageImuReadCallback, ReadyFirmwareImu, imu_read_callback, leased_imu_read_callback,
     };
     use crate::types::{
         ImuAcceleration, ImuAccelerationX, ImuAccelerationY, ImuAccelerationZ, ImuAngularRate,
@@ -1162,6 +1234,25 @@ mod tests {
     static LOADER_STATE: AtomicPtr<State> = AtomicPtr::new(core::ptr::null_mut());
     static OBSERVED_SAMPLES: AtomicU8 = AtomicU8::new(0);
     static LEASE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn readiness_states_carry_copyable_handles() {
+        let imu = FirmwareImu::new();
+        let initializing = ImuReadiness::Initializing(imu);
+        let ready = ImuReadiness::Ready(ReadyFirmwareImu(imu));
+        match initializing {
+            ImuReadiness::Initializing(handle) => {
+                let _ = handle;
+            }
+            ImuReadiness::Ready(_) => panic!("expected initializing state"),
+        }
+        match ready {
+            ImuReadiness::Ready(handle) => {
+                let _ = handle.as_imu();
+            }
+            ImuReadiness::Initializing(_) => panic!("expected ready state"),
+        }
+    }
 
     fn lock_imu_tests() -> std::sync::MutexGuard<'static, ()> {
         IMU_TEST_LOCK

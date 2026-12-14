@@ -13,6 +13,28 @@ use crate::{
 
 const KEEL_GRAVITY: f32 = 9.81;
 
+/// Attitude and motion projections produced by one successful update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttitudeEstimate {
+    /// Nose-down positive pitch in radians.
+    pub pitch_rad: f32,
+    /// Right-wing-down positive roll in radians.
+    pub roll_rad: f32,
+    /// World vertical acceleration with gravity removed, in m/s².
+    pub vertical_mps2: f32,
+    /// Exact Euler pitch derivative, in radians per second.
+    pub pitch_rate_rad_s: f32,
+}
+
+/// Outcome of one attitude estimator step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AttitudeStep {
+    /// The estimator accepted the sample and returned its projections.
+    Updated(AttitudeEstimate),
+    /// The sample or firmware quaternion was invalid.
+    Rejected,
+}
+
 /// Keel attitude estimator with centripetal and longitudinal acceleration compensation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CentripetalAttitude {
@@ -64,6 +86,39 @@ fn keel_normalize(q: [f32; 4]) -> Option<[f32; 4]> {
 }
 
 impl CentripetalAttitude {
+    /// Update once and return the resulting attitude and projections together.
+    #[allow(clippy::many_single_char_names, reason = "matches the raw update API")]
+    pub fn step(
+        &mut self,
+        gyro_rad_s: [f32; 3],
+        accel_g: [f32; 3],
+        speed_mps: f32,
+        dt_s: f32,
+        fw_quat: [f32; 4],
+    ) -> AttitudeStep {
+        if !gyro_rad_s
+            .iter()
+            .chain(accel_g.iter())
+            .all(|v| v.is_finite())
+            || !speed_mps.is_finite()
+            || !dt_s.is_finite()
+            || dt_s <= 0.0
+            || dt_s > 0.02
+            || keel_normalize(fw_quat).is_none()
+        {
+            return AttitudeStep::Rejected;
+        }
+        if !self.update(gyro_rad_s, accel_g, speed_mps, dt_s, fw_quat) {
+            return AttitudeStep::Rejected;
+        }
+        AttitudeStep::Updated(AttitudeEstimate {
+            pitch_rad: self.pitch_rad(),
+            roll_rad: self.roll_rad(),
+            vertical_mps2: self.vertical_mps2(accel_g),
+            pitch_rate_rad_s: self.pitch_rate_rad_s(gyro_rad_s),
+        })
+    }
+
     /// Synchronize from a validated firmware quaternion and current speed.
     pub fn sync(&mut self, q: [f32; 4], speed_mps: f32) -> bool {
         let Some(q) = keel_normalize(q) else {
@@ -327,7 +382,30 @@ impl CentripetalAttitude {
 
 #[cfg(test)]
 mod centripetal_tests {
-    use super::CentripetalAttitude;
+    use super::{AttitudeStep, CentripetalAttitude};
+
+    #[test]
+    fn step_returns_projection_or_rejected_without_getter_followups() {
+        let mut attitude = CentripetalAttitude::default();
+        let result = attitude.step([0.0; 3], [0.0, 0.0, 1.0], 0.0, 0.01, [1.0, 0.0, 0.0, 0.0]);
+        match result {
+            AttitudeStep::Updated(estimate) => {
+                assert!(estimate.pitch_rad.abs() < f32::EPSILON);
+                assert!(estimate.roll_rad.abs() < f32::EPSILON);
+                assert!(estimate.vertical_mps2.abs() < 1.0e-5);
+                assert!(estimate.pitch_rate_rad_s.abs() < f32::EPSILON);
+            }
+            AttitudeStep::Rejected => panic!("valid sample was rejected"),
+        }
+        let rejected = attitude.step(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            0.0,
+            f32::NAN,
+            [1.0, 0.0, 0.0, 0.0],
+        );
+        assert_eq!(rejected, AttitudeStep::Rejected);
+    }
 
     fn quat(pitch: f32, roll: f32, yaw: f32) -> [f32; 4] {
         let (sp, cp) = (pitch * 0.5).sin_cos();
