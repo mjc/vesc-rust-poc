@@ -343,3 +343,25 @@ fn invalid_forward_parameters_are_rejected_before_simulation() {
         }
     }
 }
+
+#[test]
+fn forward_plant_builds_light_setups_across_all_terrains_without_panicking() {
+    let setup = Forward::parse(["5", "5", "1", "0.1325"]).unwrap();
+    let case = setup.case();
+    for terrain in [
+        Terrain::Level,
+        Terrain::Uphill,
+        Terrain::Downhill,
+        Terrain::Rise,
+        Terrain::Dip,
+        Terrain::Crest,
+    ] {
+        let plant = setup.plant(terrain, case);
+        assert!((plant.rider().mass().as_kilograms() - 5.).abs() < 1e-12);
+        assert!((plant.board().mass().as_kilograms() - 5.).abs() < 1e-12);
+        assert!((plant.total_mass().as_kilograms() - 10.).abs() < 1e-12);
+        assert!((plant.rider().height().as_meters() - 1.).abs() < 1e-12);
+        assert!((plant.board().radius().as_meters() - 0.1325).abs() < 1e-12);
+        assert_eq!(plant.terrain(), terrain.profile(case.direction));
+    }
+}

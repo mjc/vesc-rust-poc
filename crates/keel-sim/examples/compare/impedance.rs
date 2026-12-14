@@ -250,7 +250,6 @@ impl Forward {
     }
 
     fn plant(self, terrain: Terrain, case: Case) -> Plant {
-        let base = terrain.model(case);
         let board = BoardMechanics::default_fixture()
             .try_with_mass(Mass::from_kilograms(self.board))
             .and_then(|board| board.try_with_radius(Distance::from_meters(self.radius)))
@@ -259,7 +258,7 @@ impl Forward {
             .try_with_mass(Mass::from_kilograms(self.rider))
             .and_then(|rider| rider.try_with_height(Distance::from_meters(self.height)))
             .expect("valid forward rider mechanics");
-        Plant::new(board, rider, base.terrain())
+        Plant::new(board, rider, terrain.profile(case.direction))
     }
 
     pub(super) fn report(self) {

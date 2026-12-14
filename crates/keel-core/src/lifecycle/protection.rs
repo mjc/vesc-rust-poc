@@ -415,7 +415,8 @@ impl Envelope {
     /// Whether electrical measurements are safe while the board is unloaded.
     #[must_use]
     pub fn unloaded_safe(self, electrical: Electrical) -> bool {
-        electrical.motor_temp <= self.max_motor_temp
+        check_voltage_window(electrical.volts, self.min_voltage, self.max_voltage).is_some()
+            && electrical.motor_temp <= self.max_motor_temp
             && electrical.fet_temp <= self.max_fet_temp
             && electrical.duty.abs() <= self.max_abs_duty
             && !electrical.firmware_fault

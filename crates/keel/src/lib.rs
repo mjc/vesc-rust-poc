@@ -274,7 +274,10 @@ impl Session {
         let stage = IdleStage::Stopped(reason);
         let mode = match self.control {
             ControlState::Disarmed { .. } => return,
-            ControlState::ArmedIdle { mode, .. } => mode,
+            ControlState::ArmedIdle { mode, .. } => {
+                self.trace.freeze(Some(stage.code()));
+                mode
+            }
             ControlState::Driving { mode, .. } => {
                 motor.release();
                 self.trace.freeze(Some(stage.code()));
@@ -390,32 +393,44 @@ impl Session {
             JobAccess::Active(active) => active,
             JobAccess::Obsolete => return,
         };
-        match self.classify_completion(&active, age) {
-            Completion::Current => {}
-            Completion::TransientlyLate => return,
+        match self.classify_completion(&active, age, job.unloaded) {
+            Completion::Current => {
+                self.late_timing_faults = 0;
+                self.diagnostics = diagnostics;
+                self.apply_decision(&active, result, time, motor);
+            }
+            Completion::TransientlyLateUnloaded => {
+                self.diagnostics = diagnostics;
+                self.apply_decision(&active, result, time, motor);
+            }
+            Completion::TransientlyLateHold => {}
             Completion::Superseded => {
                 self.timing.stop = timing::Cause::Superseded;
                 self.lifecycle_stop(Stop::Timing, motor);
-                return;
             }
             Completion::Late => {
                 self.timing.stop = timing::Cause::Late;
                 self.lifecycle_stop(Stop::Timing, motor);
-                return;
             }
         }
-        self.late_timing_faults = 0;
-        self.diagnostics = diagnostics;
-        self.apply_decision(&active, result, time, motor);
     }
 
-    fn classify_completion(&mut self, active: &ActiveJob<'_>, age: u32) -> Completion {
+    fn classify_completion(
+        &mut self,
+        active: &ActiveJob<'_>,
+        age: u32,
+        unloaded: bool,
+    ) -> Completion {
         let current = active.count() == self.count;
-        match (active.motion, age) {
-            (_, 0..=1500) if current => Completion::Current,
-            (Motion::Driving, 0..=8000) if self.late_timing_faults < 2 => {
+        match (active.motion, age, unloaded) {
+            (_, 0..=1500, _) if current => Completion::Current,
+            (Motion::Driving, 0..=8000, true) if current && self.late_timing_faults < 2 => {
                 self.late_timing_faults += 1;
-                Completion::TransientlyLate
+                Completion::TransientlyLateUnloaded
+            }
+            (Motion::Driving, 0..=8000, false) if current && self.late_timing_faults < 2 => {
+                self.late_timing_faults += 1;
+                Completion::TransientlyLateHold
             }
             _ if current => Completion::Late,
             _ => Completion::Superseded,
@@ -471,7 +486,8 @@ impl Session {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Completion {
     Current,
-    TransientlyLate,
+    TransientlyLateHold,
+    TransientlyLateUnloaded,
     Superseded,
     Late,
 }

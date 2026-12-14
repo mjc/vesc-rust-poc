@@ -163,7 +163,7 @@ impl StatusLeds {
 }
 
 fn encode_pulses(snapshot: StatusLedSnapshot, pulses: &mut [u16]) -> bool {
-    if pulses.len() != MAX_PULSES {
+    if pulses.len() != DATA_PULSES {
         return false;
     }
     let mut pixels = [[0; 3]; LED_COUNT];
@@ -173,14 +173,10 @@ fn encode_pulses(snapshot: StatusLedSnapshot, pulses: &mut [u16]) -> bool {
         .into_iter()
         .flat_map(|[red, green, blue]| [green, red, blue])
         .flat_map(encode_byte)
-        .zip(pulses.iter_mut().take(DATA_PULSES));
+        .zip(pulses.iter_mut());
     for (pulse, slot) in &mut encoded {
         *slot = pulse;
     }
-    let Some(reset_pulse) = pulses.get_mut(DATA_PULSES) else {
-        return false;
-    };
-    *reset_pulse = 0;
     true
 }
 
@@ -287,19 +283,23 @@ mod tests {
 
     #[test]
     fn pulse_encoding_uses_expected_length_and_timings() {
-        let mut pulses = [0; MAX_PULSES];
+        let mut pulses = [0_u16; DATA_PULSES];
         let snapshot = StatusLedSnapshot {
             fault: true,
             ..snapshot()
         };
         assert!(encode_pulses(snapshot, &mut pulses));
-        assert_eq!(pulses.len(), LED_COUNT * 24 + 1);
-        assert_eq!(pulses[DATA_PULSES], 0);
+        assert_eq!(pulses.len(), LED_COUNT * 24);
         assert_eq!(ZERO_PULSE, 31);
         assert_eq!(ONE_PULSE, 72);
         const { assert!(ONE_PULSE > ZERO_PULSE * 2) };
         assert_eq!(&pulses[..8], &encode_byte(0)); // first GRB channel is green
         assert_eq!(&pulses[8..16], &encode_byte(255));
+
+        let mut short_pulses = [0_u16; DATA_PULSES - 1];
+        assert!(!encode_pulses(snapshot, &mut short_pulses));
+        let mut oversized_pulses = [0_u16; MAX_PULSES];
+        assert!(!encode_pulses(snapshot, &mut oversized_pulses));
     }
 
     #[test]

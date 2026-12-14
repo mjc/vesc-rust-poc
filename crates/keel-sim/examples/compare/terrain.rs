@@ -27,9 +27,9 @@ fn constant_grade(radians: f64) -> TerrainProfile {
     TerrainProfile::from_grade(GradeProfile::constant(grade))
 }
 
-fn feature_profile(case: Case, height: f64) -> TerrainProfile {
+fn feature_profile(direction: f64, height: f64) -> TerrainProfile {
     let feature = SurfaceFeature::try_new(
-        Distance::from_meters(case.direction * (ENTRY + LENGTH / 2.)),
+        Distance::from_meters(direction * (ENTRY + LENGTH / 2.)),
         Distance::from_meters(LENGTH),
         Distance::from_meters(height),
     )
@@ -38,16 +38,19 @@ fn feature_profile(case: Case, height: f64) -> TerrainProfile {
 }
 
 impl Terrain {
-    pub(super) fn model(self, case: Case) -> Plant {
-        let terrain = match self {
+    pub(super) fn profile(self, direction: f64) -> TerrainProfile {
+        match self {
             Self::Level => TerrainProfile::flat(),
-            Self::Uphill => constant_grade(case.direction * 0.05_f64.atan()),
-            Self::Downhill => constant_grade(-case.direction * 0.05_f64.atan()),
-            Self::Rise => feature_profile(case, 0.03),
-            Self::Dip => feature_profile(case, -0.03),
-            Self::Crest => feature_profile(case, 0.10),
-        };
-        case.plant().with_terrain(terrain)
+            Self::Uphill => constant_grade(direction * 0.05_f64.atan()),
+            Self::Downhill => constant_grade(-direction * 0.05_f64.atan()),
+            Self::Rise => feature_profile(direction, 0.03),
+            Self::Dip => feature_profile(direction, -0.03),
+            Self::Crest => feature_profile(direction, 0.10),
+        }
+    }
+
+    pub(super) fn model(self, case: Case) -> Plant {
+        case.plant().with_terrain(self.profile(case.direction))
     }
 }
 

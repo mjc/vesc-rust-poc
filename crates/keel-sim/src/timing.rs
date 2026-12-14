@@ -190,8 +190,8 @@ impl CurrentAuthority {
 
     /// Clamp `current` into `[self.min(), self.max()]`.
     #[must_use]
-    pub const fn clamp(self, current: Current) -> Current {
-        current.clamp(self.min, self.max)
+    pub const fn clamp(self, current: FiniteCurrent) -> FiniteCurrent {
+        FiniteCurrent(current.current().clamp(self.min, self.max))
     }
 
     /// Return `true` when `current` lies within `[self.min(), self.max()]`.
@@ -261,7 +261,7 @@ impl Delivered {
 #[derive(Clone, Debug, Default)]
 pub struct Drive<const N: usize> {
     commands: Delay<FiniteCurrent, N>,
-    current: Current,
+    current: FiniteCurrent,
 }
 
 fn step_response_gains(dt: TimeStep, lag: MotorLag) -> (f64, f64) {
@@ -292,20 +292,23 @@ impl<const N: usize> Drive<N> {
         dt: TimeStep,
         lag: MotorLag,
     ) -> Delivered {
-        let delayed = self
-            .commands
-            .push(Some(request))
-            .unwrap_or_default()
-            .current();
+        let delayed = self.commands.push(Some(request)).unwrap_or_default();
         let start = authority.clamp(self.current);
         let target = authority.clamp(delayed);
-        let limited = !authority.contains(delayed) || !authority.contains(self.current);
+        let limited =
+            !authority.contains(delayed.current()) || !authority.contains(self.current.current());
         let (gain, mean_gain) = step_response_gains(dt, lag);
-        let at = |weight: f64| authority.clamp(start + (target - start) * weight);
+        let start_a = start.current().as_amps();
+        let target_a = target.current().as_amps();
+        let at = |weight: f64| {
+            authority.clamp(FiniteCurrent(Current::from_amps(
+                start_a + (target_a - start_a) * weight,
+            )))
+        };
         self.current = at(gain);
         Delivered {
-            mean: at(mean_gain),
-            end: self.current,
+            mean: at(mean_gain).current(),
+            end: self.current.current(),
             limited,
         }
     }

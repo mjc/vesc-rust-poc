@@ -192,3 +192,25 @@ fn drive_delivers_queued_command_intact() {
     assert_eq!(fourth.mean().as_amps().to_bits(), 5.0f64.to_bits());
     assert!(fourth.is_limited());
 }
+
+#[test]
+fn current_authority_clamp_clamps_finite_currents_and_rejects_nan_upfront() {
+    let authority =
+        CurrentAuthority::try_new(Current::from_amps(-3.0), Current::from_amps(5.0)).unwrap();
+    for (input, expected) in [
+        (-8.0_f64, -3.0_f64),
+        (-3.0, -3.0),
+        (2.5, 2.5),
+        (5.0, 5.0),
+        (8.0, 5.0),
+    ] {
+        let finite = FiniteCurrent::try_new(Current::from_amps(input)).unwrap();
+        let clamped = authority.clamp(finite);
+        assert_eq!(clamped.current().as_amps().to_bits(), expected.to_bits());
+        assert!(authority.contains(clamped.current()));
+    }
+    assert_eq!(
+        FiniteCurrent::try_new(Current::from_amps(f64::NAN)),
+        Err(TimingError::NonFiniteCurrent)
+    );
+}

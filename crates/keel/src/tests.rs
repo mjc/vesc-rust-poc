@@ -679,6 +679,7 @@ fn ride_attitude_stays_level_through_a_banked_carve() {
 struct Recorder {
     calls: Cell<u32>,
     peak: Cell<f32>,
+    last: Cell<Option<f32>>,
     releases: Cell<u32>,
     fail: Cell<bool>,
 }
@@ -689,6 +690,7 @@ impl Output for Recorder {
         if self.fail.get() {
             Err(OutputFailed)
         } else {
+            self.last.set(Some(current.amps()));
             Ok(())
         }
     }
@@ -2263,6 +2265,182 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
         config.board(),
     );
     assert!(matches!(protection, Protection::Blocked));
+}
+
+#[test]
+fn armed_idle_stop_freezes_trace_with_stop_code() {
+    for ride in [false, true] {
+        let mut rig = Rig::default();
+        if ride {
+            rig.arm_ride();
+        } else {
+            rig.arm();
+        }
+        rig.run(10, Pads::Released);
+        assert!(rig.session.is_armed() && !rig.session.is_driving());
+        assert_eq!(rig.session.is_ride(), ride);
+        assert!(!rig.session.trace.frozen());
+
+        rig.run(1, Pads::Invalid);
+        assert!(rig.session.is_armed() && !rig.session.is_driving());
+        assert_eq!(rig.session.is_ride(), ride);
+        assert_eq!(rig.session.control.stage(), 8);
+        assert_eq!(rig.motor.releases.get(), 0);
+        assert!(rig.session.trace.frozen());
+
+        rig.run(5, Pads::Released);
+        let head = rig
+            .session
+            .packet(
+                b"KEEL\x02\x06",
+                rig.input.acquired_us.wrapping_add(500),
+                &rig.motor,
+            )
+            .unwrap();
+        assert_eq!(&head[6..8], &[1, 8]);
+    }
+}
+
+#[test]
+fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
+    for delay in [500_u32, 2000] {
+        let mut rig = Rig::engaged();
+        let now = rig.input.acquired_us;
+        let job = Job {
+            frame: rig.input,
+            generation: rig.session.generation,
+            count: rig.session.count,
+            mode: rig.session.armed_mode(),
+            settings: rig.session.settings,
+            margin: 1.,
+            unloaded: false,
+            speed: rig.input.sample.speed,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
+        };
+        let issued = rig.motor.calls.get();
+        rig.session.count = rig.session.count.wrapping_add(1);
+        rig.session.finish(
+            &job,
+            Decision::Request(1.),
+            now.wrapping_add(delay),
+            delay,
+            Diagnostics::default(),
+            &rig.motor,
+        );
+        assert_eq!(rig.motor.calls.get(), issued);
+        assert_eq!(rig.motor.releases.get(), 1);
+        assert!(rig.session.is_armed() && !rig.session.is_driving());
+        assert_eq!(rig.session.control.stage(), 5);
+        assert_eq!(rig.session.late_timing_faults, 0);
+        assert!(rig.session.trace.frozen());
+        let report = rig
+            .session
+            .packet(b"KEEL\x02\x05", now.wrapping_add(delay), &rig.motor)
+            .unwrap();
+        assert_eq!(report[7], 4);
+    }
+}
+
+fn publish_and_take_step(rig: &mut Rig, unloaded: bool) -> (Job, u32) {
+    rig.input.acquired_us = rig.input.acquired_us.wrapping_add(2600);
+    if unloaded {
+        rig.input.protection = Protection::Blocked;
+    }
+    let time = rig.input.acquired_us;
+    rig.session.publish(
+        Reading {
+            frame: rig.input,
+            adc: [0.; 2],
+            volts: 59.,
+            erpm: 0.,
+            margin: 1.,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
+            unloaded,
+            config_generation: rig.session.generation,
+        },
+        time,
+        &rig.motor,
+    );
+    let job = rig.worker.take(&mut rig.session, time, &rig.motor).unwrap();
+    (job, time)
+}
+
+#[test]
+fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
+    let mut rig = Rig::engaged();
+    assert!(rig.session.control.issued().abs() > 0.);
+    let prior_current = rig.session.control.issued();
+    assert!(
+        rig.motor
+            .last
+            .get()
+            .is_some_and(|amps| (amps - prior_current).abs() < 1e-6)
+    );
+
+    let (held_job, held_time) = publish_and_take_step(&mut rig, false);
+    let calls_before_hold = rig.motor.calls.get();
+    rig.session.finish(
+        &held_job,
+        Decision::Request(prior_current + 0.5),
+        held_time.wrapping_add(2500),
+        2500,
+        Diagnostics::default(),
+        &rig.motor,
+    );
+    assert_eq!(rig.motor.calls.get(), calls_before_hold);
+    assert_eq!(
+        rig.session.control.issued().to_bits(),
+        prior_current.to_bits()
+    );
+    assert_eq!(rig.session.late_timing_faults, 1);
+
+    let (unloaded_job, unloaded_time) = publish_and_take_step(&mut rig, true);
+    let decision = rig.worker.solve(&unloaded_job, unloaded_time);
+    assert!(matches!(
+        decision,
+        Decision::Request(amps) if amps.to_bits() == 0.0_f32.to_bits()
+    ));
+    let calls_before_unloaded = rig.motor.calls.get();
+    rig.session.finish(
+        &unloaded_job,
+        decision,
+        unloaded_time.wrapping_add(2500),
+        2500,
+        Diagnostics::default(),
+        &rig.motor,
+    );
+    assert_eq!(rig.motor.calls.get(), calls_before_unloaded + 1);
+    assert_eq!(
+        rig.motor.last.get().map(f32::to_bits),
+        Some(0.0_f32.to_bits())
+    );
+    assert_eq!(rig.session.control.issued().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(rig.motor.releases.get(), 0);
+    assert!(rig.session.is_armed() && rig.session.is_driving());
+    assert_eq!(rig.session.late_timing_faults, 2);
+
+    let (third_job, third_time) = publish_and_take_step(&mut rig, true);
+    let third_decision = rig.worker.solve(&third_job, third_time);
+    rig.session.finish(
+        &third_job,
+        third_decision,
+        third_time.wrapping_add(2500),
+        2500,
+        Diagnostics::default(),
+        &rig.motor,
+    );
+    assert_eq!(rig.motor.releases.get(), 1);
+    assert!(!rig.session.is_driving());
+    assert_eq!(rig.session.control.stage(), 5);
+    let report = rig
+        .session
+        .packet(b"KEEL\x02\x05", third_time.wrapping_add(2500), &rig.motor)
+        .unwrap();
+    assert_eq!(report[7], 5);
 }
 
 mod readiness;

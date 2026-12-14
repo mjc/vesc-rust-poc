@@ -17,7 +17,6 @@ const PAD_MAX_V: f32 = 3.35;
 const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
 const PAD_RELEASED: Voltage = Voltage::from_volts(0.6);
 
-const MIN_RIDE_DUTY: f32 = 0.50;
 const MAX_RIDE_DUTY: f32 = 0.95;
 const MAX_MOTOR_TEMP_C: f32 = 85.0;
 const MAX_FET_TEMP_C: f32 = 75.0;
@@ -91,7 +90,7 @@ fn project(q: [f32; 4], acc: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
 
 fn ride_duty_limit(configured: f32) -> f32 {
     if configured.is_finite() && configured > 0.0 {
-        crate::clamp_f32(configured, MIN_RIDE_DUTY, MAX_RIDE_DUTY)
+        configured.min(MAX_RIDE_DUTY)
     } else {
         MAX_RIDE_DUTY
     }
@@ -619,7 +618,7 @@ fn ride_duty_limit_respects_the_configured_ceiling() {
     for (configured, expected) in [
         (0.85_f32, 0.85_f32),
         (1.0_f32, 0.95_f32),
-        (0.3_f32, 0.50_f32),
+        (0.3_f32, 0.3_f32),
         (f32::NAN, 0.95_f32),
         (0.0_f32, 0.95_f32),
     ] {
