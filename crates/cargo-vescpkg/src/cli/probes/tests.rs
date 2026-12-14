@@ -40,15 +40,6 @@ fn parse_args_maps_serial_port_and_usb_flags_and_rejects_ble_conflicts() {
         super::loopback::LoopbackTarget::usb()
     );
 
-    let Command::FobTrailConfig(trail_usb) =
-        parse_args(["cargo-vescpkg", "fob-trail-config", "--usb"])
-            .expect("fob-trail-config with --usb")
-    else {
-        panic!("expected FobTrailConfig");
-    };
-    assert!(trail_usb.device.usb);
-    assert!(trail_usb.device.port.is_none());
-
     for conflicting in [
         vec![
             "cargo-vescpkg",

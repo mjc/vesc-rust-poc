@@ -20,17 +20,13 @@ fn zero_config() -> ConfigWritePayload {
 }
 
 #[test]
-fn all_v2_messages_keep_their_golden_prefixes_lengths_and_field_order() {
+fn status_config_and_diagnostics_keep_golden_layouts() {
     assert_eq!(StatusRequest.to_wire_bytes(), *b"KEEL\x02\x00");
     assert_eq!(StatusReply::WIRE_LEN, 64);
     assert_eq!(ConfigReply::WIRE_LEN, 64);
     assert_eq!(PersistenceReply::WIRE_LEN, 64);
     assert_eq!(ConfigWritePayload::WIRE_LEN, 49);
     assert_eq!(DiagnosticsReply::WIRE_LEN, 64);
-    assert_eq!(TimingReply::WIRE_LEN, 64);
-    assert_eq!(TraceRow::WIRE_LEN, 24);
-    assert_eq!(TraceSummaryReply::WIRE_LEN, 64);
-    assert_eq!(TracePageHeader::WIRE_LEN, 12);
 
     let mut status = [0; 64];
     status[..5].copy_from_slice(b"KEEL\x02");
@@ -121,6 +117,14 @@ fn all_v2_messages_keep_their_golden_prefixes_lengths_and_field_order() {
         .to_wire_bytes(),
         diagnostics
     );
+}
+
+#[test]
+fn timing_trace_and_requests_keep_golden_layouts() {
+    assert_eq!(TimingReply::WIRE_LEN, 64);
+    assert_eq!(TraceRow::WIRE_LEN, 24);
+    assert_eq!(TraceSummaryReply::WIRE_LEN, 64);
+    assert_eq!(TracePageHeader::WIRE_LEN, 12);
 
     let mut timing = [0; 64];
     timing[..6].copy_from_slice(b"KEEL\x02\x05");

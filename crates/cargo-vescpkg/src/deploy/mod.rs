@@ -1,7 +1,6 @@
 //! Install a package and run BLE loopback on the same open session.
 
 mod control_loop;
-mod fob;
 mod probes;
 mod qml;
 
@@ -10,15 +9,6 @@ use crate::package_install::PackageInstallError;
 
 pub use control_loop::{
     ControlLoopProbeError, ControlLoopProbeReport, ControlLoopTimingStats, run_control_loop_probe,
-};
-pub use fob::{
-    ContactDumpAction, FobContactDumpReport, FobContactLogReport, FobContactLogSample,
-    FobContactLogStreamOutcome, FobLogReport, FobLogSample, FobTrailConfigProbeReport,
-    FobTrailDumpReport, FobTrailLogReport, FobTrailLogSample, TrailConfigReadReport,
-    TrailConfigUpdateReport, TrailDumpAction, decode_trail_contact_data_page,
-    decode_trail_tuning_data_page, run_fob_contact_dump_probe, run_fob_contact_log_probe,
-    run_fob_contact_log_stream, run_fob_log_probe, run_fob_trail_config_get,
-    run_fob_trail_config_update, run_fob_trail_dump_probe, run_fob_trail_log_probe,
 };
 pub use probes::{
     CustomAppDataProbeReport, FirmwareValuesProbeReport, run_custom_app_data_probe,

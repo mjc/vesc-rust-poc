@@ -25,6 +25,28 @@ fn command_reference_inventories_every_clap_subcommand() {
 }
 
 #[test]
+fn extensions_is_a_documented_json_capable_command() {
+    let Command::Extensions(args) =
+        parse_args(["cargo-vescpkg", "extensions", "--json"]).expect("parse extensions inventory")
+    else {
+        panic!("expected extensions");
+    };
+    assert!(args.json);
+    assert!(parse_args(["cargo-vescpkg", "extensions", "--unknown"]).is_err());
+}
+
+#[test]
+fn local_companion_switch_cannot_be_parsed_as_a_builtin_option() {
+    for args in [
+        vec!["cargo-vescpkg", "build", "--local", "sample"],
+        vec!["cargo-vescpkg", "extensions", "--local", "sample"],
+    ] {
+        assert!(parse_args(args).is_err());
+    }
+    assert!(!super::extensions::valid_namespace("bad-name"));
+}
+
+#[test]
 fn parse_args_builds_typed_package_options() {
     let command = parse_args([
         "cargo-vescpkg",
@@ -189,39 +211,6 @@ fn parse_args_builds_a_fixed_audio_beep_probe() {
 }
 
 #[test]
-fn parse_args_builds_keel_host_commands() {
-    assert!(matches!(
-        parse_args(["cargo-vescpkg", "keel-status", "--device", "VESC BLE UART"]),
-        Ok(Command::KeelStatus(_))
-    ));
-    let Command::KeelConfig(config) = parse_args([
-        "cargo-vescpkg",
-        "keel-config",
-        "--mass-kg",
-        "80.3",
-        "--eq-mode",
-        "integral",
-    ])
-    .expect("parse Keel config") else {
-        panic!("expected Keel config");
-    };
-    assert_eq!(config.mass_kg, Some(80.3));
-    assert_eq!(config.eq_mode.as_deref(), Some("integral"));
-    let Command::KeelTrace(trace) = parse_args([
-        "cargo-vescpkg",
-        "keel-trace",
-        "--output",
-        "capture.csv",
-        "--resume",
-    ])
-    .expect("parse Keel trace") else {
-        panic!("expected Keel trace");
-    };
-    assert_eq!(trace.output, PathBuf::from("capture.csv"));
-    assert!(trace.resume);
-}
-
-#[test]
 fn parse_args_builds_a_read_only_lisp_stats_probe() {
     let command = parse_args(["cargo-vescpkg", "lisp-stats", "--device", "VESC BLE UART"])
         .expect("parse Lisp stats probe");
@@ -246,41 +235,6 @@ fn parse_args_builds_a_read_only_firmware_values_probe() {
         panic!("expected firmware values command");
     };
     assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
-}
-
-#[test]
-fn parse_args_accepts_fob_log_with_no_parameters() {
-    let command = parse_args(["cargo-vescpkg", "fob-log"]).expect("parse no-arg FOB log");
-
-    let Command::FobLog(args) = command else {
-        panic!("expected FOB log command");
-    };
-    assert_eq!(args.output, None);
-    assert_eq!(args.samples.get(), 100);
-    assert_eq!(args.interval_ms.get(), 100);
-    assert_eq!(args.device.device_name, None);
-    assert_eq!(args.device.address, None);
-}
-
-#[test]
-fn parse_args_builds_a_bounded_fob_log() {
-    let command = parse_args([
-        "cargo-vescpkg",
-        "fob-log",
-        "ride.csv",
-        "--samples",
-        "12",
-        "--interval-ms",
-        "50",
-    ])
-    .expect("parse FOB log");
-
-    let Command::FobLog(args) = command else {
-        panic!("expected FOB log command");
-    };
-    assert_eq!(args.output, Some(PathBuf::from("ride.csv")));
-    assert_eq!(args.samples.get(), 12);
-    assert_eq!(args.interval_ms.get(), 50);
 }
 
 #[test]

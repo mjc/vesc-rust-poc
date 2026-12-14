@@ -1,30 +1,11 @@
 //! Workspace Cargo task runner replacing `Makefile` and shell helper scripts.
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Exact bit-pattern float comparison for host tests.
-#[cfg(test)]
-#[macro_export]
-macro_rules! assert_f32_eq {
-    ($left:expr, $right:expr $(,)?) => {{
-        let left_val: f32 = $left;
-        let right_val: f32 = $right;
-        assert_eq!(
-            left_val.to_bits(),
-            right_val.to_bits(),
-            "f32 bits mismatch: {left_val} vs {right_val}"
-        );
-    }};
-}
-
-mod contact_replay;
-mod contact_score;
-mod trail;
 
 const ARM_TARGET: &str = "thumbv7em-none-eabihf";
 const CLIPPY_FLAGS: &[&str] = &["-D", "warnings"];
@@ -33,12 +14,15 @@ const PEDANTIC_PACKAGES: &[&str] = &[
     "vesc-protocol",
     "vescpkg-derive",
     "float-out-boy-protocol",
+    "keel-protocol",
     "keel-core",
     "keel-sim",
     "vescpkg-build-support",
     "vescpkg-rs-sys",
     "vescpkg-rs-units",
     "vescpkg-rs",
+    "vescpkg-client",
+    "vescpkg-fob",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
     "vesc-example-float-out-boy",
@@ -475,8 +459,8 @@ fn execute_task(task: Task) -> Result<(), String> {
         Task::ArmClippy => run_arm_clippy(&repo_root()?),
         Task::SafeExampleCheck => run_safe_example_check(&repo_root()?),
         Task::FobElfAudit(path) => run_fob_elf_audit(&repo_root()?, path),
-        Task::FobContactReplay(args) => contact_replay::run_fob_contact_replay(&args),
-        Task::FobContactScore(args) => contact_score::run_fob_contact_score(&args),
+        Task::FobContactReplay(args) => run_vescpkg_fob(&repo_root()?, "contact-replay", &args),
+        Task::FobContactScore(args) => run_vescpkg_fob(&repo_root()?, "contact-score", &args),
         Task::Package => {
             run_check(&repo_root()?)?;
             cargo_status(&repo_root()?, SimpleTask::PackageOnly.cargo_args())
@@ -542,20 +526,22 @@ fn run_clippy_pedantic(root: &Path) -> Result<(), String> {
     args.extend_from_slice(CLIPPY_PEDANTIC_FLAGS);
     cargo_status(root, &args)?;
 
-    // Keel's host build script depends on cargo-vescpkg. Check the crate
-    // itself here. Its SDK dependencies are listed above, and the host CLI
-    // retains the workspace lint policy in run_clippy.
-    let mut keel = vec![
-        "clippy",
-        "-p",
-        "keel",
-        "--all-targets",
-        "--all-features",
-        "--no-deps",
-        "--",
-    ];
-    keel.extend_from_slice(CLIPPY_PEDANTIC_FLAGS);
-    cargo_status(root, &keel)?;
+    // Keel's build script and vescpkg-keel's release integration tests depend
+    // on cargo-vescpkg. Check those crates with `--no-deps` so the host CLI's
+    // legacy audit modules keep their existing workspace lint policy.
+    for package in ["keel", "vescpkg-keel"] {
+        let mut no_deps = vec![
+            "clippy",
+            "-p",
+            package,
+            "--all-targets",
+            "--all-features",
+            "--no-deps",
+            "--",
+        ];
+        no_deps.extend_from_slice(CLIPPY_PEDANTIC_FLAGS);
+        cargo_status(root, &no_deps)?;
+    }
 
     // `--all-features` enables `alloc`, so also check the supported host test
     // helpers without it; conditional imports can otherwise escape this gate.
@@ -662,6 +648,37 @@ fn run_package_examples(root: &Path) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+fn run_vescpkg_fob(root: &Path, subcommand: &str, args: &[String]) -> Result<(), String> {
+    let program = cargo_program();
+    run_vescpkg_fob_with(&program, root, subcommand, args)
+}
+
+fn run_vescpkg_fob_with(
+    program: &OsStr,
+    root: &Path,
+    subcommand: &str,
+    args: &[String],
+) -> Result<(), String> {
+    let owned_args = build_vescpkg_fob_args(subcommand, args);
+    let mut cmd = Command::new(program);
+    cmd.current_dir(root).args(&owned_args);
+    command_status(&mut cmd)
+}
+
+fn build_vescpkg_fob_args(subcommand: &str, args: &[String]) -> Vec<String> {
+    let mut owned_args = Vec::with_capacity(6 + args.len());
+    owned_args.extend([
+        "run".to_owned(),
+        "-q".to_owned(),
+        "-p".to_owned(),
+        "vescpkg-fob".to_owned(),
+        "--".to_owned(),
+        subcommand.to_owned(),
+    ]);
+    owned_args.extend(args.iter().cloned());
+    owned_args
 }
 
 fn run_fob_elf_audit(root: &Path, elf: Option<PathBuf>) -> Result<(), String> {
@@ -1248,10 +1265,14 @@ impl Drop for TempDir {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::{
-        DeployTarget, SimpleTask, Task, build_deploy_args, contains_bx_r1,
-        contains_sys_crate_reference, function_disassembly, has_forbid_or_deny_unsafe,
-        manifest_slot_index, parse_args, repo_root, run_safe_example_check, verify_thumb_dispatch,
+        DeployTarget, SimpleTask, Task, TempDir, build_deploy_args, build_vescpkg_fob_args,
+        contains_bx_r1, contains_sys_crate_reference, function_disassembly,
+        has_forbid_or_deny_unsafe, manifest_slot_index, parse_args, repo_root,
+        run_safe_example_check, run_vescpkg_fob_with, verify_thumb_dispatch,
     };
 
     #[test]
@@ -1534,5 +1555,107 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
                 "-p",
             ]
         );
+    }
+
+    #[test]
+    fn fob_contact_tasks_build_vescpkg_fob_forwarder_args() {
+        assert_eq!(
+            parse_args(&[
+                "fob-contact-replay".to_owned(),
+                "fixture.json".to_owned(),
+                "--json".to_owned(),
+            ]),
+            Ok(Task::FobContactReplay(vec![
+                "fixture.json".to_owned(),
+                "--json".to_owned(),
+            ]))
+        );
+        assert_eq!(
+            parse_args(&[
+                "fob-contact-score".to_owned(),
+                "capture.csv".to_owned(),
+                "--cruise-gate".to_owned(),
+            ]),
+            Ok(Task::FobContactScore(vec![
+                "capture.csv".to_owned(),
+                "--cruise-gate".to_owned(),
+            ]))
+        );
+        assert_eq!(
+            build_vescpkg_fob_args(
+                "contact-replay",
+                &["fixture.json".to_owned(), "--json".to_owned()]
+            ),
+            vec![
+                "run",
+                "-q",
+                "-p",
+                "vescpkg-fob",
+                "--",
+                "contact-replay",
+                "fixture.json",
+                "--json",
+            ]
+        );
+        assert_eq!(
+            build_vescpkg_fob_args("contact-score", &["capture.csv".to_owned()]),
+            vec![
+                "run",
+                "-q",
+                "-p",
+                "vescpkg-fob",
+                "--",
+                "contact-score",
+                "capture.csv",
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fob_contact_forwarders_preserve_cwd_args_and_exit_status() {
+        let root = repo_root().expect("repo root");
+        let temp = TempDir::new("xtask-fob-forwarder").expect("temp dir");
+        let log_path = temp.path().join("invocations.log");
+        let script_path = temp.path().join("fake-cargo.sh");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$*\" > \"{}\"\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--fail\" ]; then\n    exit 2\n  fi\ndone\n",
+            log_path.display()
+        );
+        std::fs::write(&script_path, script).expect("write fake cargo script");
+        let mut perms = std::fs::metadata(&script_path)
+            .expect("script metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).expect("chmod fake cargo script");
+
+        run_vescpkg_fob_with(
+            script_path.as_os_str(),
+            &root,
+            "contact-replay",
+            &["--help".to_owned()],
+        )
+        .expect("zero exit status should succeed");
+        let recorded = std::fs::read_to_string(&log_path).expect("read recorded invocation");
+        let mut lines = recorded.lines();
+        let recorded_cwd = lines.next().expect("recorded cwd");
+        let recorded_args = lines.next().expect("recorded args");
+        assert_eq!(
+            std::fs::canonicalize(recorded_cwd).expect("canonical recorded cwd"),
+            std::fs::canonicalize(&root).expect("canonical root")
+        );
+        assert_eq!(
+            recorded_args,
+            "run -q -p vescpkg-fob -- contact-replay --help"
+        );
+
+        let err = run_vescpkg_fob_with(
+            script_path.as_os_str(),
+            &root,
+            "contact-score",
+            &["--fail".to_owned()],
+        )
+        .expect_err("non-zero exit status should propagate");
+        assert!(err.contains("failed with"), "unexpected error: {err}");
     }
 }

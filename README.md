@@ -82,5 +82,6 @@ More detail is available in the documentation for the
 [workspace layout](docs/workspace-layout.md),
 [package build flow](docs/package-flow.md),
 [package UI and assets](docs/package-ui.md),
+[package companion commands](docs/package-commands.md),
 [`cargo vescpkg` command](docs/cargo-vescpkg-command.md), and
 [SDK capabilities](docs/sdk-compatibility.md).

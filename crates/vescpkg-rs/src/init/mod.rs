@@ -467,7 +467,7 @@ pub struct StatefulPackageStart<'info, S: crate::PackageRuntimeState> {
     data_recorder_buffer_taken: bool,
     finished: bool,
     #[cfg(all(not(test), not(feature = "test-support"), not(target_arch = "arm")))]
-    _unreachable: core::convert::Infallible,
+    unreachable: core::convert::Infallible,
     _info: core::marker::PhantomData<&'info mut crate::LoaderInfo>,
 }
 
@@ -1088,7 +1088,7 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
         #[cfg(all(not(test), not(feature = "test-support"), not(target_arch = "arm")))]
         {
             let _ = operation;
-            match self._unreachable {}
+            match self.unreachable {}
         }
         #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
         {
@@ -1112,7 +1112,7 @@ impl<S: crate::PackageRuntimeState> StatefulPackageStart<'_, S> {
         #[cfg(all(not(test), not(feature = "test-support"), not(target_arch = "arm")))]
         {
             let _ = operation;
-            match self._unreachable {}
+            match self.unreachable {}
         }
         #[cfg(all(not(target_arch = "arm"), any(test, feature = "test-support")))]
         {

@@ -99,6 +99,11 @@ pub enum DecodeError {
 
 impl<'a> Request<'a> {
     /// Parse and validate one complete `KEEL\x02` packet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError`] when the prefix, opcode shape, equilibrium mode,
+    /// or reserved config bytes do not match the Keel v2 protocol.
     pub fn parse(packet: &'a [u8]) -> Result<Self, DecodeError> {
         let action = packet
             .strip_prefix(b"KEEL\x02")
@@ -106,22 +111,22 @@ impl<'a> Request<'a> {
         match action {
             [0] => Ok(Self::Status),
             [3] => Ok(Self::Stop),
-            [4, a, b, c, d] => Ok(Self::Arm {
+            [4, t0, t1, t2, t3] => Ok(Self::Arm {
                 mode: ArmMode::Handtest,
-                token: u32::from_le_bytes([*a, *b, *c, *d]),
+                token: u32::from_le_bytes([*t0, *t1, *t2, *t3]),
             }),
             [5] => Ok(Self::Timing),
             [6] => Ok(Self::Trace(TraceRequest::Summary)),
-            [7, a, b, c, d, e, f] => Ok(Self::Trace(TraceRequest::Page {
-                id: u32::from_le_bytes([*a, *b, *c, *d]),
-                offset: u16::from_le_bytes([*e, *f]),
+            [7, id0, id1, id2, id3, off0, off1] => Ok(Self::Trace(TraceRequest::Page {
+                id: u32::from_le_bytes([*id0, *id1, *id2, *id3]),
+                offset: u16::from_le_bytes([*off0, *off1]),
             })),
-            [8, a, b, c, d] => Ok(Self::Trace(TraceRequest::Resume {
-                id: u32::from_le_bytes([*a, *b, *c, *d]),
+            [8, id0, id1, id2, id3] => Ok(Self::Trace(TraceRequest::Resume {
+                id: u32::from_le_bytes([*id0, *id1, *id2, *id3]),
             })),
-            [9, a, b, c, d] => Ok(Self::Arm {
+            [9, t0, t1, t2, t3] => Ok(Self::Arm {
                 mode: ArmMode::Ride,
-                token: u32::from_le_bytes([*a, *b, *c, *d]),
+                token: u32::from_le_bytes([*t0, *t1, *t2, *t3]),
             }),
             [10] => Ok(Self::ConfigRead),
             [11, mode, payload @ ..] if payload.len() == ConfigWritePayload::WIRE_LEN => {
@@ -132,7 +137,6 @@ impl<'a> Request<'a> {
                 }
                 Ok(Self::ConfigWrite { mode, payload })
             }
-            [11, ..] => Err(DecodeError::Shape),
             [12] => Ok(Self::Diagnostics),
             [13] => Ok(Self::Persistence),
             _ => Err(DecodeError::Shape),

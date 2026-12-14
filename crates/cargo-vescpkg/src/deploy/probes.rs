@@ -6,10 +6,9 @@ use vesc_protocol::ble_loopback::LoopbackPacket;
 
 use super::DeployError;
 use crate::loopback::{LoopbackReport, LoopbackTarget, LoopbackTransportError};
-use crate::package_install::PackageInstallError;
 use crate::package_transport::{
     BtlePackageInstallTransport, FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion,
-    LispStats, VescSession,
+    LispStats, VescClientError, VescSession,
 };
 use crate::vesc_uart::encode_packet;
 
@@ -211,7 +210,7 @@ fn run_loopback_on_session(
     progress("step fw-version-preflight: starting".to_owned());
     session
         .confirm_fw_version()
-        .map_err(map_package_device_error)?;
+        .map_err(map_client_device_error)?;
     progress("step fw-version-preflight: received COMM_FW_VERSION ok".to_owned());
 
     session.clear_packet_state();
@@ -248,11 +247,20 @@ fn run_loopback_on_session(
         ));
         session
             .send_packet_bytes(&wire)
-            .map_err(map_package_device_error)?;
+            .map_err(map_client_device_error)?;
 
         let response = session
-            .receive_custom_app_data(LOOPBACK_RESPONSE_TIMEOUT)
-            .map_err(map_package_device_error)?;
+            .receive_app_data_with(LOOPBACK_RESPONSE_TIMEOUT, |reply| {
+                vescpkg_client::AppDataReply::<Vec<u8>, std::convert::Infallible>::Match(
+                    reply.to_vec(),
+                )
+            })
+            .map_err(|error| match error {
+                vescpkg_client::AppDataExchangeError::Client(client) => {
+                    map_client_device_error(client)
+                }
+                vescpkg_client::AppDataExchangeError::Rejected(never) => match never {},
+            })?;
         let decoded =
             LoopbackPacket::decode(&response).map_err(LoopbackTransportError::Protocol)?;
         progress(format!(
@@ -266,7 +274,7 @@ fn run_loopback_on_session(
     Ok(LoopbackReport::new(target, commands))
 }
 
-pub(super) fn build_custom_app_data_packet(payload: &[u8]) -> Vec<u8> {
+fn build_custom_app_data_packet(payload: &[u8]) -> Vec<u8> {
     let mut data = Vec::with_capacity(payload.len() + 1);
     data.push(COMM_CUSTOM_APP_DATA);
     data.extend_from_slice(payload);
@@ -285,9 +293,6 @@ fn hex_snippet(bytes: &[u8], max_bytes: usize) -> String {
     hex
 }
 
-fn map_package_device_error(error: PackageInstallError) -> LoopbackTransportError {
-    match error {
-        PackageInstallError::Device(reason) => LoopbackTransportError::Device(reason),
-        other => LoopbackTransportError::Device(other.to_string()),
-    }
+fn map_client_device_error(error: VescClientError) -> LoopbackTransportError {
+    LoopbackTransportError::Device(error.detail().to_owned())
 }

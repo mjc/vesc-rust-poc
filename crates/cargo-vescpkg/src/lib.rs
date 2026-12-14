@@ -1,7 +1,5 @@
 //! Command-line tool for building, installing, and debugging Rust VESC packages.
 
-#[cfg(feature = "cli")]
-mod ble_discovery;
 mod build;
 pub mod build_script;
 #[cfg(feature = "cli")]
@@ -31,3 +29,5 @@ pub mod vesc_uart;
 
 #[cfg(feature = "cli")]
 pub use cli::run_args;
+#[cfg(feature = "cli")]
+pub use cli::run_os_args;

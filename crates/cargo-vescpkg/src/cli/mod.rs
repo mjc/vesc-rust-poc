@@ -1,14 +1,13 @@
-use std::num::{NonZeroU8, NonZeroU16};
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 
 use crate::package_format::PackageCompression;
 
 mod discovery;
-mod fob;
-mod keel;
+mod extensions;
 mod packages;
 mod probes;
 mod qml;
@@ -20,7 +19,7 @@ mod tests;
 #[command(
     name = "cargo-vescpkg",
     bin_name = "cargo vescpkg",
-    about = "Build, install, and probe Rust VESC packages",
+    about = "Build, install, and probe Rust VESC packages; run installed companions or select workspace companions with --local <namespace>",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -30,6 +29,8 @@ struct Cli {
 
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum Command {
+    /// List external companions available on PATH without running them.
+    Extensions(ExtensionsArgs),
     /// Discover nearby VESC BLE and USB serial devices.
     Scan(discovery::ScanArgs),
     Build(BuildArgs),
@@ -55,23 +56,6 @@ enum Command {
         samples: NonZeroU16,
     },
     FirmwareImu(FirmwareImuArgs),
-    FobLog(FobLogArgs),
-    #[command(name = "fob-trail-config")]
-    FobTrailConfig(FobTrailConfigArgs),
-    #[command(name = "fob-trail-log")]
-    FobTrailLog(FobTrailLogArgs),
-    #[command(name = "fob-trail-dump")]
-    FobTrailDump(FobTrailDumpArgs),
-    #[command(name = "fob-contact-log")]
-    FobContactLog(FobContactLogArgs),
-    #[command(name = "fob-contact-dump")]
-    FobContactDump(FobContactDumpArgs),
-    #[command(name = "keel-status")]
-    KeelStatus(DeviceArgs),
-    #[command(name = "keel-config")]
-    KeelConfig(KeelConfigArgs),
-    #[command(name = "keel-trace")]
-    KeelTrace(KeelTraceArgs),
     LispStats(DeviceArgs),
     #[command(name = "qml-read")]
     QmlRead(QmlReadArgs),
@@ -82,6 +66,13 @@ enum Command {
     PackageInstall(PackageInstallArgs),
     ErasePackage(PackageEraseArgs),
     Deploy(DeployArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct ExtensionsArgs {
+    /// Emit a JSON inventory.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -189,201 +180,6 @@ struct FirmwareImuArgs {
     set_live: Option<Vec<f32>>,
     #[arg(long, requires = "set_live")]
     store: bool,
-    #[command(flatten)]
-    device: DeviceArgs,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct FobLogArgs {
-    output: Option<PathBuf>,
-    #[arg(long, default_value = "100")]
-    samples: NonZeroU16,
-    #[arg(long, default_value = "100")]
-    interval_ms: NonZeroU16,
-    #[command(flatten)]
-    device: DeviceArgs,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct FobTrailLogArgs {
-    output: PathBuf,
-    #[arg(long, default_value = "200")]
-    samples: NonZeroU16,
-    #[arg(long, default_value = "20")]
-    interval_ms: NonZeroU16,
-    #[command(flatten)]
-    device: DeviceArgs,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct FobTrailDumpArgs {
-    #[arg(default_value = "trail-dump.csv")]
-    output: PathBuf,
-    /// Select the `TrailTuning` CCM RAM profile without downloading samples yet.
-    #[arg(long)]
-    arm: bool,
-    /// Override recorder subsample decimation (`1` = full 620 Hz).
-    #[arg(long, requires = "arm")]
-    decimation: Option<NonZeroU8>,
-    /// Start recording immediately after arming.
-    #[arg(long, requires = "arm")]
-    start: bool,
-    #[command(flatten)]
-    device: DeviceArgs,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct FobContactLogArgs {
-    /// CSV output path for polled command `48` frames (`trail-contact-log.csv` by default).
-    #[arg(default_value = "trail-contact-log.csv")]
-    output: PathBuf,
-    #[arg(long, default_value = "200")]
-    samples: NonZeroU16,
-    #[arg(long, default_value = "100")]
-    interval_ms: NonZeroU16,
-    #[command(flatten)]
-    device: DeviceArgs,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct FobContactDumpArgs {
-    /// Output `.ccm` capture path (`33 B` header + `54 B * N` frames for `cargo xtask fob-contact-replay`).
-    #[arg(default_value = "contact-dump.ccm")]
-    output: PathBuf,
-    /// Select the `TrailContactInput` (`Profile 2`) 500 Hz wrapping-ring recorder without downloading.
-    #[arg(long, conflicts_with_all = ["stop", "csv"])]
-    arm: bool,
-    /// Stop active recording on-device before downloading the retained 2.350 s ring buffer.
-    #[arg(long, conflicts_with = "arm")]
-    stop: bool,
-    /// Comma-separated `ContactFlags` names (or hex/decimal mask) triggering auto-stop holdoff.
-    #[arg(long, requires = "arm")]
-    trigger_flags: Option<String>,
-    /// Post-trigger holdoff delay in milliseconds (`0..=65535`) before freezing the ring.
-    #[arg(long, requires = "arm", default_value = "500")]
-    trigger_holdoff_ms: u16,
-    /// Start recording immediately after arming `Profile 2`.
-    #[arg(long, requires = "arm")]
-    start: bool,
-    /// Also write decoded 54-byte contact input rows to a CSV file after writing `.ccm`.
-    #[arg(long)]
-    csv: Option<PathBuf>,
-    #[command(flatten)]
-    device: DeviceArgs,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum CliTrailPreset {
-    Balanced,
-    Snowboard,
-    Skateboard,
-    Longboard,
-    Trail,
-}
-
-impl From<CliTrailPreset> for float_out_boy_protocol::trail_presets::TrailRidePreset {
-    fn from(preset: CliTrailPreset) -> Self {
-        match preset {
-            CliTrailPreset::Balanced => Self::Balanced,
-            CliTrailPreset::Snowboard => Self::Snowboard,
-            CliTrailPreset::Skateboard => Self::Skateboard,
-            CliTrailPreset::Longboard => Self::Longboard,
-            CliTrailPreset::Trail => Self::Trail,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Args)]
-struct FobTrailConfigArgs {
-    /// Apply a board-sport ride preset before individual flag overrides.
-    #[arg(long, value_enum)]
-    preset: Option<CliTrailPreset>,
-    // Accept the old spelling without turning a read into an EEPROM write.
-    #[arg(long, hide = true, value_parser = ["trail-feel"])]
-    mode: Option<String>,
-    #[arg(long)]
-    gains_enable: Option<bool>,
-    #[arg(long)]
-    unloaded_spinup_cap: Option<bool>,
-    #[arg(long)]
-    airborne_iq_cap: Option<bool>,
-    #[arg(long)]
-    early_hv_pushback: Option<bool>,
-    #[arg(long)]
-    aided_ahrs: Option<bool>,
-    #[arg(long)]
-    aided_ahrs_strength: Option<f32>,
-    #[arg(long)]
-    slip_tc: Option<bool>,
-    #[arg(long)]
-    slip_tc_threshold: Option<f32>,
-    #[arg(long)]
-    slip_tc_derate: Option<f32>,
-    #[arg(long)]
-    auto_calibrate_ka: Option<bool>,
-    #[arg(long)]
-    hv_margin_v: Option<f32>,
-    #[arg(long)]
-    ff_load_gain: Option<f32>,
-    #[arg(long)]
-    ff_hit_gain: Option<f32>,
-    #[arg(long)]
-    calibration_id: Option<u32>,
-    #[arg(long)]
-    wheel_radius_m: Option<f32>,
-    #[arg(long)]
-    mass_kg: Option<f32>,
-    #[arg(long)]
-    torque_constant: Option<f32>,
-    #[arg(long)]
-    a_rr: Option<f32>,
-    #[arg(long)]
-    aero_drag: Option<f32>,
-    #[arg(long)]
-    tau_s: Option<f32>,
-    #[arg(long, alias = "load-gain", alias = "k-a")]
-    load_gain_up: Option<f32>,
-    #[arg(long)]
-    load_gain_down: Option<f32>,
-    #[arg(long)]
-    load_bump_gain: Option<f32>,
-    #[arg(long)]
-    k_v: Option<f32>,
-    #[arg(long)]
-    deadband: Option<f32>,
-    #[arg(long, alias = "theta-load-max", alias = "theta-max-deg")]
-    theta_load_max_up: Option<f32>,
-    #[arg(long)]
-    theta_load_max_down: Option<f32>,
-    #[arg(long)]
-    rate_deg_s: Option<f32>,
-    #[arg(long)]
-    release_rate_deg_s: Option<f32>,
-    #[arg(long)]
-    theta_load_reversal_boost: Option<f32>,
-    #[arg(long, allow_hyphen_values = true)]
-    load_speed_boost: Option<f32>,
-    #[arg(long)]
-    load_steep_ramp: Option<f32>,
-    #[arg(long)]
-    min_speed_m_s: Option<f32>,
-    /// Seed `wheel_radius_m` and `torque_constant` physics prior from motor/wheel geometry.
-    #[arg(long)]
-    seed_ka_prior: bool,
-    /// Loaded wheel diameter in meters (for `--seed-ka-prior`, e.g. `0.2921` for 11.5").
-    #[arg(long)]
-    wheel_diameter_m: Option<f32>,
-    /// Total motor magnetic poles (for `--seed-ka-prior`, e.g. `30`, not pole pairs).
-    #[arg(long)]
-    motor_poles: Option<u16>,
-    /// Drivetrain gear reduction ratio (for `--seed-ka-prior`, default `1.0`).
-    #[arg(long)]
-    gear_ratio: Option<f32>,
-    /// FOC motor flux linkage in Webers (for `--seed-ka-prior`, e.g. `0.027`).
-    #[arg(long)]
-    flux_linkage_wb: Option<f32>,
-    #[arg(long)]
-    reset_defaults: bool,
     #[command(flatten)]
     device: DeviceArgs,
 }
@@ -553,48 +349,6 @@ struct QmlReadArgs {
     device: DeviceArgs,
 }
 
-#[derive(Debug, Clone, PartialEq, Args)]
-struct KeelConfigArgs {
-    #[arg(long)]
-    radius_m: Option<f32>,
-    #[arg(long)]
-    kt: Option<f32>,
-    #[arg(long)]
-    mass_kg: Option<f32>,
-    #[arg(long)]
-    wheel_inertia: Option<f32>,
-    #[arg(long)]
-    posture_gain: Option<f32>,
-    #[arg(long)]
-    drive_a: Option<f32>,
-    #[arg(long)]
-    brake_a: Option<f32>,
-    #[arg(long)]
-    discharge_a: Option<f32>,
-    #[arg(long)]
-    charge_a: Option<f32>,
-    #[arg(long)]
-    min_v: Option<f32>,
-    #[arg(long)]
-    max_v: Option<f32>,
-    #[arg(long)]
-    pole_pairs: Option<u16>,
-    #[arg(long, value_parser = ["physical", "integral"])]
-    eq_mode: Option<String>,
-    #[command(flatten)]
-    device: DeviceArgs,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct KeelTraceArgs {
-    #[arg(long, default_value = "keel-trace.csv")]
-    output: PathBuf,
-    #[arg(long)]
-    resume: bool,
-    #[command(flatten)]
-    device: DeviceArgs,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct PackageEraseArgs {
     #[command(flatten)]
@@ -611,22 +365,61 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    match parse_args(args) {
-        Ok(Command::Scan(args)) => discovery::run_scan(args),
-        Ok(Command::Build(args)) => packages::run_build(args),
-        Ok(Command::ElfAudit(args)) => packages::run_elf_audit(&args),
-        Ok(Command::SizeReport(args)) => packages::run_size_report(args),
-        Ok(Command::PackagePack(command)) => packages::run_package_pack(&command),
-        Ok(Command::AudioBeep(command)) => probes::run_audio_beep(command),
-        Ok(Command::Probe(command)) => probes::run_probe(command),
-        Ok(Command::CustomAppData(command)) => probes::run_custom_app_data(command),
-        Ok(Command::CustomConfig(command)) => probes::run_custom_config(command),
-        Ok(Command::FirmwareValues(command)) => probes::run_firmware_values(command),
-        Ok(Command::MotionLog {
+    run_os_args(
+        args.into_iter()
+            .map(|arg| std::ffi::OsString::from(arg.as_ref())),
+    )
+}
+
+/// Run CLI arguments without requiring them to be valid UTF-8.
+pub fn run_os_args<I>(args: I) -> ExitCode
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    let args = normalize_args(args);
+    if args.get(1).is_some_and(|arg| arg == "--local") {
+        if args.len() < 3 {
+            eprintln!("cargo vescpkg: usage: cargo vescpkg --local <namespace> <args...>");
+            return ExitCode::FAILURE;
+        }
+        return extensions::run_local(&args[2], &args[3..]);
+    }
+    match Cli::try_parse_from(args.iter()) {
+        Ok(cli) => run_command(cli.command),
+        Err(error) if error.kind() == clap::error::ErrorKind::InvalidSubcommand => {
+            let Some(name) = first_subcommand_token(&args) else {
+                return print_clap_error(error);
+            };
+            let forwarded_args = args
+                .iter()
+                .skip_while(|arg| arg != &name)
+                .skip(1)
+                .cloned()
+                .collect::<Vec<_>>();
+            extensions::run_legacy(name, &forwarded_args)
+        }
+        Err(error) => print_clap_error(error),
+    }
+}
+
+fn run_command(command: Command) -> ExitCode {
+    match command {
+        Command::Extensions(args) => extensions::run_discovery(args.json),
+        Command::Scan(args) => discovery::run_scan(args),
+        Command::Build(args) => packages::run_build(args),
+        Command::ElfAudit(args) => packages::run_elf_audit(&args),
+        Command::SizeReport(args) => packages::run_size_report(args),
+        Command::PackagePack(command) => packages::run_package_pack(&command),
+        Command::AudioBeep(command) => probes::run_audio_beep(command),
+        Command::Probe(command) => probes::run_probe(command),
+        Command::CustomAppData(command) => probes::run_custom_app_data(command),
+        Command::CustomConfig(command) => probes::run_custom_config(command),
+        Command::FirmwareValues(command) => probes::run_firmware_values(command),
+        Command::MotionLog {
             device,
             output,
             samples,
-        }) => match device.try_into_loopback_target() {
+        } => match device.try_into_loopback_target() {
             Err(error) => {
                 eprintln!("Motion capture failed: {error}");
                 ExitCode::FAILURE
@@ -642,42 +435,50 @@ where
                 }
             },
         },
-        Ok(Command::FirmwareImu(command)) => probes::run_firmware_imu(command),
-        Ok(Command::FobLog(command)) => fob::run_fob_log(command),
-        Ok(Command::FobTrailConfig(command)) => fob::run_fob_trail_config(command),
-        Ok(Command::FobTrailLog(command)) => fob::run_fob_trail_log(command),
-        Ok(Command::FobTrailDump(command)) => fob::run_fob_trail_dump(command),
-        Ok(Command::FobContactLog(command)) => fob::run_fob_contact_log(command),
-        Ok(Command::FobContactDump(command)) => fob::run_fob_contact_dump(command),
-        Ok(Command::KeelStatus(command)) => keel::run_status(command),
-        Ok(Command::KeelConfig(command)) => keel::run_config(command),
-        Ok(Command::KeelTrace(command)) => keel::run_trace(command),
-        Ok(Command::LispStats(command)) => probes::run_lisp_stats(command),
-        Ok(Command::QmlRead(command)) => qml::run_qml_read(&command),
-        Ok(Command::ControlLoopProbe(command)) => probes::run_control_loop_probe(command),
-        Ok(Command::ControlLoopDeploy(command)) => packages::run_control_loop_deploy(command),
-        Ok(Command::Deploy(command)) => packages::run_deploy(command),
-        Ok(Command::PackageInstall(command)) => packages::run_package_install(command),
-        Ok(Command::ErasePackage(command)) => packages::run_package_erase(command),
-        Err(error) => {
-            let exit_code = u8::try_from(error.exit_code()).unwrap_or(2);
-            let _ = error.print();
-            ExitCode::from(exit_code)
-        }
+        Command::FirmwareImu(command) => probes::run_firmware_imu(command),
+        Command::LispStats(command) => probes::run_lisp_stats(command),
+        Command::QmlRead(command) => qml::run_qml_read(&command),
+        Command::ControlLoopProbe(command) => probes::run_control_loop_probe(command),
+        Command::ControlLoopDeploy(command) => packages::run_control_loop_deploy(command),
+        Command::Deploy(command) => packages::run_deploy(command),
+        Command::PackageInstall(command) => packages::run_package_install(command),
+        Command::ErasePackage(command) => packages::run_package_erase(command),
     }
 }
 
+fn print_clap_error(error: clap::Error) -> ExitCode {
+    let exit_code = u8::try_from(error.exit_code()).unwrap_or(2);
+    let _ = error.print();
+    ExitCode::from(exit_code)
+}
+
+fn normalize_args<I>(args: I) -> Vec<std::ffi::OsString>
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    let mut args = args.into_iter().collect::<Vec<_>>();
+    if args.get(1).is_some_and(|arg| arg == "vescpkg") {
+        args.remove(1);
+    }
+    args
+}
+
+#[cfg(test)]
 fn parse_args<I, S>(args: I) -> Result<Command, clap::Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let mut args = args
-        .into_iter()
-        .map(|arg| arg.as_ref().to_owned())
-        .collect::<Vec<_>>();
-    if args.get(1).is_some_and(|arg| arg == "vescpkg") {
-        args.remove(1);
-    }
+    let args = normalize_args(
+        args.into_iter()
+            .map(|arg| std::ffi::OsString::from(arg.as_ref())),
+    );
     Cli::try_parse_from(args).map(|cli| cli.command)
+}
+
+fn first_subcommand_token(args: &[std::ffi::OsString]) -> Option<&std::ffi::OsStr> {
+    args.iter()
+        .skip(1)
+        .find(|arg| !arg.to_string_lossy().starts_with('-'))
+        .map(std::ffi::OsString::as_os_str)
 }
