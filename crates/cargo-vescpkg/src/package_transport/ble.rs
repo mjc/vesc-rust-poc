@@ -509,14 +509,15 @@ impl BtlePackageInstallTransport {
                 return Err(error);
             }
         };
+        let firmware_version = (fw_info.version.major(), fw_info.version.minor());
         session.fw_info = Some(fw_info);
         if let SessionLink::Ble { peripheral, .. } = &session.link {
             self.runtime.block_on(refresh_ble_mtu_if_needed(peripheral));
         }
         reporter.info(&format!(
             "Connected (firmware {}.{}, {})",
-            fw_info.version.major(),
-            fw_info.version.minor(),
+            firmware_version.0,
+            firmware_version.1,
             session.transport_chunk_summary(),
         ));
         *self.session.borrow_mut() = Some(session);
@@ -1089,7 +1090,7 @@ where
     }
 }
 
-async fn open_ble_session(
+pub(super) async fn open_ble_session(
     target: LoopbackTarget,
     expected_peripheral_id: Option<PeripheralId>,
     runtime: Handle,

@@ -704,6 +704,7 @@ dependencies = [
  "cargo-vescpkg",
  "flate2",
  "keel-core",
+ "keel-protocol",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",
@@ -714,6 +715,13 @@ name = "keel-core"
 version = "0.1.0"
 dependencies = [
  "vescpkg-rs-units",
+]
+
+[[package]]
+name = "keel-protocol"
+version = "0.1.0"
+dependencies = [
+ "vesc-protocol",
 ]
 
 [[package]]
@@ -1490,6 +1498,7 @@ name = "vesc-protocol"
 version = "0.1.0"
 dependencies = [
  "no-panic",
+ "vescpkg-derive",
 ]
 
 [[package]]

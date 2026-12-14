@@ -51,8 +51,56 @@ pub mod buffer;
 #[cfg(feature = "control-loop")]
 pub mod control_loop;
 mod declaration_macros;
+mod wire_support;
 
 pub use buffer::{BeReader, BeWriter, CursorError, LeReader, LeWriter, ReadBoolError};
+/// Derive fixed-layout wire encoding and decoding without linking firmware crates.
+///
+/// ```
+/// use vesc_protocol::{VescMessage, wire_enum};
+///
+/// wire_enum! {
+///     pub enum Mode {
+///         Idle = 0,
+///         Active = 1,
+///     }
+/// }
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, VescMessage)]
+/// #[vesc_message(id = 0x2a, endian = "be")]
+/// struct Status {
+///     #[vesc_message(wire = u8)]
+///     mode: Mode,
+///     #[vesc_message(scale = 10.0, wire = i16)]
+///     voltage: f32,
+///     #[vesc_message(float32_auto)]
+///     current: f32,
+/// }
+///
+/// let msg = Status {
+///     mode: Mode::Active,
+///     voltage: 50.4,
+///     current: 12.5,
+/// };
+/// let bytes = msg.to_wire_bytes();
+/// assert_eq!(bytes.len(), Status::WIRE_LEN);
+/// assert_eq!(Status::decode(&bytes), Some(msg));
+/// assert_eq!(Status::decode(&[0x2a, 99, 0, 0, 0, 0, 0, 0]), None);
+/// ```
+#[cfg(feature = "derive")]
+pub use vescpkg_derive::VescProtocolMessage as VescMessage;
+pub use wire_support::CustomConfigScaledValue;
+
+/// Hidden runtime helpers called by `#[derive(vesc_protocol::VescMessage)]`.
+#[doc(hidden)]
+pub mod __wire_support {
+    pub use crate::buffer::{float32_auto_bits, saturating_round_f32_to_i16};
+    pub use crate::wire_support::{
+        IntoOption, decode_float32_auto, i32_to_f32, into_option, saturating_round_f32_to_i8,
+        saturating_round_f32_to_i32, saturating_round_f32_to_u8, saturating_round_f32_to_u16,
+        saturating_round_f32_to_u32, u32_to_f32,
+    };
+}
 
 /// Error returned when a wire byte does not match a known [`wire_enum!`] variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

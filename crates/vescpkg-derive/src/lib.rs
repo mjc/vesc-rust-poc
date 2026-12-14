@@ -30,6 +30,8 @@ use syn::{DeriveInput, parse_macro_input};
 /// # Field attributes (`#[vesc_message(...)]`)
 /// - Primitives (`bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `[u8; N]`) need no
 ///   attribute. `bool` encodes as `0`/`1` and decodes strictly (`0` or `1`; other bytes return `None`).
+/// - `nested`: delegate to a nested field type implementing `WIRE_LEN`, `encode`, and `decode`.
+/// - `float32_auto`: VESC compact 32-bit float encoding on an `f32` field.
 /// - `wire = u8 | i8 | u16 | i16 | u32 | i32 | f32`: wire representation for newtypes/enums or
 ///   scaled floats. Defaults to `Wire::from(val)` on encode and `Field::try_from(raw).ok()?` on decode.
 /// - `scale = 100.0`: VESC scaled float codec (rounds and saturates `val * scale` into `wire`,
@@ -43,6 +45,19 @@ use syn::{DeriveInput, parse_macro_input};
 pub fn derive_vesc_message(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     message::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derive fixed-layout wire encoding and decoding for a VESC message struct using `::vesc_protocol`.
+///
+/// This entrypoint behaves identically to [`VescMessage`], except its default runtime helper
+/// crate path is `::vesc_protocol` rather than `::vescpkg_rs` (still overridable with
+/// `#[vesc_message(crate = ...)]`).
+#[proc_macro_derive(VescProtocolMessage, attributes(vesc_message))]
+pub fn derive_vesc_protocol_message(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    message::expand_protocol(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

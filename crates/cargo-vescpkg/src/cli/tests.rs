@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::{
     BuildArgs, Command, DeployArgs, DeviceArgs, PackageCompression, PackageEraseArgs,
-    PackageInstallArgs, PackagePackArgs, parse_args,
+    PackageInstallArgs, PackagePackArgs, discovery::ScanOutputFormat, parse_args,
 };
 
 #[test]
@@ -70,6 +70,56 @@ fn parse_args_accepts_the_cargo_subcommand_shim() {
     .expect("parse Cargo subcommand invocation");
 
     assert!(matches!(command, Command::Build(_)));
+}
+
+#[test]
+fn parse_args_builds_a_bounded_device_scan() {
+    let Command::Scan(defaults) =
+        parse_args(["cargo-vescpkg", "scan"]).expect("parse default scan command")
+    else {
+        panic!("expected scan command");
+    };
+    assert_eq!(defaults.timeout_ms, 3000);
+    assert_eq!(defaults.format, ScanOutputFormat::Human);
+
+    let Command::Scan(jsonl) = parse_args([
+        "cargo-vescpkg",
+        "scan",
+        "--timeout-ms",
+        "12000",
+        "--format",
+        "jsonl",
+    ])
+    .expect("parse customized scan command") else {
+        panic!("expected scan command");
+    };
+    assert_eq!(jsonl.timeout_ms, 12000);
+    assert_eq!(jsonl.format, ScanOutputFormat::Jsonl);
+
+    let Command::Scan(json) = parse_args([
+        "cargo-vescpkg",
+        "scan",
+        "--format",
+        "json",
+        "--timeout-ms",
+        "100",
+    ])
+    .expect("parse lower-bound scan command") else {
+        panic!("expected scan command");
+    };
+    assert_eq!(json.timeout_ms, 100);
+    assert_eq!(json.format, ScanOutputFormat::Json);
+}
+
+#[test]
+fn parse_args_rejects_unbounded_or_invalid_scan_options() {
+    for timeout in ["0", "99", "60001", "65536"] {
+        assert!(
+            parse_args(["cargo-vescpkg", "scan", "--timeout-ms", timeout]).is_err(),
+            "timeout {timeout} should be rejected"
+        );
+    }
+    assert!(parse_args(["cargo-vescpkg", "scan", "--format", "yaml"]).is_err());
 }
 
 #[test]

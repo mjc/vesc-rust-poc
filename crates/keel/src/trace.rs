@@ -73,23 +73,6 @@ pub(super) enum TraceRequest {
     Resume { id: u32 },
 }
 
-impl TraceRequest {
-    pub(super) fn parse(action: &[u8]) -> Option<Self> {
-        match action {
-            [6] => Some(Self::Summary),
-            [7, a, b, c, d, lo, hi] => Some(Self::Page {
-                id: u32::from_le_bytes([*a, *b, *c, *d]),
-                start: u16::from_le_bytes([*lo, *hi]),
-                count: 2,
-            }),
-            [8, a, b, c, d] => Some(Self::Resume {
-                id: u32::from_le_bytes([*a, *b, *c, *d]),
-            }),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum CaptureState {
     #[default]

@@ -190,6 +190,10 @@ pub(crate) fn default_crate_path() -> Path {
     syn::parse_quote!(::vescpkg_rs)
 }
 
+pub(crate) fn default_protocol_crate_path() -> Path {
+    syn::parse_quote!(::vesc_protocol)
+}
+
 #[derive(Clone)]
 pub(crate) struct ParsedF32 {
     pub(crate) tokens: TokenStream,

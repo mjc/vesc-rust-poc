@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::package_format::PackageCompression;
 
+mod discovery;
 mod fob;
 mod keel;
 mod packages;
@@ -29,6 +30,8 @@ struct Cli {
 
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum Command {
+    /// Discover nearby VESC BLE and USB serial devices.
+    Scan(discovery::ScanArgs),
     Build(BuildArgs),
     #[command(name = "elf-audit")]
     ElfAudit(ElfAuditArgs),
@@ -606,6 +609,7 @@ where
     S: AsRef<str>,
 {
     match parse_args(args) {
+        Ok(Command::Scan(args)) => discovery::run_scan(args),
         Ok(Command::Build(args)) => packages::run_build(args),
         Ok(Command::ElfAudit(args)) => packages::run_elf_audit(&args),
         Ok(Command::SizeReport(args)) => packages::run_size_report(args),

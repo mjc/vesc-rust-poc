@@ -30,6 +30,8 @@ fn parses_fw_version_replies() {
                 major: 75,
                 minor: 15,
             },
+            hw_name: "VESC".to_owned(),
+            uuid: vec![0; 12],
             hw_type: HwType::VescBms,
             custom_config_num: 0,
             qml_app_flags: 1,
@@ -52,6 +54,8 @@ fn parses_fw_version_replies() {
         parsed,
         FwVersionInfo {
             version: FirmwareVersion { major: 7, minor: 0 },
+            hw_name: "Thor300".to_owned(),
+            uuid: vec![0; 12],
             hw_type: HwType::Vesc,
             custom_config_num: 1,
             qml_app_flags: 1,
@@ -170,6 +174,72 @@ fn parses_lisp_stats_reply_from_vesc_layout() {
     assert!((stats.memory_usage() - 30.0).abs() < f32::EPSILON);
     assert!((stats.stack_usage() - 40.0).abs() < f32::EPSILON);
     assert_eq!(stats.result(), 0);
+}
+
+#[test]
+fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_index() {
+    struct ClientResponder {
+        tx: mpsc::Sender<Vec<u8>>,
+        decoder: PacketDecoder,
+    }
+    impl std::io::Write for ClientResponder {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            for packet in self.decoder.push(bytes).expect("decode client request") {
+                let Some(command) = packet.first().copied() else {
+                    continue;
+                };
+                let reply = match command {
+                    COMM_LISP_GET_STATS => {
+                        vec![command, 0x03, 0xe8, 0x07, 0xd0, 0x0b, 0xb8, 0x0f, 0xa0, 0]
+                    }
+                    COMM_LISP_SET_RUNNING => vec![command, 1],
+                    COMM_LISP_ERASE_CODE => vec![command, 0],
+                    super::COMM_GET_CUSTOM_CONFIG => vec![command, 2, 0xaa, 0x55],
+                    super::COMM_CUSTOM_APP_DATA => vec![command, 0x12, 0x34],
+                    other => panic!("unexpected host client command: {other}"),
+                };
+                self.tx
+                    .send(encode_packet(&reply))
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::BrokenPipe, error))?;
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (device_tx, host_rx) = mpsc::channel();
+    let mut session = super::open_serial_stream_session(
+        Box::new(ChannelReader::new(host_rx, Duration::from_millis(10))),
+        Box::new(ClientResponder {
+            tx: device_tx,
+            decoder: PacketDecoder::default(),
+        }),
+    );
+
+    assert_eq!(session.lisp_stats().expect("Lisp stats").cpu_usage(), 10.0);
+    session.lisp_set_running(true).expect("positive Lisp ACK");
+    assert_eq!(
+        session
+            .custom_config_bytes(2)
+            .expect("matching custom-config index"),
+        [0xaa, 0x55]
+    );
+    let mismatched = session
+        .custom_config_bytes(3)
+        .expect_err("mismatched custom-config index must fail");
+    assert_eq!(mismatched.step(), super::VescClientFailure::ProtocolDecode);
+    let rejected = session
+        .lisp_erase()
+        .expect_err("negative Lisp ACK must fail");
+    assert_eq!(rejected.step(), super::VescClientFailure::ProtocolDecode);
+    assert_eq!(
+        session.app_data_exchange(&[0xaa]).expect("app-data reply"),
+        [0x12, 0x34]
+    );
+    session.disconnect().expect("close serial session");
 }
 
 #[test]

@@ -20,6 +20,7 @@ test-support = ["vescpkg-rs/test-support"]
 
 [dependencies]
 keel-core = { path = "../keel-core" }
+keel-protocol = { path = "../keel-protocol" }
 vesc-protocol = { path = "../vesc-protocol" }
 vescpkg-rs = { path = "../vescpkg-rs", default-features = false, features = ["global-allocator", "in-place-init", "macros", "math", "panic-never"] }
 

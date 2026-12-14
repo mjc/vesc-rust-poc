@@ -8,6 +8,73 @@ use crate::loopback::LoopbackTarget;
 
 const VESC_BLE_UART_SERVICE_UUID: Uuid = Uuid::from_u128(0x6e40_0001_b5a3_f393_e0a9_e50e_24dc_ca9e);
 
+/// Transport over which a VESC device was discovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DiscoveryTransport {
+    /// Bluetooth Low Energy VESC UART.
+    Ble,
+    /// USB serial VESC UART.
+    UsbSerial,
+}
+
+/// A VESC candidate found during host discovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredDevice {
+    transport: DiscoveryTransport,
+    name: Option<String>,
+    address_or_path: String,
+    rssi: Option<i16>,
+    matched_vesc_identifier: bool,
+}
+
+impl DiscoveredDevice {
+    pub(crate) fn new(
+        transport: DiscoveryTransport,
+        name: Option<String>,
+        address_or_path: String,
+        rssi: Option<i16>,
+        matched_vesc_identifier: bool,
+    ) -> Self {
+        Self {
+            transport,
+            name,
+            address_or_path,
+            rssi,
+            matched_vesc_identifier,
+        }
+    }
+    /// Return the transport used by this candidate.
+    #[must_use]
+    pub const fn transport(&self) -> DiscoveryTransport {
+        self.transport
+    }
+    /// Return the advertised BLE name, if available.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    /// Return the BLE address or USB serial device path.
+    #[must_use]
+    pub fn address_or_path(&self) -> &str {
+        &self.address_or_path
+    }
+    /// Return the received signal strength in dBm when BLE reported it.
+    #[must_use]
+    pub const fn rssi(&self) -> Option<i16> {
+        self.rssi
+    }
+    /// Return whether the candidate matched VESC's BLE UART identifier.
+    #[must_use]
+    pub const fn matched_vesc_identifier(&self) -> bool {
+        self.matched_vesc_identifier
+    }
+    /// Deterministic JSON representation for CLI output.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({"transport": match self.transport { DiscoveryTransport::Ble => "ble", DiscoveryTransport::UsbSerial => "usb-serial" }, "name": self.name, "address_or_path": self.address_or_path, "rssi": self.rssi, "matched_vesc_identifier": self.matched_vesc_identifier})
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DiscoveryError {
     InspectFailed,
@@ -81,6 +148,20 @@ fn target_matches_properties(
     address_matches || name_matches || service_matches
 }
 
+pub(crate) fn is_vesc_service(services: &[Uuid]) -> bool {
+    services.contains(&VESC_BLE_UART_SERVICE_UUID)
+}
+
+pub(crate) fn ble_candidate(
+    address: String,
+    name: Option<String>,
+    rssi: Option<i16>,
+    services: &[Uuid],
+) -> Option<DiscoveredDevice> {
+    is_vesc_service(services)
+        .then(|| DiscoveredDevice::new(DiscoveryTransport::Ble, name, address, rssi, true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{target_matches_properties, vesc_tool_scan_filter};
@@ -135,5 +216,26 @@ mod tests {
             Some("something-else"),
             &[service_uuid],
         ));
+    }
+
+    #[test]
+    fn extracts_only_ble_candidates_advertising_vesc_uart_service() {
+        let service = Uuid::from_u128(0x6e40_0001_b5a3_f393_e0a9_e50e_24dc_ca9e);
+        let candidate = super::ble_candidate(
+            "AA:BB".to_owned(),
+            Some("VESC".to_owned()),
+            Some(-48),
+            &[service],
+        );
+        assert_eq!(
+            candidate.as_ref().map(super::DiscoveredDevice::transport),
+            Some(super::DiscoveryTransport::Ble)
+        );
+        assert_eq!(
+            candidate.as_ref().and_then(super::DiscoveredDevice::rssi),
+            Some(-48)
+        );
+        assert!(candidate.is_some_and(|device| device.matched_vesc_identifier()));
+        assert!(super::ble_candidate("AA:BB".to_owned(), None, None, &[]).is_none());
     }
 }

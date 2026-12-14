@@ -185,23 +185,23 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
         u16::from_le_bytes([header[12], header[13]]) as usize,
         capacity
     );
-    let mut page = [0; 7];
-    page[0] = 7;
-    page[1..5].copy_from_slice(&header[8..12]);
+    let id = u32::from_le_bytes(header[8..12].try_into().unwrap());
     let data = trace
-        .packet(super::super::trace::TraceRequest::parse(&page).unwrap())
+        .packet(super::super::trace::TraceRequest::Page {
+            id,
+            start: 0,
+            count: 2,
+        })
         .unwrap();
     assert_eq!(u32::from_le_bytes(data[16..20].try_into().unwrap()), 3);
     assert!(
         trace
-            .packet(super::super::trace::TraceRequest::parse(b"\x08\0\0\0\0").unwrap())
+            .packet(super::super::trace::TraceRequest::Resume { id: 0 })
             .is_none()
     );
-    let mut resume = [8, 0, 0, 0, 0];
-    resume[1..].copy_from_slice(&header[8..12]);
     assert!(
         trace
-            .packet(super::super::trace::TraceRequest::parse(&resume).unwrap())
+            .packet(super::super::trace::TraceRequest::Resume { id })
             .is_some()
     );
 

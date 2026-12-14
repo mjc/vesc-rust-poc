@@ -10,10 +10,14 @@ workspace = true
 
 [features]
 default = []
+derive = ["dep:vescpkg-derive"]
 fmt = []
 ble-loopback = []
 audio-smoke = []
 control-loop = []
+
+[dependencies]
+vescpkg-derive = { path = "../vescpkg-derive", optional = true }
 
 [target.'cfg(target_arch = "arm")'.dependencies]
 no-panic = "0.1.37"

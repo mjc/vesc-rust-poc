@@ -76,6 +76,48 @@ fn is_vesc_usb_port(info: &SerialPortInfo) -> bool {
         || (usb.vid == ESP32_USB_VID && usb.pid == ESP32_JTAG_PID)
 }
 
+fn is_transient_io_error(kind: ErrorKind) -> bool {
+    kind == ErrorKind::WouldBlock || kind == ErrorKind::TimedOut || kind == ErrorKind::Interrupted
+}
+
+fn should_pause_after_io_error(kind: ErrorKind) -> bool {
+    kind == ErrorKind::WouldBlock || kind == ErrorKind::TimedOut
+}
+
+pub(super) fn discovered_usb_ports(
+    ports: &[SerialPortInfo],
+) -> Vec<crate::ble_discovery::DiscoveredDevice> {
+    let candidates: Vec<&SerialPortInfo> =
+        ports.iter().filter(|info| is_vesc_usb_port(info)).collect();
+    let mut selected: Vec<&SerialPortInfo> = candidates
+        .iter()
+        .copied()
+        .filter(|info| {
+            !info
+                .port_name
+                .strip_prefix("/dev/tty.")
+                .is_some_and(|suffix| {
+                    candidates
+                        .iter()
+                        .any(|other| other.port_name.strip_prefix("/dev/cu.") == Some(suffix))
+                })
+        })
+        .collect();
+    selected.sort_by(|left, right| left.port_name.cmp(&right.port_name));
+    selected
+        .into_iter()
+        .map(|info| {
+            crate::ble_discovery::DiscoveredDevice::new(
+                crate::ble_discovery::DiscoveryTransport::UsbSerial,
+                info.port_name.clone().into(),
+                info.port_name.clone(),
+                None,
+                true,
+            )
+        })
+        .collect()
+}
+
 pub(super) fn select_usb_vesc_port(
     ports: &[SerialPortInfo],
 ) -> Result<String, PackageInstallError> {
@@ -144,18 +186,13 @@ pub(super) fn write_serial_packet(
                 ));
             }
             Ok(count) => written += count,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) =>
-            {
+            Err(error) if is_transient_io_error(error.kind()) => {
                 if Instant::now() >= deadline {
                     return Err(PackageInstallError::Device(
                         "timed out waiting for serial write".to_owned(),
                     ));
                 }
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
+                if should_pause_after_io_error(error.kind()) {
                     thread::sleep(Duration::from_millis(2));
                 }
             }
@@ -307,27 +344,13 @@ pub(super) fn open_polled_serial_session<T: PolledSerialPort>(port: T) -> VescSe
                         match guard.read(&mut buffer[..max_read]) {
                             Ok(0) => PollRead::Closed,
                             Ok(count) => PollRead::Data(buffer[..count].to_vec()),
-                            Err(error)
-                                if matches!(
-                                    error.kind(),
-                                    ErrorKind::TimedOut
-                                        | ErrorKind::Interrupted
-                                        | ErrorKind::WouldBlock
-                                ) =>
-                            {
+                            Err(error) if is_transient_io_error(error.kind()) => {
                                 PollRead::Transient
                             }
                             Err(_) => PollRead::Closed,
                         }
                     }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
-                        ) =>
-                    {
-                        PollRead::Transient
-                    }
+                    Err(error) if is_transient_io_error(error.kind()) => PollRead::Transient,
                     Err(_) => PollRead::Closed,
                 }
             };
@@ -374,11 +397,7 @@ pub(super) fn open_serial_stream_session(
                         break;
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
-                    ) => {}
+                Err(error) if is_transient_io_error(error.kind()) => {}
                 Err(_) => break,
             }
         }
