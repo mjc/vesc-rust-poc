@@ -377,6 +377,18 @@ fn write_bytes_at_rejects_address_overflow_without_partial_writes() {
         Err(EepromError::AddressOverflow)
     );
     assert_eq!(eeprom.read(start), None);
+
+    let header_only_offset = EepromWordOffset::from_index(10);
+    let header_only = [0xde, 0xad, 0xbe, 0xef];
+    assert!(
+        eeprom
+            .write_signature_committed_image_at(header_only_offset, &header_only)
+            .is_ok()
+    );
+    assert_eq!(
+        eeprom.read_image_at::<4>(header_only_offset),
+        Ok(header_only)
+    );
 }
 
 #[test]

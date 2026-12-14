@@ -432,29 +432,32 @@ fn run_aux_housekeeping_step(
     odometer: OdometerMeters,
     system_time_ticks: TimestampTicks,
 ) {
-    let finish = ctx.with_state_mut(|state| {
-        let backup_due = state.aux_backup_attempt_due(odometer, system_time_ticks);
-        let refresh_motor_config =
-            !backup_due && state.aux_motor_config_refresh_due(system_time_ticks);
-        (backup_due, refresh_motor_config)
-    });
-    let (backup_due, mut refresh_motor_config) = finish.unwrap_or((false, false));
-    if backup_due {
-        let stored = ctx.with_effects(|effects| effects.inputs().store_backup().is_ok());
-        refresh_motor_config = ctx
-            .with_state_mut(|state| {
-                state.record_aux_backup_result_at(odometer, stored, system_time_ticks);
-                state.aux_motor_config_refresh_due(system_time_ticks)
-            })
-            .unwrap_or(false);
-    }
-    if refresh_motor_config {
-        let firmware = ctx.firmware();
-        let telemetry = firmware.telemetry();
-        let config = snapshot_motor_config(&telemetry, firmware.settings());
-        let _ = ctx.with_state_mut(|state| {
-            state.finish_aux_motor_config_refresh(config, system_time_ticks);
-        });
+    use super::state::{AuxBackupOutcome, AuxHousekeepingPlan, AuxMotorConfigRefresh};
+
+    let plan = ctx
+        .with_state(|state| state.plan_aux_housekeeping(odometer, system_time_ticks))
+        .unwrap_or(AuxHousekeepingPlan::Idle);
+    let refresh_motor_config = match plan {
+        AuxHousekeepingPlan::AttemptBackup(pending) => {
+            let outcome = ctx.with_effects(|effects| {
+                AuxBackupOutcome::from_store_result(&effects.inputs().store_backup())
+            });
+            ctx.with_state_mut(|state| state.finish_aux_backup(pending, outcome))
+                .unwrap_or(AuxMotorConfigRefresh::Skip)
+        }
+        AuxHousekeepingPlan::RefreshMotorConfig => AuxMotorConfigRefresh::Due,
+        AuxHousekeepingPlan::Idle => AuxMotorConfigRefresh::Skip,
+    };
+    match refresh_motor_config {
+        AuxMotorConfigRefresh::Due => {
+            let firmware = ctx.firmware();
+            let telemetry = firmware.telemetry();
+            let config = snapshot_motor_config(&telemetry, firmware.settings());
+            let _ = ctx.with_state_mut(|state| {
+                state.finish_aux_motor_config_refresh(config, system_time_ticks);
+            });
+        }
+        AuxMotorConfigRefresh::Skip => {}
     }
 }
 

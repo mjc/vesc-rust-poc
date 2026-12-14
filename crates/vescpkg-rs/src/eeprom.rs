@@ -1080,23 +1080,29 @@ impl<'effects> Eeprom<'effects> {
     /// represented, or [`EepromError::FirmwareRejected`] when firmware rejects
     /// any word write.
     pub fn write_bytes_at(self, start: EepromWordOffset, bytes: &[u8]) -> Result<(), EepromError> {
-        if let Some(last_index) = bytes.len().div_ceil(EepromWord::BYTE_LEN).checked_sub(1) {
-            let _ = start.checked_add(last_index)?.checked_address()?;
+        let Some(word_count) =
+            core::num::NonZeroUsize::new(bytes.len().div_ceil(EepromWord::BYTE_LEN))
+        else {
+            return Ok(());
+        };
+        let range = EepromRange::try_new(start, word_count.get())
+            .map_err(|_| EepromError::AddressOverflow)?;
+        self.write_byte_chunks(range.offsets(), bytes)
+    }
+
+    fn write_byte_chunks(
+        self,
+        offsets: impl Iterator<Item = EepromAddress>,
+        bytes: &[u8],
+    ) -> Result<(), EepromError> {
+        for (address, chunk) in offsets.zip(bytes.chunks(EepromWord::BYTE_LEN)) {
+            let mut word = [0; EepromWord::BYTE_LEN];
+            for (dst, src) in word.iter_mut().zip(chunk) {
+                *dst = *src;
+            }
+            self.write(address.as_offset(), EepromWord::from_le_bytes(word))?;
         }
-        bytes
-            .chunks(EepromWord::BYTE_LEN)
-            .enumerate()
-            .try_for_each(|(index, bytes)| {
-                let offset = start.checked_add(index)?;
-                let mut word = [0; EepromWord::BYTE_LEN];
-                let word_bytes = word
-                    .get_mut(..bytes.len())
-                    .ok_or(EepromError::AddressOverflow)?;
-                for (dst, src) in word_bytes.iter_mut().zip(bytes) {
-                    *dst = *src;
-                }
-                self.write(offset, EepromWord::from_le_bytes(word))
-            })
+        Ok(())
     }
 
     /// Store an owned fixed-size byte image at offset zero.
@@ -1151,24 +1157,19 @@ impl<'effects> Eeprom<'effects> {
         start: EepromWordOffset,
         image: &[u8],
     ) -> Result<(), EepromError> {
-        let signature = <[u8; EepromWord::BYTE_LEN]>::try_from(
-            image
-                .get(..EepromWord::BYTE_LEN)
-                .ok_or(EepromError::ImageTooShort)?,
-        )
-        .map_err(|_| EepromError::ImageTooShort)?;
-        let payload = image
-            .get(EepromWord::BYTE_LEN..)
+        let (&signature, payload) = image
+            .split_first_chunk::<{ EepromWord::BYTE_LEN }>()
             .ok_or(EepromError::ImageTooShort)?;
-        if let Some(last_index) = image.len().div_ceil(EepromWord::BYTE_LEN).checked_sub(1) {
-            let _ = start.checked_add(last_index)?.checked_address()?;
-        }
-        self.write(start, EepromWord::from_u32(0))?;
-        if !payload.is_empty() {
-            let payload_start = start.checked_add(1)?;
-            self.write_bytes_at(payload_start, payload)?;
-        }
-        self.write(start, EepromWord::from_le_bytes(signature))
+        let range = EepromRange::try_new(start, image.len().div_ceil(EepromWord::BYTE_LEN))
+            .map_err(|_| EepromError::AddressOverflow)?;
+        let mut offsets = range.offsets();
+        let signature_address = offsets.next().ok_or(EepromError::ImageTooShort)?;
+        self.write(signature_address.as_offset(), EepromWord::from_u32(0))?;
+        self.write_byte_chunks(offsets, payload)?;
+        self.write(
+            signature_address.as_offset(),
+            EepromWord::from_le_bytes(signature),
+        )
     }
 
     /// Zero-pad a byte prefix and store it as one signature-committed fixed-size image.
