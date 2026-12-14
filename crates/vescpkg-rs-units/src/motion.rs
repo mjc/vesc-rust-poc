@@ -56,6 +56,8 @@ scalar_int_unit!(
     "tachometer steps"
 );
 
+const RADIANS_PER_DEGREE: f32 = core::f32::consts::PI / 180.0;
+const DEGREES_PER_RADIAN: f32 = 180.0 / core::f32::consts::PI;
 const RADIANS_PER_SECOND_PER_RPM: f32 = core::f32::consts::TAU / 60.0;
 
 impl Rpm {
@@ -69,28 +71,28 @@ impl Rpm {
 impl Angle {
     /// Create an angle value from radians.
     #[must_use]
-    pub const fn from_radians(value: f32) -> Self {
-        Self::from_degrees(value.to_degrees())
+    pub fn from_radians(value: f32) -> Self {
+        Self::from_degrees(value * DEGREES_PER_RADIAN)
     }
 
     /// Return this angle value in radians.
     #[must_use]
-    pub const fn as_radians(self) -> f32 {
-        self.as_degrees().to_radians()
+    pub fn as_radians(self) -> f32 {
+        self.as_degrees() * RADIANS_PER_DEGREE
     }
 }
 
 impl AngularVelocity {
     /// Create an angular velocity from radians per second.
     #[must_use]
-    pub const fn from_radians_per_second(value: f32) -> Self {
-        Self::from_degrees_per_second(value.to_degrees())
+    pub fn from_radians_per_second(value: f32) -> Self {
+        Self::from_degrees_per_second(value * DEGREES_PER_RADIAN)
     }
 
     /// Return this angular velocity in radians per second.
     #[must_use]
-    pub const fn as_radians_per_second(self) -> f32 {
-        self.as_degrees_per_second().to_radians()
+    pub fn as_radians_per_second(self) -> f32 {
+        self.as_degrees_per_second() * RADIANS_PER_DEGREE
     }
 }
 

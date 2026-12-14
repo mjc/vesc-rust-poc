@@ -9,6 +9,14 @@ use vescpkg_rs::{FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage
 
 const CAPACITY: usize = 448;
 
+fn quantize_nearest(value: f32) -> i16 {
+    if value.is_finite() {
+        quantize(value + 0.5_f32.copysign(value))
+    } else {
+        quantize(value)
+    }
+}
+
 enum Storage {
     Heap(Vec<u8>),
     Recorder(FirmwareDataRecorderBuffer),
@@ -184,8 +192,8 @@ impl Trace {
             time_us: time.as_micros(),
             period_us: quantize(s.dt.as_seconds() * 1e6),
             command_age_us: age,
-            pitch: quantize(s.pitch.as_radians() * 10_000.),
-            rate: quantize(s.rate.as_radians_per_second() * 1_000.),
+            pitch: quantize_nearest(s.pitch.as_radians() * 10_000.),
+            rate: quantize_nearest(s.rate.as_radians_per_second() * 1_000.),
             speed: quantize(s.speed.as_meters_per_second() * 1_000.),
             erpm: quantize(r.erpm.as_revolutions_per_minute()),
             iq: quantize(s.iq.as_amps() * 200.),

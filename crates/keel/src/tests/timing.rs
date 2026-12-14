@@ -126,8 +126,8 @@ fn status_pairs_both_angles_with_acquisition_across_clock_wrap() {
         assert_eq!(bytes.len(), 64);
         let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
         assert_eq!(word(8), reply.as_micros());
-        assert_eq!(word(32), (-pitch).to_degrees().to_bits());
-        assert_eq!(word(56), roll.to_degrees().to_bits());
+        assert_eq!(word(32), (-rig.input.sample.pitch).as_degrees().to_bits());
+        assert_eq!(word(56), rig.input.roll.as_degrees().to_bits());
         assert_eq!(word(60), acquired.as_micros());
         assert_eq!(rig.motor.calls.get(), 0);
     }
