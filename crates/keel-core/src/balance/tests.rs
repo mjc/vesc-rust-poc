@@ -1,4 +1,5 @@
 use super::{Bounds, BoundsError, Controller, Observation};
+use vescpkg_rs_units::{Angle, AngularVelocity, Current, Speed, VescSeconds};
 
 #[test]
 fn bounds_parse_guarantees_ordered_ranges_and_symmetric_authority() {
@@ -36,14 +37,14 @@ fn mirrored_histories_obey_changing_asymmetric_limits() {
     };
     let mut forward = Controller::default();
     let mut reverse = Controller::default();
-    let mut last = 0.;
+    let mut last = Current::ZERO;
     for _ in 0..10_000 {
         let sample = Observation {
-            pitch: draw() * 0.19,
-            rate: draw() * 2.,
-            speed: draw(),
-            iq: draw() * 45.,
-            dt: 0.00185 + draw() * 0.0002,
+            pitch: Angle::from_radians(draw() * 0.19),
+            rate: AngularVelocity::from_radians_per_second(draw() * 2.),
+            speed: Speed::from_meters_per_second(draw()),
+            iq: Current::from_amps(draw() * 45.),
+            dt: VescSeconds::from_seconds(0.00185 + draw() * 0.0002),
         };
         let mirror = Observation {
             pitch: -sample.pitch,
@@ -56,9 +57,9 @@ fn mirrored_histories_obey_changing_asymmetric_limits() {
         let opposite = Bounds::from_validated(-caps.high(), -caps.low());
         let amps = forward.update(sample, last, caps).unwrap();
         let mirrored = reverse.update(mirror, -last, opposite).unwrap();
-        assert!((caps.low()..=caps.high()).contains(&amps));
-        assert!((opposite.low()..=opposite.high()).contains(&mirrored));
-        assert!((amps + mirrored).abs() < 1e-5);
+        assert!((caps.low_current()..=caps.high_current()).contains(&amps));
+        assert!((opposite.low_current()..=opposite.high_current()).contains(&mirrored));
+        assert!((amps + mirrored).as_amps().abs() < 1e-5);
         last = amps;
     }
 }

@@ -1,14 +1,15 @@
 //! Compare the embedded bench controller with the original f64 solver.
 use super::Predictive;
 use keel_core::balance::{Bounds, Controller, Observation};
+use vescpkg_rs_units as vesc_units;
 
 fn observe(pitch: f32, rate: f32, speed: f32, iq: f32) -> Observation {
     Observation {
-        pitch,
-        rate,
-        speed,
-        iq,
-        dt: 0.002,
+        pitch: vesc_units::Angle::from_radians(pitch),
+        rate: vesc_units::AngularVelocity::from_radians_per_second(rate),
+        speed: vesc_units::Speed::from_meters_per_second(speed),
+        iq: vesc_units::Current::from_amps(iq),
+        dt: vesc_units::VescSeconds::from_seconds(0.002),
     }
 }
 
@@ -16,7 +17,7 @@ fn observe(pitch: f32, rate: f32, speed: f32, iq: f32) -> Observation {
 fn constrained_moves_follow_the_host_solver_with_delivered_feedback() {
     let mut control = Controller::default();
     let mut reference = Predictive::default();
-    let mut prev = 0.;
+    let mut prev = vesc_units::Current::ZERO;
     let mut peak = 0_f64;
     for tick in 0_u16..2500 {
         let t = f32::from(tick) * 0.002;
@@ -27,17 +28,18 @@ fn constrained_moves_follow_the_host_solver_with_delivered_feedback() {
             1. + 0.25 * (3. * t).sin(),
             5. * wave,
         );
-        let rotor = f64::from(sample.speed) / 0.1325 - f64::from(sample.rate);
+        let rotor = f64::from(sample.speed.as_meters_per_second()) / 0.1325
+            - f64::from(sample.rate.as_radians_per_second());
         let expected = reference.command(
-            sample.pitch.into(),
-            sample.rate.into(),
+            sample.pitch.as_radians().into(),
+            sample.rate.as_radians_per_second().into(),
             rotor,
-            sample.iq.into(),
+            sample.iq.as_amps().into(),
         );
         prev = control
             .update(sample, prev, Bounds::try_symmetric(60.).unwrap())
             .unwrap();
-        peak = peak.max((expected - f64::from(prev)).abs());
+        peak = peak.max((expected - f64::from(prev.as_amps())).abs());
     }
     assert!(peak < 0.08, "peak command error {peak}");
 }
@@ -46,13 +48,23 @@ fn constrained_moves_follow_the_host_solver_with_delivered_feedback() {
 fn solves_large_pitch_cases_where_the_tangent_breaks_down() {
     for sign in [-1_f32, 1.] {
         let s = observe(0.05 * sign, 0.5 * sign, 0., -10. * sign);
-        let exact = Predictive::default().command(s.pitch.into(), s.rate.into(), 0., s.iq.into());
+        let exact = Predictive::default().command(
+            s.pitch.as_radians().into(),
+            s.rate.as_radians_per_second().into(),
+            0.,
+            s.iq.as_amps().into(),
+        );
         let estimate = Controller::default()
-            .update(s, 0., Bounds::try_symmetric(60.).unwrap())
+            .update(
+                s,
+                vesc_units::Current::ZERO,
+                Bounds::try_symmetric(60.).unwrap(),
+            )
             .unwrap();
         assert!(
-            (exact - f64::from(estimate)).abs() < 0.02,
-            "{exact} vs {estimate}"
+            (exact - f64::from(estimate.as_amps())).abs() < 0.02,
+            "{exact} vs {}",
+            estimate.as_amps()
         );
     }
 }
@@ -63,19 +75,19 @@ fn fixture() -> (
 ) {
     use keel_core::lifecycle::{Electrical, Envelope, RawElectrical, RawEnvelope};
     let envelope = Envelope::parse(RawEnvelope {
-        drive_a: 25.,
-        brake_a: 18.,
-        min_v: 45.,
-        max_v: 65.,
-        max_motor_c: 85.,
-        max_fet_c: 75.,
+        drive: vesc_units::Current::from_amps(25.),
+        brake: vesc_units::Current::from_amps(18.),
+        min_voltage: vesc_units::Voltage::from_volts(45.),
+        max_voltage: vesc_units::Voltage::from_volts(65.),
+        max_motor_temp: vesc_units::Temperature::from_degrees_celsius(85.),
+        max_fet_temp: vesc_units::Temperature::from_degrees_celsius(75.),
         max_abs_duty: 0.8,
     })
     .unwrap();
     let electrical = Electrical::parse(RawElectrical {
-        volts: 59.9,
-        motor_c: 25.,
-        fet_c: 30.,
+        volts: vesc_units::Voltage::from_volts(59.9),
+        motor_temp: vesc_units::Temperature::from_degrees_celsius(25.),
+        fet_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         duty: 0.,
         traction: true,
         firmware_fault: false,
@@ -105,7 +117,10 @@ fn bench_pads(k: u32) -> keel_core::lifecycle::Pads {
     reason = "The device consumes single-precision samples from the independent double-precision plant"
 )]
 fn run_bench_cadence_case(interval: u16, sign: f64) {
-    use keel_core::lifecycle::{Bench, Decision, Frame, Stop};
+    use keel_core::{
+        SystemTicks, TimestampTicks,
+        lifecycle::{Bench, Decision, Frame, Stop},
+    };
     use keel_sim::{
         CurrentAuthority, FiniteCurrent, MotorLag, TimeStep,
         timing::{Drive, Sensor},
@@ -122,29 +137,29 @@ fn run_bench_cadence_case(interval: u16, sign: f64) {
     let mut speed = 0_f64;
     let mut mean = 0_f64;
     let mut peak = 0_f64;
-    let mut prev = 0_f32;
-    let mut time = u32::MAX - 300_000;
+    let mut prev = vesc_units::Current::ZERO;
+    let mut time = TimestampTicks::from_ticks(u32::MAX - 3_000);
     let mut currents = Vec::new();
     for k in 0..1300 {
         let us = bench_step_us(k, interval);
         let dt = f64::from(us) * 1e-6;
-        time = time.wrapping_add(u32::from(us));
+        time = time.wrapping_add(SystemTicks::from_ticks(u32::from(us / 100)));
         let obs = Observation {
-            pitch: pitch as f32,
-            rate: rate as f32,
-            speed: speed as f32,
-            iq: mean as f32,
-            dt: dt as f32,
+            pitch: vesc_units::Angle::from_radians(pitch as f32),
+            rate: vesc_units::AngularVelocity::from_radians_per_second(rate as f32),
+            speed: vesc_units::Speed::from_meters_per_second(speed as f32),
+            iq: vesc_units::Current::from_amps(mean as f32),
+            dt: vesc_units::VescSeconds::from_seconds(dt as f32),
         };
         let Some(delayed) = sensors.sample(k, Some((time, obs))) else {
             continue;
         };
-        let (acquired_us, sample) = delayed.value;
+        let (acquired, sample) = delayed.value;
         let frame = Frame {
             sample,
-            vertical: 0.,
-            roll: 0.,
-            acquired_us,
+            vertical: vesc_units::Acceleration::ZERO,
+            roll: vesc_units::Angle::ZERO,
+            acquired,
             pads: bench_pads(k),
             protection: envelope.check(electrical, sample.speed),
         };
@@ -157,11 +172,11 @@ fn run_bench_cadence_case(interval: u16, sign: f64) {
             amps
         } else {
             assert!(!(200..1200).contains(&k), "{decision:?} at {k}");
-            0.
+            vesc_units::Current::ZERO
         };
-        currents.push(prev);
+        currents.push(prev.as_amps());
         let applied = motor.advance(
-            FiniteCurrent::try_new(Current::from_amps(f64::from(prev))).unwrap(),
+            FiniteCurrent::try_new(Current::from_amps(f64::from(prev.as_amps()))).unwrap(),
             authority,
             TimeStep::try_new(Seconds::from_seconds(dt)).unwrap(),
             lag,

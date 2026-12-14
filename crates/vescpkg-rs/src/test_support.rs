@@ -1147,6 +1147,12 @@ impl FirmwareTest {
         crate::test_ffi::set_plot_available(available);
     }
 
+    /// Return a snapshot of `(graph_index, x, y)` points recorded by the fake plotter.
+    #[must_use]
+    pub fn plot_points(&self) -> crate::rust_alloc::vec::Vec<(i32, f32, f32)> {
+        crate::test_ffi::plot_points()
+    }
+
     /// Toggle whether the fake firmware exposes its optional GNSS record.
     pub fn set_gnss_available(&self, available: bool) {
         crate::test_ffi::set_gnss_available(available);

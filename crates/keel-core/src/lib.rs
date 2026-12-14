@@ -1,16 +1,26 @@
 //! Keel's direct-drive wheel and deck measurements, independent of firmware I/O.
 #![no_std]
+#![deny(warnings, clippy::pedantic)]
 #![forbid(unsafe_code)]
+#![forbid(unused_extern_crates)]
 #![cfg_attr(
     not(test),
     deny(
-        clippy::unwrap_used,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason,
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
         clippy::expect_used,
-        clippy::panic,
         clippy::indexing_slicing,
-        clippy::unreachable,
+        clippy::mem_forget,
+        clippy::missing_safety_doc,
+        clippy::multiple_unsafe_ops_per_block,
+        clippy::panic,
         clippy::todo,
+        clippy::undocumented_unsafe_blocks,
         clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used,
     )
 )]
 
@@ -28,6 +38,8 @@ pub(crate) fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
 pub mod balance;
 pub mod lifecycle;
 pub mod ride;
+
+pub use vescpkg_rs_units::{SystemTicks, TimestampTicks};
 
 /// Local first move in amps for a fresh predictive solve about upright.
 /// Pitch and pitch rate are nose-down positive in rad and rad/s. The third

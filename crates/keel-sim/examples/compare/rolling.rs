@@ -2,6 +2,7 @@
 //! heel lift. The synthetic rider alone knows the desired speed.
 use super::trail_feel::{Preset as TrailPreset, TrailFeel};
 use keel_core::{
+    TimestampTicks,
     balance::Observation,
     lifecycle::{
         Decision, Electrical, Envelope, Frame, Pads, Protection, RawElectrical, RawEnvelope,
@@ -16,6 +17,7 @@ use keel_sim::{
     timing::{Drive, Sensor},
     units::{Angle, Current, Distance, Mass, Seconds, Torque},
 };
+use vescpkg_rs_units as vesc_units;
 
 use super::{DT, KT};
 
@@ -130,17 +132,17 @@ enum Finish {
 
 const POUND: f64 = 0.453_592_37;
 const SUPPLY: RawSupply = RawSupply {
-    discharge_a: 22.,
-    charge_a: 6.,
-    resistance_ohm: 0.04,
+    discharge: vesc_units::Current::from_amps(22.),
+    charge: vesc_units::Current::from_amps(6.),
+    resistance: vesc_units::Resistance::from_ohms(0.04),
 };
 const LIMITS: RawEnvelope = RawEnvelope {
-    drive_a: 55.,
-    brake_a: 35.,
-    min_v: 45.,
-    max_v: 63.,
-    max_motor_c: 80.,
-    max_fet_c: 75.,
+    drive: vesc_units::Current::from_amps(55.),
+    brake: vesc_units::Current::from_amps(35.),
+    min_voltage: vesc_units::Voltage::from_volts(45.),
+    max_voltage: vesc_units::Voltage::from_volts(63.),
+    max_motor_temp: vesc_units::Temperature::from_degrees_celsius(80.),
+    max_fet_temp: vesc_units::Temperature::from_degrees_celsius(75.),
     max_abs_duty: 0.95,
 };
 
@@ -448,12 +450,12 @@ fn vescr_doc_7_locked_holdout_reverse_weak_braking_settles() {
             SimConfig {
                 plant,
                 limits: Envelope::parse(RawEnvelope {
-                    brake_a: 15.,
+                    brake: vesc_units::Current::from_amps(15.),
                     ..LIMITS
                 })
                 .expect("valid rolling fixture envelope"),
                 supply: Supply::parse(RawSupply {
-                    charge_a: 5.,
+                    charge: vesc_units::Current::from_amps(5.),
                     ..SUPPLY
                 })
                 .expect("valid rolling fixture supply"),
@@ -768,10 +770,11 @@ fn capture(
     tick: u32,
     pads: Pads,
     config: SimConfig,
-) -> (Frame, f32, Electrical) {
+) -> (Frame, vesc_units::Ratio, Electrical) {
     let imu = p.observe(s, loads).unwrap();
     let rotor_rate = imu.rotor_rate().as_radians_per_second();
-    let wheel = rotor_rate as f32 * keel_core::ride::RADIUS;
+    let wheel =
+        vesc_units::Speed::from_meters_per_second(rotor_rate as f32 * keel_core::ride::RADIUS);
     let motor_torque = loads.motor().as_newton_meters();
     let iq = motor_torque / KT;
     // Power-consistent terminal voltage for 58 V open circuit, 0.1 ohm pack.
@@ -780,10 +783,10 @@ fn capture(
     let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
     let gyro = imu.gyro().as_radians_per_second();
     let electrical = Electrical::parse(RawElectrical {
-        volts: volts as f32,
+        volts: vesc_units::Voltage::from_volts(volts as f32),
         duty: ((KT * rotor_rate + 0.06 * iq) / volts) as f32,
-        motor_c: 30.,
-        fet_c: 30.,
+        motor_temp: vesc_units::Temperature::from_degrees_celsius(30.),
+        fet_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         traction: true,
         firmware_fault: false,
     })
@@ -800,15 +803,17 @@ fn capture(
         - 9.81;
     let frame = Frame {
         sample: Observation {
-            speed: wheel + keel_core::ride::RADIUS * gyro as f32,
-            pitch: s.deck().as_radians() as f32,
-            rate: gyro as f32,
-            iq: iq as f32,
-            dt: DT as f32,
+            speed: vesc_units::Speed::from_meters_per_second(
+                wheel.as_meters_per_second() + keel_core::ride::RADIUS * gyro as f32,
+            ),
+            pitch: vesc_units::Angle::from_radians(s.deck().as_radians() as f32),
+            rate: vesc_units::AngularVelocity::from_radians_per_second(gyro as f32),
+            iq: vesc_units::Current::from_amps(iq as f32),
+            dt: vesc_units::VescSeconds::from_seconds(DT as f32),
         },
-        vertical: vertical as f32,
-        roll: 0.,
-        acquired_us: tick * 2000,
+        vertical: vesc_units::Acceleration::from_meters_per_second_squared(vertical as f32),
+        roll: vesc_units::Angle::ZERO,
+        acquired: TimestampTicks::from_ticks(tick * 20),
         pads,
         protection,
     };
@@ -821,7 +826,7 @@ fn dispatch_controller(
     frame: Frame,
     electrical: Electrical,
     previous_delayed_speed: &mut Option<f64>,
-    keel_request: f32,
+    keel_request: vesc_units::Current,
 ) -> (f64, [f64; 3]) {
     match controller {
         Controller::Refloat(c) => {
@@ -829,15 +834,15 @@ fn dispatch_controller(
             (amps, [atr, torque, integral])
         }
         Controller::TrailFeel(c) => {
-            let delayed_speed = f64::from(frame.sample.speed);
+            let delayed_speed = f64::from(frame.sample.speed.as_meters_per_second());
             let measured_accel =
                 previous_delayed_speed.map_or(0.0, |prev| (delayed_speed - prev) / DT);
             *previous_delayed_speed = Some(delayed_speed);
             let amps = c.step(
-                f64::from(frame.sample.pitch),
-                f64::from(frame.sample.rate),
+                f64::from(frame.sample.pitch.as_radians()),
+                f64::from(frame.sample.rate.as_radians_per_second()),
                 delayed_speed,
-                f64::from(frame.sample.iq),
+                f64::from(frame.sample.iq.as_amps()),
                 measured_accel,
             );
             (
@@ -846,7 +851,7 @@ fn dispatch_controller(
             )
         }
         Controller::Keel | Controller::WithoutVertical | Controller::Integral => (
-            f64::from(keel_request),
+            f64::from(keel_request.as_amps()),
             [
                 f64::from(session.estimated_grade()) * 100.0,
                 f64::from(session.attitude_amps()),
@@ -1048,30 +1053,31 @@ fn run_configured<const S: usize, const M: usize>(
         // physical road, telemetry and wheel-momentum correction intact.
         let mut input = if let Controller::WithoutVertical = controller {
             Frame {
-                vertical: 0.,
+                vertical: vesc_units::Acceleration::ZERO,
                 ..frame
             }
         } else {
             frame
         };
         if S > 2 {
-            input.acquired_us = tick.saturating_sub(2) * 2_000;
+            input.acquired = TimestampTicks::from_ticks(tick.saturating_sub(2) * 20);
         }
-        let (request, modifiers) = match session.tick(input, tick * 2_000, margin) {
-            // The same contact lifecycle and instantaneous actuator limits apply
-            // to both. Each controller receives only its own delayed measurements.
-            Decision::Request(a) => dispatch_controller(
-                controller,
-                &session,
-                frame,
-                electrical,
-                &mut previous_delayed_speed,
-                a,
-            ),
-            Decision::Stopped(Stop::Contact) if lifting => return Ok(Finish::HeelLift),
-            other if t < 0.4 && !decision_stopped(other) => (0., [0.; 3]),
-            other => return Err(format!("{other:?} at {t}s {state:?}")),
-        };
+        let (request, modifiers) =
+            match session.tick(input, TimestampTicks::from_ticks(tick * 20), margin) {
+                // The same contact lifecycle and instantaneous actuator limits apply
+                // to both. Each controller receives only its own delayed measurements.
+                Decision::Request(a) => dispatch_controller(
+                    controller,
+                    &session,
+                    frame,
+                    electrical,
+                    &mut previous_delayed_speed,
+                    a,
+                ),
+                Decision::Stopped(Stop::Contact) if lifting => return Ok(Finish::HeelLift),
+                other if t < 0.4 && !decision_stopped(other) => (0., [0.; 3]),
+                other => return Err(format!("{other:?} at {t}s {state:?}")),
+            };
         let iq = advance_motor_current(&mut motor, request, instant.0.protection, t, dt, lag)?;
         loads = loads
             .try_with_motor(Torque::from_newton_meters(iq * KT))
@@ -1085,10 +1091,10 @@ fn run_configured<const S: usize, const M: usize>(
             integral: modifiers[2],
             ankle: ankle_nm,
             iq,
-            vertical: frame.vertical,
+            vertical: frame.vertical.as_meters_per_second_squared(),
             pads: frame.pads,
             #[cfg(test)]
-            margin,
+            margin: margin.as_ratio(),
             #[cfg(test)]
             pushback_deg: f64::from(session.pushback_deg()),
         });
@@ -1127,14 +1133,15 @@ impl Oracle {
 
     fn current(&mut self, s: Observation, e: Electrical) -> [f64; 4] {
         use std::io::{BufRead, Write};
-        let rotor = s.speed / keel_core::ride::RADIUS - s.rate;
+        let rotor = s.speed.as_meters_per_second() / keel_core::ride::RADIUS
+            - s.rate.as_radians_per_second();
         let erpm = rotor * 15. * 60. / core::f32::consts::TAU;
         writeln!(
             self.child.stdin.as_mut().unwrap(),
             "{} {} {erpm} {} {} {}",
-            s.pitch,
-            s.rate,
-            s.iq,
+            s.pitch.as_radians(),
+            s.rate.as_radians_per_second(),
+            s.iq.as_amps(),
             e.duty(),
             e.volts()
         )

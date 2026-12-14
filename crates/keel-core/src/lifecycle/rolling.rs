@@ -1,34 +1,40 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
 use super::{
-    Decision, Fixture, Frame, IMU_PERIOD, MAX_IQ, MAX_RATE_RAD_S, Phase, Ride, Stop, TimingOutcome,
-    ValidPads, parse_available_bounds, parse_bounded_abs, parse_finite_f32,
+    Decision, Fixture, Frame, IMU_PERIOD, MAX_IQ, Phase, Protection, Ride, Stop, TimingOutcome,
+    ValidPads, parse_available_bounds, parse_bounded_current, parse_bounded_rate,
+    parse_finite_acceleration, parse_finite_angle, parse_finite_speed,
 };
 use crate::balance::{Bounds, Observation};
 use crate::ride::{Assistance, BoardParams, ContactInput, ControlContext, EquilibriumMode};
-use vescpkg_rs_units::{Angle, Ratio, Speed};
+use crate::{SystemTicks, TimestampTicks};
+use vescpkg_rs_units::{Acceleration, Angle, Current, Ratio, Speed, VescSeconds};
 
 mod timing {
     use core::ops::RangeInclusive;
-    use vescpkg_rs_units::Current;
 
-    pub(super) const INITIAL_GAP_US: u32 = 2000;
-    pub(super) const MAX_CLEAN_AGE_US: u32 = 4000;
-    pub(super) const MIN_GAP_US: u32 = 500;
-    pub(super) const MAX_CLEAN_GAP_US: u32 = 3000;
-    pub(super) const MAX_GLITCH_AGE_US: u32 = 8000;
-    pub(super) const MAX_GLITCH_GAP_US: u32 = 10_000;
-    pub(super) const GLITCH_DT_RANGE: RangeInclusive<f32> = 0.0005..=0.010;
+    use crate::SystemTicks;
+    use vescpkg_rs_units::{Current, VescSeconds};
+
+    pub(super) const INITIAL_GAP: SystemTicks = SystemTicks::from_ticks(20);
+    pub(super) const MAX_CLEAN_AGE: SystemTicks = SystemTicks::from_ticks(40);
+    pub(super) const MIN_GAP: SystemTicks = SystemTicks::from_ticks(5);
+    pub(super) const MAX_CLEAN_GAP: SystemTicks = SystemTicks::from_ticks(30);
+    pub(super) const MAX_GLITCH_AGE: SystemTicks = SystemTicks::from_ticks(80);
+    pub(super) const MAX_GLITCH_GAP: SystemTicks = SystemTicks::from_ticks(100);
+    pub(super) const GLITCH_DT_RANGE: RangeInclusive<VescSeconds> =
+        VescSeconds::from_seconds(0.0005)..=VescSeconds::from_seconds(0.010);
     pub(super) const MAX_GLITCH_STREAK: u8 = 2;
     pub(super) const GLITCH_MAX_CURRENT: Current = Current::from_amps(2.0);
-    pub(super) const UNLOADED_HOLD_US: u32 = 150_000;
+    pub(super) const UNLOADED_HOLD: SystemTicks = SystemTicks::from_ticks(1_500);
 }
 
 mod engagement {
+    use crate::SystemTicks;
     use vescpkg_rs_units::{Angle, Speed};
 
-    pub(super) const RELEASE_HOLD_US: u32 = 100_000;
-    pub(super) const SETTLE_HOLD_US: u32 = 150_000;
-    pub(super) const CONTACT_LOSS_HOLD_US: u32 = 250_000;
+    pub(super) const RELEASE_HOLD: SystemTicks = SystemTicks::from_ticks(1_000);
+    pub(super) const SETTLE_HOLD: SystemTicks = SystemTicks::from_ticks(1_500);
+    pub(super) const CONTACT_LOSS_HOLD: SystemTicks = SystemTicks::from_ticks(2_500);
     pub(super) const MAX_UNENGAGED_ROTOR_SPEED: Speed = Speed::from_meters_per_second(0.1);
     pub(super) const MAX_SETTLE_PITCH: Angle = Angle::from_degrees(4.0);
     pub(super) const MAX_SETTLE_ROLL: Angle = Angle::from_degrees(45.0);
@@ -124,29 +130,30 @@ impl RideAlert {
 #[derive(Clone, Copy, Debug)]
 struct ValidatedRollingFrame {
     sample: Observation,
-    vertical: f32,
+    vertical: Acceleration,
     roll: Angle,
-    acquired_us: u32,
+    acquired: TimestampTicks,
     pads: ValidPads,
     bounds: Bounds,
     margin: Ratio,
     timing: TimingOutcome,
 }
 
-fn classify_timing(age_us: u32, gap_us: u32, dt: f32) -> Result<TimingOutcome, Stop> {
-    if age_us > timing::MAX_GLITCH_AGE_US {
+fn classify_timing(
+    age: SystemTicks,
+    gap: SystemTicks,
+    dt: VescSeconds,
+) -> Result<TimingOutcome, Stop> {
+    if age > timing::MAX_GLITCH_AGE {
         return Err(Stop::Timing);
     }
-    if !(timing::MIN_GAP_US..=timing::MAX_GLITCH_GAP_US).contains(&gap_us) {
+    if !(timing::MIN_GAP..=timing::MAX_GLITCH_GAP).contains(&gap) {
         return Err(Stop::Timing);
     }
     if !timing::GLITCH_DT_RANGE.contains(&dt) {
         return Err(Stop::Timing);
     }
-    if age_us <= timing::MAX_CLEAN_AGE_US
-        && gap_us <= timing::MAX_CLEAN_GAP_US
-        && IMU_PERIOD.contains(&dt)
-    {
+    if age <= timing::MAX_CLEAN_AGE && gap <= timing::MAX_CLEAN_GAP && IMU_PERIOD.contains(&dt) {
         Ok(TimingOutcome::Clean)
     } else {
         Ok(TimingOutcome::ToleratedGlitch)
@@ -156,14 +163,14 @@ fn classify_timing(age_us: u32, gap_us: u32, dt: f32) -> Result<TimingOutcome, S
 fn classify_contact(
     pads: ValidPads,
     speed_band: SpeedBand,
-    pitch_rad: f32,
+    pitch: Angle,
     rotor_speed: Speed,
 ) -> RollingContact {
     match (pads, speed_band) {
         (ValidPads::Both, _) | (ValidPads::One, SpeedBand::Moving) => RollingContact::Present,
         (ValidPads::Released, SpeedBand::Slow)
-            if pitch_rad.abs() > attitude::TAIL_DROP_PITCH.as_radians()
-                && pitch_rad * rotor_speed.as_meters_per_second() < 0.0 =>
+            if pitch.abs() > attitude::TAIL_DROP_PITCH
+                && pitch.as_radians() * rotor_speed.as_meters_per_second() < 0.0 =>
         {
             RollingContact::TailDrop
         }
@@ -177,13 +184,13 @@ fn ready_to_engage(frame: ValidatedRollingFrame) -> EngageReadiness {
     if frame.pads != ValidPads::Both {
         return EngageReadiness::Waiting;
     }
-    if frame.sample.pitch.abs() > engagement::MAX_SETTLE_PITCH.as_radians() {
+    if frame.sample.pitch.abs() > engagement::MAX_SETTLE_PITCH {
         return EngageReadiness::Waiting;
     }
     if frame.roll.abs() > engagement::MAX_SETTLE_ROLL {
         return EngageReadiness::Waiting;
     }
-    if frame.sample.rate.abs() > engagement::MAX_SETTLE_RATE_RAD_S {
+    if frame.sample.rate.as_radians_per_second().abs() > engagement::MAX_SETTLE_RATE_RAD_S {
         return EngageReadiness::Waiting;
     }
     if frame.margin.is_zero() {
@@ -237,11 +244,11 @@ fn contact_input(
 #[derive(Default)]
 pub struct Rolling {
     session: Fixture<Ride>,
-    contact_lost: Option<u32>,
+    contact_lost: Option<TimestampTicks>,
     pushback: Angle,
     authority: AuthorityState,
     timing_glitches: u8,
-    unloaded_since: Option<u32>,
+    unloaded_since: Option<TimestampTicks>,
 }
 
 impl Rolling {
@@ -279,16 +286,34 @@ impl Rolling {
         }
     }
 
+    /// The signed nose-up offset after rate limiting.
+    #[must_use]
+    pub const fn pushback(&self) -> Angle {
+        self.pushback
+    }
+
     /// The signed nose-up offset after rate limiting, in degrees.
     #[must_use]
     pub const fn pushback_deg(&self) -> f32 {
         self.pushback.as_degrees()
     }
 
+    /// Last equilibrium current contribution.
+    #[must_use]
+    pub const fn equilibrium_current(&self) -> Current {
+        self.session.controller.equilibrium_current()
+    }
+
     /// Last equilibrium current contribution in amps.
     #[must_use]
     pub const fn equilibrium_amps(&self) -> f32 {
         self.session.controller.equilibrium_amps()
+    }
+
+    /// Last attitude PD demand before equilibrium summation.
+    #[must_use]
+    pub const fn attitude_current(&self) -> Current {
+        self.session.controller.attitude_current()
     }
 
     /// Last attitude PD demand in amps before equilibrium summation.
@@ -312,42 +337,44 @@ impl Rolling {
         }
     }
 
-    /// Hold a zero-current proposal during brief unloading, stopping after 150 ms.
-    pub fn tick_unloaded(&mut self, f: Frame, now: u32) -> Decision {
+    /// Consume a paired observation. A stop revokes the proposal and all
+    /// controller history. A new engagement needs fresh evidence of release.
+    /// Margin runs from one in ordinary riding to zero at a warning limit.
+    pub fn tick(&mut self, f: Frame, now: TimestampTicks, margin: Ratio) -> Decision {
+        match f.protection {
+            Protection::Unloaded => self.advance_unloaded(f, now),
+            Protection::Available(_) | Protection::Blocked => match self.advance(f, now, margin) {
+                Ok(result) => result,
+                Err(reason) => {
+                    let cleared = self.session.controller.cleared();
+                    *self = Self::with_ride(cleared);
+                    Decision::Stopped(reason)
+                }
+            },
+        }
+    }
+
+    fn advance_unloaded(&mut self, f: Frame, now: TimestampTicks) -> Decision {
         match self.session.phase {
             Phase::Engaged => {}
             Phase::Locked | Phase::Releasing(_) | Phase::Ready | Phase::Settling(_) => {
                 return Decision::Stopped(Stop::Limits);
             }
         }
-        if let Err(reason) = self.validate_timing(f.acquired_us, f.sample.dt, now) {
+        if let Err(reason) = self.validate_timing(f.acquired, f.sample.dt, now) {
             *self = Self::with_ride(self.session.controller.cleared());
             return Decision::Stopped(reason);
         }
         let since = *self.unloaded_since.get_or_insert(now);
-        if now.wrapping_sub(since) >= timing::UNLOADED_HOLD_US {
+        if now.wrapping_duration_since(since) >= timing::UNLOADED_HOLD {
             *self = Self::with_ride(self.session.controller.cleared());
             return Decision::Stopped(Stop::Limits);
         }
-        Decision::Request(0.0)
-    }
-
-    /// Consume a paired observation. A stop revokes the proposal and all
-    /// controller history. A new engagement needs fresh evidence of release.
-    /// Margin runs from one in ordinary riding to zero at a warning limit.
-    pub fn tick(&mut self, f: Frame, now: u32, margin: f32) -> Decision {
-        match self.advance(f, now, margin) {
-            Ok(result) => result,
-            Err(reason) => {
-                let cleared = self.session.controller.cleared();
-                *self = Self::with_ride(cleared);
-                Decision::Stopped(reason)
-            }
-        }
+        Decision::Request(Current::ZERO)
     }
 
     /// Independent watchdog for a completely silent acquisition stream.
-    pub fn expire(&mut self, now: u32) -> Option<Stop> {
+    pub fn expire(&mut self, now: TimestampTicks) -> Option<Stop> {
         let cleared = self.session.controller.cleared();
         let reason = self.session.expire(now)?;
         *self = Self::with_ride(cleared);
@@ -363,28 +390,27 @@ impl Rolling {
     fn parse_frame(
         &mut self,
         f: Frame,
-        now: u32,
-        margin: f32,
+        now: TimestampTicks,
+        margin: Ratio,
     ) -> Result<ValidatedRollingFrame, Stop> {
-        let timing = self.validate_timing(f.acquired_us, f.sample.dt, now)?;
+        let timing = self.validate_timing(f.acquired, f.sample.dt, now)?;
         let bounds = parse_available_bounds(f.protection)?;
         let sample = Observation {
-            pitch: parse_finite_f32(f.sample.pitch)?,
-            rate: parse_bounded_abs(f.sample.rate, MAX_RATE_RAD_S)?,
-            speed: parse_finite_f32(f.sample.speed)?,
-            iq: parse_bounded_abs(f.sample.iq, MAX_IQ.as_amps())?,
+            pitch: parse_finite_angle(f.sample.pitch)?,
+            rate: parse_bounded_rate(f.sample.rate)?,
+            speed: parse_finite_speed(f.sample.speed)?,
+            iq: parse_bounded_current(f.sample.iq, MAX_IQ)?,
             dt: f.sample.dt,
         };
-        let roll = Angle::from_radians(parse_finite_f32(f.roll)?);
-        let vertical = parse_finite_f32(f.vertical)?;
+        let roll = parse_finite_angle(f.roll)?;
+        let vertical = parse_finite_acceleration(f.vertical)?;
         let pads = ValidPads::parse(f.pads)?;
-        let margin = Ratio::from_ratio(margin).map_err(|_| Stop::Limits)?;
 
         Ok(ValidatedRollingFrame {
             sample,
             vertical,
             roll,
-            acquired_us: f.acquired_us,
+            acquired: f.acquired,
             pads,
             bounds,
             margin,
@@ -394,18 +420,18 @@ impl Rolling {
 
     fn validate_timing(
         &mut self,
-        acquired_us: u32,
-        dt: f32,
-        now: u32,
+        acquired: TimestampTicks,
+        dt: VescSeconds,
+        now: TimestampTicks,
     ) -> Result<TimingOutcome, Stop> {
-        let age_us = now.wrapping_sub(acquired_us);
-        let gap_us = self
+        let age = now.wrapping_duration_since(acquired);
+        let gap = self
             .session
             .last_acquired
-            .map_or(timing::INITIAL_GAP_US, |last| {
-                acquired_us.wrapping_sub(last)
+            .map_or(timing::INITIAL_GAP, |last| {
+                acquired.wrapping_duration_since(last)
             });
-        let outcome = match classify_timing(age_us, gap_us, dt)? {
+        let outcome = match classify_timing(age, gap, dt)? {
             TimingOutcome::Clean => {
                 self.timing_glitches = 0;
                 TimingOutcome::Clean
@@ -414,16 +440,16 @@ impl Rolling {
                 if self.timing_glitches >= timing::MAX_GLITCH_STREAK {
                     return Err(Stop::Timing);
                 }
-                self.timing_glitches += 1;
+                self.timing_glitches = self.timing_glitches.saturating_add(1);
                 TimingOutcome::ToleratedGlitch
             }
         };
-        self.session.last_acquired = Some(acquired_us);
+        self.session.last_acquired = Some(acquired);
         self.session.last_arrival = Some(now);
         Ok(outcome)
     }
 
-    fn advance(&mut self, f: Frame, now: u32, margin: f32) -> Result<Decision, Stop> {
+    fn advance(&mut self, f: Frame, now: TimestampTicks, margin: Ratio) -> Result<Decision, Stop> {
         let frame = self.parse_frame(f, now, margin)?;
         match self.session.phase {
             Phase::Locked => self.advance_locked(frame),
@@ -435,13 +461,13 @@ impl Rolling {
     }
 
     fn advance_locked(&mut self, frame: ValidatedRollingFrame) -> Result<Decision, Stop> {
-        self.advance_releasing(frame, frame.acquired_us)
+        self.advance_releasing(frame, frame.acquired)
     }
 
     fn advance_releasing(
         &mut self,
         frame: ValidatedRollingFrame,
-        since: u32,
+        since: TimestampTicks,
     ) -> Result<Decision, Stop> {
         let UnengagedReady::Ready = self.check_unengaged(frame.sample, frame.bounds)? else {
             return Ok(Decision::Waiting);
@@ -450,7 +476,7 @@ impl Rolling {
             self.session.phase = Phase::Locked;
             return Ok(Decision::Waiting);
         }
-        if frame.acquired_us.wrapping_sub(since) < engagement::RELEASE_HOLD_US {
+        if frame.acquired.wrapping_duration_since(since) < engagement::RELEASE_HOLD {
             self.session.phase = Phase::Releasing(since);
             return Ok(Decision::Waiting);
         }
@@ -459,13 +485,13 @@ impl Rolling {
     }
 
     fn advance_ready(&mut self, frame: ValidatedRollingFrame) -> Result<Decision, Stop> {
-        self.advance_settling(frame, frame.acquired_us)
+        self.advance_settling(frame, frame.acquired)
     }
 
     fn advance_settling(
         &mut self,
         frame: ValidatedRollingFrame,
-        since: u32,
+        since: TimestampTicks,
     ) -> Result<Decision, Stop> {
         let UnengagedReady::Ready = self.check_unengaged(frame.sample, frame.bounds)? else {
             return Ok(Decision::Waiting);
@@ -474,7 +500,7 @@ impl Rolling {
             self.session.phase = Phase::Ready;
             return Ok(Decision::Ready);
         };
-        if frame.acquired_us.wrapping_sub(since) < engagement::SETTLE_HOLD_US {
+        if frame.acquired.wrapping_duration_since(since) < engagement::SETTLE_HOLD {
             self.session.phase = Phase::Settling(since);
             return Ok(Decision::Settling);
         }
@@ -491,7 +517,9 @@ impl Rolling {
             return Err(Stop::Limits);
         }
         let rotor_speed = Speed::from_meters_per_second(
-            (sample.speed - sample.rate * self.params().radius_m()).abs(),
+            (sample.speed.as_meters_per_second()
+                - sample.rate.as_radians_per_second() * self.params().radius_m())
+            .abs(),
         );
         if rotor_speed > engagement::MAX_UNENGAGED_ROTOR_SPEED {
             self.session.phase = Phase::Locked;
@@ -503,22 +531,23 @@ impl Rolling {
     fn advance_engaged(&mut self, frame: ValidatedRollingFrame) -> Result<Decision, Stop> {
         let s = frame.sample;
         let params = self.params();
-        if s.pitch.abs() > attitude::MAX_PITCH_RAD || frame.roll.abs() > attitude::MAX_ROLL {
+        if s.pitch.as_radians().abs() > attitude::MAX_PITCH_RAD
+            || frame.roll.abs() > attitude::MAX_ROLL
+        {
             return Err(Stop::Attitude);
         }
-        let rotor_speed = Speed::from_meters_per_second(s.speed - params.radius_m() * s.rate);
-        let speed_band = SpeedBand::from_rotor_speed(
-            rotor_speed,
-            Speed::from_meters_per_second(params.heel_lift_mps()),
+        let rotor_speed = Speed::from_meters_per_second(
+            s.speed.as_meters_per_second() - params.radius_m() * s.rate.as_radians_per_second(),
         );
+        let speed_band = SpeedBand::from_rotor_speed(rotor_speed, params.heel_lift_speed());
         // Pitch is nose-down positive in Keel. A tail drop while rolling
         // forward has the opposite sign to rotor travel.
         let contact = classify_contact(frame.pads, speed_band, s.pitch, rotor_speed);
         match contact {
             RollingContact::TailDrop => return Err(Stop::Contact),
             RollingContact::Absent => {
-                let since = *self.contact_lost.get_or_insert(frame.acquired_us);
-                if frame.acquired_us.wrapping_sub(since) >= engagement::CONTACT_LOSS_HOLD_US {
+                let since = *self.contact_lost.get_or_insert(frame.acquired);
+                if frame.acquired.wrapping_duration_since(since) >= engagement::CONTACT_LOSS_HOLD {
                     return Err(Stop::Contact);
                 }
             }
@@ -533,7 +562,7 @@ impl Rolling {
         // reference. Do not command a direction from encoder noise at rest.
         let alert = RideAlert::classify(authority, frame.timing, frame.margin);
         let target = pushback_target(contact, speed_band, alert, rotor_speed);
-        let step = pushback::SLEW_RATE_DEG_PER_S * s.dt;
+        let step = pushback::SLEW_RATE_DEG_PER_S * s.dt.as_seconds();
         let next_deg = self.pushback.as_degrees()
             + crate::clamp_f32(
                 target.as_degrees() - self.pushback.as_degrees(),
@@ -551,7 +580,7 @@ impl Rolling {
         let control_sample = match frame.timing {
             TimingOutcome::Clean => s,
             TimingOutcome::ToleratedGlitch => Observation {
-                dt: crate::clamp_f32(s.dt, *IMU_PERIOD.start(), *IMU_PERIOD.end()),
+                dt: s.dt.clamp(*IMU_PERIOD.start(), *IMU_PERIOD.end()),
                 ..s
             },
         };
@@ -562,19 +591,18 @@ impl Rolling {
                 control_sample,
                 ControlContext {
                     vertical: frame.vertical,
-                    bounds: frame.bounds,
+                    roll: frame.roll,
                     contact: ride_contact,
-                    pushback_deg: self.pushback.as_degrees(),
-                    roll: frame.roll.as_radians(),
+                    bounds: frame.bounds,
+                    pushback: self.pushback,
                 },
             )
             .ok_or(Stop::Sensor)?;
         match frame.timing {
             TimingOutcome::Clean => Ok(Decision::Request(output)),
-            TimingOutcome::ToleratedGlitch => {
-                let limit = timing::GLITCH_MAX_CURRENT.as_amps();
-                Ok(Decision::Request(crate::clamp_f32(output, -limit, limit)))
-            }
+            TimingOutcome::ToleratedGlitch => Ok(Decision::Request(
+                output.clamp(-timing::GLITCH_MAX_CURRENT, timing::GLITCH_MAX_CURRENT),
+            )),
         }
     }
 }

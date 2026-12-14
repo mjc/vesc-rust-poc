@@ -1,7 +1,7 @@
 //! Independent vetoes for a low-speed test fixture. The phase-current
 //! caps must already account for firmware derating and battery authority.
 
-use vescpkg_rs_units::{Current, Power, Resistance, Speed, Temperature, Voltage};
+use vescpkg_rs_units::{Current, Power, Ratio, Resistance, Speed, Temperature, Voltage};
 
 use super::{Bounds, Protection};
 use crate::ride::BoardParams;
@@ -40,12 +40,12 @@ pub struct Electrical {
 /// Unvalidated electrical measurements at the fixture boundary.
 #[derive(Clone, Copy, Debug)]
 pub struct RawElectrical {
-    /// DC bus voltage in volts.
-    pub volts: f32,
-    /// Winding temperature in Celsius.
-    pub motor_c: f32,
-    /// Power stage temperature in Celsius.
-    pub fet_c: f32,
+    /// DC bus voltage.
+    pub volts: Voltage,
+    /// Winding temperature.
+    pub motor_temp: Temperature,
+    /// Power stage temperature.
+    pub fet_temp: Temperature,
     /// Signed duty fraction.
     pub duty: f32,
     /// Independently confirmed rolling contact.
@@ -61,17 +61,17 @@ pub enum ElectricalError {
     NonFinite,
 }
 
-fn parse_finite_voltage(volts: f32) -> Result<Voltage, ElectricalError> {
+fn parse_finite_voltage(volts: Voltage) -> Result<Voltage, ElectricalError> {
     if volts.is_finite() {
-        Ok(Voltage::from_volts(volts))
+        Ok(volts)
     } else {
         Err(ElectricalError::NonFinite)
     }
 }
 
-fn parse_finite_temp(temp_c: f32) -> Result<Temperature, ElectricalError> {
-    if temp_c.is_finite() {
-        Ok(Temperature::from_degrees_celsius(temp_c))
+fn parse_finite_temp(temp: Temperature) -> Result<Temperature, ElectricalError> {
+    if temp.is_finite() {
+        Ok(temp)
     } else {
         Err(ElectricalError::NonFinite)
     }
@@ -102,8 +102,8 @@ impl Electrical {
     pub fn parse(raw: RawElectrical) -> Result<Self, ElectricalError> {
         Ok(Self {
             volts: parse_finite_voltage(raw.volts)?,
-            motor_temp: parse_finite_temp(raw.motor_c)?,
-            fet_temp: parse_finite_temp(raw.fet_c)?,
+            motor_temp: parse_finite_temp(raw.motor_temp)?,
+            fet_temp: parse_finite_temp(raw.fet_temp)?,
             duty: parse_finite_duty(raw.duty)?,
             traction: raw.traction,
             firmware_fault: raw.firmware_fault,
@@ -187,18 +187,18 @@ pub struct Envelope {
 /// Unvalidated fixture limits.
 #[derive(Clone, Copy, Debug)]
 pub struct RawEnvelope {
-    /// Available drive current magnitude in amps.
-    pub drive_a: f32,
-    /// Available braking current magnitude in amps.
-    pub brake_a: f32,
+    /// Available drive current magnitude.
+    pub drive: Current,
+    /// Available braking current magnitude.
+    pub brake: Current,
     /// Lower bus voltage cutoff.
-    pub min_v: f32,
+    pub min_voltage: Voltage,
     /// Upper bus voltage cutoff.
-    pub max_v: f32,
-    /// Motor temperature cutoff in Celsius.
-    pub max_motor_c: f32,
-    /// Power stage temperature cutoff in Celsius.
-    pub max_fet_c: f32,
+    pub max_voltage: Voltage,
+    /// Motor temperature cutoff.
+    pub max_motor_temp: Temperature,
+    /// Power stage temperature cutoff.
+    pub max_fet_temp: Temperature,
     /// Absolute duty cutoff.
     pub max_abs_duty: f32,
 }
@@ -220,8 +220,7 @@ pub enum EnvelopeError {
     DutyLimitOutOfRange,
 }
 
-fn parse_phase_current(amps: f32, err: EnvelopeError) -> Result<Current, EnvelopeError> {
-    let current = Current::from_amps(amps);
+fn parse_phase_current(current: Current, err: EnvelopeError) -> Result<Current, EnvelopeError> {
     if current.is_finite() && current > Current::ZERO && current <= MAX_PHASE_CURRENT {
         Ok(current)
     } else {
@@ -229,9 +228,10 @@ fn parse_phase_current(amps: f32, err: EnvelopeError) -> Result<Current, Envelop
     }
 }
 
-fn parse_voltage_bounds(min_v: f32, max_v: f32) -> Result<(Voltage, Voltage), EnvelopeError> {
-    let min_voltage = Voltage::from_volts(min_v);
-    let max_voltage = Voltage::from_volts(max_v);
+fn parse_voltage_bounds(
+    min_voltage: Voltage,
+    max_voltage: Voltage,
+) -> Result<(Voltage, Voltage), EnvelopeError> {
     if min_voltage.is_finite()
         && max_voltage.is_finite()
         && min_voltage > Voltage::ZERO
@@ -243,8 +243,7 @@ fn parse_voltage_bounds(min_v: f32, max_v: f32) -> Result<(Voltage, Voltage), En
     }
 }
 
-fn parse_temp_limit(temp_c: f32, err: EnvelopeError) -> Result<Temperature, EnvelopeError> {
-    let temp = Temperature::from_degrees_celsius(temp_c);
+fn parse_temp_limit(temp: Temperature, err: EnvelopeError) -> Result<Temperature, EnvelopeError> {
     if temp.is_finite() && temp > MIN_OPERATING_TEMP {
         Ok(temp)
     } else {
@@ -268,9 +267,8 @@ fn check_electrical_interlocks(e: Electrical) -> Option<()> {
     }
 }
 
-fn parse_finite_speed(speed_mps: f32) -> Option<Speed> {
-    let speed = Speed::from_meters_per_second(speed_mps);
-    if speed.is_finite() { Some(speed) } else { None }
+fn parse_finite_speed(wheel: Speed) -> Option<Speed> {
+    if wheel.is_finite() { Some(wheel) } else { None }
 }
 
 fn check_voltage_window(volts: Voltage, min_v: Voltage, max_v: Voltage) -> Option<Voltage> {
@@ -340,12 +338,13 @@ impl Envelope {
     ///
     /// Returns the first [`EnvelopeError`] violated by `raw`.
     pub fn parse(raw: RawEnvelope) -> Result<Self, EnvelopeError> {
-        let drive = parse_phase_current(raw.drive_a, EnvelopeError::DriveOutOfRange)?;
-        let brake = parse_phase_current(raw.brake_a, EnvelopeError::BrakeOutOfRange)?;
-        let (min_voltage, max_voltage) = parse_voltage_bounds(raw.min_v, raw.max_v)?;
+        let drive = parse_phase_current(raw.drive, EnvelopeError::DriveOutOfRange)?;
+        let brake = parse_phase_current(raw.brake, EnvelopeError::BrakeOutOfRange)?;
+        let (min_voltage, max_voltage) = parse_voltage_bounds(raw.min_voltage, raw.max_voltage)?;
         let max_motor_temp =
-            parse_temp_limit(raw.max_motor_c, EnvelopeError::MotorTempLimitOutOfRange)?;
-        let max_fet_temp = parse_temp_limit(raw.max_fet_c, EnvelopeError::FetTempLimitOutOfRange)?;
+            parse_temp_limit(raw.max_motor_temp, EnvelopeError::MotorTempLimitOutOfRange)?;
+        let max_fet_temp =
+            parse_temp_limit(raw.max_fet_temp, EnvelopeError::FetTempLimitOutOfRange)?;
         let max_abs_duty = parse_duty_limit(raw.max_abs_duty)?;
         Ok(Self {
             drive,
@@ -425,21 +424,21 @@ impl Envelope {
     /// Inhibit outside the fixture envelope. Near zero wheel speed both
     /// directions receive only the smaller of drive and braking authority.
     #[must_use]
-    pub fn check(self, e: Electrical, wheel_speed_mps: f32) -> Protection {
-        match self.try_check(e, wheel_speed_mps) {
+    pub fn check(self, e: Electrical, wheel_speed: Speed) -> Protection {
+        match self.try_check(e, wheel_speed) {
             Some(bounds) => Protection::Available(bounds),
             None => Protection::Blocked,
         }
     }
 
-    fn try_check(self, e: Electrical, wheel_speed_mps: f32) -> Option<Bounds> {
+    fn try_check(self, e: Electrical, wheel_speed: Speed) -> Option<Bounds> {
         check_duty_within_limit(e.duty, self.max_abs_duty)?;
-        self.phase_limits(e, wheel_speed_mps)
+        self.phase_limits(e, wheel_speed)
     }
 
-    fn phase_limits(self, e: Electrical, wheel_speed_mps: f32) -> Option<Bounds> {
+    fn phase_limits(self, e: Electrical, wheel_speed: Speed) -> Option<Bounds> {
         check_electrical_interlocks(e)?;
-        let wheel_speed = parse_finite_speed(wheel_speed_mps)?;
+        let wheel_speed = parse_finite_speed(wheel_speed)?;
         check_voltage_window(e.volts, self.min_voltage, self.max_voltage)?;
         check_temp_window(e.motor_temp, self.max_motor_temp)?;
         check_temp_window(e.fet_temp, self.max_fet_temp)?;
@@ -474,12 +473,12 @@ pub struct Supply {
 /// Unvalidated pack-current limits and resistance.
 #[derive(Debug, Clone, Copy)]
 pub struct RawSupply {
-    /// Available discharge current in amps.
-    pub discharge_a: f32,
-    /// Available charge current in amps; zero disables regeneration.
-    pub charge_a: f32,
-    /// Per-phase resistance in ohms.
-    pub resistance_ohm: f32,
+    /// Available discharge current.
+    pub discharge: Current,
+    /// Available charge current; zero disables regeneration.
+    pub charge: Current,
+    /// Per-phase resistance.
+    pub resistance: Resistance,
 }
 
 /// Reason pack limits could not be parsed.
@@ -493,8 +492,7 @@ pub enum SupplyError {
     ResistanceOutOfRange,
 }
 
-fn parse_positive_current(amps: f32) -> Result<Current, SupplyError> {
-    let current = Current::from_amps(amps);
+fn parse_positive_current(current: Current) -> Result<Current, SupplyError> {
     if current.is_finite() && current > Current::ZERO {
         Ok(current)
     } else {
@@ -502,8 +500,7 @@ fn parse_positive_current(amps: f32) -> Result<Current, SupplyError> {
     }
 }
 
-fn parse_nonnegative_current(amps: f32) -> Result<Current, SupplyError> {
-    let current = Current::from_amps(amps);
+fn parse_nonnegative_current(current: Current) -> Result<Current, SupplyError> {
     if current.is_finite() && current >= Current::ZERO {
         Ok(current)
     } else {
@@ -511,8 +508,7 @@ fn parse_nonnegative_current(amps: f32) -> Result<Current, SupplyError> {
     }
 }
 
-fn parse_positive_resistance(ohms: f32) -> Result<Resistance, SupplyError> {
-    let resistance = Resistance::from_ohms(ohms);
+fn parse_positive_resistance(resistance: Resistance) -> Result<Resistance, SupplyError> {
     if resistance.is_finite() && resistance > Resistance::ZERO {
         Ok(resistance)
     } else {
@@ -611,9 +607,9 @@ impl Supply {
     /// Returns the first [`SupplyError`] violated by `raw`.
     pub fn parse(raw: RawSupply) -> Result<Self, SupplyError> {
         Ok(Self {
-            discharge: parse_positive_current(raw.discharge_a)?,
-            charge: parse_nonnegative_current(raw.charge_a)?,
-            resistance: parse_positive_resistance(raw.resistance_ohm)?,
+            discharge: parse_positive_current(raw.discharge)?,
+            charge: parse_nonnegative_current(raw.charge)?,
+            resistance: parse_positive_resistance(raw.resistance)?,
         })
     }
 
@@ -692,10 +688,10 @@ impl Supply {
 
 impl Envelope {
     /// Compute the constrained phase interval and remaining terrain assistance.
-    /// Input speed is relative wheel surface speed in m/s. A duty warning
+    /// Input speed is relative wheel surface speed. A duty warning
     /// suppresses assistance while preserving available feedback current.
     #[must_use]
-    pub fn rolling(self, e: Electrical, supply: Supply, wheel: f32) -> (Protection, f32) {
+    pub fn rolling(self, e: Electrical, supply: Supply, wheel: Speed) -> (Protection, Ratio) {
         self.rolling_with_params(e, supply, wheel, BoardParams::pint())
     }
 
@@ -705,9 +701,9 @@ impl Envelope {
         self,
         e: Electrical,
         supply: Supply,
-        wheel: f32,
+        wheel: Speed,
         params: BoardParams,
-    ) -> (Protection, f32) {
+    ) -> (Protection, Ratio) {
         let warn_duty = if self.max_abs_duty > DEFAULT_WARN_DUTY {
             DEFAULT_WARN_DUTY
         } else {
@@ -722,13 +718,13 @@ impl Envelope {
         self,
         e: Electrical,
         supply: Supply,
-        wheel: f32,
+        wheel: Speed,
         params: BoardParams,
         warn_abs_duty: f32,
-    ) -> (Protection, f32) {
+    ) -> (Protection, Ratio) {
         match self.rolling_authority(e, supply, wheel, params, warn_abs_duty) {
             Some((bounds, margin)) => (Protection::Available(bounds), margin),
-            None => (Protection::Blocked, 0.0),
+            None => (Protection::Blocked, Ratio::ZERO),
         }
     }
 
@@ -736,17 +732,21 @@ impl Envelope {
         self,
         e: Electrical,
         supply: Supply,
-        wheel: f32,
+        wheel: Speed,
         params: BoardParams,
         warn_abs_duty: f32,
-    ) -> Option<(Bounds, f32)> {
+    ) -> Option<(Bounds, Ratio)> {
         let abs_duty = check_duty_within_limit(e.duty, self.max_abs_duty)?;
         let warn_duty = parse_warn_abs_duty(warn_abs_duty, self.max_abs_duty)?;
         let phase = self.phase_limits(e, wheel)?;
-        let bounds =
-            supply.limit_with_params(phase, e.volts(), wheel / params.radius_m(), params)?;
+        let bounds = supply.limit_with_params(
+            phase,
+            e.volts(),
+            wheel.as_meters_per_second() / params.radius_m(),
+            params,
+        )?;
         // Fade over the final 10 duty points, 2 V or 5 °C before warning.
-        let margin = crate::clamp_f32(
+        let margin = Ratio::clamped(
             duty_margin(abs_duty, warn_duty)
                 .min(voltage_margin(e.volts, self.min_voltage, self.max_voltage))
                 .min(thermal_margin(
@@ -755,8 +755,6 @@ impl Envelope {
                     e.fet_temp,
                     self.max_fet_temp,
                 )),
-            0.0,
-            1.0,
         );
         Some((bounds, margin))
     }

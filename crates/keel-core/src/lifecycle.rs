@@ -2,7 +2,8 @@
 //! continuously. Rolling contact has its own mount and dismount policy.
 use crate::balance::{Bounds, Controller, Observation};
 use crate::ride::Ride;
-use vescpkg_rs_units::{Current, Speed};
+use crate::{SystemTicks, TimestampTicks};
+use vescpkg_rs_units::{Acceleration, Angle, AngularVelocity, Current, Speed, VescSeconds};
 
 /// Independent left and right zones after sensor validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,21 +25,23 @@ pub enum Pads {
 pub enum Protection {
     /// All required checks passed with these signed phase current limits.
     Available(Bounds),
+    /// Low normal acceleration with electrically safe readings; hold zero current briefly.
+    Unloaded,
     /// A limit is unknown, a check failed or firmware reports a fault.
     Blocked,
 }
 
-/// A single paired sensor acquisition, on a wrapping microsecond clock.
+/// A single paired sensor acquisition, on a wrapping 10 kHz system tick clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
     /// Deck and motor data.
     pub sample: Observation,
-    /// Gravity-removed world vertical acceleration, m/s².
-    pub vertical: f32,
-    /// Roll angle, radians.
-    pub roll: f32,
-    /// Time of the oldest observation, microseconds.
-    pub acquired_us: u32,
+    /// Gravity-removed world vertical acceleration.
+    pub vertical: Acceleration,
+    /// Roll angle.
+    pub roll: Angle,
+    /// Time of the oldest observation on the wrapping 10 kHz system tick clock.
+    pub acquired: TimestampTicks,
     /// Both footpad zones sampled at acquisition.
     pub pads: Pads,
     /// Current authority for this frame.
@@ -71,8 +74,8 @@ pub enum Decision {
     Ready,
     /// Verifying stable level contact.
     Settling,
-    /// Proposed current in amps for the test recorder.
-    Request(f32),
+    /// Proposed current for the test recorder.
+    Request(Current),
     /// Discard control history and require release.
     Stopped(Stop),
 }
@@ -101,9 +104,9 @@ impl ValidPads {
 enum Phase {
     #[default]
     Locked,
-    Releasing(u32),
+    Releasing(TimestampTicks),
     Ready,
-    Settling(u32),
+    Settling(TimestampTicks),
     Engaged,
 }
 
@@ -121,14 +124,14 @@ enum UnengagedAttitude {
 
 // The rig delays measurements by two 2 ms steps. Losing a callback
 // is a separate failure even if the next acquisition looks fresh.
-const MAX_AGE_US: u32 = 4000;
-const MIN_GAP_US: u32 = 500;
-const MAX_GAP_US: u32 = 3000;
+const MAX_AGE: SystemTicks = SystemTicks::from_ticks(40);
+const MIN_GAP: SystemTicks = SystemTicks::from_ticks(5);
+const MAX_GAP: SystemTicks = SystemTicks::from_ticks(30);
 pub(super) const MAX_RATE_RAD_S: f32 = 12.0;
 pub(super) const MAX_IQ: Current = Current::from_amps(150.0);
 const MAX_ISSUED: Current = Current::from_amps(60.0);
-const RELEASE_HOLD_US: u32 = 100_000;
-const SETTLE_HOLD_US: u32 = 150_000;
+const RELEASE_HOLD: SystemTicks = SystemTicks::from_ticks(1_000);
+const SETTLE_HOLD: SystemTicks = SystemTicks::from_ticks(1_500);
 const ENGAGED_MAX_PITCH_RAD: f32 = 0.20;
 const ENGAGED_MAX_ROLL_RAD: f32 = 0.15;
 const ENGAGED_MAX_SPEED: Speed = Speed::from_meters_per_second(1.5);
@@ -142,19 +145,22 @@ struct ValidatedFixtureFrame {
     bounds: Bounds,
     pads: ValidPads,
     sample: Observation,
-    roll: f32,
-    acquired_us: u32,
+    roll: Angle,
+    acquired: TimestampTicks,
 }
 
-fn parse_fresh_timestamp(now_us: u32, acquired_us: u32) -> Result<u32, Stop> {
-    if now_us.wrapping_sub(acquired_us) <= MAX_AGE_US {
-        Ok(acquired_us)
+fn parse_fresh_timestamp(
+    now: TimestampTicks,
+    acquired: TimestampTicks,
+) -> Result<TimestampTicks, Stop> {
+    if now.wrapping_duration_since(acquired) <= MAX_AGE {
+        Ok(acquired)
     } else {
         Err(Stop::Timing)
     }
 }
 
-fn parse_imu_period(dt: f32) -> Result<f32, Stop> {
+fn parse_imu_period(dt: VescSeconds) -> Result<VescSeconds, Stop> {
     if IMU_PERIOD.contains(&dt) {
         Ok(dt)
     } else {
@@ -162,9 +168,12 @@ fn parse_imu_period(dt: f32) -> Result<f32, Stop> {
     }
 }
 
-fn parse_sample_gap(last_acquired: Option<u32>, acquired_us: u32) -> Result<(), Stop> {
+fn parse_sample_gap(
+    last_acquired: Option<TimestampTicks>,
+    acquired: TimestampTicks,
+) -> Result<(), Stop> {
     match last_acquired {
-        Some(last) if !(MIN_GAP_US..=MAX_GAP_US).contains(&acquired_us.wrapping_sub(last)) => {
+        Some(last) if !(MIN_GAP..=MAX_GAP).contains(&acquired.wrapping_duration_since(last)) => {
             Err(Stop::Timing)
         }
         Some(_) | None => Ok(()),
@@ -174,11 +183,11 @@ fn parse_sample_gap(last_acquired: Option<u32>, acquired_us: u32) -> Result<(), 
 pub(super) fn parse_available_bounds(protection: Protection) -> Result<Bounds, Stop> {
     match protection {
         Protection::Available(bounds) => Ok(bounds),
-        Protection::Blocked => Err(Stop::Limits),
+        Protection::Unloaded | Protection::Blocked => Err(Stop::Limits),
     }
 }
 
-pub(super) fn parse_finite_f32(value: f32) -> Result<f32, Stop> {
+pub(super) fn parse_finite_angle(value: Angle) -> Result<Angle, Stop> {
     if value.is_finite() {
         Ok(value)
     } else {
@@ -186,7 +195,31 @@ pub(super) fn parse_finite_f32(value: f32) -> Result<f32, Stop> {
     }
 }
 
-pub(super) fn parse_bounded_abs(value: f32, limit: f32) -> Result<f32, Stop> {
+pub(super) fn parse_finite_speed(value: Speed) -> Result<Speed, Stop> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Stop::Sensor)
+    }
+}
+
+pub(super) fn parse_finite_acceleration(value: Acceleration) -> Result<Acceleration, Stop> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Stop::Sensor)
+    }
+}
+
+pub(super) fn parse_bounded_rate(rate: AngularVelocity) -> Result<AngularVelocity, Stop> {
+    if rate.as_radians_per_second().abs() <= MAX_RATE_RAD_S {
+        Ok(rate)
+    } else {
+        Err(Stop::Sensor)
+    }
+}
+
+pub(super) fn parse_bounded_current(value: Current, limit: Current) -> Result<Current, Stop> {
     if value.abs() <= limit {
         Ok(value)
     } else {
@@ -194,31 +227,32 @@ pub(super) fn parse_bounded_abs(value: f32, limit: f32) -> Result<f32, Stop> {
     }
 }
 
-fn check_unengaged_attitude(sample: Observation, roll_rad: f32) -> UnengagedAttitude {
-    if sample.speed.abs() > UNENGAGED_MAX_SPEED.as_meters_per_second() {
+fn check_unengaged_attitude(sample: Observation, roll: Angle) -> UnengagedAttitude {
+    if sample.speed.abs() > UNENGAGED_MAX_SPEED {
         return UnengagedAttitude::Disturbed;
     }
-    if sample.pitch.abs() > SETTLE_MAX_PITCH_RAD {
+    if sample.pitch.as_radians().abs() > SETTLE_MAX_PITCH_RAD {
         return UnengagedAttitude::Disturbed;
     }
-    if roll_rad.abs() > SETTLE_MAX_ROLL_RAD {
+    if roll.as_radians().abs() > SETTLE_MAX_ROLL_RAD {
         return UnengagedAttitude::Disturbed;
     }
-    if sample.rate.abs() > SETTLE_MAX_RATE_RAD_S {
+    if sample.rate.as_radians_per_second().abs() > SETTLE_MAX_RATE_RAD_S {
         return UnengagedAttitude::Disturbed;
     }
     UnengagedAttitude::Still
 }
 
 /// Firmware IMU period bounds in seconds for the bench controller.
-pub const IMU_PERIOD: core::ops::RangeInclusive<f32> = 0.0005..=0.003;
+pub const IMU_PERIOD: core::ops::RangeInclusive<VescSeconds> =
+    VescSeconds::from_seconds(0.0005)..=VescSeconds::from_seconds(0.003);
 
 /// One session of the near-stationary rig. Drop on unload.
 #[derive(Default)]
 pub struct Fixture<C> {
     phase: Phase,
-    last_acquired: Option<u32>,
-    last_arrival: Option<u32>,
+    last_acquired: Option<TimestampTicks>,
+    last_arrival: Option<TimestampTicks>,
     controller: C,
 }
 
@@ -230,8 +264,8 @@ pub type Handtest = Fixture<Ride>;
 impl Bench {
     /// Consume each acquisition at most once. The simulator supplies the
     /// previous issued current. Inhibition discards all queued predictions.
-    pub fn tick(&mut self, f: Frame, now_us: u32, issued: f32) -> Decision {
-        self.tick_with(f, now_us, issued, Controller::update)
+    pub fn tick(&mut self, f: Frame, now: TimestampTicks, issued: Current) -> Decision {
+        self.tick_with(f, now, issued, Controller::update)
     }
 }
 
@@ -246,9 +280,9 @@ impl Handtest {
     }
 
     /// Apply the same contact and freshness checks as the rolling fixture.
-    pub fn tick(&mut self, f: Frame, now_us: u32, issued: f32) -> Decision {
+    pub fn tick(&mut self, f: Frame, now: TimestampTicks, issued: Current) -> Decision {
         let controller = self.controller.cleared();
-        let decision = self.tick_with(f, now_us, issued, |feedback, s, _, bounds| {
+        let decision = self.tick_with(f, now, issued, |feedback, s, _, bounds| {
             feedback.update(s, f.vertical, Self::limit(bounds))
         });
         if let Decision::Stopped(_) = decision {
@@ -261,11 +295,11 @@ impl Handtest {
     pub fn preview(&mut self, frame: Frame) -> Decision {
         if let Protection::Available(bounds) = frame.protection
             && bounds.bidirectional()
-            && let Some(amps) =
+            && let Some(current) =
                 self.controller
                     .update(frame.sample, frame.vertical, Self::limit(bounds))
         {
-            return Decision::Request(amps);
+            return Decision::Request(current);
         }
         self.controller = self.controller.cleared();
         Decision::Waiting
@@ -273,27 +307,27 @@ impl Handtest {
 
     fn limit(bounds: Bounds) -> Bounds {
         Bounds::from_validated(
-            bounds.low().max(-Self::CURRENT_LIMIT),
-            bounds.high().min(Self::CURRENT_LIMIT),
+            bounds.low().max(-Self::CURRENT_LIMIT.as_amps()),
+            bounds.high().min(Self::CURRENT_LIMIT.as_amps()),
         )
     }
 
-    /// Refloat `MODE_HANDTEST` phase-current ceiling, in amps.
-    pub const CURRENT_LIMIT: f32 = 7.;
+    /// Refloat `MODE_HANDTEST` phase-current ceiling.
+    pub const CURRENT_LIMIT: Current = Current::from_amps(7.0);
 
-    /// Wheel surface speed limit in m/s for the handtest fixture.
-    pub const SPEED_LIMIT: f32 = 0.75;
+    /// Wheel surface speed limit for the handtest fixture.
+    pub const SPEED_LIMIT: Speed = Speed::from_meters_per_second(0.75);
 }
 
 impl<C: Default> Fixture<C> {
     fn tick_with(
         &mut self,
         f: Frame,
-        now_us: u32,
-        issued: f32,
-        solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
+        now: TimestampTicks,
+        issued: Current,
+        solve: impl FnOnce(&mut C, Observation, Current, Bounds) -> Option<Current>,
     ) -> Decision {
-        match self.advance(f, now_us, issued, solve) {
+        match self.advance(f, now, issued, solve) {
             Ok(d) => d,
             Err(reason) => {
                 *self = Self::default();
@@ -302,8 +336,13 @@ impl<C: Default> Fixture<C> {
         }
     }
 
-    fn acquire(&mut self, f: Frame, now: u32, issued: f32) -> Result<ValidatedFixtureFrame, Stop> {
-        let acquired_us = parse_fresh_timestamp(now, f.acquired_us)?;
+    fn acquire(
+        &mut self,
+        f: Frame,
+        now: TimestampTicks,
+        issued: Current,
+    ) -> Result<ValidatedFixtureFrame, Stop> {
+        let acquired = parse_fresh_timestamp(now, f.acquired)?;
         if let Some(reason) = self.expire(now) {
             return Err(reason);
         }
@@ -311,21 +350,21 @@ impl<C: Default> Fixture<C> {
         // include variable dispatch latency. Bound each interval independently
         // and leave the firmware dt intact for the controller.
         let dt = parse_imu_period(f.sample.dt)?;
-        parse_sample_gap(self.last_acquired, acquired_us)?;
-        self.last_acquired = Some(acquired_us);
+        parse_sample_gap(self.last_acquired, acquired)?;
+        self.last_acquired = Some(acquired);
         self.last_arrival = Some(now);
 
         let bounds = parse_available_bounds(f.protection)?;
         let sample = Observation {
-            pitch: parse_finite_f32(f.sample.pitch)?,
-            rate: parse_bounded_abs(f.sample.rate, MAX_RATE_RAD_S)?,
-            speed: parse_finite_f32(f.sample.speed)?,
-            iq: parse_bounded_abs(f.sample.iq, MAX_IQ.as_amps())?,
+            pitch: parse_finite_angle(f.sample.pitch)?,
+            rate: parse_bounded_rate(f.sample.rate)?,
+            speed: parse_finite_speed(f.sample.speed)?,
+            iq: parse_bounded_current(f.sample.iq, MAX_IQ)?,
             dt,
         };
-        let roll = parse_finite_f32(f.roll)?;
-        let _ = parse_finite_f32(f.vertical)?;
-        let _ = parse_bounded_abs(issued, MAX_ISSUED.as_amps())?;
+        let roll = parse_finite_angle(f.roll)?;
+        let _ = parse_finite_acceleration(f.vertical)?;
+        let _ = parse_bounded_current(issued, MAX_ISSUED)?;
         let pads = ValidPads::parse(f.pads)?;
 
         Ok(ValidatedFixtureFrame {
@@ -333,16 +372,16 @@ impl<C: Default> Fixture<C> {
             pads,
             sample,
             roll,
-            acquired_us,
+            acquired,
         })
     }
 
     fn advance(
         &mut self,
         f: Frame,
-        now: u32,
-        issued: f32,
-        solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
+        now: TimestampTicks,
+        issued: Current,
+        solve: impl FnOnce(&mut C, Observation, Current, Bounds) -> Option<Current>,
     ) -> Result<Decision, Stop> {
         let frame = self.acquire(f, now, issued)?;
         if !frame.bounds.bidirectional() {
@@ -354,11 +393,12 @@ impl<C: Default> Fixture<C> {
                 if frame.pads != ValidPads::Both {
                     return Err(Stop::Contact);
                 }
-                if s.pitch.abs() > ENGAGED_MAX_PITCH_RAD || frame.roll.abs() > ENGAGED_MAX_ROLL_RAD
+                if s.pitch.as_radians().abs() > ENGAGED_MAX_PITCH_RAD
+                    || frame.roll.as_radians().abs() > ENGAGED_MAX_ROLL_RAD
                 {
                     return Err(Stop::Attitude);
                 }
-                if s.speed.abs() > ENGAGED_MAX_SPEED.as_meters_per_second() {
+                if s.speed.abs() > ENGAGED_MAX_SPEED {
                     return Err(Stop::Speed);
                 }
                 solve(&mut self.controller, s, issued, frame.bounds)
@@ -373,13 +413,13 @@ impl<C: Default> Fixture<C> {
                 Ok(Decision::Waiting)
             }
             (Phase::Locked, UnengagedAttitude::Still) => {
-                Ok(self.advance_release(frame.pads, frame.acquired_us, frame.acquired_us))
+                Ok(self.advance_release(frame.pads, frame.acquired, frame.acquired))
             }
             (Phase::Releasing(since), UnengagedAttitude::Still) => {
-                Ok(self.advance_release(frame.pads, frame.acquired_us, since))
+                Ok(self.advance_release(frame.pads, frame.acquired, since))
             }
             (Phase::Ready, UnengagedAttitude::Still) => {
-                self.advance_settling(frame, frame.acquired_us, solve)
+                self.advance_settling(frame, frame.acquired, solve)
             }
             (Phase::Settling(since), UnengagedAttitude::Still) => {
                 self.advance_settling(frame, since, solve)
@@ -387,12 +427,17 @@ impl<C: Default> Fixture<C> {
         }
     }
 
-    fn advance_release(&mut self, pads: ValidPads, time: u32, since: u32) -> Decision {
+    fn advance_release(
+        &mut self,
+        pads: ValidPads,
+        time: TimestampTicks,
+        since: TimestampTicks,
+    ) -> Decision {
         if pads != ValidPads::Released {
             self.phase = Phase::Locked;
             return Decision::Waiting;
         }
-        if time.wrapping_sub(since) >= RELEASE_HOLD_US {
+        if time.wrapping_duration_since(since) >= RELEASE_HOLD {
             self.phase = Phase::Ready;
             return Decision::Ready;
         }
@@ -403,18 +448,23 @@ impl<C: Default> Fixture<C> {
     fn advance_settling(
         &mut self,
         frame: ValidatedFixtureFrame,
-        since: u32,
-        solve: impl FnOnce(&mut C, Observation, f32, Bounds) -> Option<f32>,
+        since: TimestampTicks,
+        solve: impl FnOnce(&mut C, Observation, Current, Bounds) -> Option<Current>,
     ) -> Result<Decision, Stop> {
         if frame.pads != ValidPads::Both {
             self.phase = Phase::Ready;
             return Ok(Decision::Ready);
         }
-        if frame.acquired_us.wrapping_sub(since) >= SETTLE_HOLD_US {
+        if frame.acquired.wrapping_duration_since(since) >= SETTLE_HOLD {
             self.phase = Phase::Engaged;
-            return solve(&mut self.controller, frame.sample, 0., frame.bounds)
-                .map(Decision::Request)
-                .ok_or(Stop::Sensor);
+            return solve(
+                &mut self.controller,
+                frame.sample,
+                Current::ZERO,
+                frame.bounds,
+            )
+            .map(Decision::Request)
+            .ok_or(Stop::Sensor);
         }
         self.phase = Phase::Settling(since);
         Ok(Decision::Settling)
@@ -436,10 +486,10 @@ pub use protection::{
 impl<C: Default> Fixture<C> {
     /// Check from the independent recorder clock, even if callbacks stop.
     /// A resumed stream must pass the full release sequence.
-    pub fn expire(&mut self, now_us: u32) -> Option<Stop> {
+    pub fn expire(&mut self, now: TimestampTicks) -> Option<Stop> {
         if self
             .last_arrival
-            .is_some_and(|last| now_us.wrapping_sub(last) > MAX_GAP_US)
+            .is_some_and(|last| now.wrapping_duration_since(last) > MAX_GAP)
         {
             *self = Self::default();
             Some(Stop::Timing)

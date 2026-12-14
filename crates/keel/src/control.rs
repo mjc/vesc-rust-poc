@@ -1,4 +1,4 @@
-use super::{HANDTEST_AMPS, Job, Protection};
+use super::{Current, HANDTEST_CURRENT, Job, Protection, TimestampTicks, WrappingTimer};
 use keel_core::lifecycle::Stop;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,16 +16,10 @@ impl ArmedMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ArmChallenge {
-    pub(super) token: u32,
-    pub(super) timer: Option<vescpkg_rs::WrappingTimer>,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Command {
-    pub(super) time: u32,
-    pub(super) issued: f32,
+    pub(super) time: TimestampTicks,
+    pub(super) issued: Current,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +39,7 @@ pub(super) enum IdleStage {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ControlState {
-    Disarmed { challenge: Option<ArmChallenge> },
+    Disarmed { challenge: Option<WrappingTimer> },
     ArmedIdle { mode: ArmedMode, stage: IdleStage },
     Driving { mode: ArmedMode, command: Command },
 }
@@ -78,8 +72,9 @@ impl ControlState {
         }
     }
 
-    pub(super) fn issued(self) -> f32 {
-        self.command().map_or(0., |command| command.issued)
+    pub(super) fn issued(self) -> Current {
+        self.command()
+            .map_or(Current::ZERO, |command| command.issued)
     }
 
     pub(super) const fn stage(self) -> u8 {
@@ -168,34 +163,35 @@ impl ActiveJob<'_> {
         self.job.count
     }
 
-    pub(super) fn authorize(&self, amps: f32) -> Result<AuthorizedCurrent, Stop> {
+    pub(super) fn authorize(&self, requested: Current) -> Result<AuthorizedCurrent, Stop> {
         match self.job.frame.protection {
-            Protection::Available(bounds) if (bounds.low()..=bounds.high()).contains(&amps) => {}
-            Protection::Blocked if self.job.unloaded && amps == 0. => {}
+            Protection::Available(bounds)
+                if (bounds.low_current()..=bounds.high_current()).contains(&requested) => {}
+            Protection::Unloaded if requested == Current::ZERO => {}
             _ => return Err(Stop::Limits),
         }
         match self.mode {
-            ArmedMode::Handtest if !(-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps) => {
+            ArmedMode::Handtest if !(-HANDTEST_CURRENT..=HANDTEST_CURRENT).contains(&requested) => {
                 Err(Stop::Limits)
             }
-            ArmedMode::Handtest | ArmedMode::Ride => Ok(AuthorizedCurrent(amps)),
+            ArmedMode::Handtest | ArmedMode::Ride => Ok(AuthorizedCurrent(requested)),
         }
     }
 }
 
 /// The output boundary accepts only requests checked against both sets of limits.
 #[derive(Debug)]
-pub(super) struct AuthorizedCurrent(f32);
+pub(super) struct AuthorizedCurrent(Current);
 
 impl AuthorizedCurrent {
-    pub(super) fn amps(&self) -> f32 {
+    pub(super) const fn current(&self) -> Current {
         self.0
     }
 
     pub(super) fn apply(
         self,
         motor: &impl super::Output,
-        time: u32,
+        time: TimestampTicks,
     ) -> Result<Command, OutputFailed> {
         let issued = self.0;
         motor.apply(self)?;

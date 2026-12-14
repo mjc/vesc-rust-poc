@@ -1,7 +1,7 @@
 use super::wire::{ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
 use super::{
-    AppDataHandler, AppDataPacket, AppDataReply, Output, Pads, Panel, Session,
-    StatefulCallbackContext, now,
+    AppDataHandler, AppDataPacket, AppDataReply, Current, Output, Pads, Panel, Session, Speed,
+    StatefulCallbackContext, SystemTicks, TimestampTicks, VescSeconds, WrappingTimer,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,9 +12,15 @@ pub(super) enum PanelRequest<'a> {
     Trace(super::trace::TraceRequest),
     ConfigRead,
     Persistence,
-    ConfigWrite { eq: u8, payload: &'a [u8] },
+    ConfigWrite {
+        eq: u8,
+        payload: &'a [u8],
+    },
     Diagnostics,
-    Arm { mode: super::ArmedMode, token: u32 },
+    Arm {
+        mode: super::ArmedMode,
+        token: TimestampTicks,
+    },
 }
 
 impl<'a> PanelRequest<'a> {
@@ -25,13 +31,13 @@ impl<'a> PanelRequest<'a> {
             [3] => Some(Self::Stop),
             [4, a, b, c, d] => Some(Self::Arm {
                 mode: super::ArmedMode::Handtest,
-                token: u32::from_le_bytes([*a, *b, *c, *d]),
+                token: TimestampTicks::from_ticks(u32::from_le_bytes([*a, *b, *c, *d])),
             }),
             [5] => Some(Self::Timing),
             [6..=8, ..] => Some(Self::Trace(super::trace::TraceRequest::parse(action)?)),
             [9, a, b, c, d] => Some(Self::Arm {
                 mode: super::ArmedMode::Ride,
-                token: u32::from_le_bytes([*a, *b, *c, *d]),
+                token: TimestampTicks::from_ticks(u32::from_le_bytes([*a, *b, *c, *d])),
             }),
             [10] => Some(Self::ConfigRead),
             [11, eq, payload @ ..] if payload.len() == 49 => {
@@ -51,13 +57,12 @@ struct ValidatedArmRequest {
 impl Session {
     fn validate_arm_request(
         &mut self,
-        time: u32,
-        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+        now: TimestampTicks,
         mode: super::ArmedMode,
-        token: u32,
+        token: TimestampTicks,
     ) -> Option<ValidatedArmRequest> {
         let super::ControlState::Disarmed {
-            challenge: Some(challenge),
+            challenge: Some(timer),
         } = self.control
         else {
             return None;
@@ -65,17 +70,17 @@ impl Session {
 
         // An arm attempt consumes its challenge, including a rejected attempt.
         self.control = super::ControlState::Disarmed { challenge: None };
-        if challenge.token != token || !Self::challenge_valid(challenge, time, now_ticks) {
+        if timer.started() != token || timer.older_than(now, VescSeconds::from_seconds(0.75)) {
             return None;
         }
 
-        let r = self.reading?;
-        if r.frame.pads != Pads::Released
-            || r.reject(super::Motion::Idle).is_some()
-            || time.wrapping_sub(r.frame.acquired_us) > 3000
-            || r.erpm.abs() > 70.
-            || r.frame.sample.speed.abs() > 0.1
-            || r.frame.sample.iq.abs() > 0.5
+        let reading = self.reading?;
+        if reading.frame.pads != Pads::Released
+            || reading.reject(super::Motion::Idle).is_some()
+            || now.wrapping_duration_since(reading.frame.acquired) > SystemTicks::from_ticks(30)
+            || reading.erpm.as_revolutions_per_minute().abs() > 70.0
+            || reading.frame.sample.speed.abs() > Speed::from_meters_per_second(0.1)
+            || reading.frame.sample.iq.abs() > Current::from_amps(0.5)
         {
             return None;
         }
@@ -87,38 +92,17 @@ impl Session {
         self.timing.stop = super::timing::Cause::None;
         self.trace.reset();
         self.control = super::ControlState::waiting(request.mode);
-        self.predicted = 0.;
+        self.predicted = Current::ZERO;
     }
 
-    #[cfg(test)]
-    pub(super) fn packet(
+    pub(crate) fn packet(
         &mut self,
         data: &[u8],
-        time: u32,
-        motor: &impl Output,
-    ) -> Option<[u8; 64]> {
-        self.packet_inner(data, time, None, motor)
-    }
-
-    fn packet_at(
-        &mut self,
-        data: &[u8],
-        time: u32,
-        now_ticks: vescpkg_rs::TimestampTicks,
-        motor: &impl Output,
-    ) -> Option<[u8; 64]> {
-        self.packet_inner(data, time, Some(now_ticks), motor)
-    }
-
-    fn packet_inner(
-        &mut self,
-        data: &[u8],
-        time: u32,
-        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+        now: TimestampTicks,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
         let request = PanelRequest::parse(data)?;
-        self.watchdog_at(time, motor);
+        self.watchdog_at(now, motor);
         let accepted = match request {
             PanelRequest::Status => true,
             PanelRequest::Stop => {
@@ -143,9 +127,9 @@ impl Session {
                 };
                 return Some(self.encode_config(11, accepted));
             }
-            PanelRequest::Diagnostics => return Some(self.encode_diagnostics(time)),
+            PanelRequest::Diagnostics => return Some(self.encode_diagnostics(now)),
             PanelRequest::Arm { mode, token } => {
-                match self.validate_arm_request(time, now_ticks, mode, token) {
+                match self.validate_arm_request(now, mode, token) {
                     Some(request) => {
                         self.arm(&request);
                         true
@@ -155,54 +139,41 @@ impl Session {
             }
         };
         if let super::ControlState::Disarmed { challenge } = &mut self.control {
-            *challenge = Some(super::ArmChallenge {
-                token: time,
-                timer: now_ticks.map(vescpkg_rs::WrappingTimer::started_at),
-            });
+            *challenge = Some(WrappingTimer::started_at(now));
         }
-        Some(self.encode(time, accepted))
+        Some(self.encode(now, accepted))
     }
 
-    fn challenge_valid(
-        challenge: super::ArmChallenge,
-        time: u32,
-        now_ticks: Option<vescpkg_rs::TimestampTicks>,
-    ) -> bool {
-        if let (Some(timer), Some(now)) = (challenge.timer, now_ticks) {
-            !timer.older_than(now, vescpkg_rs::VescSeconds::from_seconds(0.75))
-        } else {
-            time.wrapping_sub(challenge.token) < 750_000
-        }
-    }
-
-    fn encode(&self, time: u32, accepted: bool) -> [u8; 64] {
+    fn encode(&self, now: TimestampTicks, accepted: bool) -> [u8; 64] {
         let fields = self.reading.as_ref().map_or_else(
             || (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
-            |r| {
-                let s = r.frame.sample;
+            |reading| {
+                let sample = reading.frame.sample;
                 (
-                    r.adc[0],
-                    r.adc[1],
-                    -s.pitch.to_degrees(),
-                    r.erpm,
-                    s.iq,
-                    self.control.issued(),
-                    r.volts,
-                    self.predicted,
-                    r.frame.roll.to_degrees(),
-                    r.frame.acquired_us,
+                    reading.adc[0].as_volts(),
+                    reading.adc[1].as_volts(),
+                    -sample.pitch.as_degrees(),
+                    reading.erpm.as_revolutions_per_minute(),
+                    sample.iq.as_amps(),
+                    self.control.issued().as_amps(),
+                    reading.volts.as_volts(),
+                    self.predicted.as_amps(),
+                    reading.frame.roll.as_degrees(),
+                    reading.frame.acquired.as_ticks(),
                 )
             },
         );
-        let (adc0, adc1, pitch, erpm, iq, issued, volts, predicted, roll, acquired_us) = fields;
+        let (adc0, adc1, pitch, erpm, iq, issued, volts, predicted, roll, acquired_ticks) = fields;
         StatusReply {
             accepted,
             mode: self.mode_code(),
             stage: self.control.stage(),
-            time_us: time,
+            time_ticks: now.as_ticks(),
             count: self.count,
             processed: self.processed,
-            max_work_us: self.max_work_us,
+            max_work_us: vesc_protocol::buffer::saturating_trunc_f32_to_u32(
+                self.max_work.as_seconds() * 1e6,
+            ),
             adc0,
             adc1,
             pitch,
@@ -212,29 +183,29 @@ impl Session {
             volts,
             predicted,
             roll,
-            acquired_us,
+            acquired_ticks,
         }
         .to_wire_bytes()
     }
 
     fn encode_config(&self, op: u8, accepted: bool) -> [u8; 64] {
-        let c = self.settings;
-        let board = c.board();
+        let settings = self.settings;
+        let board = settings.board();
         ConfigReply {
             operation: op,
             accepted,
-            mode: board.mode() as u8,
+            mode: board.mode().wire_code(),
             radius_m: board.radius_m(),
             kt_nm_per_a: board.kt_nm_per_a(),
             mass_kg: board.mass_kg(),
             wheel_inertia_kg_m2: board.wheel_inertia_kg_m2(),
             posture_gain_deg_per_grade: board.posture_gain_deg_per_grade(),
-            drive_a: c.drive_a(),
-            brake_a: c.brake_a(),
-            discharge_a: c.discharge_a(),
-            charge_a: c.charge_a(),
-            min_v: c.min_v(),
-            max_v: c.max_v(),
+            drive_a: settings.drive_a(),
+            brake_a: settings.brake_a(),
+            discharge_a: settings.discharge_a(),
+            charge_a: settings.charge_a(),
+            min_v: settings.min_v(),
+            max_v: settings.max_v(),
             pole_pairs: board.pole_pairs(),
             reserved: [0; 10],
         }
@@ -244,7 +215,7 @@ impl Session {
     fn encode_persistence(&self, accepted: bool) -> [u8; 64] {
         PersistenceReply {
             accepted,
-            status: self.config_persistence_status() as u8,
+            status: self.config_persistence_status().wire_code(),
             generation: self.config_revision,
             has_saved_generation: self.saved_config_revision.is_some(),
             saved_generation: self.saved_config_revision.unwrap_or_default(),
@@ -256,28 +227,28 @@ impl Session {
     pub(crate) fn apply_app_data_config(
         &mut self,
         eq: u8,
-        p: &[u8],
+        payload: &[u8],
     ) -> Result<(), super::settings::ConfigApplyError> {
-        let parsed = super::settings::KeelSettings::parse_app_data_edit(eq, p, self.settings)
+        let parsed = super::settings::KeelSettings::parse_app_data_edit(eq, payload, self.settings)
             .map_err(super::settings::ConfigApplyError::Parse)?;
         self.apply_settings(parsed)
     }
 
-    fn encode_diagnostics(&self, time: u32) -> [u8; 64] {
-        let d = self.diagnostics;
+    fn encode_diagnostics(&self, now: TimestampTicks) -> [u8; 64] {
+        let diagnostics = self.diagnostics;
         DiagnosticsReply {
             mode: self.mode_code(),
             stage: self.control.stage(),
-            time_us: time,
-            speed: d.speed,
-            equilibrium: d.equilibrium,
-            attitude: d.attitude,
-            pushback: d.pushback,
-            margin: d.margin,
-            duty: d.duty,
-            motor_c: d.motor_c,
-            fet_c: d.fet_c,
-            grade_x100: d.grade * 100.,
+            time_ticks: now.as_ticks(),
+            speed: diagnostics.speed.as_meters_per_second(),
+            equilibrium: diagnostics.equilibrium.as_amps(),
+            attitude: diagnostics.attitude.as_amps(),
+            pushback: diagnostics.pushback.as_degrees(),
+            margin: diagnostics.margin.as_ratio(),
+            duty: diagnostics.duty.as_ratio(),
+            motor_c: diagnostics.motor_temp.as_degrees_celsius(),
+            fet_c: diagnostics.fet_temp.as_degrees_celsius(),
+            grade_x100: diagnostics.grade * 100.,
             reserved: [0; 16],
         }
         .to_wire_bytes()
@@ -292,8 +263,8 @@ impl AppDataHandler for Panel {
         reply: &mut AppDataReply<'_>,
     ) {
         let fw = ctx.firmware();
-        if let Some(bytes) = ctx.with_state_mut(|s| {
-            s.packet_at(packet.as_bytes(), now(fw), fw.clock().now(), &fw.motor())
+        if let Some(bytes) = ctx.with_state_mut(|session| {
+            session.packet(packet.as_bytes(), fw.clock().now(), &fw.motor())
         }) {
             let _ = reply.write(&bytes);
         }
@@ -302,7 +273,7 @@ impl AppDataHandler for Panel {
 
 #[cfg(test)]
 mod request_tests {
-    use super::{super::ArmedMode, PanelRequest};
+    use super::{super::ArmedMode, PanelRequest, TimestampTicks};
 
     #[test]
     fn parses_supported_requests_and_rejects_malformed_envelopes() {
@@ -316,7 +287,7 @@ mod request_tests {
             PanelRequest::parse(b"KEEL\x02\x04\x78\x56\x34\x12"),
             Some(PanelRequest::Arm {
                 mode: ArmedMode::Handtest,
-                token: 0x1234_5678
+                token: TimestampTicks::from_ticks(0x1234_5678),
             })
         );
         assert_eq!(PanelRequest::parse(b"KEEL\x02\x04\x01"), None);

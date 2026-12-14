@@ -1,0 +1,554 @@
+use crate::control::{
+    ActiveJob, ArmedMode, AuthorizedCurrent, ControlState, IdleStage, JobAccess, Motion,
+    OutputFailed,
+};
+use crate::{
+    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks,
+    VescSeconds, Voltage, config_store, settings, timing, trace,
+};
+use keel_core::lifecycle::{Decision, Frame, Protection, Stop};
+use vescpkg_rs::MotorCurrent;
+#[cfg(test)]
+use vescpkg_rs::PackageStartError;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Reading {
+    pub(crate) frame: Frame,
+    pub(crate) adc: [Voltage; 2],
+    pub(crate) volts: Voltage,
+    pub(crate) erpm: Rpm,
+    pub(crate) margin: Ratio,
+    pub(crate) duty: SignedRatio,
+    pub(crate) motor_temp: Temperature,
+    pub(crate) fet_temp: Temperature,
+    pub(crate) config_generation: u32,
+}
+
+/// The IMU callback and panel only share snapshots and output ownership.
+/// The worker owns the footpad engagement sequence.
+#[derive(Default)]
+pub struct Session {
+    pub(crate) attitude: vescpkg_rs::CentripetalAttitude,
+    pub(crate) trace: trace::Trace,
+    pub(crate) timing: timing::Timing,
+    pub(crate) reading: Option<Reading>,
+    pub(crate) count: u32,
+    pub(crate) generation: u32,
+    pub(crate) config_revision: u32,
+    pub(crate) saved_config_revision: Option<u32>,
+    pub(crate) control: ControlState,
+    pub(crate) settings: settings::KeelSettings,
+    pub(crate) vesc_tool_config: config_store::VescToolConfigBytes,
+    pub(crate) max_work: VescSeconds,
+    pub(crate) predicted: Current,
+    pub(crate) processed: u32,
+    pub(crate) diagnostics: Diagnostics,
+    pub(crate) transient_timing_faults: u8,
+    pub(crate) late_timing_faults: u8,
+    pub(crate) firmware_fault: Option<vescpkg_rs::FirmwareFault>,
+    pub(crate) eeprom_persist: vescpkg_rs::DeferredPersistence<(settings::KeelSettings, u32)>,
+    pub(crate) observed_hz: u32,
+    pub(crate) active_fault_code: u8,
+    pub(crate) fault_events: u32,
+    pub(crate) plot_enabled: bool,
+    pub(crate) bms_sample: Option<vescpkg_rs::BmsSample>,
+    pub(crate) imu_signal: Option<vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ConfigPersistenceStatus {
+    Saved = 0,
+    Pending = 1,
+    Writing = 2,
+    WritingWithPending = 3,
+    Failed = 4,
+    Unsaved = 5,
+}
+
+impl ConfigPersistenceStatus {
+    pub(crate) const fn wire_code(self) -> u8 {
+        match self {
+            Self::Saved => 0,
+            Self::Pending => 1,
+            Self::Writing => 2,
+            Self::WritingWithPending => 3,
+            Self::Failed => 4,
+            Self::Unsaved => 5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Diagnostics {
+    pub(crate) speed: Speed,
+    pub(crate) equilibrium: Current,
+    pub(crate) attitude: Current,
+    pub(crate) pushback: Angle,
+    pub(crate) margin: Ratio,
+    pub(crate) duty: SignedRatio,
+    pub(crate) motor_temp: Temperature,
+    pub(crate) fet_temp: Temperature,
+    pub(crate) grade: f32,
+}
+
+pub(crate) trait Output {
+    fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed>;
+    fn release(&self);
+}
+
+impl Output for vescpkg_rs::FirmwareMotorOutput {
+    fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed> {
+        self.set_current(MotorCurrent::new(current.current()))
+            .map_err(|_| OutputFailed)?;
+        self.reset_timeout();
+        Ok(())
+    }
+    fn release(&self) {
+        self.release_motor();
+    }
+}
+
+impl Session {
+    pub(crate) const fn is_armed(&self) -> bool {
+        self.control.mode().is_some()
+    }
+
+    pub(crate) const fn is_driving(&self) -> bool {
+        self.control.command().is_some()
+    }
+
+    pub(crate) fn mode_code(&self) -> u8 {
+        self.control.mode().map_or(0, ArmedMode::mode_code)
+    }
+
+    pub(crate) const fn armed_mode(&self) -> Option<ArmedMode> {
+        self.control.mode()
+    }
+
+    pub(crate) fn apply_settings(
+        &mut self,
+        next: settings::KeelSettings,
+    ) -> Result<(), settings::ConfigApplyError> {
+        match &mut self.control {
+            ControlState::Driving { .. } => return Err(settings::ConfigApplyError::Driving),
+            ControlState::Disarmed { challenge } => *challenge = None,
+            ControlState::ArmedIdle { .. } => {}
+        }
+        self.settings = next;
+        self.sync_config_image();
+        self.generation = self.generation.wrapping_add(1);
+        self.config_revision = self.config_revision.wrapping_add(1);
+        let _replaced = self
+            .eeprom_persist
+            .request((self.settings, self.config_revision), false);
+        Ok(())
+    }
+    pub(crate) fn apply_loaded_settings(&mut self, loaded: settings::LoadedSettings) {
+        let (ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. }) = self.control else {
+            return;
+        };
+        if self.eeprom_persist.is_busy() || self.eeprom_persist.has_pending() {
+            return;
+        }
+        if self.settings != loaded.settings {
+            self.generation = self.generation.wrapping_add(1);
+            self.config_revision = self.config_revision.wrapping_add(1);
+        }
+        self.settings = loaded.settings;
+        self.sync_config_image();
+        self.saved_config_revision = match loaded.source {
+            settings::SettingsSource::Persisted => Some(self.config_revision),
+            settings::SettingsSource::Calibrated => None,
+        };
+    }
+
+    pub(crate) fn record_worker_metrics(
+        &mut self,
+        observed_hz: u32,
+        active_fault: u8,
+        fault_events: u32,
+    ) {
+        self.observed_hz = observed_hz;
+        self.active_fault_code = self.firmware_fault.map_or(active_fault, |fault| {
+            fault.active_and_wire_code().1.wire_code()
+        });
+        self.fault_events = fault_events;
+    }
+
+    pub(crate) fn record_persistence_result(
+        &mut self,
+        saved_settings: settings::KeelSettings,
+        saved_revision: u32,
+        stored: bool,
+    ) {
+        self.eeprom_persist
+            .finish((saved_settings, saved_revision), stored);
+        if stored {
+            self.saved_config_revision = Some(saved_revision);
+        }
+    }
+
+    pub(crate) fn publish_imu_sample(
+        &mut self,
+        reading: Reading,
+        fault: vescpkg_rs::FirmwareFault,
+        attitude: vescpkg_rs::CentripetalAttitude,
+        now: TimestampTicks,
+        motor: &impl Output,
+    ) {
+        if self.generation != reading.config_generation {
+            return;
+        }
+        self.firmware_fault = Some(fault);
+        self.attitude = attitude;
+        self.publish_at(reading, now, motor);
+    }
+
+    pub(crate) fn install_imu_signal(
+        &mut self,
+        signal: vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>,
+    ) {
+        self.imu_signal = Some(signal);
+    }
+
+    pub(crate) fn record_bms_sample(&mut self, sample: vescpkg_rs::BmsSample) {
+        self.bms_sample = Some(sample);
+    }
+
+    pub(crate) fn config_persistence_status(&self) -> ConfigPersistenceStatus {
+        match self.eeprom_persist.status() {
+            vescpkg_rs::DeferredPersistenceStatus::Clean => {
+                if self.saved_config_revision == Some(self.config_revision) {
+                    ConfigPersistenceStatus::Saved
+                } else {
+                    ConfigPersistenceStatus::Unsaved
+                }
+            }
+            vescpkg_rs::DeferredPersistenceStatus::Pending => ConfigPersistenceStatus::Pending,
+            vescpkg_rs::DeferredPersistenceStatus::Writing => ConfigPersistenceStatus::Writing,
+            vescpkg_rs::DeferredPersistenceStatus::WritingWithPending => {
+                ConfigPersistenceStatus::WritingWithPending
+            }
+            vescpkg_rs::DeferredPersistenceStatus::Failed => ConfigPersistenceStatus::Failed,
+        }
+    }
+    pub(crate) fn boot_in_place() -> impl vescpkg_rs::pin_init::Init<Self, core::convert::Infallible>
+    {
+        vescpkg_rs::init_in_place!(Session {
+            attitude: vescpkg_rs::CentripetalAttitude::default(),
+            trace: trace::Trace::default(),
+            timing: timing::Timing::default(),
+            reading: None,
+            count: 0,
+            generation: 0,
+            config_revision: 0,
+            saved_config_revision: None,
+            control: ControlState::waiting(ArmedMode::Ride),
+            settings: settings::KeelSettings::DEFAULT,
+            vesc_tool_config: config_store::VescToolConfigBytes(
+                config_store::encode_vesc_tool_config(settings::KeelSettings::DEFAULT),
+            ),
+            max_work: VescSeconds::ZERO,
+            predicted: Current::ZERO,
+            processed: 0,
+            diagnostics: Diagnostics::default(),
+            transient_timing_faults: 0,
+            late_timing_faults: 0,
+            firmware_fault: None,
+            eeprom_persist: vescpkg_rs::DeferredPersistence::default(),
+            observed_hz: 0,
+            active_fault_code: 0,
+            fault_events: 0,
+            plot_enabled: false,
+            bms_sample: None,
+            imu_signal: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new() -> Result<Self, PackageStartError> {
+        Self::new_with(settings::KeelSettings::DEFAULT, None)
+    }
+
+    #[cfg(test)]
+    fn new_with(
+        settings: settings::KeelSettings,
+        recorder: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
+    ) -> Result<Self, PackageStartError> {
+        let vesc_tool_config =
+            config_store::VescToolConfigBytes(config_store::encode_vesc_tool_config(settings));
+        Ok(Self {
+            attitude: vescpkg_rs::CentripetalAttitude::default(),
+            trace: trace::Trace::new_with_recorder(recorder)?,
+            settings,
+            vesc_tool_config,
+            control: ControlState::waiting(ArmedMode::Ride),
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn sync_config_image(&mut self) {
+        self.vesc_tool_config =
+            config_store::VescToolConfigBytes(config_store::encode_vesc_tool_config(self.settings));
+    }
+
+    pub(crate) fn lifecycle_stop(&mut self, reason: Stop, motor: &impl Output) {
+        let stage = IdleStage::Stopped(reason);
+        let mode = match self.control {
+            ControlState::Disarmed { .. } => return,
+            ControlState::ArmedIdle { mode, .. } => {
+                self.trace.freeze(Some(stage.code()));
+                mode
+            }
+            ControlState::Driving { mode, .. } => {
+                motor.release();
+                self.trace.freeze(Some(stage.code()));
+                mode
+            }
+        };
+        self.reset_active_state(ControlState::ArmedIdle { mode, stage });
+    }
+
+    fn reset_active_state(&mut self, next: ControlState) {
+        self.generation = self.generation.wrapping_add(1);
+        self.control = next;
+        self.transient_timing_faults = 0;
+        self.late_timing_faults = 0;
+        self.diagnostics.equilibrium = Current::ZERO;
+        self.diagnostics.attitude = Current::ZERO;
+        self.diagnostics.pushback = Angle::ZERO;
+        self.diagnostics.grade = 0.;
+        self.diagnostics.margin = Ratio::ZERO;
+    }
+
+    pub(crate) fn stop(&mut self, motor: &impl Output) {
+        match self.control {
+            ControlState::Driving { .. } => {
+                motor.release();
+                self.trace.freeze(Some(0));
+            }
+            ControlState::ArmedIdle { .. } => self.trace.freeze(Some(0)),
+            ControlState::Disarmed { .. } => {}
+        }
+        self.reset_active_state(ControlState::default());
+    }
+
+    pub(crate) fn watchdog_at(&mut self, time: TimestampTicks, motor: &impl Output) {
+        let (limit, command) = match self.control {
+            ControlState::Disarmed { .. } => return,
+            ControlState::ArmedIdle { .. } => (SystemTicks::from_ticks(30), None),
+            ControlState::Driving { command, .. } => (SystemTicks::from_ticks(100), Some(command)),
+        };
+        self.timing.stop = if self
+            .reading
+            .is_none_or(|reading| time.wrapping_duration_since(reading.frame.acquired) > limit)
+        {
+            timing::Cause::Acquisition
+        } else if command.is_some_and(|cmd| time.wrapping_duration_since(cmd.time) > limit) {
+            timing::Cause::Command
+        } else {
+            return;
+        };
+        self.lifecycle_stop(Stop::Timing, motor);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn publish(&mut self, reading: Reading, time: TimestampTicks, motor: &impl Output) {
+        self.publish_at(reading, time, motor);
+    }
+
+    pub(crate) fn publish_at(
+        &mut self,
+        reading: Reading,
+        time: TimestampTicks,
+        motor: &impl Output,
+    ) {
+        if reading.config_generation != self.generation {
+            return;
+        }
+        // Capture the command in force at acquisition. Release takes priority
+        // over writing the terminal sample, including a one-zone contact loss.
+        let recording = !self.trace.frozen();
+        let previous = self.control.command().map(|cmd| (cmd.time, cmd.issued));
+        self.watchdog_at(time, motor);
+        if let Some(last) = self.reading {
+            self.timing.acquire(last.frame.acquired, &reading.frame);
+        }
+        self.count = self.count.wrapping_add(1);
+        self.reading = Some(reading);
+        let rejection = match self.control {
+            ControlState::Disarmed { .. } => None,
+            ControlState::ArmedIdle { .. } => reading.reject(Motion::Idle),
+            ControlState::Driving { .. } => reading.reject(Motion::Driving),
+        };
+        if let Some(reason) = rejection {
+            self.lifecycle_stop(reason, motor);
+        }
+        if recording {
+            self.trace.record(reading, previous);
+        }
+        if let Some(sem) = &self.imu_signal {
+            sem.signal();
+        }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(crate) fn finish(
+        &mut self,
+        job: &Job,
+        result: Decision,
+        time: TimestampTicks,
+        elapsed: VescSeconds,
+        diagnostics: Diagnostics,
+        motor: &impl Output,
+    ) {
+        if elapsed > self.max_work {
+            self.max_work = elapsed;
+        }
+        let age = time.wrapping_duration_since(job.frame.acquired);
+        self.timing.finish(age, job.count != self.count);
+        if job.generation != self.generation {
+            return;
+        }
+        self.watchdog_at(time, motor);
+        // The worker released the state lock to solve. Only a result from the
+        // still-current armed session may proceed to motor authorization.
+        let active = match self.job_access(job) {
+            JobAccess::Preview => {
+                self.predicted = result.preview_current();
+                self.processed = self.processed.wrapping_add(1);
+                return;
+            }
+            JobAccess::Active(active) => active,
+            JobAccess::Obsolete => return,
+        };
+        match self.classify_completion(&active, age, job.frame.protection) {
+            Completion::Current => {
+                self.late_timing_faults = 0;
+                self.diagnostics = diagnostics;
+                self.apply_decision(&active, result, time, motor);
+            }
+            Completion::TransientlyLateUnloaded => {
+                self.diagnostics = diagnostics;
+                self.apply_decision(&active, result, time, motor);
+            }
+            Completion::TransientlyLateHold => {}
+            Completion::Superseded => {
+                self.timing.stop = timing::Cause::Superseded;
+                self.lifecycle_stop(Stop::Timing, motor);
+            }
+            Completion::Late => {
+                self.timing.stop = timing::Cause::Late;
+                self.lifecycle_stop(Stop::Timing, motor);
+            }
+        }
+    }
+
+    fn classify_completion(
+        &mut self,
+        active: &ActiveJob<'_>,
+        age: SystemTicks,
+        protection: Protection,
+    ) -> Completion {
+        let current = active.count() == self.count;
+        if !current {
+            return Completion::Superseded;
+        }
+        if age <= SystemTicks::from_ticks(15) {
+            return Completion::Current;
+        }
+        if active.motion == Motion::Driving
+            && age <= SystemTicks::from_ticks(80)
+            && self.late_timing_faults < 2
+        {
+            self.late_timing_faults = self.late_timing_faults.saturating_add(1);
+            match protection {
+                Protection::Unloaded => Completion::TransientlyLateUnloaded,
+                Protection::Available(_) | Protection::Blocked => Completion::TransientlyLateHold,
+            }
+        } else {
+            Completion::Late
+        }
+    }
+
+    fn apply_decision(
+        &mut self,
+        active: &ActiveJob<'_>,
+        result: Decision,
+        time: TimestampTicks,
+        motor: &impl Output,
+    ) {
+        let mode = active.mode;
+        let stage = match result {
+            Decision::Waiting => IdleStage::Waiting,
+            Decision::Ready => IdleStage::Ready,
+            Decision::Settling => IdleStage::Settling,
+            Decision::Stopped(reason) => {
+                if reason == Stop::Timing {
+                    self.timing.stop = timing::Cause::Lifecycle;
+                }
+                self.lifecycle_stop(reason, motor);
+                return;
+            }
+            Decision::Request(current) => {
+                if active.motion == Motion::Idle && self.trace.frozen() {
+                    self.trace.reset();
+                }
+                let current = match active.authorize(current) {
+                    Ok(current) => current,
+                    Err(reason) => return self.lifecycle_stop(reason, motor),
+                };
+                let Ok(command) = current.apply(motor, time) else {
+                    motor.release();
+                    return self.reset_active_state(ControlState::ArmedIdle {
+                        mode,
+                        stage: IdleStage::OutputFailed,
+                    });
+                };
+                self.control = ControlState::Driving { mode, command };
+                return;
+            }
+        };
+        // A transition back to an idle phase must relinquish any live command.
+        if active.motion == Motion::Driving {
+            motor.release();
+        }
+        self.control = ControlState::ArmedIdle { mode, stage };
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Completion {
+    Current,
+    TransientlyLateHold,
+    TransientlyLateUnloaded,
+    Superseded,
+    Late,
+}
+
+trait DecisionPreview {
+    fn preview_current(self) -> Current;
+}
+
+impl DecisionPreview for Decision {
+    fn preview_current(self) -> Current {
+        match self {
+            Self::Request(current) => current,
+            Self::Waiting | Self::Ready | Self::Settling | Self::Stopped(_) => Current::ZERO,
+        }
+    }
+}
+
+pub(crate) struct Job {
+    pub(crate) frame: Frame,
+    pub(crate) generation: u32,
+    pub(crate) count: u32,
+    pub(crate) mode: Option<ArmedMode>,
+    pub(crate) settings: settings::KeelSettings,
+    pub(crate) margin: Ratio,
+    pub(crate) speed: Speed,
+    pub(crate) duty: SignedRatio,
+    pub(crate) motor_temp: Temperature,
+    pub(crate) fet_temp: Temperature,
+}

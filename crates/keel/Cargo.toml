@@ -28,4 +28,5 @@ cargo-vescpkg = { path = "../cargo-vescpkg", default-features = false }
 vescpkg-build-support = { path = "../vescpkg-build-support" }
 
 [dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 vescpkg-rs = { path = "../vescpkg-rs", default-features = false, features = ["global-allocator", "in-place-init", "macros", "math", "panic-never", "test-support"] }

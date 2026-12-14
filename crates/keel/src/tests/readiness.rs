@@ -17,7 +17,6 @@ fn initializing_imu_blocks_protection_and_motor_output_until_ready() {
         .with_state_mut(|session| session.reading.expect("IMU callback publishes reading"))
         .expect("package state");
     assert!(matches!(initializing.frame.protection, Protection::Blocked));
-    assert!(!initializing.unloaded);
     assert_eq!(initializing.reject(Motion::Idle), Some(Stop::Limits));
     fw.set_imu_ready(true);
     fw.set_clock_ticks(40);
@@ -34,7 +33,6 @@ fn initializing_imu_blocks_protection_and_motor_output_until_ready() {
         .with_state_mut(|session| session.reading.expect("IMU callback publishes reading"))
         .expect("package state");
     assert!(matches!(unready.frame.protection, Protection::Blocked));
-    assert!(!unready.unloaded);
     assert_eq!(unready.reject(Motion::Driving), Some(Stop::Limits));
     assert_eq!(fw.current_command_count(), 0);
     assert!(package.stop());

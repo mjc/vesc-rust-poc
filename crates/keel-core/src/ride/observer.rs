@@ -39,7 +39,10 @@ pub(crate) enum ContactInput {
 
 /// Reason a ride sample or context value could not be parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant names the specific sample field that failed range validation"
+)]
 pub(super) enum SampleError {
     DtOutOfRange,
     PitchOutOfRange,
@@ -49,51 +52,49 @@ pub(super) enum SampleError {
     VerticalOutOfRange,
 }
 
-fn parse_imu_period(dt: f32) -> Result<VescSeconds, SampleError> {
-    if crate::lifecycle::IMU_PERIOD.contains(&dt) {
-        Ok(VescSeconds::from_seconds(dt))
+fn parse_imu_period(dt: VescSeconds) -> Result<VescSeconds, SampleError> {
+    if dt.is_finite() && crate::lifecycle::IMU_PERIOD.contains(&dt) {
+        Ok(dt)
     } else {
         Err(SampleError::DtOutOfRange)
     }
 }
 
-fn parse_pitch(pitch_rad: f32) -> Result<Angle, SampleError> {
-    if pitch_rad.abs() <= sample_envelope::MAX_PITCH_RAD {
-        Ok(Angle::from_degrees(pitch_rad.to_degrees()))
+fn parse_pitch(pitch: Angle) -> Result<Angle, SampleError> {
+    if pitch.is_finite() && pitch.as_radians().abs() <= sample_envelope::MAX_PITCH_RAD {
+        Ok(pitch)
     } else {
         Err(SampleError::PitchOutOfRange)
     }
 }
 
-fn parse_rate(rate_rad_s: f32) -> Result<AngularVelocity, SampleError> {
-    if rate_rad_s.abs() <= sample_envelope::MAX_RATE_RAD_S {
-        Ok(AngularVelocity::from_degrees_per_second(
-            rate_rad_s.to_degrees(),
-        ))
+fn parse_rate(rate: AngularVelocity) -> Result<AngularVelocity, SampleError> {
+    if rate.is_finite() && rate.as_radians_per_second().abs() <= sample_envelope::MAX_RATE_RAD_S {
+        Ok(rate)
     } else {
         Err(SampleError::RateOutOfRange)
     }
 }
 
-fn parse_iq(iq_a: f32) -> Result<Current, SampleError> {
-    if iq_a.abs() <= sample_envelope::MAX_IQ.as_amps() {
-        Ok(Current::from_amps(iq_a))
+fn parse_iq(iq: Current) -> Result<Current, SampleError> {
+    if iq.is_finite() && iq.abs() <= sample_envelope::MAX_IQ {
+        Ok(iq)
     } else {
         Err(SampleError::CurrentOutOfRange)
     }
 }
 
-fn parse_speed(speed_mps: f32) -> Result<Speed, SampleError> {
-    if speed_mps.abs() <= sample_envelope::MAX_SPEED.as_meters_per_second() {
-        Ok(Speed::from_meters_per_second(speed_mps))
+fn parse_speed(speed: Speed) -> Result<Speed, SampleError> {
+    if speed.is_finite() && speed.abs() <= sample_envelope::MAX_SPEED {
+        Ok(speed)
     } else {
         Err(SampleError::SpeedOutOfRange)
     }
 }
 
-fn parse_vertical(vertical_mps2: f32) -> Result<Acceleration, SampleError> {
-    if vertical_mps2.abs() <= sample_envelope::MAX_VERTICAL.as_meters_per_second_squared() {
-        Ok(Acceleration::from_meters_per_second_squared(vertical_mps2))
+fn parse_vertical(vertical: Acceleration) -> Result<Acceleration, SampleError> {
+    if vertical.is_finite() && vertical.abs() <= sample_envelope::MAX_VERTICAL {
+        Ok(vertical)
     } else {
         Err(SampleError::VerticalOutOfRange)
     }
@@ -109,7 +110,6 @@ pub(super) struct ValidatedSample {
     pub(super) dt: VescSeconds,
     pub(super) vertical: Acceleration,
     pub(super) roll: Angle,
-    pub(super) roll_rad: f32,
     pub(super) bounds: Bounds,
     pub(super) contact: ContactInput,
     pub(super) pushback: Angle,
@@ -125,11 +125,10 @@ impl ValidatedSample {
             iq: parse_iq(s.iq)?,
             speed: parse_speed(s.speed)?,
             vertical: parse_vertical(context.vertical)?,
-            roll: Angle::from_degrees(context.roll.to_degrees()),
-            roll_rad: context.roll,
+            roll: context.roll,
             bounds: context.bounds,
             contact: context.contact,
-            pushback: Angle::from_degrees(context.pushback_deg),
+            pushback: context.pushback,
         })
     }
 }
@@ -392,10 +391,11 @@ impl PhysicalObserver {
 
         let rolling = rolling_authority(v);
         let wheel_accel = (dv / sample.dt).abs();
+        let roll_rad = sample.roll.as_radians();
         let roll_rate_rad_s = self
             .last_roll_rad
-            .map_or(0.0, |prev| ((sample.roll_rad - prev) / dt_s).abs());
-        self.last_roll_rad = Some(sample.roll_rad);
+            .map_or(0.0, |prev| ((roll_rad - prev) / dt_s).abs());
+        self.last_roll_rad = Some(roll_rad);
 
         let vertical_conf = vertical_confidence(sample.roll);
         let bank_stable = bank_stability(roll_rate_rad_s);

@@ -6,7 +6,7 @@
 //! exclusively on proven-valid settings.
 
 use keel_core::ride::{BoardParams, BoardParamsError, EquilibriumMode, RawBoardParams};
-use vescpkg_rs::FirmwareSettings;
+use vescpkg_rs::{Current, Distance, FirmwareSettings, Resistance, Voltage};
 
 /// Reason why a raw configuration payload could not be parsed into [`KeelSettings`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,53 +63,89 @@ pub(crate) struct RawElectricalLimits {
 /// Proven-valid electrical limits for Keel balance operation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ElectricalLimits {
-    drive_a: f32,
-    brake_a: f32,
-    discharge_a: f32,
-    charge_a: f32,
-    min_v: f32,
-    max_v: f32,
+    drive: Current,
+    brake: Current,
+    discharge: Current,
+    charge: Current,
+    min_voltage: Voltage,
+    max_voltage: Voltage,
 }
 
 impl ElectricalLimits {
     /// Conservative Pint-class default electrical limits.
     pub(crate) const DEFAULT: Self = Self {
-        drive_a: 55.0,
-        brake_a: 35.0,
-        discharge_a: 22.0,
-        charge_a: 6.0,
-        min_v: 45.0,
-        max_v: 66.0,
+        drive: Current::from_amps(55.0),
+        brake: Current::from_amps(35.0),
+        discharge: Current::from_amps(22.0),
+        charge: Current::from_amps(6.0),
+        min_voltage: Voltage::from_volts(45.0),
+        max_voltage: Voltage::from_volts(66.0),
     };
 
     #[must_use]
-    pub(crate) const fn drive_a(self) -> f32 {
-        self.drive_a
+    pub(crate) const fn drive_current(self) -> Current {
+        self.drive
     }
 
+    #[must_use]
+    pub(crate) const fn brake_current(self) -> Current {
+        self.brake
+    }
+
+    #[must_use]
+    pub(crate) const fn discharge_current(self) -> Current {
+        self.discharge
+    }
+
+    #[must_use]
+    pub(crate) const fn charge_current(self) -> Current {
+        self.charge
+    }
+
+    #[must_use]
+    pub(crate) const fn min_voltage(self) -> Voltage {
+        self.min_voltage
+    }
+
+    #[must_use]
+    pub(crate) const fn max_voltage(self) -> Voltage {
+        self.max_voltage
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn drive_a(self) -> f32 {
+        self.drive_current().as_amps()
+    }
+
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn brake_a(self) -> f32 {
-        self.brake_a
+        self.brake_current().as_amps()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn discharge_a(self) -> f32 {
-        self.discharge_a
+        self.discharge_current().as_amps()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn charge_a(self) -> f32 {
-        self.charge_a
+        self.charge_current().as_amps()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn min_v(self) -> f32 {
-        self.min_v
+        self.min_voltage().as_volts()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn max_v(self) -> f32 {
-        self.max_v
+        self.max_voltage().as_volts()
     }
 
     /// Parse electrical limits from persisted EEPROM (`KL02`) or VESC Tool wire bytes.
@@ -133,48 +169,121 @@ impl ElectricalLimits {
     }
 
     fn parse(raw: RawElectricalLimits, source: LimitSource) -> Result<Self, ConfigParseError> {
-        use ConfigParseError::{
-            BrakeCurrentOutOfRange, ChargeCurrentOutOfRange, DischargeCurrentOutOfRange,
-            DriveCurrentOutOfRange, VoltageBoundsOutOfRange, VoltageSpanTooNarrow,
-        };
-        let (max_a, charge_max, low_v, high_v, gap) = match source {
-            LimitSource::Stored => (200., 200., 1.0..=150., 1.0..=150., 0.),
+        Self::parse_units(
+            UnvalidatedElectricalLimits {
+                drive: Current::from_amps(raw.drive_a),
+                brake: Current::from_amps(raw.brake_a),
+                discharge: Current::from_amps(raw.discharge_a),
+                charge: Current::from_amps(raw.charge_a),
+                min_voltage: Voltage::from_volts(raw.min_v),
+                max_voltage: Voltage::from_volts(raw.max_v),
+            },
+            source,
+        )
+    }
+
+    fn parse_units(
+        raw: UnvalidatedElectricalLimits,
+        source: LimitSource,
+    ) -> Result<Self, ConfigParseError> {
+        let policy = match source {
+            LimitSource::Stored => LimitPolicy {
+                max_current: Current::from_amps(200.0),
+                max_charge: Current::from_amps(200.0),
+                min_voltage_lo: Voltage::from_volts(1.0),
+                min_voltage_hi: Voltage::from_volts(150.0),
+                max_voltage_lo: Voltage::from_volts(1.0),
+                max_voltage_hi: Voltage::from_volts(150.0),
+                min_voltage_gap: Voltage::ZERO,
+            },
             LimitSource::Panel(current) => {
-                let unchanged = raw.charge_a.to_bits() == current.charge_a.to_bits();
-                (
-                    60.,
-                    if unchanged { 200. } else { 30. },
-                    20.0..=80.,
-                    24.0..=90.,
-                    4.,
-                )
+                let max_charge = if raw.charge.as_amps().to_bits()
+                    == current.charge_current().as_amps().to_bits()
+                {
+                    Current::from_amps(200.0)
+                } else {
+                    Current::from_amps(30.0)
+                };
+                LimitPolicy {
+                    max_current: Current::from_amps(60.0),
+                    max_charge,
+                    min_voltage_lo: Voltage::from_volts(20.0),
+                    min_voltage_hi: Voltage::from_volts(80.0),
+                    max_voltage_lo: Voltage::from_volts(24.0),
+                    max_voltage_hi: Voltage::from_volts(90.0),
+                    min_voltage_gap: Voltage::from_volts(4.0),
+                }
             }
         };
-        let checks = [
-            (raw.drive_a, 1.0..=max_a, DriveCurrentOutOfRange),
-            (raw.brake_a, 1.0..=max_a, BrakeCurrentOutOfRange),
-            (raw.discharge_a, 1.0..=max_a, DischargeCurrentOutOfRange),
-            (raw.charge_a, 0.0..=charge_max, ChargeCurrentOutOfRange),
-            (raw.min_v, low_v, VoltageBoundsOutOfRange),
-            (raw.max_v, high_v, VoltageBoundsOutOfRange),
-        ];
-        for (value, range, error) in checks {
-            if !range.contains(&value) {
-                return Err(error);
-            }
+
+        let drive = parse_current(
+            raw.drive,
+            Current::from_amps(1.0),
+            policy.max_current,
+            ConfigParseError::DriveCurrentOutOfRange,
+        )?;
+        let brake = parse_current(
+            raw.brake,
+            Current::from_amps(1.0),
+            policy.max_current,
+            ConfigParseError::BrakeCurrentOutOfRange,
+        )?;
+        let discharge = parse_current(
+            raw.discharge,
+            Current::from_amps(1.0),
+            policy.max_current,
+            ConfigParseError::DischargeCurrentOutOfRange,
+        )?;
+        let charge = parse_current(
+            raw.charge,
+            Current::ZERO,
+            policy.max_charge,
+            ConfigParseError::ChargeCurrentOutOfRange,
+        )?;
+        let min_voltage = parse_voltage(
+            raw.min_voltage,
+            policy.min_voltage_lo,
+            policy.min_voltage_hi,
+        )?;
+        let max_voltage = parse_voltage(
+            raw.max_voltage,
+            policy.max_voltage_lo,
+            policy.max_voltage_hi,
+        )?;
+        if min_voltage >= max_voltage - policy.min_voltage_gap {
+            return Err(ConfigParseError::VoltageSpanTooNarrow);
         }
-        if raw.min_v >= raw.max_v - gap {
-            return Err(VoltageSpanTooNarrow);
-        }
+
         Ok(Self {
-            drive_a: raw.drive_a,
-            brake_a: raw.brake_a,
-            discharge_a: raw.discharge_a,
-            charge_a: raw.charge_a,
-            min_v: raw.min_v,
-            max_v: raw.max_v,
+            drive,
+            brake,
+            discharge,
+            charge,
+            min_voltage,
+            max_voltage,
         })
     }
+}
+
+#[derive(Clone, Copy)]
+struct UnvalidatedElectricalLimits {
+    drive: Current,
+    brake: Current,
+    discharge: Current,
+    charge: Current,
+    min_voltage: Voltage,
+    max_voltage: Voltage,
+}
+
+#[derive(Clone, Copy)]
+struct LimitPolicy {
+    max_current: Current,
+    max_charge: Current,
+    min_voltage_lo: Voltage,
+    min_voltage_hi: Voltage,
+    max_voltage_lo: Voltage,
+    max_voltage_hi: Voltage,
+    min_voltage_gap: Voltage,
 }
 
 #[derive(Clone, Copy)]
@@ -185,24 +294,30 @@ enum LimitSource {
 
 /// Proven-valid motor phase resistance in ohms (`0.005..=0.5`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct MotorResistance(f32);
+pub(crate) struct MotorResistance(Resistance);
 
 impl MotorResistance {
     /// Default fallback motor phase resistance (`50 mOhm`).
-    pub(crate) const DEFAULT: Self = Self(0.05);
+    pub(crate) const DEFAULT: Self = Self(Resistance::from_ohms(0.05));
 
     #[must_use]
-    pub(crate) const fn as_ohms(self) -> f32 {
+    pub(crate) const fn resistance(self) -> Resistance {
         self.0
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn as_ohms(self) -> f32 {
+        self.resistance().as_ohms()
     }
 
     /// Parse a motor phase resistance in ohms.
     pub(crate) fn parse(ohms: f32) -> Result<Self, ConfigParseError> {
-        if in_range(ohms, 0.005, 0.5) {
-            Ok(Self(ohms))
-        } else {
-            Err(ConfigParseError::ResistanceOutOfRange)
-        }
+        Self::parse_resistance(Resistance::from_ohms(ohms))
+    }
+
+    fn parse_resistance(value: Resistance) -> Result<Self, ConfigParseError> {
+        Ok(Self(parse_resistance(value)?))
     }
 }
 
@@ -234,38 +349,73 @@ impl KeelSettings {
     }
 
     #[must_use]
+    pub(crate) const fn drive_current(&self) -> Current {
+        self.electrical.drive_current()
+    }
+
+    #[must_use]
+    pub(crate) const fn brake_current(&self) -> Current {
+        self.electrical.brake_current()
+    }
+
+    #[must_use]
+    pub(crate) const fn discharge_current(&self) -> Current {
+        self.electrical.discharge_current()
+    }
+
+    #[must_use]
+    pub(crate) const fn charge_current(&self) -> Current {
+        self.electrical.charge_current()
+    }
+
+    #[must_use]
+    pub(crate) const fn min_voltage(&self) -> Voltage {
+        self.electrical.min_voltage()
+    }
+
+    #[must_use]
+    pub(crate) const fn max_voltage(&self) -> Voltage {
+        self.electrical.max_voltage()
+    }
+
+    #[must_use]
+    pub(crate) const fn resistance(&self) -> Resistance {
+        self.resistance.resistance()
+    }
+
+    #[must_use]
     pub(crate) const fn drive_a(&self) -> f32 {
-        self.electrical.drive_a()
+        self.drive_current().as_amps()
     }
 
     #[must_use]
     pub(crate) const fn brake_a(&self) -> f32 {
-        self.electrical.brake_a()
+        self.brake_current().as_amps()
     }
 
     #[must_use]
     pub(crate) const fn discharge_a(&self) -> f32 {
-        self.electrical.discharge_a()
+        self.discharge_current().as_amps()
     }
 
     #[must_use]
     pub(crate) const fn charge_a(&self) -> f32 {
-        self.electrical.charge_a()
+        self.charge_current().as_amps()
     }
 
     #[must_use]
     pub(crate) const fn min_v(&self) -> f32 {
-        self.electrical.min_v()
+        self.min_voltage().as_volts()
     }
 
     #[must_use]
     pub(crate) const fn max_v(&self) -> f32 {
-        self.electrical.max_v()
+        self.max_voltage().as_volts()
     }
 
     #[must_use]
     pub(crate) const fn resistance_ohm(&self) -> f32 {
-        self.resistance.as_ohms()
+        self.resistance().as_ohms()
     }
 
     /// Parse a wire equilibrium mode discriminant (`0 = Physical`, `1 = Integral`).
@@ -342,83 +492,64 @@ impl KeelSettings {
     /// back per field to [`Self::DEFAULT`] when firmware values are absent or invalid.
     pub(crate) fn calibrate_from_firmware(settings: FirmwareSettings) -> Self {
         let mut board = BoardParams::pint().to_raw();
-        let radius = settings.wheel_diameter().as_meters() * 0.5;
-        board.radius_m = if in_range(radius, 0.05, 0.50) {
-            radius
-        } else {
-            board.radius_m
-        };
+        let radius = settings.wheel_diameter().scaled_by(0.5);
+        if (Distance::from_meters(0.05)..=Distance::from_meters(0.50)).contains(&radius) {
+            board.radius_m = radius.as_meters();
+        }
         board.pole_pairs = settings
             .motor_pole_count()
             .ok()
             .map(vescpkg_rs::MotorPoleCount::as_u16)
-            .filter(|poles| poles % 2 == 0 && (4..=60).contains(&(poles / 2)))
-            .map_or(board.pole_pairs, |poles| poles / 2);
+            .filter(|poles| poles.is_multiple_of(2))
+            .and_then(|poles| poles.checked_div(2))
+            .filter(|pairs| (4..=60).contains(pairs))
+            .unwrap_or(board.pole_pairs);
         let kt = 1.5 * f32::from(board.pole_pairs) * settings.foc_motor_flux_linkage().as_webers();
-        board.kt_nm_per_a = if in_range(kt, 0.1, 3.0) {
-            kt
-        } else {
-            board.kt_nm_per_a
-        };
+        if (0.1..=3.0).contains(&kt) {
+            board.kt_nm_per_a = kt;
+        }
         let board = BoardParams::parse(board).unwrap_or(BoardParams::pint());
 
-        let resistance = MotorResistance::parse(settings.foc_motor_resistance().as_ohms())
+        let resistance = MotorResistance::parse_resistance(settings.foc_motor_resistance())
             .unwrap_or(MotorResistance::DEFAULT);
 
         let defaults = ElectricalLimits::DEFAULT;
-        let voltage_range = settings
-            .battery_cell_count()
-            .ok()
-            .map(vescpkg_rs::BatteryCellCount::as_u16)
-            .filter(|cells| (6..=32).contains(cells))
-            .and_then(|cells| {
-                let cell_count = f32::from(cells);
-                let cut_end_v = settings.battery_cut_end_voltage().voltage().as_volts();
-                let min_v = in_range(cut_end_v, cell_count * 2.5, cell_count * 3.5)
-                    .then_some(cut_end_v)
-                    .filter(|&voltage| voltage > cell_count * 2.5)
-                    .unwrap_or(cell_count * 3.0);
-                let mut max_v = (cell_count * 4.4).min(150.0);
-                let input_max_v = settings.input_voltage_max().voltage().as_volts();
-                if input_max_v.is_finite() && input_max_v > cell_count * 4.2 {
-                    max_v = max_v.min(input_max_v);
-                }
-                (in_range(min_v, 1.0, 150.0) && in_range(max_v, 1.0, 150.0) && min_v + 4.0 < max_v)
-                    .then_some((min_v, max_v))
-            });
-        let (min_v, max_v) = voltage_range.unwrap_or((defaults.min_v(), defaults.max_v()));
-        let phase_limit = |amps: f32, fallback: f32| {
-            if amps.is_finite() && amps.abs() > 5.0 {
-                amps.abs().min(60.0)
-            } else {
-                fallback
-            }
-        };
-        let pack_limit = |amps: f32, floor: f32, fallback: f32| {
-            let magnitude = amps.abs();
-            if magnitude > floor && magnitude <= 200.0 {
-                magnitude
-            } else {
-                fallback
-            }
-        };
-        let raw = RawElectricalLimits {
-            drive_a: phase_limit(settings.motor_current_max().as_amps(), defaults.drive_a()),
-            brake_a: phase_limit(settings.motor_current_min().as_amps(), defaults.brake_a()),
-            discharge_a: pack_limit(
-                settings.input_current_max().as_amps(),
-                2.,
-                defaults.discharge_a(),
-            ),
-            charge_a: pack_limit(
-                settings.input_current_min().as_amps(),
-                1.,
-                defaults.charge_a(),
-            ),
-            min_v,
-            max_v,
-        };
-        let electrical = ElectricalLimits::parse_stored(raw).unwrap_or(ElectricalLimits::DEFAULT);
+        let (min_voltage, max_voltage) = calibrate_voltage_bounds(settings)
+            .unwrap_or((defaults.min_voltage(), defaults.max_voltage()));
+        let drive = calibrate_phase_current(
+            settings.motor_current_max().current(),
+            ConfigParseError::DriveCurrentOutOfRange,
+        )
+        .unwrap_or(defaults.drive_current());
+        let brake = calibrate_phase_current(
+            settings.motor_current_min().current(),
+            ConfigParseError::BrakeCurrentOutOfRange,
+        )
+        .unwrap_or(defaults.brake_current());
+        let discharge = calibrate_pack_current(
+            settings.input_current_max().current(),
+            Current::from_amps(2.0),
+            ConfigParseError::DischargeCurrentOutOfRange,
+        )
+        .unwrap_or(defaults.discharge_current());
+        let charge = calibrate_pack_current(
+            settings.input_current_min().current(),
+            Current::from_amps(1.0),
+            ConfigParseError::ChargeCurrentOutOfRange,
+        )
+        .unwrap_or(defaults.charge_current());
+        let electrical = ElectricalLimits::parse_units(
+            UnvalidatedElectricalLimits {
+                drive,
+                brake,
+                discharge,
+                charge,
+                min_voltage,
+                max_voltage,
+            },
+            LimitSource::Stored,
+        )
+        .unwrap_or(ElectricalLimits::DEFAULT);
         Self {
             board,
             electrical,
@@ -427,212 +558,110 @@ impl KeelSettings {
     }
 }
 
-fn in_range(value: f32, min: f32, max: f32) -> bool {
-    value.is_finite() && (min..=max).contains(&value)
+fn parse_current(
+    value: Current,
+    min: Current,
+    max: Current,
+    error: ConfigParseError,
+) -> Result<Current, ConfigParseError> {
+    if !value.is_finite() {
+        return Err(error);
+    }
+    if !(min..=max).contains(&value) {
+        return Err(error);
+    }
+    Ok(value)
+}
+
+fn parse_voltage(value: Voltage, min: Voltage, max: Voltage) -> Result<Voltage, ConfigParseError> {
+    if !value.is_finite() {
+        return Err(ConfigParseError::VoltageBoundsOutOfRange);
+    }
+    if !(min..=max).contains(&value) {
+        return Err(ConfigParseError::VoltageBoundsOutOfRange);
+    }
+    Ok(value)
+}
+
+fn parse_resistance(value: Resistance) -> Result<Resistance, ConfigParseError> {
+    if !value.is_finite() {
+        return Err(ConfigParseError::ResistanceOutOfRange);
+    }
+    if !(Resistance::from_ohms(0.005)..=Resistance::from_ohms(0.5)).contains(&value) {
+        return Err(ConfigParseError::ResistanceOutOfRange);
+    }
+    Ok(value)
+}
+
+fn calibrate_voltage_bounds(
+    settings: FirmwareSettings,
+) -> Result<(Voltage, Voltage), ConfigParseError> {
+    let cells = settings
+        .battery_cell_count()
+        .map_err(|_| ConfigParseError::VoltageBoundsOutOfRange)?
+        .as_u16();
+    if !(6..=32).contains(&cells) {
+        return Err(ConfigParseError::VoltageBoundsOutOfRange);
+    }
+    let cell_count = f32::from(cells);
+    let low_floor = Voltage::from_volts(cell_count * 2.5);
+    let low_ceiling = Voltage::from_volts(cell_count * 3.5);
+    let default_min = Voltage::from_volts(cell_count * 3.0);
+    let raw_min = parse_voltage(
+        settings.battery_cut_end_voltage().voltage(),
+        low_floor,
+        low_ceiling,
+    )
+    .ok()
+    .filter(|&voltage| voltage > low_floor)
+    .unwrap_or(default_min);
+    let mut raw_max = Voltage::from_volts(cell_count * 4.4).min(Voltage::from_volts(150.0));
+    let input_max = settings.input_voltage_max().voltage();
+    if input_max.is_finite() && input_max > Voltage::from_volts(cell_count * 4.2) {
+        raw_max = raw_max.min(input_max);
+    }
+
+    let min_voltage = parse_voltage(
+        raw_min,
+        Voltage::from_volts(1.0),
+        Voltage::from_volts(150.0),
+    )?;
+    let max_voltage = parse_voltage(
+        raw_max,
+        Voltage::from_volts(1.0),
+        Voltage::from_volts(150.0),
+    )?;
+    if min_voltage + Voltage::from_volts(4.0) >= max_voltage {
+        return Err(ConfigParseError::VoltageSpanTooNarrow);
+    }
+    Ok((min_voltage, max_voltage))
+}
+
+fn calibrate_phase_current(
+    current: Current,
+    error: ConfigParseError,
+) -> Result<Current, ConfigParseError> {
+    if !current.is_finite() {
+        return Err(error);
+    }
+    let magnitude = current.abs();
+    if magnitude <= Current::from_amps(5.0) {
+        return Err(error);
+    }
+    Ok(magnitude.min(Current::from_amps(60.0)))
+}
+
+fn calibrate_pack_current(
+    current: Current,
+    floor: Current,
+    error: ConfigParseError,
+) -> Result<Current, ConfigParseError> {
+    let parsed = parse_current(current.abs(), floor, Current::from_amps(200.0), error)?;
+    if parsed <= floor {
+        return Err(error);
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        ConfigParseError, ElectricalLimits, KeelSettings, MotorResistance, RawElectricalLimits,
-    };
-    use keel_core::ride::{BoardParams, BoardParamsError, EquilibriumMode, RawBoardParams};
-
-    fn default_raw() -> RawElectricalLimits {
-        RawElectricalLimits {
-            drive_a: ElectricalLimits::DEFAULT.drive_a(),
-            brake_a: ElectricalLimits::DEFAULT.brake_a(),
-            discharge_a: ElectricalLimits::DEFAULT.discharge_a(),
-            charge_a: ElectricalLimits::DEFAULT.charge_a(),
-            min_v: ElectricalLimits::DEFAULT.min_v(),
-            max_v: ElectricalLimits::DEFAULT.max_v(),
-        }
-    }
-
-    #[test]
-    fn stored_boundary_matrix_reports_typed_errors() {
-        assert_eq!(
-            ElectricalLimits::parse_stored(RawElectricalLimits {
-                drive_a: 0.5,
-                ..default_raw()
-            }),
-            Err(ConfigParseError::DriveCurrentOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_stored(RawElectricalLimits {
-                drive_a: 201.0,
-                ..default_raw()
-            }),
-            Err(ConfigParseError::DriveCurrentOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_stored(RawElectricalLimits {
-                brake_a: 0.0,
-                ..default_raw()
-            }),
-            Err(ConfigParseError::BrakeCurrentOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_stored(RawElectricalLimits {
-                discharge_a: f32::NAN,
-                ..default_raw()
-            }),
-            Err(ConfigParseError::DischargeCurrentOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_stored(RawElectricalLimits {
-                charge_a: -0.1,
-                ..default_raw()
-            }),
-            Err(ConfigParseError::ChargeCurrentOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_stored(RawElectricalLimits {
-                min_v: 0.5,
-                ..default_raw()
-            }),
-            Err(ConfigParseError::VoltageBoundsOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_stored(RawElectricalLimits {
-                min_v: 60.0,
-                max_v: 60.0,
-                ..default_raw()
-            }),
-            Err(ConfigParseError::VoltageSpanTooNarrow)
-        );
-        assert_eq!(
-            MotorResistance::parse(0.004),
-            Err(ConfigParseError::ResistanceOutOfRange)
-        );
-        assert_eq!(
-            MotorResistance::parse(0.51),
-            Err(ConfigParseError::ResistanceOutOfRange)
-        );
-        assert_eq!(
-            MotorResistance::parse(f32::NAN),
-            Err(ConfigParseError::ResistanceOutOfRange)
-        );
-        assert!(MotorResistance::parse(0.005).is_ok());
-        assert!(MotorResistance::parse(0.5).is_ok());
-    }
-
-    #[test]
-    fn shared_range_validation_keeps_boundary_and_rejection_order() {
-        let mut raw = default_raw();
-        raw.drive_a = 1.0;
-        raw.brake_a = 60.0;
-        assert!(ElectricalLimits::parse_app_data_edit(raw, ElectricalLimits::DEFAULT).is_ok());
-        raw.drive_a = f32::NAN;
-        raw.brake_a = 0.;
-        assert_eq!(
-            ElectricalLimits::parse_stored(raw),
-            Err(ConfigParseError::DriveCurrentOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_app_data_edit(raw, ElectricalLimits::DEFAULT),
-            Err(ConfigParseError::DriveCurrentOutOfRange)
-        );
-    }
-
-    #[test]
-    fn app_data_policy_preserves_existing_40a_charge_and_rejects_raises_above_30a() {
-        let pintv = ElectricalLimits::parse_stored(RawElectricalLimits {
-            charge_a: 40.0,
-            ..default_raw()
-        })
-        .expect("40 A stored charge is valid");
-
-        let preserved = ElectricalLimits::parse_app_data_edit(
-            RawElectricalLimits {
-                drive_a: 50.0,
-                charge_a: 40.0,
-                ..default_raw()
-            },
-            pintv,
-        )
-        .expect("unchanged 40 A charge must survive unrelated app-data edits");
-        assert_eq!(preserved.charge_a().to_bits(), 40.0_f32.to_bits());
-        assert_eq!(preserved.drive_a().to_bits(), 50.0_f32.to_bits());
-        assert!(
-            ElectricalLimits::parse_stored(RawElectricalLimits {
-                drive_a: preserved.drive_a(),
-                brake_a: preserved.brake_a(),
-                discharge_a: preserved.discharge_a(),
-                charge_a: preserved.charge_a(),
-                min_v: preserved.min_v(),
-                max_v: preserved.max_v(),
-            })
-            .is_ok()
-        );
-
-        assert_eq!(
-            ElectricalLimits::parse_app_data_edit(
-                RawElectricalLimits {
-                    charge_a: 41.0,
-                    ..default_raw()
-                },
-                pintv,
-            ),
-            Err(ConfigParseError::ChargeCurrentOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_app_data_edit(
-                RawElectricalLimits {
-                    charge_a: 31.0,
-                    ..default_raw()
-                },
-                ElectricalLimits::DEFAULT,
-            ),
-            Err(ConfigParseError::ChargeCurrentOutOfRange)
-        );
-        assert_eq!(
-            ElectricalLimits::parse_app_data_edit(
-                RawElectricalLimits {
-                    min_v: 62.0,
-                    max_v: 66.0,
-                    ..default_raw()
-                },
-                ElectricalLimits::DEFAULT,
-            ),
-            Err(ConfigParseError::VoltageSpanTooNarrow)
-        );
-        for charge_a in [0.0, 30.0] {
-            let parsed = ElectricalLimits::parse_app_data_edit(
-                RawElectricalLimits {
-                    charge_a,
-                    ..default_raw()
-                },
-                ElectricalLimits::DEFAULT,
-            )
-            .expect("panel charge boundary must parse");
-            assert_eq!(parsed.charge_a().to_bits(), charge_a.to_bits());
-        }
-    }
-
-    #[test]
-    fn parse_stored_rejects_invalid_board_params_and_equilibrium_mode() {
-        assert_eq!(
-            KeelSettings::parse_equilibrium_mode(0),
-            Ok(EquilibriumMode::Physical)
-        );
-        assert_eq!(
-            KeelSettings::parse_equilibrium_mode(1),
-            Ok(EquilibriumMode::Integral)
-        );
-        assert_eq!(
-            KeelSettings::parse_equilibrium_mode(2),
-            Err(ConfigParseError::InvalidEquilibriumMode)
-        );
-        let invalid_board = RawBoardParams {
-            radius_m: 0.0,
-            ..BoardParams::pint().to_raw()
-        };
-        assert_eq!(
-            KeelSettings::parse_stored(invalid_board, default_raw(), 0.05),
-            Err(ConfigParseError::InvalidBoardParams(
-                BoardParamsError::RadiusOutOfRange
-            ))
-        );
-    }
-}
+mod tests;

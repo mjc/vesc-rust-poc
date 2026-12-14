@@ -278,3 +278,14 @@ pub enum EquilibriumMode {
     /// Conventional pitch-error integral baseline (Refloat `ki=0.005`, `ki_limit=30`).
     Integral,
 }
+
+impl EquilibriumMode {
+    /// Wire discriminant for this equilibrium mode (`0 = Physical`, `1 = Integral`).
+    #[must_use]
+    pub const fn wire_code(self) -> u8 {
+        match self {
+            Self::Physical => 0,
+            Self::Integral => 1,
+        }
+    }
+}

@@ -435,6 +435,53 @@ impl Drop for SpawnedTypeGuard {
         SPAWNED_TYPE_LOCK.store(false, Ordering::Release);
     }
 }
+
+struct PlotState {
+    current_graph: i32,
+    points: crate::rust_alloc::vec::Vec<(i32, f32, f32)>,
+}
+
+struct PlotStateSync(core::cell::UnsafeCell<PlotState>);
+
+// SAFETY: all access to `PlotState` is serialized by `PLOT_STATE_LOCK`.
+unsafe impl Sync for PlotStateSync {}
+
+static PLOT_STATE_LOCK: AtomicBool = AtomicBool::new(false);
+static PLOT_STATE: PlotStateSync = PlotStateSync(core::cell::UnsafeCell::new(PlotState {
+    current_graph: 0,
+    points: crate::rust_alloc::vec::Vec::new(),
+}));
+
+struct PlotStateGuard;
+
+impl Drop for PlotStateGuard {
+    fn drop(&mut self) {
+        PLOT_STATE_LOCK.store(false, Ordering::Release);
+    }
+}
+
+fn with_plot_state<R>(f: impl FnOnce(&mut PlotState) -> R) -> R {
+    while PLOT_STATE_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        spin_loop();
+    }
+    let _guard = PlotStateGuard;
+    // SAFETY: `PLOT_STATE_LOCK` grants exclusive access to `PLOT_STATE`.
+    f(unsafe { &mut *PLOT_STATE.0.get() })
+}
+
+fn reset_plot_state() {
+    with_plot_state(|state| {
+        state.current_graph = 0;
+        state.points.clear();
+    });
+}
+
+pub(crate) fn plot_points() -> crate::rust_alloc::vec::Vec<(i32, f32, f32)> {
+    with_plot_state(|state| state.points.clone())
+}
 static LAST_APP_DATA_REPLY: [AtomicU8; crate::MAX_APP_DATA_PAYLOAD_LEN] =
     [const { AtomicU8::new(0) }; crate::MAX_APP_DATA_PAYLOAD_LEN];
 static LAST_APP_DATA_REPLY_LEN: AtomicUsize = AtomicUsize::new(0);
@@ -679,6 +726,7 @@ fn reset_storage_and_sync() {
     TIMER_TICKS.store(0, Ordering::Relaxed);
     CLOCK_REMAINDER_US.store(0, Ordering::Relaxed);
     reset_registrations();
+    reset_plot_state();
     MUTEX_LOCK_COUNT.store(0, Ordering::Relaxed);
     MUTEX_UNLOCK_COUNT.store(0, Ordering::Relaxed);
     MUTEX_FREE_COUNT.store(0, Ordering::Relaxed);
@@ -2634,12 +2682,24 @@ pub unsafe fn plot_add_graph(_name: *const c_char) -> Option<()> {
     PLOT_AVAILABLE.load(Ordering::Relaxed).then_some(())
 }
 
-pub unsafe fn plot_set_graph(_index: i32) -> Option<()> {
-    PLOT_AVAILABLE.load(Ordering::Relaxed).then_some(())
+pub unsafe fn plot_set_graph(index: i32) -> Option<()> {
+    if !PLOT_AVAILABLE.load(Ordering::Relaxed) {
+        return None;
+    }
+    with_plot_state(|state| {
+        state.current_graph = index;
+    });
+    Some(())
 }
 
-pub unsafe fn plot_send_points(_x: f32, _y: f32) -> Option<()> {
-    PLOT_AVAILABLE.load(Ordering::Relaxed).then_some(())
+pub unsafe fn plot_send_points(x: f32, y: f32) -> Option<()> {
+    if !PLOT_AVAILABLE.load(Ordering::Relaxed) {
+        return None;
+    }
+    with_plot_state(|state| {
+        state.points.push((state.current_graph, x, y));
+    });
+    Some(())
 }
 
 pub unsafe fn terminal_register_command_callback(

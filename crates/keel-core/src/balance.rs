@@ -6,10 +6,11 @@ mod horizon;
 use core::ops::RangeInclusive;
 
 use horizon::{Model, optimize};
-use vescpkg_rs_units::{Current, Speed, Torque, VescSeconds};
+use vescpkg_rs_units::{Angle, AngularVelocity, Current, Speed, Torque, VescSeconds};
 
 const MAX_AUTHORITY: Current = Current::from_amps(60.0);
-const DT_RANGE: RangeInclusive<f32> = 0.0005..=0.004;
+const DT_RANGE: RangeInclusive<VescSeconds> =
+    VescSeconds::from_seconds(0.0005)..=VescSeconds::from_seconds(0.004);
 const MAX_PITCH_RAD: f32 = 0.27;
 const MAX_RATE_RAD_S: f32 = 12.0;
 const MAX_SPEED: Speed = Speed::from_meters_per_second(40.0);
@@ -30,16 +31,16 @@ const MAX_DISTURBANCE: Torque = Torque::from_newton_meters(80.0);
 /// Time-aligned observations. Positive pitch and rate mean nose down.
 #[derive(Clone, Copy, Debug)]
 pub struct Observation {
-    /// Pitch relative to level, radians.
-    pub pitch: f32,
-    /// Pitch rate, radians/s.
-    pub rate: f32,
-    /// Axle velocity along the ground, m/s.
-    pub speed: f32,
-    /// Measured mean q-axis current during the preceding interval, A.
-    pub iq: f32,
-    /// Elapsed measurement time, seconds.
-    pub dt: f32,
+    /// Pitch relative to level, positive nose down.
+    pub pitch: Angle,
+    /// Pitch rate, positive nose down.
+    pub rate: AngularVelocity,
+    /// Axle velocity along the ground.
+    pub speed: Speed,
+    /// Measured mean q-axis current during the preceding interval.
+    pub iq: Current,
+    /// Elapsed measurement time.
+    pub dt: VescSeconds,
 }
 
 /// Signed current authority in A after all independent limits.
@@ -165,7 +166,10 @@ impl Bounds {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant names the specific sample field that failed validation"
+)]
 enum BalanceSampleError {
     DtOutOfRange,
     PitchOutOfRange,
@@ -175,49 +179,49 @@ enum BalanceSampleError {
     IssuedOutOfRange,
 }
 
-fn parse_dt(dt_s: f32) -> Result<VescSeconds, BalanceSampleError> {
-    if DT_RANGE.contains(&dt_s) {
-        Ok(VescSeconds::from_seconds(dt_s))
+fn parse_dt(dt: VescSeconds) -> Result<VescSeconds, BalanceSampleError> {
+    if dt.is_finite() && DT_RANGE.contains(&dt) {
+        Ok(dt)
     } else {
         Err(BalanceSampleError::DtOutOfRange)
     }
 }
 
-fn parse_pitch(pitch_rad: f32) -> Result<f32, BalanceSampleError> {
-    if pitch_rad.abs() <= MAX_PITCH_RAD {
-        Ok(pitch_rad)
+fn parse_pitch(pitch: Angle) -> Result<Angle, BalanceSampleError> {
+    if pitch.is_finite() && pitch.as_radians().abs() <= MAX_PITCH_RAD {
+        Ok(pitch)
     } else {
         Err(BalanceSampleError::PitchOutOfRange)
     }
 }
 
-fn parse_rate(rate_rad_s: f32) -> Result<f32, BalanceSampleError> {
-    if rate_rad_s.abs() <= MAX_RATE_RAD_S {
-        Ok(rate_rad_s)
+fn parse_rate(rate: AngularVelocity) -> Result<AngularVelocity, BalanceSampleError> {
+    if rate.is_finite() && rate.as_radians_per_second().abs() <= MAX_RATE_RAD_S {
+        Ok(rate)
     } else {
         Err(BalanceSampleError::RateOutOfRange)
     }
 }
 
-fn parse_speed(speed_mps: f32) -> Result<Speed, BalanceSampleError> {
-    if speed_mps.abs() <= MAX_SPEED.as_meters_per_second() {
-        Ok(Speed::from_meters_per_second(speed_mps))
+fn parse_speed(speed: Speed) -> Result<Speed, BalanceSampleError> {
+    if speed.is_finite() && speed.abs() <= MAX_SPEED {
+        Ok(speed)
     } else {
         Err(BalanceSampleError::SpeedOutOfRange)
     }
 }
 
-fn parse_iq(iq_a: f32) -> Result<Current, BalanceSampleError> {
-    if iq_a.abs() <= MAX_IQ.as_amps() {
-        Ok(Current::from_amps(iq_a))
+fn parse_iq(iq: Current) -> Result<Current, BalanceSampleError> {
+    if iq.is_finite() && iq.abs() <= MAX_IQ {
+        Ok(iq)
     } else {
         Err(BalanceSampleError::IqOutOfRange)
     }
 }
 
-fn parse_issued(issued_a: f32) -> Result<Current, BalanceSampleError> {
-    if issued_a.abs() <= MAX_ISSUED.as_amps() {
-        Ok(Current::from_amps(issued_a))
+fn parse_issued(issued: Current) -> Result<Current, BalanceSampleError> {
+    if issued.is_finite() && issued.abs() <= MAX_ISSUED {
+        Ok(issued)
     } else {
         Err(BalanceSampleError::IssuedOutOfRange)
     }
@@ -225,8 +229,8 @@ fn parse_issued(issued_a: f32) -> Result<Current, BalanceSampleError> {
 
 #[derive(Clone, Copy, Debug)]
 struct ValidatedBalanceSample {
-    pitch_rad: f32,
-    rate_rad_s: f32,
+    pitch: Angle,
+    rate: AngularVelocity,
     speed: Speed,
     iq: Current,
     dt: VescSeconds,
@@ -234,11 +238,11 @@ struct ValidatedBalanceSample {
 }
 
 impl ValidatedBalanceSample {
-    fn parse(s: Observation, issued: f32) -> Result<Self, BalanceSampleError> {
+    fn parse(s: Observation, issued: Current) -> Result<Self, BalanceSampleError> {
         Ok(Self {
             dt: parse_dt(s.dt)?,
-            pitch_rad: parse_pitch(s.pitch)?,
-            rate_rad_s: parse_rate(s.rate)?,
+            pitch: parse_pitch(s.pitch)?,
+            rate: parse_rate(s.rate)?,
             speed: parse_speed(s.speed)?,
             iq: parse_iq(s.iq)?,
             issued: parse_issued(issued)?,
@@ -247,17 +251,17 @@ impl ValidatedBalanceSample {
 
     const fn as_observation(self) -> Observation {
         Observation {
-            pitch: self.pitch_rad,
-            rate: self.rate_rad_s,
-            speed: self.speed.as_meters_per_second(),
-            iq: self.iq.as_amps(),
-            dt: self.dt.as_seconds(),
+            pitch: self.pitch,
+            rate: self.rate,
+            speed: self.speed,
+            iq: self.iq,
+            dt: self.dt,
         }
     }
 
     const fn as_previous(self) -> PreviousSample {
         PreviousSample {
-            rate_rad_s: self.rate_rad_s,
+            rate: self.rate,
             speed: self.speed,
         }
     }
@@ -265,7 +269,7 @@ impl ValidatedBalanceSample {
 
 #[derive(Clone, Copy, Debug)]
 struct PreviousSample {
-    rate_rad_s: f32,
+    rate: AngularVelocity,
     speed: Speed,
 }
 
@@ -316,14 +320,16 @@ fn advance_surge_estimate(
 fn advance_disturbance_estimate(
     disturbance: Torque,
     sample: ValidatedBalanceSample,
-    previous_rate_rad_s: f32,
+    previous_rate: AngularVelocity,
     iq: Current,
 ) -> Torque {
+    let rate_rad_s = sample.rate.as_radians_per_second();
     let torque = Torque::from_newton_meters(
-        DECK_INERTIA * (sample.rate_rad_s - previous_rate_rad_s) / sample.dt.as_seconds()
+        DECK_INERTIA * (rate_rad_s - previous_rate.as_radians_per_second())
+            / sample.dt.as_seconds()
             + NOMINAL_KT * iq.as_amps()
-            + ANKLE_STIFFNESS * sample.pitch_rad
-            + ANKLE_DAMPING * sample.rate_rad_s,
+            + ANKLE_STIFFNESS * sample.pitch.as_radians()
+            + ANKLE_DAMPING * rate_rad_s,
     );
     (disturbance + (torque - disturbance).scaled_by(relax(sample.dt / DISTURBANCE_TAU)))
         .clamp(-MAX_DISTURBANCE, MAX_DISTURBANCE)
@@ -333,12 +339,12 @@ impl Controller {
     /// Advance the observer and return a proposal. The caller supplies the
     /// current actually issued last tick, zero during passive measurement.
     /// Invalid data clears the observer, delayed commands and warm start.
-    pub fn update(&mut self, s: Observation, issued: f32, bounds: Bounds) -> Option<f32> {
+    pub fn update(&mut self, s: Observation, issued: Current, bounds: Bounds) -> Option<Current> {
         let Ok(sample) = ValidatedBalanceSample::parse(s, issued) else {
             *self = Self::default();
             return None;
         };
-        self.step_validated(sample, bounds).map(Current::as_amps)
+        self.step_validated(sample, bounds)
     }
 
     fn step_validated(
@@ -354,7 +360,7 @@ impl Controller {
             self.current = advance_current_estimate(self.current, delivered, iq, sample.dt);
             self.surge = advance_surge_estimate(self.surge, sample.speed, last.speed, sample.dt);
             self.disturbance =
-                advance_disturbance_estimate(self.disturbance, sample, last.rate_rad_s, iq);
+                advance_disturbance_estimate(self.disturbance, sample, last.rate, iq);
         } else {
             self.current = iq;
         }

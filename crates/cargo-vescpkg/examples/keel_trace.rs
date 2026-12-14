@@ -26,7 +26,7 @@ fn export(mut exchange: impl FnMut(&[u8]) -> Result<Page>, mut output: impl Writ
     let mut csv = Vec::new();
     writeln!(
         csv,
-        "capture,handtest,stop_stage,acquired_us,elapsed_us,dt_us,previous_command_age_us,pitch_rad,gyro_rad_s,speed_m_s,erpm,iq_a,previous_command_a,adc1_v,adc2_v"
+        "capture,handtest,stop_stage,acquired_ticks,elapsed_ticks,dt_us,previous_command_age_ticks,pitch_rad,gyro_rad_s,speed_m_s,erpm,iq_a,previous_command_a,adc1_v,adc2_v"
     )?;
     let id = u32::from_le_bytes(first[8..12].try_into()?);
     let mut start = None;
@@ -43,19 +43,19 @@ fn export(mut exchange: impl FnMut(&[u8]) -> Result<Page>, mut output: impl Writ
             return Err("stale or out-of-order trace page".into());
         }
         for row in page[16..].chunks_exact(24).take(usize::from(count - index)) {
-            let us = u32::from_le_bytes(row[..4].try_into()?);
-            let elapsed = us.wrapping_sub(*start.get_or_insert(us));
-            let age = u16::from_le_bytes([row[6], row[7]]);
+            let ticks = u32::from_le_bytes(row[..4].try_into()?);
+            let elapsed = ticks.wrapping_sub(*start.get_or_insert(ticks));
+            let age_ticks = u16::from_le_bytes([row[6], row[7]]);
             let signed = |i: usize| i16::from_le_bytes([row[i], row[i + 1]]);
             write!(
                 csv,
-                "{id},{},{},{us},{elapsed},{},",
+                "{id},{},{},{ticks},{elapsed},{},",
                 first[6],
                 first[7],
                 signed(4)
             )?;
-            if age != u16::MAX {
-                write!(csv, "{age}")?;
+            if age_ticks != u16::MAX {
+                write!(csv, "{age_ticks}")?;
             }
             for (i, scale) in [100_000., 10_000., 10_000., 10., 1000., 1000., 1000., 1000.]
                 .into_iter()
@@ -110,8 +110,8 @@ mod tests {
         b[8] = 42;
         b[12] = 3;
         b[14..16].copy_from_slice(&offset.to_le_bytes());
-        for (row, time) in b[16..].chunks_exact_mut(24).zip([u32::MAX - 1999, 0u32]) {
-            row[..4].copy_from_slice(&time.wrapping_add(2000 * u32::from(offset)).to_le_bytes());
+        for (row, time) in b[16..].chunks_exact_mut(24).zip([u32::MAX - 19, 0u32]) {
+            row[..4].copy_from_slice(&time.wrapping_add(20 * u32::from(offset)).to_le_bytes());
             for (dst, v) in row[4..]
                 .chunks_exact_mut(2)
                 .zip([2000i16, -1, -500, 10, -2500, 340, -1000, 2300, 3, 3200])
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(csv.lines().count(), 4);
         assert_eq!(
             csv.lines().last().unwrap(),
-            "42,1,8,2000,4000,2000,,-0.005,0.001,-0.25,34,-1,2.3,0.003,3.2"
+            "42,1,8,20,40,2000,,-0.005,0.001,-0.25,34,-1,2.3,0.003,3.2"
         );
     }
 

@@ -18,8 +18,8 @@ Rectangle {
     property int mode: 0
     property int stage: 0
     property double tick: 0
-    property double sampleUs: 0
-    readonly property double sampleAgeUs: (tick - sampleUs) >>> 0
+    property double sampleTick: 0
+    readonly property double sampleAgeTicks: (tick - sampleTick) >>> 0
     property double count: 0
     property var values: []
     property string notice: ""
@@ -29,7 +29,7 @@ Rectangle {
     readonly property color mint: "#7be5bf"
     readonly property color amber: "#ffd08a"
     readonly property bool disarmed: live && !pending && mode === 0
-    readonly property bool selectable: disarmed && sampleAgeUs <= 3000 && values.length >= 2 &&
+    readonly property bool selectable: disarmed && sampleAgeTicks <= 30 && values.length >= 2 &&
         values[0] <= 0.6 && values[1] <= 0.6 && Math.abs(values[3]) <= 70
     readonly property var states: ["Disarmed","Waiting for level and clear pads","Ready for both pads",
         "Checking contact","Balancing","Timing fault","Check sensors","Electrical or motion limit",
@@ -41,7 +41,7 @@ Rectangle {
         pending = false
         values = []
         tick = 0
-        sampleUs = 0
+        sampleTick = 0
         count = 0
         notice = ""
         rideValues = []
@@ -105,7 +105,7 @@ Rectangle {
         }
         if (replyMode !== mode) { rideValues=[]; diagMode=-1; diagExpiry.stop() }
         tick = next
-        sampleUs = v.getUint32(60,true)
+        sampleTick = v.getUint32(60,true)
         count = samples
         mode = v.getUint8(6)
         stage = v.getUint8(7)
@@ -226,7 +226,7 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     text: root.notice || (!root.disarmed ? "Closing this panel does not disarm the board." :
-                        root.sampleAgeUs > 3000 ? "Waiting for a fresh sample (3 ms limit)." : root.values.length < 2 ? "Waiting for pad voltage readings." : root.values[0] > 0.6 || root.values[1] > 0.6 ? "Clear both pads (each must be at or below 0.6 V)." : Math.abs(root.values[3]) > 70 ? "Wheel moving: |ERPM| must be at or below 70." : "Both pads clear; board is ready to select a mode.")
+                        root.sampleAgeTicks > 30 ? "Waiting for a fresh sample (3 ms limit)." : root.values.length < 2 ? "Waiting for pad voltage readings." : root.values[0] > 0.6 || root.values[1] > 0.6 ? "Clear both pads (each must be at or below 0.6 V)." : Math.abs(root.values[3]) > 70 ? "Wheel moving: |ERPM| must be at or below 70." : "Both pads clear; board is ready to select a mode.")
                     color: root.ink; font.pixelSize: 15; wrapMode: Text.Wrap
                 }
                 Repeater {
@@ -253,9 +253,9 @@ Rectangle {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: root.live ? "Sample at " + (root.sampleUs / 1000000).toFixed(4) +
-                        " s on board clock  ·  " + (root.sampleAgeUs / 1000).toFixed(1) + " ms before reply" : ""
-                    color: root.sampleAgeUs <= 3000 ? root.ink : root.amber
+                    text: root.live ? "Sample at " + (root.sampleTick / 10000).toFixed(4) +
+                        " s on board clock  ·  " + (root.sampleAgeTicks / 10).toFixed(1) + " ms before reply" : ""
+                    color: root.sampleAgeTicks <= 30 ? root.ink : root.amber
                     font.pixelSize: 13; wrapMode: Text.Wrap
                 }
             }
