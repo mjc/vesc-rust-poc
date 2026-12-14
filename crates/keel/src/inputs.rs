@@ -307,7 +307,7 @@ impl ImuReadHandler for Sample {
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
         let (ride, generation, mut attitude) =
-            ctx.with_state(|s| (s.mode == super::ArmMode::Ride, s.generation, s.attitude));
+            ctx.with_state(|s| (s.is_ride(), s.generation, s.attitude));
         let reading = ctx.with_state(|s| {
             Reading::read(fw, sample, &s.settings, ride, generation, &mut attitude)
         });

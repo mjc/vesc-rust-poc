@@ -49,56 +49,132 @@ const THRESHOLDS: BmsThresholds = BmsThresholds::new(
 );
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools, reason = "independent BMS alert flags")]
+pub(crate) enum BmsAvailability {
+    #[default]
+    Disabled,
+    Grace,
+    Fresh(BmsAlerts),
+    TimedOut,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BmsAlerts {
+    faults: BmsFaults,
+}
+
+impl BmsAlerts {
+    const fn cell_over_voltage(self) -> bool {
+        self.faults.contains(BmsFaults::CELL_OVER_VOLTAGE)
+    }
+    const fn cell_under_voltage(self) -> bool {
+        self.faults.contains(BmsFaults::CELL_UNDER_VOLTAGE)
+    }
+    const fn over_temp(self) -> bool {
+        self.faults.contains(BmsFaults::CELL_OVER_TEMPERATURE)
+            || self.faults.contains(BmsFaults::BMS_OVER_TEMPERATURE)
+    }
+    const fn is_empty(self) -> bool {
+        self.faults.is_empty()
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BmsStatus {
-    pub(crate) active: bool,
-    pub(crate) cell_over_voltage: bool,
-    pub(crate) cell_under_voltage: bool,
-    pub(crate) over_temp: bool,
-    pub(crate) connection_lost: bool,
-    pub(crate) faults: BmsFaults,
+    availability: BmsAvailability,
 }
 
 impl BmsStatus {
+    pub(crate) const fn availability(self) -> BmsAvailability {
+        self.availability
+    }
+    pub(crate) const fn is_available(self) -> bool {
+        #[allow(
+            clippy::match_like_matches_macro,
+            reason = "matches! is forbidden in production code"
+        )]
+        match self.availability {
+            BmsAvailability::Fresh(_) => true,
+            _ => false,
+        }
+    }
     pub(crate) const fn warning_active(self) -> bool {
-        !self.faults.is_empty()
+        match self.availability {
+            BmsAvailability::Fresh(alerts) => !alerts.is_empty(),
+            _ => false,
+        }
     }
-
     pub(crate) const fn hv_alert(self) -> bool {
-        self.cell_over_voltage
+        match self.availability {
+            BmsAvailability::Fresh(alerts) => alerts.cell_over_voltage(),
+            _ => false,
+        }
     }
-
     pub(crate) const fn lv_alert(self) -> bool {
-        self.cell_under_voltage
+        match self.availability {
+            BmsAvailability::Fresh(alerts) => alerts.cell_under_voltage(),
+            _ => false,
+        }
+    }
+    pub(crate) const fn over_temp(self) -> bool {
+        match self.availability {
+            BmsAvailability::Fresh(alerts) => alerts.over_temp(),
+            _ => false,
+        }
+    }
+    pub(crate) const fn connection_lost(self) -> bool {
+        #[allow(
+            clippy::match_like_matches_macro,
+            reason = "matches! is forbidden in production code"
+        )]
+        match self.availability {
+            BmsAvailability::TimedOut => true,
+            _ => false,
+        }
     }
 }
 
+enum GuardState {
+    Disabled,
+    Enabled {
+        monitor: BmsMonitor,
+        received_sample: bool,
+    },
+}
 pub(crate) struct BmsGuard {
-    monitor: BmsMonitor,
-    enabled: bool,
+    state: GuardState,
 }
 
 impl BmsGuard {
     pub(crate) const fn new() -> Self {
         Self {
-            monitor: BmsMonitor::new(POLICY),
-            enabled: false,
+            state: GuardState::Disabled,
         }
     }
 
     /// Enable monitoring before a sample arrives, for systems requiring BMS presence.
     #[allow(dead_code)]
     pub(crate) fn enable(&mut self, now: TimestampTicks) {
-        if !self.enabled {
-            self.monitor.initialize_start_epoch(now);
-            self.enabled = true;
+        if let GuardState::Disabled = self.state {
+            let mut monitor = BmsMonitor::new(POLICY);
+            monitor.initialize_start_epoch(now);
+            self.state = GuardState::Enabled {
+                monitor,
+                received_sample: false,
+            };
         }
     }
 
     #[allow(dead_code)]
     pub(crate) fn record_sample(&mut self, sample: BmsSample, now: TimestampTicks) {
         self.enable(now);
-        self.monitor.record_sample(sample);
+        if let GuardState::Enabled {
+            monitor,
+            received_sample,
+        } = &mut self.state
+        {
+            monitor.record_sample(sample);
+            *received_sample = true;
+        }
     }
 
     /// Ingest a decoded sample received over CAN or Lisp telemetry.
@@ -108,13 +184,27 @@ impl BmsGuard {
     }
 
     pub(crate) fn refresh(&mut self, now: TimestampTicks) -> BmsStatus {
-        if !self.enabled {
-            return BmsStatus::default();
+        if let GuardState::Enabled { monitor, .. } = &mut self.state {
+            monitor.refresh(true, THRESHOLDS, now);
         }
+        self.status()
+    }
 
-        self.monitor.refresh(true, THRESHOLDS, now);
-        let sample = self.monitor.sample();
-        let mut faults = self.monitor.faults();
+    pub(crate) fn status(&self) -> BmsStatus {
+        let GuardState::Enabled {
+            monitor,
+            received_sample,
+        } = &self.state
+        else {
+            return BmsStatus::default();
+        };
+        if !received_sample {
+            return BmsStatus {
+                availability: BmsAvailability::Grace,
+            };
+        }
+        let sample = monitor.sample();
+        let mut faults = monitor.faults();
 
         // The shared monitor's generic threshold evaluator uses strict comparisons;
         // this guard's configured alert limits are inclusive.
@@ -133,14 +223,12 @@ impl BmsGuard {
         faults.set(BmsFaults::CELL_OVER_TEMPERATURE, over_temp);
         faults.set(BmsFaults::BMS_OVER_TEMPERATURE, over_temp);
 
-        BmsStatus {
-            active: true,
-            cell_over_voltage: faults.contains(BmsFaults::CELL_OVER_VOLTAGE),
-            cell_under_voltage: faults.contains(BmsFaults::CELL_UNDER_VOLTAGE),
-            over_temp,
-            connection_lost: faults.contains(BmsFaults::CONNECTION),
-            faults,
-        }
+        let availability = if faults.contains(BmsFaults::CONNECTION) {
+            BmsAvailability::TimedOut
+        } else {
+            BmsAvailability::Fresh(BmsAlerts { faults })
+        };
+        BmsStatus { availability }
     }
 }
 
@@ -152,7 +240,7 @@ impl Default for BmsGuard {
 
 #[cfg(test)]
 mod tests {
-    use super::{BmsGuard, BmsStatus, bms_sample_from_lisp_args};
+    use super::{BmsAvailability, BmsGuard, BmsStatus, bms_sample_from_lisp_args};
     use vescpkg_rs::test_support::FirmwareTest;
     use vescpkg_rs::{BmsSample, LispArgs, LispValue, TimestampTicks, VescSeconds};
 
@@ -211,6 +299,7 @@ mod tests {
     #[test]
     fn remains_inactive_without_a_smart_bms_sample() {
         let mut guard = BmsGuard::new();
+        assert_eq!(guard.status().availability(), BmsAvailability::Disabled);
         for tick in [0, 3_000, 60_000] {
             assert_eq!(
                 guard.refresh(TimestampTicks::from_ticks(tick)),
@@ -225,33 +314,45 @@ mod tests {
 
         let mut high = BmsGuard::new();
         high.record_sample(sample(3.5, 4.30, 20, 20), now);
-        assert!(high.refresh(now).cell_over_voltage);
+        assert!(high.refresh(now).hv_alert());
 
         let mut low = BmsGuard::new();
         low.record_sample(sample(2.80, 4.0, 20, 20), now);
-        assert!(low.refresh(now).cell_under_voltage);
+        assert!(low.refresh(now).lv_alert());
 
         let mut hot = BmsGuard::new();
         hot.record_sample(sample(3.5, 4.0, 20, 60), now);
-        assert!(hot.refresh(now).over_temp);
+        assert!(hot.refresh(now).over_temp());
     }
 
     #[test]
     fn reports_connection_timeout_after_startup_grace() {
         let mut guard = BmsGuard::new();
+        guard.enable(TimestampTicks::from_ticks(0));
+        assert_eq!(guard.status().availability(), BmsAvailability::Grace);
         guard.record_sample(
             sample(3.5, 4.0, 20, 20).with_message_age(VescSeconds::from_seconds(6.0)),
             TimestampTicks::from_ticks(0),
         );
-        assert!(
-            !guard
-                .refresh(TimestampTicks::from_ticks(29_999))
-                .connection_lost
-        );
-        assert!(
-            guard
-                .refresh(TimestampTicks::from_ticks(30_001))
-                .connection_lost
-        );
+        let fresh = guard.refresh(TimestampTicks::from_ticks(29_999));
+        assert!(fresh.is_available());
+        assert!(!fresh.warning_active());
+        let timed_out = guard.refresh(TimestampTicks::from_ticks(30_001));
+        assert_eq!(timed_out.availability(), BmsAvailability::TimedOut);
+        assert!(timed_out.connection_lost());
+        assert!(!timed_out.warning_active());
+        assert!(!timed_out.hv_alert() && !timed_out.lv_alert() && !timed_out.over_temp());
+    }
+
+    #[test]
+    fn grace_availability_does_not_create_battery_warnings() {
+        let mut guard = BmsGuard::new();
+        guard.enable(TimestampTicks::from_ticks(0));
+        let grace = guard.refresh(TimestampTicks::from_ticks(1));
+        assert_eq!(grace.availability(), BmsAvailability::Grace);
+        assert_eq!(grace.availability(), BmsAvailability::Grace);
+        assert!(!grace.is_available());
+        assert!(!grace.warning_active());
+        assert!(!grace.hv_alert() && !grace.lv_alert() && !grace.over_temp());
     }
 }

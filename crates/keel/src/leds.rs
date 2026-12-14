@@ -7,18 +7,16 @@ const DATA_PULSES: usize = LED_COUNT * 24;
 const MAX_PULSES: usize = DATA_PULSES + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent LED status flags"
-)]
+pub(crate) enum LedActivity {
+    Disarmed,
+    ArmedIdle { pad_left: bool, pad_right: bool },
+    Driving { ride_mode: bool, warning: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StatusLedSnapshot {
-    pub(crate) armed: bool,
-    pub(crate) driving: bool,
-    pub(crate) ride_mode: bool,
-    pub(crate) warning: bool,
+    pub(crate) activity: LedActivity,
     pub(crate) fault: bool,
-    pub(crate) pad_left: bool,
-    pub(crate) pad_right: bool,
     pub(crate) battery_fraction: f32,
 }
 
@@ -30,7 +28,7 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
         out.fill([255, 0, 0]);
         return;
     }
-    if snapshot.warning && snapshot.driving {
+    if let LedActivity::Driving { warning: true, .. } = snapshot.activity {
         out.fill([255, 72, 0]);
         return;
     }
@@ -54,14 +52,14 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
         [220, 0, 0]
     };
 
-    if snapshot.armed && !snapshot.driving {
+    if let LedActivity::ArmedIdle {
+        pad_left,
+        pad_right,
+    } = snapshot.activity
+    {
         let half = LED_COUNT / 2;
         for (index, pixel) in out.iter_mut().enumerate() {
-            let engaged = if index < half {
-                snapshot.pad_left
-            } else {
-                snapshot.pad_right
-            };
+            let engaged = if index < half { pad_left } else { pad_right };
             if engaged {
                 *pixel = if index < half {
                     [0, 90, 255]
@@ -72,9 +70,9 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
                 *pixel = soc_color;
             }
         }
-    } else if snapshot.driving {
+    } else if let LedActivity::Driving { ride_mode, .. } = snapshot.activity {
         // Low-current mint indicator; ride mode slightly shifts the hue.
-        let color = if snapshot.ride_mode {
+        let color = if ride_mode {
             [42, 89, 65]
         } else {
             [48, 80, 64]
@@ -90,22 +88,45 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
 }
 
 pub(crate) struct StatusLeds {
-    strip: Option<Ws2812Strip<MAX_PULSES>>,
+    strip: StripState,
+}
+
+enum StripState {
+    Closed,
+    Open(Ws2812Strip<MAX_PULSES>),
+    CloseFailed(Ws2812Strip<MAX_PULSES>),
 }
 
 impl StatusLeds {
     pub(crate) const fn new() -> Self {
-        Self { strip: None }
+        Self {
+            strip: StripState::Closed,
+        }
     }
 
     pub(crate) fn open(&mut self, fw: vescpkg_rs::Firmware, pin: OutputPin) -> bool {
-        if self.strip.is_some() {
-            return true;
+        match &self.strip {
+            StripState::Open(_) => return true,
+            StripState::CloseFailed(_) => {
+                let StripState::CloseFailed(strip) =
+                    core::mem::replace(&mut self.strip, StripState::Closed)
+                else {
+                    return false;
+                };
+                match strip.close() {
+                    Ok(()) => {}
+                    Err(strip) => {
+                        self.strip = StripState::CloseFailed(strip);
+                        return false;
+                    }
+                }
+            }
+            StripState::Closed => {}
         }
         match Ws2812Strip::try_open(pin, OutputDrive::PushPull, MAX_PULSES) {
             Ok(strip) => {
                 let _ = fw;
-                self.strip = Some(strip);
+                self.strip = StripState::Open(strip);
                 true
             }
             Err(_) => false,
@@ -113,7 +134,7 @@ impl StatusLeds {
     }
 
     pub(crate) fn paint(&mut self, snapshot: StatusLedSnapshot) -> bool {
-        let Some(strip) = self.strip.as_mut() else {
+        let StripState::Open(strip) = &mut self.strip else {
             return false;
         };
         strip
@@ -122,10 +143,15 @@ impl StatusLeds {
     }
 
     pub(crate) fn close(&mut self) {
-        if let Some(strip) = self.strip.take()
-            && let Err(strip) = strip.close()
-        {
-            self.strip = Some(strip);
+        let state = core::mem::replace(&mut self.strip, StripState::Closed);
+        match state {
+            StripState::Closed => {}
+            StripState::Open(strip) | StripState::CloseFailed(strip) => {
+                self.strip = match strip.close() {
+                    Ok(()) => StripState::Closed,
+                    Err(strip) => StripState::CloseFailed(strip),
+                };
+            }
         }
     }
 }
@@ -159,13 +185,8 @@ mod tests {
 
     const fn snapshot() -> StatusLedSnapshot {
         StatusLedSnapshot {
-            armed: false,
-            driving: false,
-            ride_mode: false,
-            warning: false,
+            activity: LedActivity::Disarmed,
             fault: false,
-            pad_left: false,
-            pad_right: false,
             battery_fraction: 0.5,
         }
     }
@@ -184,8 +205,10 @@ mod tests {
 
         encode_status_bar(
             StatusLedSnapshot {
-                warning: true,
-                driving: true,
+                activity: LedActivity::Driving {
+                    ride_mode: false,
+                    warning: true,
+                },
                 ..snapshot()
             },
             &mut pixels,
@@ -205,8 +228,10 @@ mod tests {
 
         encode_status_bar(
             StatusLedSnapshot {
-                armed: true,
-                pad_left: true,
+                activity: LedActivity::ArmedIdle {
+                    pad_left: true,
+                    pad_right: false,
+                },
                 ..snapshot()
             },
             &mut pixels,
@@ -214,8 +239,10 @@ mod tests {
         assert!(pixels[..5].iter().all(|pixel| *pixel == [0, 90, 255]));
         encode_status_bar(
             StatusLedSnapshot {
-                armed: true,
-                pad_right: true,
+                activity: LedActivity::ArmedIdle {
+                    pad_left: false,
+                    pad_right: true,
+                },
                 ..snapshot()
             },
             &mut pixels,
@@ -223,9 +250,10 @@ mod tests {
         assert!(pixels[5..].iter().all(|pixel| *pixel == [0, 220, 200]));
         encode_status_bar(
             StatusLedSnapshot {
-                armed: true,
-                pad_left: true,
-                pad_right: true,
+                activity: LedActivity::ArmedIdle {
+                    pad_left: true,
+                    pad_right: true,
+                },
                 ..snapshot()
             },
             &mut pixels,
@@ -235,7 +263,10 @@ mod tests {
 
         encode_status_bar(
             StatusLedSnapshot {
-                driving: true,
+                activity: LedActivity::Driving {
+                    ride_mode: false,
+                    warning: false,
+                },
                 ..snapshot()
             },
             &mut pixels,
@@ -267,9 +298,25 @@ mod tests {
     #[test]
     fn starts_closed_and_paint_is_a_noop() {
         let mut leds = StatusLeds::new();
-        assert!(leds.strip.is_none());
+        assert!(matches!(leds.strip, StripState::Closed));
         assert!(!leds.paint(snapshot()));
         leds.close();
-        assert!(leds.strip.is_none());
+        assert!(matches!(leds.strip, StripState::Closed));
+    }
+
+    #[test]
+    fn driving_ride_mode_keeps_its_existing_color() {
+        let mut pixels = [[0; 3]; LED_COUNT];
+        encode_status_bar(
+            StatusLedSnapshot {
+                activity: LedActivity::Driving {
+                    ride_mode: true,
+                    warning: false,
+                },
+                ..snapshot()
+            },
+            &mut pixels,
+        );
+        assert_eq!(pixels, [[42, 89, 65]; LED_COUNT]);
     }
 }

@@ -54,7 +54,7 @@ fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
     r.input.sample.rate = 0.;
     r.run(1, Pads::Released);
     r.arm();
-    assert!(r.session.armed);
+    assert!(r.session.is_armed());
     assert!(request(&mut r, b"KEEL\x02\x06").is_none());
     assert!(request(&mut r, &page(&head, 0)).is_none());
     r.run(5, Pads::Released);

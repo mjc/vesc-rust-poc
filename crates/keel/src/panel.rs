@@ -14,7 +14,7 @@ pub(super) enum PanelRequest<'a> {
     Persistence,
     ConfigWrite { eq: u8, payload: &'a [u8] },
     Diagnostics,
-    Arm { mode: super::ArmMode, token: u32 },
+    Arm { mode: super::ArmedMode, token: u32 },
 }
 
 impl<'a> PanelRequest<'a> {
@@ -24,13 +24,13 @@ impl<'a> PanelRequest<'a> {
             [0] => Some(Self::Status),
             [3] => Some(Self::Stop),
             [4, a, b, c, d] => Some(Self::Arm {
-                mode: super::ArmMode::Handtest,
+                mode: super::ArmedMode::Handtest,
                 token: u32::from_le_bytes([*a, *b, *c, *d]),
             }),
             [5] => Some(Self::Timing),
             [6..=8, ..] => Some(Self::Trace(super::trace::TraceRequest::parse(action)?)),
             [9, a, b, c, d] => Some(Self::Arm {
-                mode: super::ArmMode::Ride,
+                mode: super::ArmedMode::Ride,
                 token: u32::from_le_bytes([*a, *b, *c, *d]),
             }),
             [10] => Some(Self::ConfigRead),
@@ -45,14 +45,18 @@ impl<'a> PanelRequest<'a> {
 }
 
 impl Session {
-    fn arm(&mut self, time: u32, mode: super::ArmMode) -> bool {
+    fn arm(
+        &mut self,
+        time: u32,
+        mode: super::ArmedMode,
+        now_ticks: Option<vescpkg_rs::TimestampTicks>,
+    ) -> bool {
         let Some(r) = self.reading else {
             return false;
         };
-        if self.armed
-            || self.driving
+        if self.is_armed()
             || r.frame.pads != Pads::Released
-            || r.reject(false, mode == super::ArmMode::Ride).is_some()
+            || r.reject(false, mode == super::ArmedMode::Ride).is_some()
             || time.wrapping_sub(r.frame.acquired_us) > 3000
             || r.erpm.abs() > 70.
             || r.frame.sample.speed.abs() > 0.1
@@ -61,12 +65,14 @@ impl Session {
             return false;
         }
         self.generation = self.generation.wrapping_add(1);
-        self.selected = time;
-        self.selected_timer = None;
         self.timing.stop = super::timing::Cause::None;
         self.trace.reset();
-        self.armed = true;
-        self.mode = mode;
+        self.control = super::ControlState::Armed {
+            mode,
+            driving: false,
+            selected_us: time,
+            selected_timer: now_ticks.map(vescpkg_rs::WrappingTimer::started_at),
+        };
         self.stage = 1;
         self.predicted = 0.;
         true
@@ -105,49 +111,45 @@ impl Session {
         match request {
             PanelRequest::Status => {}
             PanelRequest::Stop => self.stop(0, motor),
-            PanelRequest::Timing => return Some(self.timing.encode(self.count, self.armed)),
-            PanelRequest::Trace(trace_request)
-                if !self.armed
-                    || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3) =>
-            {
+            PanelRequest::Timing => return Some(self.timing.encode(self.count, self.is_armed())),
+            PanelRequest::Trace(trace_request) if self.can_edit_or_read_trace() => {
                 return self.trace.packet(trace_request);
             }
             PanelRequest::Trace(_) => return None,
             PanelRequest::ConfigRead => return Some(self.encode_config(10, true)),
             PanelRequest::Persistence => return Some(self.encode_persistence(true)),
             PanelRequest::ConfigWrite { eq, payload } => {
-                let accepted = (!self.armed
-                    || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3))
-                    && self.decode_config(eq, payload);
+                let accepted = self.can_edit_or_read_trace() && self.decode_config(eq, payload);
                 return Some(self.encode_config(11, accepted));
             }
             PanelRequest::Diagnostics => return Some(self.encode_diagnostics(time)),
             PanelRequest::Arm { mode, token } => {
-                accepted = self.challenge.take() == Some(token)
-                    && self.challenge_valid(token, time, now_ticks)
-                    && self.arm(time, mode);
-                if accepted {
-                    self.selected_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
-                }
+                let challenge = self.challenge();
+                let valid = challenge.is_some_and(|challenge| {
+                    challenge.token == token && Self::challenge_valid(challenge, time, now_ticks)
+                });
+                self.set_challenge(None);
+                accepted = valid && self.arm(time, mode, now_ticks);
             }
         }
-        if !self.armed {
-            self.challenge = Some(time);
-            self.challenge_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
+        if !self.is_armed() {
+            self.set_challenge(Some(super::ArmChallenge {
+                token: time,
+                timer: now_ticks.map(vescpkg_rs::WrappingTimer::started_at),
+            }));
         }
         Some(self.encode(time, accepted))
     }
 
     fn challenge_valid(
-        &self,
-        token: u32,
+        challenge: super::ArmChallenge,
         time: u32,
         now_ticks: Option<vescpkg_rs::TimestampTicks>,
     ) -> bool {
-        if let (Some(timer), Some(now)) = (self.challenge_timer, now_ticks) {
+        if let (Some(timer), Some(now)) = (challenge.timer, now_ticks) {
             !timer.older_than(now, vescpkg_rs::VescSeconds::from_seconds(0.75))
         } else {
-            time.wrapping_sub(token) < 750_000
+            time.wrapping_sub(challenge.token) < 750_000
         }
     }
 
@@ -155,7 +157,7 @@ impl Session {
         let Some(r) = self.reading else {
             return StatusReply {
                 accepted,
-                mode: self.mode as u8,
+                mode: self.mode_code(),
                 stage: self.stage,
                 time_us: time,
                 count: self.count,
@@ -177,7 +179,7 @@ impl Session {
         let s = r.frame.sample;
         StatusReply {
             accepted,
-            mode: self.mode as u8,
+            mode: self.mode_code(),
             stage: self.stage,
             time_us: time,
             count: self.count,
@@ -249,7 +251,7 @@ impl Session {
     fn encode_diagnostics(&self, time: u32) -> [u8; 64] {
         let d = self.diagnostics;
         DiagnosticsReply {
-            mode: self.mode as u8,
+            mode: self.mode_code(),
             stage: self.stage,
             time_us: time,
             speed: d.speed,
@@ -285,7 +287,7 @@ impl AppDataHandler for Panel {
 
 #[cfg(test)]
 mod request_tests {
-    use super::{super::ArmMode, PanelRequest};
+    use super::{super::ArmedMode, PanelRequest};
 
     #[test]
     fn parses_supported_requests_and_rejects_malformed_envelopes() {
@@ -298,7 +300,7 @@ mod request_tests {
         assert_eq!(
             PanelRequest::parse(b"KEEL\x02\x04\x78\x56\x34\x12"),
             Some(PanelRequest::Arm {
-                mode: ArmMode::Handtest,
+                mode: ArmedMode::Handtest,
                 token: 0x1234_5678
             })
         );
