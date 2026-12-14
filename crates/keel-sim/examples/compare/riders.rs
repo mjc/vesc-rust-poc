@@ -1,5 +1,12 @@
 //! Vary only the synthetic rider. The controller never sees this policy.
-use super::{CRUISE, Case, DT, Loads, Maneuver, Mode, Model, Row, START, Score, status, trial};
+use keel_sim::{
+    AppliedLoads, GRAVITY, Plant, PlantState,
+    units::{Force, Torque},
+};
+
+use super::{
+    CRUISE, Case, DT, Maneuver, Mode, Row, RunOutcome, START, Score, Settlement, status, trial,
+};
 
 #[cfg(test)]
 mod tests;
@@ -33,19 +40,23 @@ const PROFILES: [Profile; 10] = [
 ];
 
 impl Profile {
-    fn feedback(self, m: Model) -> f64 {
+    fn feedback(self, plant: Plant) -> f64 {
         match self {
             Self::OpenLoop => 0.,
             Self::Reduced | Self::CombinedReduced | Self::AllReduced | Self::InertiaMatched => {
                 // With the deck held level, T_motor = -T_joint. Wheel
                 // acceleration adds leverage to the rider's joint torque.
-                let mass = m.mass + m.wheel_inertia / m.radius.powi(2);
-                let arm = m.rider_mass * m.height;
-                let leverage = 1. + arm / (m.radius * mass);
+                let radius = plant.board().radius().as_meters();
+                let mass = plant.total_mass().as_kilograms()
+                    + plant.board().wheel_inertia().as_kilogram_meters_squared() / radius.powi(2);
+                let rider_mass = plant.rider().mass().as_kilograms();
+                let height = plant.rider().height().as_meters();
+                let arm = rider_mass * height;
+                let leverage = 1. + arm / (radius * mass);
                 if let Self::InertiaMatched = self {
                     // Eliminating axle acceleration also reduces the
                     // apparent inertia seen by the rider's active torque.
-                    let fixed = m.rider_inertia + arm * m.height;
+                    let fixed = plant.rider().inertia().as_kilogram_meters_squared() + arm * height;
                     (fixed - arm.powi(2) / mass) / (fixed * leverage)
                 } else {
                     1. / leverage
@@ -96,10 +107,16 @@ impl Rider {
         }
     }
 
-    pub(super) fn loads(&mut self, case: Case, tick: u32, body: (f64, f64), m: Model) -> Loads {
+    pub(super) fn loads(
+        &mut self,
+        case: Case,
+        tick: u32,
+        body: (f64, f64),
+        plant: Plant,
+    ) -> AppliedLoads {
         let (target, force) = if (START..case.release()).contains(&tick) {
             let angle = case.direction * 3_f64.to_radians();
-            let resistance = -m.mass * case.direction;
+            let resistance = -plant.total_mass().as_kilograms() * case.direction;
             match case.maneuver {
                 Maneuver::Accelerate | Maneuver::Brake => {
                     let gain = self.profile.envelope(tick - START, case.release() - START);
@@ -118,14 +135,14 @@ impl Rider {
             (0., 0.)
         };
         let (lean, rate) = body;
-        let scale = self.profile.feedback(m);
+        let scale = self.profile.feedback(plant);
         let target = match self.profile {
             Profile::AllReduced | Profile::InertiaMatched => target * scale,
             _ => target,
         };
-        let weight = m.rider_mass * 9.81;
+        let weight = plant.rider().mass().as_kilograms() * GRAVITY.as_meters_per_second_squared();
         let request = weight
-            * m.height
+            * plant.rider().height().as_meters()
             * (0.35 * target - scale * 1.25 * lean - scale * case.rider_rate_gain * rate);
         let command = match self.profile {
             Profile::Capped | Profile::Combined | Profile::CombinedReduced => {
@@ -134,18 +151,23 @@ impl Rider {
             }
             _ => request,
         };
-        Loads {
-            ankle: self.activate(command),
-            force,
-            motor: 0.,
-        }
+        AppliedLoads::try_new(
+            Torque::ZERO,
+            Torque::from_newton_meters(self.activate(command)),
+            Force::from_newtons(force),
+        )
+        .expect("valid applied loads")
     }
 }
 
 // Horizontal velocity of the combined rider and board on level ground.
 // Used only in scoring. The controllers never receive the rider state.
-fn com_speed(s: keel_sim::State, m: Model) -> f64 {
-    s.speed + (m.rider_mass / m.mass) * m.height * s.rider.cos() * s.rider_rate
+fn com_speed(state: PlantState, plant: Plant) -> f64 {
+    state.speed().as_meters_per_second()
+        + (plant.rider().mass().as_kilograms() / plant.total_mass().as_kilograms())
+            * plant.rider().height().as_meters()
+            * state.rider().cos()
+            * state.rider_rate().as_radians_per_second()
 }
 
 #[derive(Default)]
@@ -163,20 +185,17 @@ struct Motion {
 
 impl Motion {
     fn trend(&self, score: &Score) -> &'static str {
-        if score.exit.is_some() {
-            "exit"
-        } else if self.late > self.early {
-            "larger"
-        } else if self.late < self.early {
-            "smaller"
-        } else {
-            "equal"
+        match score.outcome {
+            RunOutcome::Exited { .. } => "exit",
+            RunOutcome::Completed(_) if self.late > self.early => "larger",
+            RunOutcome::Completed(_) if self.late < self.early => "smaller",
+            RunOutcome::Completed(_) => "equal",
         }
     }
 
     fn record(&mut self, c: Case, r: Row, end: u32) {
         if (START..=c.release() + 500).contains(&r.tick) {
-            let speed = com_speed(r.state, c.model());
+            let speed = com_speed(r.state, c.plant());
             if let Some(prev) = self.last_com.replace(speed) {
                 let impulse = c.mass * (speed - prev).abs();
                 self.full_impulse += impulse;
@@ -190,14 +209,14 @@ impl Motion {
             }
             if r.tick == c.release() {
                 self.at_release = Some((
-                    c.direction * r.state.speed - CRUISE,
+                    c.direction * r.state.speed().as_meters_per_second() - CRUISE,
                     c.direction * speed - CRUISE,
                 ));
             }
         }
-        self.peak_rider = self.peak_rider.max(r.state.rider.abs().to_degrees());
+        self.peak_rider = self.peak_rider.max(r.state.rider().abs().as_degrees());
         self.peak_ankle = self.peak_ankle.max(r.ankle.abs());
-        let angle = r.state.deck.abs().max(r.state.rider.abs()).to_degrees();
+        let angle = r.state.deck().abs().max(r.state.rider().abs()).as_degrees();
         if (c.release()..c.release() + 250).contains(&r.tick) {
             self.early = self.early.max(angle);
         }
@@ -229,26 +248,28 @@ pub(super) fn report_one<const N: usize, const R: usize>(
         .at_release
         .map(|(axle, body)| (format!("{axle:.8}"), format!("{body:.8}")))
         .unwrap_or_default();
-    let impulses = if s.exit.is_some() {
-        ",,".to_owned()
-    } else {
-        format!(
-            "{:.8},{:.8},{:.8}",
-            motion.com_impulse, motion.transition_impulse, motion.full_impulse
-        )
-    };
     let trend = motion.trend(&s);
-    let complete = if s.exit.is_none() {
-        let settle = s.settle_ms.map_or_else(String::new, |ms| ms.to_string());
-        format!(
-            "{:.8},{:.8},{:.8},{:.8},{settle}",
-            case.direction * s.delta_speed,
-            s.impulse,
-            motion.early,
-            motion.late
-        )
-    } else {
-        ",,,,".into()
+    let (complete, impulses) = match s.outcome {
+        RunOutcome::Completed(settlement) => {
+            let settle = match settlement {
+                Settlement::Settled { ms } => ms.to_string(),
+                Settlement::Unsettled => String::new(),
+            };
+            (
+                format!(
+                    "{:.8},{:.8},{:.8},{:.8},{settle}",
+                    case.direction * s.delta_speed,
+                    s.impulse,
+                    motion.early,
+                    motion.late
+                ),
+                format!(
+                    "{:.8},{:.8},{:.8}",
+                    motion.com_impulse, motion.transition_impulse, motion.full_impulse
+                ),
+            )
+        }
+        RunOutcome::Exited { .. } => (",,,,".into(), ",,".to_owned()),
     };
     println!(
         "{key},{},{:.8},{:.8},{:.8},{},{release},{complete},{trend},{com},{impulses}",

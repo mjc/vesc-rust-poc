@@ -33,7 +33,10 @@ impl SmoothSetpointDirection {
     /// Return whether this is forward travel.
     #[must_use]
     pub const fn is_forward(self) -> bool {
-        matches!(self, Self::Forward)
+        match self {
+            Self::Forward => true,
+            Self::Reverse => false,
+        }
     }
 }
 

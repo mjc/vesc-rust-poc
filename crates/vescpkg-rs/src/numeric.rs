@@ -290,12 +290,13 @@ impl<const N: usize> MotorKinematics<N> {
             let old_len = usize::from(self.window);
             let new_len = usize::from(new_window);
             if new_window < self.window {
-                let mut removed = RpmPerSecond::ZERO;
-                if let Some(tail) = self.history.get(new_len..old_len) {
-                    for &sample in tail {
-                        removed += sample;
-                    }
-                }
+                let removed = self
+                    .history
+                    .get(new_len..old_len)
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .fold(RpmPerSecond::ZERO, |sum, sample| sum + sample);
                 let new_divisor = f32::from(new_window);
                 self.average = (self.average - removed / divisor) * (divisor / new_divisor);
             } else if new_window > self.window

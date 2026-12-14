@@ -711,12 +711,16 @@ dependencies = [
 [[package]]
 name = "keel-core"
 version = "0.1.0"
+dependencies = [
+ "vescpkg-rs-units",
+]
 
 [[package]]
 name = "keel-sim"
 version = "0.1.0"
 dependencies = [
  "keel-core",
+ "vescpkg-rs-units",
 ]
 
 [[package]]

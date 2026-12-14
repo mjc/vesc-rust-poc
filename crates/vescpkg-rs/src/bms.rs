@@ -169,10 +169,10 @@ impl BmsStartupGrace {
 }
 
 fn is_age_stale(message_age: VescSeconds, stale_timeout: VescSeconds) -> bool {
-    matches!(
-        message_age.partial_cmp(&stale_timeout),
-        None | Some(core::cmp::Ordering::Greater)
-    )
+    match message_age.partial_cmp(&stale_timeout) {
+        None | Some(core::cmp::Ordering::Greater) => true,
+        Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal) => false,
+    }
 }
 
 impl BmsFaults {

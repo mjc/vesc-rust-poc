@@ -64,7 +64,7 @@
 //! motor current and battery current should be distinct domain types even though
 //! both can contain [`Current`].
 
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(warnings, clippy::pedantic)]
 #![forbid(unused_extern_crates)]
 #![deny(unsafe_code)]
@@ -91,15 +91,18 @@
     )
 )]
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
 mod macros;
-pub(crate) use macros::{bounded_unit, scalar_int_unit, scalar_unit, scalar_unit_f64};
+pub(crate) use macros::{
+    bounded_unit, scalar_int_unit, scalar_unit, scalar_unit_f64, scalar_unit_f64_ops,
+};
 
 pub mod battery;
 pub mod electrical;
 pub mod gnss;
+pub mod mechanics;
 pub mod motion;
 pub mod ratio;
 pub mod temperature;

@@ -114,32 +114,7 @@ impl ElectricalLimits {
 
     /// Parse electrical limits from persisted EEPROM (`KL02`) or VESC Tool wire bytes.
     pub(crate) fn parse_stored(raw: RawElectricalLimits) -> Result<Self, ConfigParseError> {
-        if !in_range(raw.drive_a, 1.0, 200.0) {
-            return Err(ConfigParseError::DriveCurrentOutOfRange);
-        }
-        if !in_range(raw.brake_a, 1.0, 200.0) {
-            return Err(ConfigParseError::BrakeCurrentOutOfRange);
-        }
-        if !in_range(raw.discharge_a, 1.0, 200.0) {
-            return Err(ConfigParseError::DischargeCurrentOutOfRange);
-        }
-        if !in_range(raw.charge_a, 0.0, 200.0) {
-            return Err(ConfigParseError::ChargeCurrentOutOfRange);
-        }
-        if !in_range(raw.min_v, 1.0, 150.0) || !in_range(raw.max_v, 1.0, 150.0) {
-            return Err(ConfigParseError::VoltageBoundsOutOfRange);
-        }
-        if raw.min_v >= raw.max_v {
-            return Err(ConfigParseError::VoltageSpanTooNarrow);
-        }
-        Ok(Self {
-            drive_a: raw.drive_a,
-            brake_a: raw.brake_a,
-            discharge_a: raw.discharge_a,
-            charge_a: raw.charge_a,
-            min_v: raw.min_v,
-            max_v: raw.max_v,
-        })
+        Self::parse(raw, LimitSource::Stored)
     }
 
     /// Parse electrical limits submitted over the `KEEL\x02` app-data write channel.
@@ -154,27 +129,42 @@ impl ElectricalLimits {
         raw: RawElectricalLimits,
         current: Self,
     ) -> Result<Self, ConfigParseError> {
-        if !in_range(raw.drive_a, 1.0, 60.0) {
-            return Err(ConfigParseError::DriveCurrentOutOfRange);
+        Self::parse(raw, LimitSource::Panel(current))
+    }
+
+    fn parse(raw: RawElectricalLimits, source: LimitSource) -> Result<Self, ConfigParseError> {
+        use ConfigParseError::{
+            BrakeCurrentOutOfRange, ChargeCurrentOutOfRange, DischargeCurrentOutOfRange,
+            DriveCurrentOutOfRange, VoltageBoundsOutOfRange, VoltageSpanTooNarrow,
+        };
+        let (max_a, charge_max, low_v, high_v, gap) = match source {
+            LimitSource::Stored => (200., 200., 1.0..=150., 1.0..=150., 0.),
+            LimitSource::Panel(current) => {
+                let unchanged = raw.charge_a.to_bits() == current.charge_a.to_bits();
+                (
+                    60.,
+                    if unchanged { 200. } else { 30. },
+                    20.0..=80.,
+                    24.0..=90.,
+                    4.,
+                )
+            }
+        };
+        let checks = [
+            (raw.drive_a, 1.0..=max_a, DriveCurrentOutOfRange),
+            (raw.brake_a, 1.0..=max_a, BrakeCurrentOutOfRange),
+            (raw.discharge_a, 1.0..=max_a, DischargeCurrentOutOfRange),
+            (raw.charge_a, 0.0..=charge_max, ChargeCurrentOutOfRange),
+            (raw.min_v, low_v, VoltageBoundsOutOfRange),
+            (raw.max_v, high_v, VoltageBoundsOutOfRange),
+        ];
+        for (value, range, error) in checks {
+            if !range.contains(&value) {
+                return Err(error);
+            }
         }
-        if !in_range(raw.brake_a, 1.0, 60.0) {
-            return Err(ConfigParseError::BrakeCurrentOutOfRange);
-        }
-        if !in_range(raw.discharge_a, 1.0, 60.0) {
-            return Err(ConfigParseError::DischargeCurrentOutOfRange);
-        }
-        let charge_within_panel_range = in_range(raw.charge_a, 0.0, 30.0);
-        let charge_preserves_existing = raw.charge_a.is_finite()
-            && raw.charge_a.to_bits() == current.charge_a.to_bits()
-            && in_range(raw.charge_a, 0.0, 200.0);
-        if !charge_within_panel_range && !charge_preserves_existing {
-            return Err(ConfigParseError::ChargeCurrentOutOfRange);
-        }
-        if !in_range(raw.min_v, 20.0, 80.0) || !in_range(raw.max_v, 24.0, 90.0) {
-            return Err(ConfigParseError::VoltageBoundsOutOfRange);
-        }
-        if raw.min_v >= raw.max_v - 4.0 {
-            return Err(ConfigParseError::VoltageSpanTooNarrow);
+        if raw.min_v >= raw.max_v - gap {
+            return Err(VoltageSpanTooNarrow);
         }
         Ok(Self {
             drive_a: raw.drive_a,
@@ -185,6 +175,12 @@ impl ElectricalLimits {
             max_v: raw.max_v,
         })
     }
+}
+
+#[derive(Clone, Copy)]
+enum LimitSource {
+    Stored,
+    Panel(ElectricalLimits),
 }
 
 /// Proven-valid motor phase resistance in ohms (`0.005..=0.5`).
@@ -309,16 +305,9 @@ impl KeelSettings {
             return Err(ConfigParseError::InvalidLength);
         }
         let mode = Self::parse_equilibrium_mode(eq)?;
-        if payload.first() != Some(&0)
-            || payload
-                .get(47..)
-                .is_none_or(|reserved| reserved.iter().any(|byte| *byte != 0))
-        {
-            return Err(ConfigParseError::NonZeroReserved);
-        }
         let decoded = super::wire::ConfigWritePayload::decode(payload)
             .ok_or(ConfigParseError::InvalidLength)?;
-        if decoded.reserved != [0; 2] {
+        if decoded.reserved_mode != 0 || decoded.reserved != [0; 2] {
             return Err(ConfigParseError::NonZeroReserved);
         }
         let board = BoardParams::parse(RawBoardParams {
@@ -354,70 +343,81 @@ impl KeelSettings {
     pub(crate) fn calibrate_from_firmware(settings: FirmwareSettings) -> Self {
         let mut board = BoardParams::pint().to_raw();
         let radius = settings.wheel_diameter().as_meters() * 0.5;
-        if in_range(radius, 0.05, 0.50) {
-            board.radius_m = radius;
-        }
-        if let Ok(poles) = settings.motor_pole_count() {
-            let poles = poles.as_u16();
-            if poles % 2 == 0 && (4..=60).contains(&(poles / 2)) {
-                board.pole_pairs = poles / 2;
-            }
-        }
+        board.radius_m = if in_range(radius, 0.05, 0.50) {
+            radius
+        } else {
+            board.radius_m
+        };
+        board.pole_pairs = settings
+            .motor_pole_count()
+            .ok()
+            .map(vescpkg_rs::MotorPoleCount::as_u16)
+            .filter(|poles| poles % 2 == 0 && (4..=60).contains(&(poles / 2)))
+            .map_or(board.pole_pairs, |poles| poles / 2);
         let kt = 1.5 * f32::from(board.pole_pairs) * settings.foc_motor_flux_linkage().as_webers();
-        if in_range(kt, 0.1, 3.0) {
-            board.kt_nm_per_a = kt;
-        }
+        board.kt_nm_per_a = if in_range(kt, 0.1, 3.0) {
+            kt
+        } else {
+            board.kt_nm_per_a
+        };
         let board = BoardParams::parse(board).unwrap_or(BoardParams::pint());
 
         let resistance = MotorResistance::parse(settings.foc_motor_resistance().as_ohms())
             .unwrap_or(MotorResistance::DEFAULT);
 
-        let mut raw = RawElectricalLimits {
-            drive_a: ElectricalLimits::DEFAULT.drive_a(),
-            brake_a: ElectricalLimits::DEFAULT.brake_a(),
-            discharge_a: ElectricalLimits::DEFAULT.discharge_a(),
-            charge_a: ElectricalLimits::DEFAULT.charge_a(),
-            min_v: ElectricalLimits::DEFAULT.min_v(),
-            max_v: ElectricalLimits::DEFAULT.max_v(),
+        let defaults = ElectricalLimits::DEFAULT;
+        let voltage_range = settings
+            .battery_cell_count()
+            .ok()
+            .map(vescpkg_rs::BatteryCellCount::as_u16)
+            .filter(|cells| (6..=32).contains(cells))
+            .and_then(|cells| {
+                let cell_count = f32::from(cells);
+                let cut_end_v = settings.battery_cut_end_voltage().voltage().as_volts();
+                let min_v = in_range(cut_end_v, cell_count * 2.5, cell_count * 3.5)
+                    .then_some(cut_end_v)
+                    .filter(|&voltage| voltage > cell_count * 2.5)
+                    .unwrap_or(cell_count * 3.0);
+                let mut max_v = (cell_count * 4.4).min(150.0);
+                let input_max_v = settings.input_voltage_max().voltage().as_volts();
+                if input_max_v.is_finite() && input_max_v > cell_count * 4.2 {
+                    max_v = max_v.min(input_max_v);
+                }
+                (in_range(min_v, 1.0, 150.0) && in_range(max_v, 1.0, 150.0) && min_v + 4.0 < max_v)
+                    .then_some((min_v, max_v))
+            });
+        let (min_v, max_v) = voltage_range.unwrap_or((defaults.min_v(), defaults.max_v()));
+        let phase_limit = |amps: f32, fallback: f32| {
+            if amps.is_finite() && amps.abs() > 5.0 {
+                amps.abs().min(60.0)
+            } else {
+                fallback
+            }
         };
-        if let Ok(cells) = settings.battery_cell_count()
-            && (6..=32).contains(&cells.as_u16())
-        {
-            let cell_count = f32::from(cells.as_u16());
-            let mut min_v = cell_count * 3.0;
-            let cut_end_v = settings.battery_cut_end_voltage().voltage().as_volts();
-            if cut_end_v.is_finite()
-                && cut_end_v > cell_count * 2.5
-                && cut_end_v <= cell_count * 3.5
-            {
-                min_v = cut_end_v;
+        let pack_limit = |amps: f32, floor: f32, fallback: f32| {
+            let magnitude = amps.abs();
+            if magnitude > floor && magnitude <= 200.0 {
+                magnitude
+            } else {
+                fallback
             }
-            let mut max_v = (cell_count * 4.4).min(150.0);
-            let input_max_v = settings.input_voltage_max().voltage().as_volts();
-            if input_max_v.is_finite() && input_max_v > cell_count * 4.2 {
-                max_v = max_v.min(input_max_v);
-            }
-            if in_range(min_v, 1.0, 150.0) && in_range(max_v, 1.0, 150.0) && min_v + 4.0 < max_v {
-                raw.min_v = min_v;
-                raw.max_v = max_v;
-            }
-        }
-        let drive_a = settings.motor_current_max().as_amps().abs();
-        if drive_a.is_finite() && drive_a > 5.0 {
-            raw.drive_a = drive_a.min(60.0);
-        }
-        let brake_a = settings.motor_current_min().as_amps().abs();
-        if brake_a.is_finite() && brake_a > 5.0 {
-            raw.brake_a = brake_a.min(60.0);
-        }
-        let discharge_a = settings.input_current_max().as_amps().abs();
-        if discharge_a.is_finite() && (2.0..=200.0).contains(&discharge_a) && discharge_a > 2.0 {
-            raw.discharge_a = discharge_a;
-        }
-        let charge_a = settings.input_current_min().as_amps().abs();
-        if charge_a.is_finite() && (1.0..=200.0).contains(&charge_a) && charge_a > 1.0 {
-            raw.charge_a = charge_a;
-        }
+        };
+        let raw = RawElectricalLimits {
+            drive_a: phase_limit(settings.motor_current_max().as_amps(), defaults.drive_a()),
+            brake_a: phase_limit(settings.motor_current_min().as_amps(), defaults.brake_a()),
+            discharge_a: pack_limit(
+                settings.input_current_max().as_amps(),
+                2.,
+                defaults.discharge_a(),
+            ),
+            charge_a: pack_limit(
+                settings.input_current_min().as_amps(),
+                1.,
+                defaults.charge_a(),
+            ),
+            min_v,
+            max_v,
+        };
         let electrical = ElectricalLimits::parse_stored(raw).unwrap_or(ElectricalLimits::DEFAULT);
         Self {
             board,
@@ -515,6 +515,24 @@ mod tests {
         );
         assert!(MotorResistance::parse(0.005).is_ok());
         assert!(MotorResistance::parse(0.5).is_ok());
+    }
+
+    #[test]
+    fn shared_range_validation_keeps_boundary_and_rejection_order() {
+        let mut raw = default_raw();
+        raw.drive_a = 1.0;
+        raw.brake_a = 60.0;
+        assert!(ElectricalLimits::parse_app_data_edit(raw, ElectricalLimits::DEFAULT).is_ok());
+        raw.drive_a = f32::NAN;
+        raw.brake_a = 0.;
+        assert_eq!(
+            ElectricalLimits::parse_stored(raw),
+            Err(ConfigParseError::DriveCurrentOutOfRange)
+        );
+        assert_eq!(
+            ElectricalLimits::parse_app_data_edit(raw, ElectricalLimits::DEFAULT),
+            Err(ConfigParseError::DriveCurrentOutOfRange)
+        );
     }
 
     #[test]

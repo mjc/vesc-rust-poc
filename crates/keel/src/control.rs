@@ -1,0 +1,206 @@
+use super::{HANDTEST_AMPS, Job, Protection};
+use keel_core::lifecycle::Stop;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ArmedMode {
+    Handtest,
+    Ride,
+}
+
+impl ArmedMode {
+    pub(super) const fn mode_code(self) -> u8 {
+        match self {
+            Self::Handtest => 1,
+            Self::Ride => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ArmChallenge {
+    pub(super) token: u32,
+    pub(super) timer: Option<vescpkg_rs::WrappingTimer>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Command {
+    pub(super) time: u32,
+    pub(super) issued: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Motion {
+    Idle,
+    Driving,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IdleStage {
+    Waiting,
+    Ready,
+    Settling,
+    Stopped(Stop),
+    OutputFailed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ControlState {
+    Disarmed { challenge: Option<ArmChallenge> },
+    ArmedIdle { mode: ArmedMode, stage: IdleStage },
+    Driving { mode: ArmedMode, command: Command },
+}
+
+impl Default for ControlState {
+    fn default() -> Self {
+        Self::Disarmed { challenge: None }
+    }
+}
+
+impl ControlState {
+    pub(super) const fn waiting(mode: ArmedMode) -> Self {
+        Self::ArmedIdle {
+            mode,
+            stage: IdleStage::Waiting,
+        }
+    }
+
+    pub(super) const fn mode(self) -> Option<ArmedMode> {
+        match self {
+            Self::Disarmed { .. } => None,
+            Self::ArmedIdle { mode, .. } | Self::Driving { mode, .. } => Some(mode),
+        }
+    }
+
+    pub(super) const fn command(self) -> Option<Command> {
+        match self {
+            Self::Driving { command, .. } => Some(command),
+            Self::ArmedIdle { .. } | Self::Disarmed { .. } => None,
+        }
+    }
+
+    pub(super) fn issued(self) -> f32 {
+        self.command().map_or(0., |command| command.issued)
+    }
+
+    pub(super) const fn stage(self) -> u8 {
+        match self {
+            Self::Disarmed { .. } => 0,
+            Self::ArmedIdle { stage, .. } => stage.code(),
+            Self::Driving { .. } => 4,
+        }
+    }
+
+    pub(super) const fn panel_access(self) -> PanelAccess {
+        match self {
+            Self::ArmedIdle {
+                stage: IdleStage::Settling,
+                ..
+            }
+            | Self::Driving { .. } => PanelAccess::Busy,
+            Self::Disarmed { .. } | Self::ArmedIdle { .. } => PanelAccess::Available,
+        }
+    }
+}
+
+pub(super) enum PanelAccess {
+    Available,
+    Busy,
+}
+
+impl IdleStage {
+    pub(super) const fn code(self) -> u8 {
+        match self {
+            Self::Waiting => 1,
+            Self::Ready => 2,
+            Self::Settling => 3,
+            Self::Stopped(Stop::Timing) => 5,
+            Self::Stopped(Stop::Sensor) => 6,
+            Self::Stopped(Stop::Limits) => 7,
+            Self::Stopped(Stop::Contact) => 8,
+            Self::Stopped(Stop::Attitude) => 9,
+            Self::Stopped(Stop::Speed) => 10,
+            Self::OutputFailed => 11,
+        }
+    }
+}
+
+/// Only a result paired with the current armed mode can be authorized.
+pub(super) struct ActiveJob<'a> {
+    job: &'a Job,
+    pub(super) mode: ArmedMode,
+    pub(super) motion: Motion,
+}
+
+pub(super) enum JobAccess<'a> {
+    Obsolete,
+    Preview,
+    Active(ActiveJob<'a>),
+}
+
+impl super::Session {
+    pub(super) fn job_access<'a>(&self, job: &'a Job) -> JobAccess<'a> {
+        if self.generation != job.generation {
+            return JobAccess::Obsolete;
+        }
+        match (self.control, job.mode) {
+            (ControlState::Disarmed { .. }, None) => JobAccess::Preview,
+            (ControlState::ArmedIdle { mode, .. }, Some(requested)) if mode == requested => {
+                JobAccess::Active(ActiveJob {
+                    job,
+                    mode,
+                    motion: Motion::Idle,
+                })
+            }
+            (ControlState::Driving { mode, .. }, Some(requested)) if mode == requested => {
+                JobAccess::Active(ActiveJob {
+                    job,
+                    mode,
+                    motion: Motion::Driving,
+                })
+            }
+            _ => JobAccess::Obsolete,
+        }
+    }
+}
+
+impl ActiveJob<'_> {
+    pub(super) fn count(&self) -> u32 {
+        self.job.count
+    }
+
+    pub(super) fn authorize(&self, amps: f32) -> Result<AuthorizedCurrent, Stop> {
+        match self.job.frame.protection {
+            Protection::Available(bounds) if (bounds.low()..=bounds.high()).contains(&amps) => {}
+            Protection::Blocked if self.job.unloaded && amps == 0. => {}
+            _ => return Err(Stop::Limits),
+        }
+        match self.mode {
+            ArmedMode::Handtest if !(-HANDTEST_AMPS..=HANDTEST_AMPS).contains(&amps) => {
+                Err(Stop::Limits)
+            }
+            ArmedMode::Handtest | ArmedMode::Ride => Ok(AuthorizedCurrent(amps)),
+        }
+    }
+}
+
+/// The output boundary accepts only requests checked against both sets of limits.
+#[derive(Debug)]
+pub(super) struct AuthorizedCurrent(f32);
+
+impl AuthorizedCurrent {
+    pub(super) fn amps(&self) -> f32 {
+        self.0
+    }
+
+    pub(super) fn apply(
+        self,
+        motor: &impl super::Output,
+        time: u32,
+    ) -> Result<Command, OutputFailed> {
+        let issued = self.0;
+        motor.apply(self)?;
+        Ok(Command { time, issued })
+    }
+}
+
+pub(super) struct OutputFailed;

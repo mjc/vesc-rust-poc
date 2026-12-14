@@ -1,10 +1,13 @@
 use super::{
-    Case, Maneuver, Mode, Model,
+    Case, Maneuver, Mode, Plant, RunOutcome, Settlement,
     momentum::{Policy, Stress},
     riders::Profile,
     status, trial_on,
 };
-use keel_sim::Feature;
+use keel_sim::{
+    GradeAngle, GradeProfile, SurfaceFeature, TerrainProfile,
+    units::{Angle, Distance},
+};
 
 const ENTRY: f64 = 1.4;
 const LENGTH: f64 = 4.;
@@ -19,26 +22,35 @@ pub(super) enum Terrain {
     Crest,
 }
 
+fn constant_grade(radians: f64) -> TerrainProfile {
+    let grade = GradeAngle::try_new(Angle::from_radians(radians)).expect("valid grade angle");
+    TerrainProfile::from_grade(GradeProfile::constant(grade))
+}
+
+fn feature_profile(direction: f64, height: f64) -> TerrainProfile {
+    let feature = SurfaceFeature::try_new(
+        Distance::from_meters(direction * (ENTRY + LENGTH / 2.)),
+        Distance::from_meters(LENGTH),
+        Distance::from_meters(height),
+    )
+    .expect("valid surface feature");
+    TerrainProfile::try_new(GradeProfile::flat(), Some(feature)).expect("valid terrain profile")
+}
+
 impl Terrain {
-    pub(super) fn model(self, case: Case) -> Model {
-        let mut model = case.model();
+    pub(super) fn profile(self, direction: f64) -> TerrainProfile {
         match self {
-            Self::Level => {}
-            Self::Uphill => model.grade = case.direction * 0.05_f64.atan(),
-            Self::Downhill => model.grade = -case.direction * 0.05_f64.atan(),
-            Self::Rise | Self::Dip | Self::Crest => {
-                model.feature = Some(Feature {
-                    center: case.direction * (ENTRY + LENGTH / 2.),
-                    length: LENGTH,
-                    height: match self {
-                        Self::Rise => 0.03,
-                        Self::Dip => -0.03,
-                        _ => 0.10,
-                    },
-                });
-            }
+            Self::Level => TerrainProfile::flat(),
+            Self::Uphill => constant_grade(direction * 0.05_f64.atan()),
+            Self::Downhill => constant_grade(-direction * 0.05_f64.atan()),
+            Self::Rise => feature_profile(direction, 0.03),
+            Self::Dip => feature_profile(direction, -0.03),
+            Self::Crest => feature_profile(direction, 0.10),
         }
-        model
+    }
+
+    pub(super) fn model(self, case: Case) -> Plant {
+        case.plant().with_terrain(self.profile(case.direction))
     }
 }
 
@@ -46,9 +58,12 @@ const TICKS: u32 = 2500;
 
 fn final_band(case: Case, score: &super::Score) -> bool {
     // settle_ms counts from the scorer's release tick even on coast.
-    score
-        .settle_ms
-        .is_some_and(|ms| ms + 500 <= 2 * (TICKS - case.release()))
+    match score.outcome {
+        RunOutcome::Completed(Settlement::Settled { ms }) => {
+            ms + 500 <= 2 * (TICKS - case.release())
+        }
+        RunOutcome::Completed(Settlement::Unsettled) | RunOutcome::Exited { .. } => false,
+    }
 }
 
 // The feature is fixed in space. Clearing it and remaining inside the
@@ -62,7 +77,7 @@ fn sweep<const N: usize, const R: usize>(case: Case) {
         Terrain::Dip,
         Terrain::Crest,
     ] {
-        let model = terrain.model(case);
+        let plant = terrain.model(case);
         for (name, mode) in [
             ("Refloat", Mode::Refloat),
             ("Ride", Mode::Ride),
@@ -74,9 +89,9 @@ fn sweep<const N: usize, const R: usize>(case: Case) {
         ] {
             let mut cleared = None;
             let mut distance = 0.;
-            let score = trial_on::<N, R>(case, mode, Profile::Original, model, TICKS, |r| {
-                distance = case.direction * r.state.x;
-                if model.feature.is_some() && distance >= ENTRY + LENGTH {
+            let score = trial_on::<N, R>(case, mode, Profile::Original, plant, TICKS, |r| {
+                distance = case.direction * r.state.position().as_meters();
+                if plant.terrain().feature().is_some() && distance >= ENTRY + LENGTH {
                     cleared.get_or_insert(2 * r.tick);
                 }
             });
@@ -134,13 +149,13 @@ mod tests {
             ..Case::default()
         };
         let mut score = crate::Score {
-            settle_ms: Some(3600),
+            outcome: RunOutcome::Completed(Settlement::Settled { ms: 3600 }),
             ..crate::Score::default()
         };
         assert!(final_band(c, &score));
-        score.settle_ms = Some(3602);
+        score.outcome = RunOutcome::Completed(Settlement::Settled { ms: 3602 });
         assert!(!final_band(c, &score));
-        score.settle_ms = None;
+        score.outcome = RunOutcome::Completed(Settlement::Unsettled);
         assert!(!final_band(c, &score));
     }
 
@@ -160,16 +175,19 @@ mod tests {
                 Terrain::Crest.model(c),
                 TICKS,
                 |r| {
-                    distance = direction * r.state.x;
+                    distance = direction * r.state.position().as_meters();
                     assert!(r.force.abs() < 1e-12);
                 },
             );
             assert!(matches!(
-                s.exit,
-                Some((_, keel_sim::Exit::Lift | keel_sim::Exit::Slip))
+                s.outcome,
+                RunOutcome::Exited {
+                    reason: crate::Exit::Lift | crate::Exit::Slip,
+                    ..
+                }
             ));
             assert!((ENTRY..ENTRY + LENGTH).contains(&distance));
-            assert!(s.settle_ms.is_none());
+            assert_eq!(s.settle_ms(), None);
         }
     }
 
@@ -196,11 +214,14 @@ mod tests {
                     terrain.model(c),
                     TICKS,
                     |r| {
-                        trace.push((direction * r.state.deck, direction * r.current));
+                        trace.push((
+                            direction * r.state.deck().as_radians(),
+                            direction * r.current,
+                        ));
                     },
                 );
                 assert!(score.peak_deg > 0.);
-                (trace, score.exit)
+                (trace, score.outcome)
             });
             assert_eq!(paired[0], paired[1]);
         }

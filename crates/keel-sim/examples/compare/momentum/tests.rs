@@ -2,17 +2,18 @@ use super::*;
 
 #[test]
 fn matched_impulse_cancels_even_while_the_deck_rotates() {
-    let m = Model::default();
-    let mass = m.mass + m.wheel_inertia / m.radius.powi(2);
+    let plant = Plant::default_fixture();
+    let radius = plant.board().radius().as_meters();
+    let mass = plant.effective_translating_mass().as_kilograms();
     for start in [-7., 0., 7.] {
         let mut obs = Observer::default();
         let mut v = start;
         for tick in 0..500 {
             let current = f64::from(tick % 61) - 30.;
             let gyro = (f64::from(tick) * 0.13).sin();
-            v += current * KT * DT / (m.radius * mass);
+            v += current * KT * DT / (radius * mass);
             assert!(
-                obs.update(Estimate::Linear, v / m.radius - gyro, gyro, current)
+                obs.update(Estimate::Linear, v / radius - gyro, gyro, current)
                     .abs()
                     < 1e-10
             );
@@ -22,16 +23,20 @@ fn matched_impulse_cancels_even_while_the_deck_rotates() {
 
 #[test]
 fn a_constant_acceleration_contaminates_linear_momentum_but_the_angular_response_decays() {
-    let m = Model::default();
+    let plant = Plant::default_fixture();
+    let radius = plant.board().radius().as_meters();
     let mut linear = Observer::default();
     let mut angular = Observer::default();
-    let arm = m.rider_mass * m.height;
-    let inertia = m.rider_inertia + arm * m.height;
+    let arm = plant.rider().lever_arm_kg_m();
+    let inertia = plant
+        .rider()
+        .inertia_about_axle()
+        .as_kilogram_meters_squared();
     let w = (arm * 9.81 / inertia).sqrt();
-    let mass = m.mass + m.wheel_inertia / m.radius.powi(2);
+    let mass = plant.effective_translating_mass().as_kilograms();
     for tick in 0..2500 {
         let t = f64::from(tick) * DT;
-        let rotor = (7. - t) / m.radius;
+        let rotor = (7. - t) / radius;
         let linear_rate = linear.update(Estimate::Linear, rotor, 0., 0.);
         let angular_rate = angular.update(Estimate::Angular, rotor, 0., 0.);
         assert!((linear_rate - mass / (2. * arm) * (1. - (-2. * t).exp())).abs() < 1e-9);
@@ -41,16 +46,18 @@ fn a_constant_acceleration_contaminates_linear_momentum_but_the_angular_response
 
 #[test]
 fn angular_estimate_cancels_joint_reaction_and_axle_acceleration_at_upright() {
-    let m = Model::default();
-    let arm = m.rider_mass * m.height;
+    let plant = Plant::default_fixture();
+    let arm = plant.rider().lever_arm_kg_m();
+    let deck_inertia = plant.board().deck_inertia().as_kilogram_meters_squared();
+    let radius = plant.board().radius().as_meters();
     for iq in [-40., 0., 40.] {
         for alpha in [-8., 0., 8.] {
             let mut obs = Observer::default();
-            let a = -(m.deck_inertia * alpha + KT * iq) / arm;
+            let a = -(deck_inertia * alpha + KT * iq) / arm;
             for tick in 0..50 {
                 let t = f64::from(tick) * DT;
                 let gyro = alpha * t;
-                let rotor = a * t / m.radius - gyro;
+                let rotor = a * t / radius - gyro;
                 assert!(obs.update(Estimate::Angular, rotor, gyro, iq).abs() < 1e-10);
             }
         }
@@ -58,9 +65,16 @@ fn angular_estimate_cancels_joint_reaction_and_axle_acceleration_at_upright() {
 }
 
 use super::super::{Case, Drive, Maneuver, Mode, run};
+use keel_sim::{
+    CurrentAuthority, FiniteCurrent, MotorLag, TimeStep,
+    units::{Current, Seconds},
+};
 
 #[test]
 fn unresponsive_wheel_exposes_positive_feedback_in_both_directions() {
+    let authority = CurrentAuthority::symmetric(Current::from_amps(LIMIT)).unwrap();
+    let dt = TimeStep::try_new(Seconds::from_seconds(DT)).unwrap();
+    let lag = MotorLag::try_new(Seconds::from_seconds(0.002)).unwrap();
     for sign in [-1., 1.] {
         for policy in [Policy::Soft, Policy::Linear, Policy::Angular] {
             let mut rig = Bench::<2>::default();
@@ -72,10 +86,8 @@ fn unresponsive_wheel_exposes_positive_feedback_in_both_directions() {
                 if requested.abs() >= LIMIT {
                     first_limit.get_or_insert(2 * tick);
                 }
-                rig.mean_iq = motor
-                    .advance(requested, (-LIMIT, LIMIT), DT, 0.002)
-                    .unwrap()
-                    .mean;
+                let request = FiniteCurrent::try_new(Current::from_amps(requested)).unwrap();
+                rig.mean_iq = motor.advance(request, authority, dt, lag).mean().as_amps();
             }
             assert_eq!(first_limit, matches!(policy, Policy::Linear).then_some(164));
         }
@@ -93,7 +105,7 @@ fn sustained_resistance_reproduces_the_linear_failure() {
                 ..Case::default()
             };
             let result = run::<2, 0>(case, Mode::Study(Policy::Linear, Stress::Drag), |_| {});
-            assert!(result.exit.is_some());
+            assert!(result.exit().is_some());
         }
     }
 }
@@ -148,7 +160,7 @@ fn delayed_rider_probe_measures_both_angles_for_twelve_seconds() {
             Mode::Study(policy, Stress::Clean),
             riders::Profile::Reduced,
             |r| {
-                let peak = r.state.deck.abs().max(r.state.rider.abs()).to_degrees();
+                let peak = r.state.deck().abs().max(r.state.rider().abs()).as_degrees();
                 if (case.release()..case.release() + 250).contains(&r.tick) {
                     early = early.max(peak);
                 }
@@ -157,7 +169,7 @@ fn delayed_rider_probe_measures_both_angles_for_twelve_seconds() {
                 }
             },
         );
-        assert!(score.exit.is_none());
+        assert!(score.is_completed());
         if matches!(policy, Policy::Fixed) {
             assert!(late > early * 2.);
         } else {
@@ -197,7 +209,7 @@ fn mirror_every_controller_with_and_without_wheel_error() {
                 mode,
                 |r| reverse.push(r.request),
             );
-            assert_eq!(a.exit, b.exit);
+            assert_eq!(a.outcome, b.outcome);
             assert_eq!(forward.len(), reverse.len());
             assert!(
                 forward
@@ -211,8 +223,9 @@ fn mirror_every_controller_with_and_without_wheel_error() {
 
 #[test]
 fn support_weights_wheel_torque_but_rejects_matched_acceleration() {
-    let model = Model::default();
-    let mass = model.mass + model.wheel_inertia / model.radius.powi(2);
+    let plant = Plant::default_fixture();
+    let radius = plant.board().radius().as_meters();
+    let mass = plant.effective_translating_mass().as_kilograms();
     for iq in [-40., -5., 5., 40.] {
         for rolling in [false, true] {
             let mut rig = Bench::<2> {
@@ -220,12 +233,12 @@ fn support_weights_wheel_torque_but_rejects_matched_acceleration() {
                 ..Bench::default()
             };
             let accel = if rolling {
-                iq * KT / (model.radius * mass)
+                iq * KT / (radius * mass)
             } else {
                 0.
             };
             for tick in 0..1500 {
-                let rotor = (7. + f64::from(tick) * DT * accel) / model.radius;
+                let rotor = (7. + f64::from(tick) * DT * accel) / radius;
                 let requested = rig.command(tick, Policy::Support, Stress::Clean, 0., 0., rotor);
                 let age = f64::from(tick.saturating_sub(2)) * DT;
                 let residual = if rolling {

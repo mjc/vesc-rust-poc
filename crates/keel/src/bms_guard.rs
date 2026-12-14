@@ -84,9 +84,34 @@ pub(crate) struct BmsStatus {
 }
 
 impl BmsStatus {
+    pub(crate) const fn warning_flags(self) -> super::feedback::BmsWarningFlags {
+        match self.availability {
+            BmsAvailability::Fresh(alerts) => super::feedback::BmsWarningFlags {
+                high_voltage: alerts.cell_over_voltage(),
+                low_voltage: alerts.cell_under_voltage(),
+                over_temp: alerts.over_temp(),
+            },
+            BmsAvailability::Disabled | BmsAvailability::Grace | BmsAvailability::TimedOut => {
+                super::feedback::BmsWarningFlags {
+                    high_voltage: false,
+                    low_voltage: false,
+                    over_temp: false,
+                }
+            }
+        }
+    }
+    pub(crate) const fn led_fault(self) -> bool {
+        match self.availability {
+            BmsAvailability::TimedOut => true,
+            BmsAvailability::Fresh(alerts) => !alerts.is_empty(),
+            BmsAvailability::Disabled | BmsAvailability::Grace => false,
+        }
+    }
+    #[cfg(test)]
     pub(crate) const fn availability(self) -> BmsAvailability {
         self.availability
     }
+    #[cfg(test)]
     pub(crate) const fn is_available(self) -> bool {
         #[allow(
             clippy::match_like_matches_macro,
@@ -97,30 +122,35 @@ impl BmsStatus {
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn warning_active(self) -> bool {
         match self.availability {
             BmsAvailability::Fresh(alerts) => !alerts.is_empty(),
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn hv_alert(self) -> bool {
         match self.availability {
             BmsAvailability::Fresh(alerts) => alerts.cell_over_voltage(),
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn lv_alert(self) -> bool {
         match self.availability {
             BmsAvailability::Fresh(alerts) => alerts.cell_under_voltage(),
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn over_temp(self) -> bool {
         match self.availability {
             BmsAvailability::Fresh(alerts) => alerts.over_temp(),
             _ => false,
         }
     }
+    #[cfg(test)]
     pub(crate) const fn connection_lost(self) -> bool {
         #[allow(
             clippy::match_like_matches_macro,
@@ -133,48 +163,46 @@ impl BmsStatus {
     }
 }
 
-enum GuardState {
-    Disabled,
-    Enabled {
-        monitor: BmsMonitor,
-        received_sample: bool,
-    },
+enum SampleState {
+    AwaitingFirst,
+    Received,
 }
+
+struct EnabledMonitor {
+    monitor: BmsMonitor,
+    samples: SampleState,
+}
+
 pub(crate) struct BmsGuard {
-    state: GuardState,
+    enabled: Option<EnabledMonitor>,
 }
 
 impl BmsGuard {
     pub(crate) const fn new() -> Self {
-        Self {
-            state: GuardState::Disabled,
-        }
+        Self { enabled: None }
+    }
+
+    fn monitor(&mut self, now: TimestampTicks) -> &mut EnabledMonitor {
+        self.enabled.get_or_insert_with(|| {
+            let mut monitor = BmsMonitor::new(POLICY);
+            monitor.initialize_start_epoch(now);
+            EnabledMonitor {
+                monitor,
+                samples: SampleState::AwaitingFirst,
+            }
+        })
     }
 
     /// Enable monitoring before a sample arrives, for systems requiring BMS presence.
     #[allow(dead_code)]
     pub(crate) fn enable(&mut self, now: TimestampTicks) {
-        if let GuardState::Disabled = self.state {
-            let mut monitor = BmsMonitor::new(POLICY);
-            monitor.initialize_start_epoch(now);
-            self.state = GuardState::Enabled {
-                monitor,
-                received_sample: false,
-            };
-        }
+        self.monitor(now);
     }
 
-    #[allow(dead_code)]
     pub(crate) fn record_sample(&mut self, sample: BmsSample, now: TimestampTicks) {
-        self.enable(now);
-        if let GuardState::Enabled {
-            monitor,
-            received_sample,
-        } = &mut self.state
-        {
-            monitor.record_sample(sample);
-            *received_sample = true;
-        }
+        let enabled = self.monitor(now);
+        enabled.monitor.record_sample(sample);
+        enabled.samples = SampleState::Received;
     }
 
     /// Ingest a decoded sample received over CAN or Lisp telemetry.
@@ -184,25 +212,32 @@ impl BmsGuard {
     }
 
     pub(crate) fn refresh(&mut self, now: TimestampTicks) -> BmsStatus {
-        if let GuardState::Enabled { monitor, .. } = &mut self.state {
-            monitor.refresh(true, THRESHOLDS, now);
-        }
-        self.status()
-    }
-
-    pub(crate) fn status(&self) -> BmsStatus {
-        let GuardState::Enabled {
-            monitor,
-            received_sample,
-        } = &self.state
-        else {
+        let Some(enabled) = self.enabled.as_mut() else {
             return BmsStatus::default();
         };
-        if !received_sample {
-            return BmsStatus {
-                availability: BmsAvailability::Grace,
-            };
-        }
+        enabled.monitor.refresh(true, THRESHOLDS, now);
+        enabled.status()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status(&self) -> BmsStatus {
+        self.enabled
+            .as_ref()
+            .map_or_else(BmsStatus::default, EnabledMonitor::status)
+    }
+}
+
+impl EnabledMonitor {
+    fn status(&self) -> BmsStatus {
+        let availability = match self.samples {
+            SampleState::AwaitingFirst => BmsAvailability::Grace,
+            SampleState::Received => self.fresh_availability(),
+        };
+        BmsStatus { availability }
+    }
+
+    fn fresh_availability(&self) -> BmsAvailability {
+        let monitor = &self.monitor;
         let sample = monitor.sample();
         let mut faults = monitor.faults();
 
@@ -223,12 +258,11 @@ impl BmsGuard {
         faults.set(BmsFaults::CELL_OVER_TEMPERATURE, over_temp);
         faults.set(BmsFaults::BMS_OVER_TEMPERATURE, over_temp);
 
-        let availability = if faults.contains(BmsFaults::CONNECTION) {
+        if faults.contains(BmsFaults::CONNECTION) {
             BmsAvailability::TimedOut
         } else {
             BmsAvailability::Fresh(BmsAlerts { faults })
-        };
-        BmsStatus { availability }
+        }
     }
 }
 
