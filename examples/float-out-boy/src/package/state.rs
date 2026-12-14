@@ -137,7 +137,7 @@ impl AuxBackupCooldown {
 
 /// Result of one auxiliary EEPROM backup write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AuxBackupOutcome {
+pub(in crate::package) enum AuxBackupOutcome {
     Stored,
     Failed,
 }
@@ -152,14 +152,14 @@ impl AuxBackupOutcome {
 }
 
 /// Snapshot proving an auxiliary backup attempt was due at `now` for `odometer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(in crate::package) struct PendingAuxBackup {
     odometer: OdometerMeters,
     now: TimestampTicks,
 }
 
 /// Scheduled work for one auxiliary housekeeping step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(in crate::package) enum AuxHousekeepingPlan {
     AttemptBackup(PendingAuxBackup),
     RefreshMotorConfig,
@@ -588,12 +588,7 @@ impl FloatOutBoyPackageState {
             && self.aux_backup.threshold_crossed(odometer)
     }
 
-    /// Return whether an auxiliary backup attempt is due after respecting any retry cooldown.
-    pub(crate) fn aux_backup_attempt_due(
-        &self,
-        odometer: OdometerMeters,
-        now: TimestampTicks,
-    ) -> bool {
+    fn aux_backup_attempt_due(&self, odometer: OdometerMeters, now: TimestampTicks) -> bool {
         self.all_data_payloads.ride_state().run_state() != FloatOutBoyRunState::Running
             && self.aux_backup.is_due(odometer, now)
     }
@@ -614,6 +609,10 @@ impl FloatOutBoyPackageState {
     }
 
     /// Commit the outcome of a planned auxiliary backup and return whether motor config refresh is due.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "consumes the single-use typestate token"
+    )]
     pub(in crate::package) fn finish_aux_backup(
         &mut self,
         pending: PendingAuxBackup,
@@ -627,7 +626,7 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    pub(crate) fn record_aux_backup_outcome(
+    fn record_aux_backup_outcome(
         &mut self,
         odometer: OdometerMeters,
         outcome: AuxBackupOutcome,
