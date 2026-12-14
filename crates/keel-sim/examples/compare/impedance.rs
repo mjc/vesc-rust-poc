@@ -1,11 +1,15 @@
 //! Host-only comparisons of dynamic stiffness at the deck.
 use super::{
-    Case, DT, Maneuver, Mode, Model, Row, START, Score,
+    Case, DT, Maneuver, Mode, Plant, Row, START, Score,
     momentum::{Policy, Stress},
     riders::Profile,
     status,
     terrain::Terrain,
     trial_on,
+};
+use keel_sim::{
+    BoardMechanics, RiderMechanics,
+    units::{Distance, Mass},
 };
 use std::fmt::Write;
 
@@ -62,32 +66,34 @@ struct Response {
 
 // Scoring only. The projection is along the constant slope at release.
 // For a rise or dip this is evaluated after leaving the feature.
-fn along_track(model: Model, row: Row) -> f64 {
+fn along_track(plant: Plant, row: Row) -> f64 {
     let s = row.state;
-    s.speed
-        + model.rider_mass * model.height / model.mass
-            * (s.rider + model.grade).cos()
-            * s.rider_rate
+    let grade = plant.terrain().grade().nominal_grade().angle();
+    s.speed().as_meters_per_second()
+        + plant.rider().lever_arm_kg_m() / plant.total_mass().as_kilograms()
+            * (s.rider() + grade).cos()
+            * s.rider_rate().as_radians_per_second()
 }
 
 // The no-request run uses an independent plant with the same initial
 // conditions. A grade can drive both trajectories before the rider acts.
-fn paired(model: Model, actual: &[Row], coast: &[Row], release: u32) -> Option<Response> {
+fn paired(plant: Plant, actual: &[Row], coast: &[Row], release: u32) -> Option<Response> {
     let stop = release.checked_add(500)? as usize;
     let split = release as usize;
     if release <= START || actual.len().min(coast.len()) < stop {
         return None;
     }
-    let delta_speed = along_track(model, actual[split]) - along_track(model, coast[split]);
+    let delta_speed = along_track(plant, actual[split]) - along_track(plant, coast[split]);
     let squares: f64 = actual[START as usize..split]
         .iter()
         .zip(&coast[START as usize..split])
         .map(|(a, b)| (a.ankle - b.ankle).powi(2))
         .sum();
+    let mass = plant.total_mass().as_kilograms();
     let mut absolute = 0.;
     let mut signed = 0.;
     for (a, b) in actual[split..stop].iter().zip(&coast[split..stop]) {
-        let impulse = model.mass * (a.accel - b.accel) * DT;
+        let impulse = mass * (a.accel - b.accel) * DT;
         absolute += impulse.abs();
         signed += impulse;
     }
@@ -110,27 +116,28 @@ impl Trace {
         tail.iter().map(|r| r.accel).sum::<f64>() / 250.
     }
 
-    fn run<const R: usize>(case: Case, mode: Mode, profile: Profile, model: Model) -> Self {
+    fn run<const R: usize>(case: Case, mode: Mode, profile: Profile, plant: Plant) -> Self {
         let end = case.end().max(TICKS);
         let mut rows = Vec::with_capacity(end as usize);
-        let score = trial_on::<2, R>(case, mode, profile, model, end, |r| rows.push(r));
+        let score = trial_on::<2, R>(case, mode, profile, plant, end, |r| rows.push(r));
         Self { score, rows }
     }
 
-    fn release(&self, case: Case, model: Model) -> Option<u32> {
-        if let Some(feature) = model.feature {
-            let end = case.direction * feature.center + feature.length / 2.;
+    fn release(&self, case: Case, plant: Plant) -> Option<u32> {
+        if let Some(feature) = plant.terrain().feature() {
+            let end =
+                case.direction * feature.center().as_meters() + feature.length().as_meters() / 2.;
             return self
                 .rows
                 .iter()
-                .find(|r| case.direction * r.state.x >= end)
+                .find(|r| case.direction * r.state.position().as_meters() >= end)
                 .map(|r| r.tick);
         }
         (case.maneuver != Maneuver::Coast).then(|| case.release())
     }
 
-    fn outcome(&self, case: Case, model: Model, coast: Option<&Self>) -> String {
-        let release = self.release(case, model);
+    fn outcome(&self, case: Case, plant: Plant, coast: Option<&Self>) -> String {
+        let release = self.release(case, plant);
         let crossing = release
             .filter(|t| (*t as usize) < self.rows.len())
             .map_or_else(String::new, |t| (2 * t).to_string());
@@ -146,23 +153,28 @@ impl Trace {
             return result;
         }
         let tail = &self.rows[self.rows.len() - 250..];
-        let angle = |r: &Row| case.direction * r.state.deck.to_degrees();
+        let angle = |r: &Row| case.direction * r.state.deck().as_degrees();
         let mean = tail.iter().map(angle).sum::<f64>() / 250.;
         let min = tail.iter().map(angle).fold(f64::INFINITY, f64::min);
         let max = tail.iter().map(angle).fold(f64::NEG_INFINITY, f64::max);
         let peak_rate = tail
             .iter()
-            .map(|r| r.state.deck_rate.to_degrees().abs())
+            .map(|r| r.state.deck_rate().as_degrees_per_second().abs())
             .fold(0., f64::max);
         let work: f64 = self
             .rows
             .iter()
-            .map(|r| (r.ankle * (r.state.rider_rate - r.state.deck_rate)).abs() * DT)
+            .map(|r| {
+                (r.ankle * (r.state.rider_rate() - r.state.deck_rate()).as_radians_per_second())
+                    .abs()
+                    * DT
+            })
             .sum();
         let mut steady = String::new();
         if let Some(start) = release {
             let last = self.rows.iter().rev().find(|r| {
-                r.state.deck.to_degrees().abs() > 1. || r.state.deck_rate.to_degrees().abs() > 5.
+                r.state.deck().as_degrees().abs() > 1.
+                    || r.state.deck_rate().as_degrees_per_second().abs() > 5.
             });
             let tick = start.max(last.map_or(0, |r| r.tick + 1));
             if tick + 125 <= case.end().max(TICKS) {
@@ -177,7 +189,7 @@ impl Trace {
         .unwrap();
         let response = coast
             .filter(|c| c.score.exit.is_none())
-            .and_then(|c| paired(model, &self.rows, &c.rows, release?));
+            .and_then(|c| paired(plant, &self.rows, &c.rows, release?));
         if let Some(v) = response {
             write!(
                 result,
@@ -235,13 +247,17 @@ impl Forward {
         }
     }
 
-    fn model(self, terrain: Terrain, case: Case) -> Model {
-        Model {
-            rider_mass: self.rider,
-            height: self.height,
-            radius: self.radius,
-            ..terrain.model(case)
-        }
+    fn plant(self, terrain: Terrain, case: Case) -> Plant {
+        let base = terrain.model(case);
+        let board = BoardMechanics::default_fixture()
+            .try_with_mass(Mass::from_kilograms(self.board))
+            .and_then(|board| board.try_with_radius(Distance::from_meters(self.radius)))
+            .expect("valid forward board mechanics");
+        let rider = RiderMechanics::default_fixture()
+            .try_with_mass(Mass::from_kilograms(self.rider))
+            .and_then(|rider| rider.try_with_height(Distance::from_meters(self.height)))
+            .expect("valid forward rider mechanics");
+        Plant::new(board, rider, base.terrain())
     }
 
     pub(super) fn report(self) {
@@ -281,34 +297,34 @@ fn sweep<const R: usize>(case: Case, setup: Option<Forward>) {
                 Terrain::Dip,
                 Terrain::Crest,
             ] {
-                let model = match setup {
-                    Some(inputs) => inputs.model(terrain, case),
+                let plant = match setup {
+                    Some(inputs) => inputs.plant(terrain, case),
                     None => terrain.model(case),
                 };
                 let emit = |run: &Trace, active: Case, reference: Option<&Trace>| {
-                    let mut fields = run.outcome(active, model, reference);
+                    let mut fields = run.outcome(active, plant, reference);
                     if let Some(inputs) = setup {
                         write!(
                             fields,
                             ",{},{},{},{},{:.8}",
-                            model.rider_mass,
+                            plant.rider().mass().as_kilograms(),
                             inputs.board,
-                            model.height,
-                            model.radius,
+                            plant.rider().height().as_meters(),
+                            plant.board().radius().as_meters(),
                             run.score.peak_shift
                         )
                         .unwrap();
                     }
                     println!("{key},{terrain:?},{:?},{fields}", active.maneuver);
                 };
-                let coast = Trace::run::<R>(case, mode, profile, model);
-                let reference = if model.feature.is_some() {
+                let coast = Trace::run::<R>(case, mode, profile, plant);
+                let reference = if plant.terrain().feature().is_some() {
                     level.as_ref()
                 } else {
                     None
                 };
                 emit(&coast, case, reference);
-                if model.feature.is_some() {
+                if plant.terrain().feature().is_some() {
                     continue;
                 }
                 for maneuver in [
@@ -317,11 +333,13 @@ fn sweep<const R: usize>(case: Case, setup: Option<Forward>) {
                     Maneuver::Bump,
                     Maneuver::Probe,
                 ] {
-                    if model.grade.abs() > 0. && matches_maneuver_for_grade(maneuver) {
+                    if !plant.terrain().grade().nominal_grade().angle().is_zero()
+                        && matches_maneuver_for_grade(maneuver)
+                    {
                         continue;
                     }
                     let active = Case { maneuver, ..case };
-                    let run = Trace::run::<R>(active, mode, profile, model);
+                    let run = Trace::run::<R>(active, mode, profile, plant);
                     emit(&run, active, Some(&coast));
                 }
                 if let Terrain::Level = terrain {

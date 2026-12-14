@@ -1,6 +1,6 @@
 //! Host-only falsification of two estimates of rider angular velocity.
 //! Neither estimate receives rider state or the simulated plant parameters.
-use super::{Case, DT, KT, LIMIT, Maneuver, Mode, Model, START, Sensor, riders};
+use super::{Case, DT, KT, LIMIT, Maneuver, Mode, Plant, START, Sensor, riders};
 #[cfg(test)]
 mod tests;
 
@@ -20,19 +20,22 @@ enum Estimate {
 impl Observer {
     // The interval mean current ends at this rotor/gyro acquisition.
     fn update(&mut self, kind: Estimate, rotor: f64, gyro: f64, iq: f64) -> f64 {
-        let m = Model::default();
-        let speed = m.radius * (rotor + gyro);
+        let plant = Plant::default_fixture();
+        let board = plant.board();
+        let rider = plant.rider();
+        let radius = board.radius().as_meters();
+        let speed = radius * (rotor + gyro);
         let Some((prev_v, prev_rate)) = self.previous.replace((speed, gyro)) else {
             return 0.;
         };
-        let arm = m.rider_mass * m.height;
+        let arm = rider.lever_arm_kg_m();
         let a = (speed - prev_v) / DT;
         let torque = KT * iq;
         match kind {
             Estimate::Linear => {
                 // Unmeasured resistance enters exactly like rider acceleration.
-                let mass = m.mass + m.wheel_inertia / m.radius.powi(2);
-                let z = (torque / m.radius - mass * a) / arm;
+                let mass = plant.effective_translating_mass().as_kilograms();
+                let z = (torque / radius - mass * a) / arm;
                 self.rate += -(-2. * DT).exp_m1() * (z / 2. - self.rate);
             }
             Estimate::Angular => {
@@ -40,9 +43,10 @@ impl Observer {
                 // Near level z = w² p - p'' for rider lean p. Filtering by
                 // -s/(s+w)² gives (s-w)/(s+w) times p': low frequencies
                 // reverse sign. This is deliberately not an exact inverse.
-                let inertia = m.rider_inertia + arm * m.height;
+                let inertia = rider.inertia_about_axle().as_kilogram_meters_squared();
                 let w = (arm * 9.81 / inertia).sqrt();
-                let z = (arm * a + m.deck_inertia * (gyro - prev_rate) / DT + torque) / inertia;
+                let deck_inertia = board.deck_inertia().as_kilogram_meters_squared();
+                let z = (arm * a + deck_inertia * (gyro - prev_rate) / DT + torque) / inertia;
                 // Exact transition for a constant interval input.
                 let change = z - self.low;
                 self.rate = (-w * DT).exp() * (self.rate - DT * change);
@@ -148,9 +152,12 @@ impl<const N: usize> Bench<N> {
                 Policy::Support => {
                     // Linear integrates residual acceleration with pole 2/s.
                     // Undo that normalization to get low-passed wheel torque.
-                    let m = Model::default();
+                    let plant = Plant::default_fixture();
                     let rate = self.observer.update(Estimate::Linear, rotor, gyro, iq);
-                    let torque = rate * 2. * m.rider_mass * m.height * m.radius;
+                    let torque = rate
+                        * 2.
+                        * plant.rider().lever_arm_kg_m()
+                        * plant.board().radius().as_meters();
                     0.75 * torque.clamp(-15., 15.)
                 }
                 Policy::Linear | Policy::FixedLinear | Policy::KnownForce => {

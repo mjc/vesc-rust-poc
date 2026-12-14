@@ -10,8 +10,11 @@ use keel_core::{
     ride::EquilibriumMode,
 };
 use keel_sim::{
-    Feature, Loads, Model, State,
+    AppliedLoads, BoardMechanics, CurrentAuthority, FiniteCurrent, FrictionLimit, GradeAngle,
+    GradeEntry, GradeExit, GradeProfile, MotorLag, Plant, PlantState, RiderMechanics,
+    SurfaceFeature, TerrainProfile, TimeStep,
     timing::{Drive, Sensor},
+    units::{Angle, Current, Distance, Mass, Seconds, Torque},
 };
 
 use super::{DT, KT};
@@ -34,40 +37,62 @@ enum Road {
 
 impl Road {
     #[cfg(test)]
-    fn model(self, sign: f64) -> Model {
-        self.model_for(sign, 177. * POUND)
+    fn plant(self, sign: f64) -> Plant {
+        self.plant_for(sign, 177. * POUND)
     }
 
-    fn model_for(self, sign: f64, total_mass_kg: f64) -> Model {
-        let mut m = Model {
-            mass: total_mass_kg,
-            rider_mass: total_mass_kg - 27. * POUND,
-            ..Model::default()
+    fn plant_for(self, sign: f64, total_mass_kg: f64) -> Plant {
+        let board_mass_kg = 27. * POUND;
+        let board = BoardMechanics::default_fixture()
+            .try_with_mass(Mass::from_kilograms(board_mass_kg))
+            .expect("valid rolling fixture board mass");
+        let rider = RiderMechanics::default_fixture()
+            .try_with_mass(Mass::from_kilograms(total_mass_kg - board_mass_kg))
+            .expect("valid rolling fixture rider mass");
+        let grade_angle = |rad: f64| {
+            GradeAngle::try_new(Angle::from_radians(rad)).expect("valid rolling grade angle")
         };
-        match self {
-            Self::Flat => {}
+        let entry = || {
+            GradeEntry::try_new(Distance::from_meters(sign * 7.))
+                .expect("valid rolling grade entry")
+        };
+        let terrain = match self {
+            Self::Flat => TerrainProfile::flat(),
             Self::Rise | Self::Dip => {
-                m.feature = Some(Feature {
-                    center: sign * 8.,
-                    length: 3.,
-                    height: if self == Self::Rise { 0.025 } else { -0.025 },
-                });
+                let feature = SurfaceFeature::try_new(
+                    Distance::from_meters(sign * 8.),
+                    Distance::from_meters(3.),
+                    Distance::from_meters(if self == Self::Rise { 0.025 } else { -0.025 }),
+                )
+                .expect("valid rolling surface feature");
+                TerrainProfile::flat()
+                    .with_feature(feature)
+                    .expect("valid rolling terrain feature")
             }
-            Self::Climb => {
-                m.grade = sign * 0.05_f64.atan();
-                m.grade_entry = Some(sign * 7.);
-            }
-            Self::Descent => {
-                m.grade = -sign * 0.05_f64.atan();
-                m.grade_entry = Some(sign * 7.);
-            }
+            Self::Climb => TerrainProfile::from_grade(GradeProfile::ramped(
+                grade_angle(sign * 0.05_f64.atan()),
+                entry(),
+            )),
+            Self::Descent => TerrainProfile::from_grade(GradeProfile::ramped(
+                grade_angle(-sign * 0.05_f64.atan()),
+                entry(),
+            )),
             Self::Crest => {
-                m.grade = sign * 0.05_f64.atan();
-                m.grade_entry = Some(sign * 7.);
-                m.grade_exit = Some((sign * 30., 7.));
+                let exit = GradeExit::try_new(
+                    Distance::from_meters(sign * 30.),
+                    Distance::from_meters(7.),
+                )
+                .expect("valid rolling grade exit");
+                let profile = GradeProfile::ramped_with_exit(
+                    grade_angle(sign * 0.05_f64.atan()),
+                    entry(),
+                    exit,
+                )
+                .expect("valid rolling crested grade");
+                TerrainProfile::from_grade(profile)
             }
-        }
-        m
+        };
+        Plant::new(board, rider, terrain)
     }
 
     const fn is_cruise_road(self) -> bool {
@@ -80,16 +105,16 @@ impl Road {
 
 #[derive(Clone, Copy)]
 struct SimConfig {
-    model: Model,
+    plant: Plant,
     limits: Envelope,
     supply: Supply,
     warn_abs_duty: f32,
 }
 
 impl SimConfig {
-    fn default_for(model: Model, max_abs_duty: f32, warn_abs_duty: f32) -> Self {
+    fn default_for(plant: Plant, max_abs_duty: f32, warn_abs_duty: f32) -> Self {
         Self {
-            model,
+            plant,
             limits: envelope(max_abs_duty),
             supply: supply(),
             warn_abs_duty,
@@ -152,11 +177,11 @@ fn clear_a_rise_then_heel_lift_from_the_same_engagement() {
             sign,
             Road::Rise,
             |row| {
-                peak = peak.max(sign * row.state.speed);
-                travel = travel.max(sign * row.state.x);
+                peak = peak.max(sign * row.state.speed().as_meters_per_second());
+                travel = travel.max(sign * row.state.position().as_meters());
                 drive |= sign * row.iq > 7.;
                 brake |= sign * row.iq < -7.;
-                stop_speed = row.state.speed;
+                stop_speed = row.state.speed().as_meters_per_second();
             },
         );
         assert_eq!(result, Ok(Finish::HeelLift));
@@ -180,10 +205,14 @@ fn sustained_climb_supplies_the_grade_load_in_both_directions() {
         );
         assert_eq!(end, Ok(Finish::Cruise));
         let row = last.unwrap();
-        let m = Road::Climb.model(sign);
-        let gravity = m.mass * 9.81 * m.grade.sin();
-        assert!(sign * row.state.x > 7. && (sign * row.state.speed - 3.).abs() < 0.3);
-        assert!((row.iq * KT / m.radius - gravity).abs() < 0.1);
+        let p = Road::Climb.plant(sign);
+        let gravity =
+            p.total_mass().as_kilograms() * 9.81 * p.terrain().grade().nominal_grade().sin();
+        assert!(
+            sign * row.state.position().as_meters() > 7.
+                && (sign * row.state.speed().as_meters_per_second() - 3.).abs() < 0.3
+        );
+        assert!((row.iq * KT / p.board().radius().as_meters() - gravity).abs() < 0.1);
     }
 }
 
@@ -195,10 +224,18 @@ fn trail_feel_mirrors_flat_rise_dip_and_climb() {
         let mut pos = Vec::new();
         let mut neg = Vec::new();
         let p = run(Trial::Ride, &mut positive, 1.0, road, |row| {
-            pos.push((row.state.deck, row.state.speed, row.iq));
+            pos.push((
+                row.state.deck().as_radians(),
+                row.state.speed().as_meters_per_second(),
+                row.iq,
+            ));
         });
         let n = run(Trial::Ride, &mut negative, -1.0, road, |row| {
-            neg.push((row.state.deck, row.state.speed, row.iq));
+            neg.push((
+                row.state.deck().as_radians(),
+                row.state.speed().as_meters_per_second(),
+                row.iq,
+            ));
         });
         assert_eq!(p, n, "{road:?}");
         assert_eq!(pos.len(), neg.len(), "{road:?}");
@@ -221,8 +258,8 @@ fn crest_releases_equilibrium_cleanly_across_physical_integral_and_trail_feel() 
             sign,
             Road::Crest,
             |row| {
-                if sign * row.state.x >= 30. {
-                    keel_crest_pitch = keel_crest_pitch.max(row.state.deck.to_degrees().abs());
+                if sign * row.state.position().as_meters() >= 30. {
+                    keel_crest_pitch = keel_crest_pitch.max(row.state.deck().as_degrees().abs());
                 }
                 keel_end_eq = row.integral;
             },
@@ -240,8 +277,8 @@ fn crest_releases_equilibrium_cleanly_across_physical_integral_and_trail_feel() 
             sign,
             Road::Crest,
             |row| {
-                if sign * row.state.x >= 30. {
-                    int_crest_pitch = int_crest_pitch.max(row.state.deck.to_degrees().abs());
+                if sign * row.state.position().as_meters() >= 30. {
+                    int_crest_pitch = int_crest_pitch.max(row.state.deck().as_degrees().abs());
                 }
             },
         );
@@ -258,8 +295,8 @@ fn crest_releases_equilibrium_cleanly_across_physical_integral_and_trail_feel() 
             sign,
             Road::Crest,
             |row| {
-                if sign * row.state.x >= 30. {
-                    tf_peak = tf_peak.max(row.state.deck.to_degrees().abs());
+                if sign * row.state.position().as_meters() >= 30. {
+                    tf_peak = tf_peak.max(row.state.deck().as_degrees().abs());
                 }
                 tf_end_eq = row.integral;
             },
@@ -290,14 +327,18 @@ fn multi_mass_climb_and_crest_converge_without_recalibration() {
                 mass,
                 |row| {
                     if row.tick >= 9_000 {
-                        steady_pitch = row.state.deck.to_degrees();
+                        steady_pitch = row.state.deck().as_degrees();
                         steady_iq = row.iq;
                     }
                 },
             );
             assert_eq!(climb, Ok(Finish::Cruise), "mass={mass} sign={sign}");
-            let m = Road::Climb.model_for(sign, mass);
-            let expected = m.mass * 9.81 * m.grade.sin() * m.radius / KT;
+            let p = Road::Climb.plant_for(sign, mass);
+            let expected = p.total_mass().as_kilograms()
+                * 9.81
+                * p.terrain().grade().nominal_grade().sin()
+                * p.board().radius().as_meters()
+                / KT;
             assert!(
                 (steady_iq - expected).abs() < 0.15,
                 "mass={mass} sign={sign} climb={steady_iq} expected={expected}"
@@ -315,8 +356,8 @@ fn multi_mass_climb_and_crest_converge_without_recalibration() {
                 Road::Crest,
                 mass,
                 |row| {
-                    if sign * row.state.x >= 30. {
-                        peak = peak.max(row.state.deck.to_degrees().abs());
+                    if sign * row.state.position().as_meters() >= 30. {
+                        peak = peak.max(row.state.deck().as_degrees().abs());
                     }
                     post_eq = row.integral.abs();
                 },
@@ -345,8 +386,8 @@ fn downhill_cruise_and_braking_hold_in_both_travel_directions() {
             Road::Descent,
             |row| {
                 if row.tick > 5_000 {
-                    max_pitch = max_pitch.max(row.state.deck.to_degrees().abs());
-                    max_rate = max_rate.max(row.state.deck_rate.to_degrees().abs());
+                    max_pitch = max_pitch.max(row.state.deck().as_degrees().abs());
+                    max_rate = max_rate.max(row.state.deck_rate().as_degrees_per_second().abs());
                 }
                 if row.tick > 5_000 {
                     last = Some(row);
@@ -355,8 +396,12 @@ fn downhill_cruise_and_braking_hold_in_both_travel_directions() {
         );
         assert_eq!(result, Ok(Finish::Cruise));
         let row = last.unwrap();
-        let model = Road::Descent.model(sign);
-        let expected = -(model.mass * 9.81 * model.grade.sin().abs() * model.radius / KT);
+        let plant = Road::Descent.plant(sign);
+        let expected = -(plant.total_mass().as_kilograms()
+            * 9.81
+            * plant.terrain().grade().nominal_grade().sin().abs()
+            * plant.board().radius().as_meters()
+            / KT);
         assert!(
             (sign * row.integral - expected).abs() < 0.25,
             "sign={sign} actual={} expected={expected}",
@@ -367,9 +412,9 @@ fn downhill_cruise_and_braking_hold_in_both_travel_directions() {
             "descent pitch={max_pitch}, rate={max_rate}"
         );
         assert!(
-            sign * row.state.speed > 2.5,
+            sign * row.state.speed().as_meters_per_second() > 2.5,
             "descent lost speed: {}",
-            row.state.speed
+            row.state.speed().as_meters_per_second()
         );
     }
 }
@@ -384,16 +429,24 @@ fn vescr_doc_7_locked_holdout_reverse_weak_braking_settles() {
         let mut seen_crest_exit = false;
         let mut first_crest_exit_tick = None;
         let mut settled_complete_tick = None;
-        let mut model = road.model_for(-1.0, total_mass);
-        model.rider_mass = 97.0 - 27.0 * POUND;
-        model.height = 0.91;
+        let base = road.plant_for(-1.0, total_mass);
+        let board = base
+            .board()
+            .try_with_mass(Mass::from_kilograms(27.0 * POUND))
+            .expect("valid rolling holdout board mass");
+        let rider = base
+            .rider()
+            .try_with_mass(Mass::from_kilograms(97.0 - 27.0 * POUND))
+            .and_then(|r| r.try_with_height(Distance::from_meters(0.91)))
+            .expect("valid rolling holdout rider mechanics");
+        let plant = Plant::new(board, rider, base.terrain());
         let result = run_configured::<4, 2>(
             Trial::Ride,
             &mut Controller::Keel,
             -1.0,
             road,
             SimConfig {
-                model,
+                plant,
                 limits: Envelope::parse(RawEnvelope {
                     brake_a: 15.,
                     ..LIMITS
@@ -408,11 +461,11 @@ fn vescr_doc_7_locked_holdout_reverse_weak_braking_settles() {
             },
             |t| -((t - 0.7) * 0.5).clamp(0., 3.0),
             |row| {
-                if -row.state.x >= 30.0 {
+                if -row.state.position().as_meters() >= 30.0 {
                     seen_crest_exit = true;
                     first_crest_exit_tick.get_or_insert(row.tick);
-                    if row.state.deck.to_degrees().abs() <= 1.0
-                        && row.state.deck_rate.to_degrees().abs() <= 5.0
+                    if row.state.deck().as_degrees().abs() <= 1.0
+                        && row.state.deck_rate().as_degrees_per_second().abs() <= 5.0
                     {
                         settled_ticks += 1;
                         if settled_ticks == 125 {
@@ -453,12 +506,12 @@ fn paired_crest_rms_ankle_and_unwanted_impulse_favor_physical_ride() {
             let (mut peak, mut ankle_sq, mut count, mut impulse) =
                 (0.0_f64, 0.0_f64, 0_u32, 0.0_f64);
             let result = run(Trial::Ride, &mut controller, sign, Road::Crest, |row| {
-                if sign * row.state.x >= 30.0 {
-                    peak = peak.max(row.state.deck.to_degrees().abs());
+                if sign * row.state.position().as_meters() >= 30.0 {
+                    peak = peak.max(row.state.deck().as_degrees().abs());
                     ankle_sq += row.ankle.powi(2);
                     count += 1;
                 }
-                if sign * row.state.x >= 35.0 {
+                if sign * row.state.position().as_meters() >= 35.0 {
                     impulse += row.integral.abs() * DT;
                 }
             });
@@ -503,8 +556,8 @@ fn downhill_braking_transition_holds_without_exit() {
                 }
             },
             |row| {
-                max_pitch = max_pitch.max(row.state.deck.to_degrees().abs());
-                peak_speed = peak_speed.max(sign * row.state.speed);
+                max_pitch = max_pitch.max(row.state.deck().as_degrees().abs());
+                peak_speed = peak_speed.max(sign * row.state.speed().as_meters_per_second());
                 transition_current = if row.tick >= 3_500 && row.tick <= 7_500 {
                     row.iq
                 } else {
@@ -521,9 +574,9 @@ fn downhill_braking_transition_holds_without_exit() {
         assert!(peak_speed >= 3.2, "pre-brake speed={peak_speed}");
         assert!(max_pitch < 8.0, "sign={sign} pitch={max_pitch}");
         assert!(
-            sign * row.state.speed <= 2.1,
+            sign * row.state.speed().as_meters_per_second() <= 2.1,
             "post brake speed={}",
-            sign * row.state.speed
+            sign * row.state.speed().as_meters_per_second()
         );
         assert!(
             sign * transition_current < -1.0,
@@ -567,7 +620,7 @@ fn climb_into_duty_pushback_retains_equilibrium_and_lifts_nose() {
             .iter()
             .zip(&baseline)
             .filter(|(r, _)| r.margin <= 0. && r.pushback_deg.abs() > 0.2)
-            .map(|(r, b)| sign * (b.state.deck - r.state.deck).to_degrees())
+            .map(|(r, b)| sign * (b.state.deck() - r.state.deck()).as_degrees())
             .fold(0.0_f64, f64::max);
         assert!(
             nose_up > 0.5,
@@ -593,7 +646,7 @@ fn climb_into_duty_pushback_retains_equilibrium_and_lifts_nose() {
 
 struct Row {
     tick: u32,
-    state: State,
+    state: PlantState,
     request: f64,
     iq: f64,
     vertical: f32,
@@ -654,10 +707,10 @@ pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
         println!(
             "{:.3},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:?},{:.6},{:.6},{:.5},{:.6}",
             f64::from(row.tick) * DT,
-            s.x,
-            s.speed,
-            s.deck.to_degrees(),
-            s.rider.to_degrees(),
+            s.position().as_meters(),
+            s.speed().as_meters_per_second(),
+            s.deck().as_degrees(),
+            s.rider().as_degrees(),
             row.request,
             row.iq,
             row.vertical,
@@ -680,23 +733,27 @@ pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
 // Delayed body feedback and a slow speed correction. At constant acceleration
 // a the wheel needs torque M_eff*a*r. The lean also has to balance that torque
 // through the ankle. The controller has no access to this rider policy.
-fn ankle(trial: Trial, m: Model, body: State, goal: f64) -> f64 {
+fn ankle(trial: Trial, p: Plant, body: PlantState, goal: f64) -> f64 {
     // The axle moves backward relative to a rider leaning into a launch.
     // Use the level-ground approximation to center-of-mass speed on all roads.
+    let total_mass = p.total_mass().as_kilograms();
+    let radius = p.board().radius().as_meters();
+    let rider_rate = body.rider_rate().as_radians_per_second();
     let speed = match trial {
-        Trial::Axle => body.speed,
+        Trial::Axle => body.speed().as_meters_per_second(),
         Trial::Ride => {
-            body.speed + m.rider_mass * m.height / m.mass * body.rider.cos() * body.rider_rate
+            body.speed().as_meters_per_second()
+                + p.rider().lever_arm_kg_m() / total_mass * body.rider().cos() * rider_rate
         }
     };
     let accel = (1.5 * (goal - speed)).clamp(-1.3, 1.3);
-    let mass = m.mass + m.wheel_inertia / m.radius.powi(2);
-    let arm = m.rider_mass * m.height;
-    let torque = mass * accel * m.radius;
+    let mass = p.effective_translating_mass().as_kilograms();
+    let arm = p.rider().lever_arm_kg_m();
+    let torque = mass * accel * radius;
     let lean = (arm * accel + torque) / (arm * 9.81);
-    let gain = arm * 9.81 / (1. + arm / (m.radius * mass));
-    let effort =
-        m.stiffness * lean - torque + gain * (1.25 * (lean - body.rider) - 0.2 * body.rider_rate);
+    let gain = arm * 9.81 / (1. + arm / (radius * mass));
+    let effort = p.rider().stiffness().as_newton_meters_per_radian() * lean - torque
+        + gain * (1.25 * (lean - body.rider().as_radians()) - 0.2 * rider_rate);
     effort.clamp(-32., 32.)
 }
 
@@ -705,23 +762,26 @@ fn ankle(trial: Trial, m: Model, body: State, goal: f64) -> f64 {
     reason = "Use the firmware's f32 sensor precision"
 )]
 fn capture(
-    m: Model,
-    s: State,
-    loads: Loads,
+    p: Plant,
+    s: PlantState,
+    loads: AppliedLoads,
     tick: u32,
     pads: Pads,
     config: SimConfig,
 ) -> (Frame, f32, Electrical) {
-    let imu = m.observe(s, loads).unwrap();
-    let wheel = imu.rotor_rate as f32 * keel_core::ride::RADIUS;
-    let iq = loads.motor / KT;
+    let imu = p.observe(s, loads).unwrap();
+    let rotor_rate = imu.rotor_rate().as_radians_per_second();
+    let wheel = rotor_rate as f32 * keel_core::ride::RADIUS;
+    let motor_torque = loads.motor().as_newton_meters();
+    let iq = motor_torque / KT;
     // Power-consistent terminal voltage for 58 V open circuit, 0.1 ohm pack.
     let watts =
-        loads.motor * imu.rotor_rate + 1.5 * f64::from(config.supply.resistance_ohm()) * iq * iq;
+        motor_torque * rotor_rate + 1.5 * f64::from(config.supply.resistance_ohm()) * iq * iq;
     let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
+    let gyro = imu.gyro().as_radians_per_second();
     let electrical = Electrical::parse(RawElectrical {
         volts: volts as f32,
-        duty: ((KT * imu.rotor_rate + 0.06 * iq) / volts) as f32,
+        duty: ((KT * rotor_rate + 0.06 * iq) / volts) as f32,
         motor_c: 30.,
         fet_c: 30.,
         traction: true,
@@ -735,12 +795,14 @@ fn capture(
         keel_core::ride::BoardParams::pint(),
         config.warn_abs_duty,
     );
-    let vertical = imu.up * s.deck.cos() - imu.forward * s.deck.sin() - 9.81;
+    let vertical = imu.up().as_meters_per_second_squared() * s.deck().cos()
+        - imu.forward().as_meters_per_second_squared() * s.deck().sin()
+        - 9.81;
     let frame = Frame {
         sample: Observation {
-            speed: wheel + keel_core::ride::RADIUS * imu.gyro as f32,
-            pitch: s.deck as f32,
-            rate: imu.gyro as f32,
+            speed: wheel + keel_core::ride::RADIUS * gyro as f32,
+            pitch: s.deck().as_radians() as f32,
+            rate: gyro as f32,
             iq: iq as f32,
             dt: DT as f32,
         },
@@ -858,8 +920,8 @@ fn run_mass_with_duty_warn(
     warn_abs_duty: f32,
     emit: impl FnMut(Row),
 ) -> Result<Finish, String> {
-    let model = road.model_for(sign, mass);
-    let config = SimConfig::default_for(model, max_abs_duty, warn_abs_duty);
+    let plant = road.plant_for(sign, mass);
+    let config = SimConfig::default_for(plant, max_abs_duty, warn_abs_duty);
     run_configured::<2, 3>(
         trial,
         controller,
@@ -892,11 +954,45 @@ fn run_with_profile(
     emit: impl FnMut(Row),
 ) -> Result<Finish, String> {
     let config = SimConfig::default_for(
-        road.model_for(sign, 177. * POUND),
+        road.plant_for(sign, 177. * POUND),
         LIMITS.max_abs_duty,
         0.80,
     );
     run_configured::<2, 3>(trial, controller, sign, road, config, goal, emit)
+}
+
+fn advance_motor_current<const M: usize>(
+    motor: &mut Drive<M>,
+    request: f64,
+    protection: Protection,
+    t: f64,
+    dt: TimeStep,
+    lag: MotorLag,
+) -> Result<f64, String> {
+    let Protection::Available(limits) = protection else {
+        return Err(format!("power unavailable at {t}s"));
+    };
+    let request_current = FiniteCurrent::try_new(Current::from_amps(request))
+        .map_err(|err| format!("invalid motor request at {t}s: {err}"))?;
+    let authority = CurrentAuthority::try_new(
+        Current::from_amps(f64::from(limits.low())),
+        Current::from_amps(f64::from(limits.high())),
+    )
+    .map_err(|err| format!("invalid current authority at {t}s: {err}"))?;
+    Ok(motor
+        .advance(request_current, authority, dt, lag)
+        .mean()
+        .as_amps())
+}
+
+fn rolling_pads(tick: u32, t: f64, lifting: bool) -> Pads {
+    if tick < 80 {
+        Pads::Released
+    } else if lifting || (4.4..4.9).contains(&t) {
+        Pads::One
+    } else {
+        Pads::Both
+    }
 }
 
 fn run_configured<const S: usize, const M: usize>(
@@ -908,7 +1004,10 @@ fn run_configured<const S: usize, const M: usize>(
     goal: impl Fn(f64) -> f64,
     mut emit: impl FnMut(Row),
 ) -> Result<Finish, String> {
-    let model = config.model;
+    let plant = config.plant;
+    let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid rolling time step");
+    let lag = MotorLag::try_new(Seconds::from_seconds(DT)).expect("valid rolling motor lag");
+    let friction_limit = FrictionLimit::try_new(0.8).expect("valid rolling friction limit");
     let mut session = match controller {
         Controller::Integral => Rolling::with_mode(EquilibriumMode::Integral),
         _ => Rolling::default(),
@@ -917,9 +1016,9 @@ fn run_configured<const S: usize, const M: usize>(
     let mut sensors = Sensor::<_, S>::default();
     let mut rider = Sensor::<_, 20>::default();
     let mut motor = Drive::<M>::default();
-    let mut state = State::default();
+    let mut state = PlantState::at_rest();
     let mut previous_delayed_speed: Option<f64> = None;
-    let mut loads = Loads::default();
+    let mut loads = AppliedLoads::zero();
     let mut lifting = false;
     let cruise = road.is_cruise_road();
     let ticks = match road {
@@ -931,20 +1030,16 @@ fn run_configured<const S: usize, const M: usize>(
         let t = f64::from(tick) * DT;
         let body = rider
             .sample(tick, Some(state))
-            .map(|r| r.value)
-            .unwrap_or_default();
+            .map_or_else(PlantState::at_rest, |r| r.value);
         // Keep asking for 3 m/s throughout the uphill/crest cruise.
         let goal = goal(t);
-        loads.ankle = ankle(trial, model, body, goal);
-        lifting |= !cruise && t > 11.5 && body.speed.abs() < 0.1;
-        let pads = if tick < 80 {
-            Pads::Released
-        } else if lifting || (4.4..4.9).contains(&t) {
-            Pads::One
-        } else {
-            Pads::Both
-        };
-        let instant = capture(model, state, loads, tick, pads, config);
+        let ankle_nm = ankle(trial, plant, body, goal);
+        loads = loads
+            .try_with_ankle(Torque::from_newton_meters(ankle_nm))
+            .expect("finite rolling ankle torque");
+        lifting |= !cruise && t > 11.5 && body.speed().abs().as_meters_per_second() < 0.1;
+        let pads = rolling_pads(tick, t, lifting);
+        let instant = capture(plant, state, loads, tick, pads, config);
         let Some(arrived) = sensors.sample(tick, Some(instant)) else {
             continue;
         };
@@ -977,13 +1072,10 @@ fn run_configured<const S: usize, const M: usize>(
             other if t < 0.4 && !decision_stopped(other) => (0., [0.; 3]),
             other => return Err(format!("{other:?} at {t}s {state:?}")),
         };
-        let Protection::Available(limits) = instant.0.protection else {
-            return Err(format!("power unavailable at {t}s"));
-        };
-        let delivered = motor
-            .advance(request, (limits.low().into(), limits.high().into()), DT, DT)
-            .unwrap();
-        loads.motor = delivered.mean * KT;
+        let iq = advance_motor_current(&mut motor, request, instant.0.protection, t, dt, lag)?;
+        loads = loads
+            .try_with_motor(Torque::from_newton_meters(iq * KT))
+            .expect("finite rolling motor torque");
         emit(Row {
             tick,
             state,
@@ -991,8 +1083,8 @@ fn run_configured<const S: usize, const M: usize>(
             atr: modifiers[0],
             torque_tilt: modifiers[1],
             integral: modifiers[2],
-            ankle: loads.ankle,
-            iq: delivered.mean,
+            ankle: ankle_nm,
+            iq,
             vertical: frame.vertical,
             pads: frame.pads,
             #[cfg(test)]
@@ -1000,10 +1092,14 @@ fn run_configured<const S: usize, const M: usize>(
             #[cfg(test)]
             pushback_deg: f64::from(session.pushback_deg()),
         });
-        if let Some(reason) = model.evaluate(state, loads).unwrap().exit(state, 0.8) {
+        if let Err(reason) = plant
+            .evaluate(state, loads)
+            .unwrap()
+            .check_envelope(state, friction_limit)
+        {
             return Err(format!("{reason:?} at {t}s {state:?}"));
         }
-        state = model.step(state, loads, DT).unwrap();
+        state = plant.step(state, loads, dt).unwrap();
     }
     if cruise {
         Ok(Finish::Cruise)

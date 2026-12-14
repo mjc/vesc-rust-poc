@@ -1,14 +1,14 @@
 use super::Predictive;
-use crate::{DT, Experiment, KT, LIMIT, Mode, Model, State};
+use crate::{DT, Experiment, KT, LIMIT, Mode, Plant, PlantState};
 use core::f64::consts::TAU;
 
 // Use the same two-tick acquisition and three-tick command delays as the
 // coupled plant. Capture the *previous* interval current alongside motion.
-fn step(rig: &mut Experiment<2, 0>, tick: u32, state: State, mode: Mode) -> (f64, f64) {
-    let requested = rig.command(tick, state, Model::default(), mode);
+fn step(rig: &mut Experiment<2, 0>, tick: u32, state: PlantState, mode: Mode) -> (f64, f64) {
+    let requested = rig.command(tick, state, Plant::default_fixture(), mode);
     assert!(requested.is_finite() && requested.abs() <= LIMIT);
     let delivered = rig.apply(requested).unwrap();
-    (requested, KT * delivered.mean)
+    (requested, KT * delivered.mean().as_amps())
 }
 
 #[test]
@@ -119,14 +119,20 @@ fn nonlinear_angle_envelope_stiffens_progressively_and_damps_slow_rocking() {
         let mut work = 0.0;
         for tick in 0..2500 + period {
             let phase = omega * f64::from(tick) * DT;
-            let state = State {
-                deck: 0.01 * phase.sin(),
-                deck_rate: 0.01 * omega * phase.cos(),
-                ..State::default()
-            };
+            let state = PlantState::try_new(
+                keel_sim::units::Distance::ZERO,
+                keel_sim::units::Speed::ZERO,
+                keel_sim::units::Angle::from_radians(0.01 * phase.sin()),
+                keel_sim::units::AngularVelocity::from_radians_per_second(
+                    0.01 * omega * phase.cos(),
+                ),
+                keel_sim::units::Angle::ZERO,
+                keel_sim::units::AngularVelocity::ZERO,
+            )
+            .unwrap();
             let (_, torque) = step(&mut rig, tick, state, mode);
             if tick >= 2500 {
-                work -= torque * state.deck_rate * DT;
+                work -= torque * state.deck_rate().as_radians_per_second() * DT;
             }
         }
         assert!(
@@ -162,10 +168,9 @@ fn wheel_surge_opposes_a_transient_speed_change() {
 // It can expose a self-amplifying estimate. It cannot measure recovery.
 #[test]
 fn prescribed_tilt_exposes_current_feedback_without_claiming_ride_behavior() {
-    let state = State {
-        deck: 1_f64.to_radians(),
-        ..State::default()
-    };
+    let state = PlantState::at_rest()
+        .try_with_deck(keel_sim::units::Angle::from_radians(1_f64.to_radians()))
+        .unwrap();
     for mode in [Mode::Refloat, Mode::Coupled, Mode::Predictive] {
         let mut rig = Experiment::default();
         let mut at_five_seconds = 0.;
@@ -220,28 +225,32 @@ fn rotor_spin_glitch_stays_bounded_and_recovers() {
 
 #[test]
 fn closed_loop_delayed_deck_holds_against_sustained_load() {
+    use keel_sim::units::{Angle, AngularVelocity, Speed};
     for mode in [Mode::Coupled, Mode::Predictive] {
         let mut rig = Experiment::default();
-        let mut state = State {
-            deck: 5_f64.to_radians(),
-            speed: 7.,
-            ..State::default()
-        };
+        let mut deck = 5_f64.to_radians();
+        let mut deck_rate = 0.;
+        let mut speed = 7.;
         // Apply 10 Nm nose-down to a free axle with a passive deck spring.
         for tick in 0..750 {
+            let state = PlantState::at_rest()
+                .try_with_speed(Speed::from_meters_per_second(speed))
+                .and_then(|s| s.try_with_deck(Angle::from_radians(deck)))
+                .and_then(|s| {
+                    s.try_with_deck_rate(AngularVelocity::from_radians_per_second(deck_rate))
+                })
+                .unwrap();
             let (_, torque) = step(&mut rig, tick, state, mode);
-            let alpha = (-torque - 120. * state.deck - 6. * state.deck_rate + 10.) / 0.5;
-            state.deck += state.deck_rate * DT + 0.5 * alpha * DT * DT;
-            state.deck_rate += alpha * DT;
-            state.speed += (torque / (0.1325 * 88.42)) * DT;
+            let alpha = (-torque - 120. * deck - 6. * deck_rate + 10.) / 0.5;
+            deck += deck_rate * DT + 0.5 * alpha * DT * DT;
+            deck_rate += alpha * DT;
+            speed += (torque / (0.1325 * 88.42)) * DT;
         }
-        let theta = state.deck;
-        let omega = state.deck_rate;
         assert!(
-            theta.to_degrees().abs() < 1.5 && omega.to_degrees().abs() < 1.0,
+            deck.to_degrees().abs() < 1.5 && deck_rate.to_degrees().abs() < 1.0,
             "delayed deck failed to hold sustained load: theta={} deg, omega={} deg/s",
-            theta.to_degrees(),
-            omega.to_degrees()
+            deck.to_degrees(),
+            deck_rate.to_degrees()
         );
     }
 }
@@ -284,28 +293,31 @@ fn analytic_newton_terms_match_independent_cost_differences() {
 #[test]
 fn coupled_prediction_matches_the_upright_mechanical_plant() {
     use super::{PlantState, StepGains, step_plant};
-    use crate::Loads;
-    let plant = Model::default();
+    use keel_sim::{
+        AppliedLoads,
+        units::{Angle, AngularVelocity, Force, Torque},
+    };
+    let plant = Plant::default_fixture();
+    let state = crate::PlantState::at_rest()
+        .try_with_deck(Angle::from_radians(0.02))
+        .and_then(|s| s.try_with_deck_rate(AngularVelocity::from_radians_per_second(-0.15)))
+        .unwrap();
     for iq in [-40., 0., 40.] {
         for ankle in [-8., 0., 8.] {
-            let state = State {
-                deck: 0.02,
-                deck_rate: -0.15,
-                ..State::default()
-            };
             let response = plant
                 .evaluate(
                     state,
-                    Loads {
-                        ankle,
-                        motor: KT * iq,
-                        force: 0.,
-                    },
+                    AppliedLoads::try_new(
+                        Torque::from_newton_meters(KT * iq),
+                        Torque::from_newton_meters(ankle),
+                        Force::ZERO,
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
             let input = PlantState {
-                pitch: state.deck,
-                rate: state.deck_rate,
+                pitch: state.deck().as_radians(),
+                rate: state.deck_rate().as_radians_per_second(),
                 iq,
                 ..PlantState::default()
             };
@@ -318,12 +330,14 @@ fn coupled_prediction_matches_the_upright_mechanical_plant() {
                     ..StepGains::compute()
                 },
             );
-            assert!(((next.rate - input.rate) / DT - response.deck).abs() < 1e-9);
+            let actual_deck = response.deck().as_radians_per_second_squared();
+            let actual_axle = response.axle().as_meters_per_second_squared();
+            assert!(((next.rate - input.rate) / DT - actual_deck).abs() < 1e-9);
             assert!(
-                (next.surge / DT - response.axle).abs() < 1e-9,
+                (next.surge / DT - actual_axle).abs() < 1e-9,
                 "predicted {} actual {}",
                 next.surge / DT,
-                response.axle
+                actual_axle
             );
         }
     }

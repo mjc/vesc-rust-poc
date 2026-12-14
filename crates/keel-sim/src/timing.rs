@@ -1,4 +1,9 @@
 //! Separate delay lines for sampled sensors and the realized current.
+
+use vescpkg_rs_units::mechanics::{Current, Seconds};
+
+use crate::state::TimeStep;
+
 #[cfg(test)]
 mod tests;
 
@@ -32,7 +37,7 @@ impl<T, const N: usize> Delay<T, N> {
 }
 
 /// A measurement with its original acquisition tick.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reading<T> {
     /// Hardware reading at capture time.
     pub value: T,
@@ -43,12 +48,12 @@ pub struct Reading<T> {
 impl<T> Reading<T> {
     /// Elapsed ticks assuming less than one full clock period between readings.
     #[must_use]
-    pub fn age(&self, now: u32) -> u32 {
+    pub const fn age(&self, now: u32) -> u32 {
         now.wrapping_sub(self.tick)
     }
 }
 
-/// One independently delayed measurement channel. N is a count of simulation
+/// One independently delayed measurement channel. `N` is a count of simulation
 /// steps. Use the acquisition tick to measure age under timing jitter.
 #[derive(Clone, Debug)]
 pub struct Sensor<T, const N: usize> {
@@ -66,7 +71,7 @@ impl<T: Copy, const N: usize> Default for Sensor<T, N> {
 }
 
 impl<T: Copy, const N: usize> Sensor<T, N> {
-    /// Call once per step, passing None when acquisition stalls. Old readings
+    /// Call once per step, passing `None` when acquisition stalls. Old readings
     /// retain their original timestamp, even when an identical value repeats.
     pub fn sample(&mut self, tick: u32, value: Option<T>) -> Option<Reading<T>> {
         let capture = value.map(|value| Reading { value, tick });
@@ -77,65 +82,231 @@ impl<T: Copy, const N: usize> Sensor<T, N> {
     }
 }
 
-/// Delayed first-order motor response, initially at rest.
-#[derive(Clone, Debug, Default)]
-pub struct Drive<const N: usize> {
-    commands: Delay<f64, N>,
-    current: f64,
+/// Validation failure for actuator current, authority, or lag parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimingError {
+    /// Current value is `NaN` or infinite.
+    NonFiniteCurrent,
+    /// Authority bounds are non-finite, inverted, exclude zero, or have infinite span.
+    InvalidCurrentAuthority,
+    /// Motor lag time constant is negative or non-finite.
+    InvalidMotorLag,
+}
+
+impl core::fmt::Display for TimingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NonFiniteCurrent => f.write_str("current must be finite"),
+            Self::InvalidCurrentAuthority => f.write_str(
+                "current authority bounds must be finite, include zero, and have finite span",
+            ),
+            Self::InvalidMotorLag => f.write_str("motor lag must be finite and non-negative"),
+        }
+    }
+}
+
+impl core::error::Error for TimingError {}
+
+/// Finite electrical current validated at the simulation boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FiniteCurrent(Current);
+
+impl FiniteCurrent {
+    /// Zero current.
+    pub const ZERO: Self = Self(Current::ZERO);
+
+    /// Construct a validated finite current.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TimingError::NonFiniteCurrent`] when `current` is `NaN` or infinite.
+    pub fn try_new(current: Current) -> Result<Self, TimingError> {
+        if current.is_finite() {
+            Ok(Self(current))
+        } else {
+            Err(TimingError::NonFiniteCurrent)
+        }
+    }
+
+    /// Return the validated current value.
+    #[must_use]
+    pub const fn current(self) -> Current {
+        self.0
+    }
+}
+
+/// Signed feasible current interval `[min, max]` that always includes zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurrentAuthority {
+    min: Current,
+    max: Current,
+}
+
+impl CurrentAuthority {
+    /// Construct a validated current authority interval `[min, max]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TimingError::InvalidCurrentAuthority`] when either bound is
+    /// non-finite, `min > 0`, `max < 0`, or `max - min` overflows to infinity.
+    pub fn try_new(min: Current, max: Current) -> Result<Self, TimingError> {
+        if min.is_finite()
+            && max.is_finite()
+            && min.as_amps() <= 0.0
+            && max.as_amps() >= 0.0
+            && (max.as_amps() - min.as_amps()).is_finite()
+        {
+            Ok(Self { min, max })
+        } else {
+            Err(TimingError::InvalidCurrentAuthority)
+        }
+    }
+
+    /// Construct a symmetric current authority interval `[-limit, limit]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TimingError::InvalidCurrentAuthority`] when `limit` is negative,
+    /// non-finite, or `2 * limit` overflows to infinity.
+    pub fn symmetric(limit: Current) -> Result<Self, TimingError> {
+        if limit.is_finite() && limit.as_amps() >= 0.0 {
+            Self::try_new(-limit, limit)
+        } else {
+            Err(TimingError::InvalidCurrentAuthority)
+        }
+    }
+
+    /// Return the lower current bound.
+    #[must_use]
+    pub const fn min(self) -> Current {
+        self.min
+    }
+
+    /// Return the upper current bound.
+    #[must_use]
+    pub const fn max(self) -> Current {
+        self.max
+    }
+
+    /// Clamp `current` into `[self.min(), self.max()]`.
+    #[must_use]
+    pub const fn clamp(self, current: Current) -> Current {
+        current.clamp(self.min, self.max)
+    }
+
+    /// Return `true` when `current` lies within `[self.min(), self.max()]`.
+    #[must_use]
+    pub const fn contains(self, current: Current) -> bool {
+        current.as_amps() >= self.min.as_amps() && current.as_amps() <= self.max.as_amps()
+    }
+}
+
+/// Non-negative, finite first-order motor current time constant.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MotorLag(Seconds);
+
+impl MotorLag {
+    /// Zero motor lag (instantaneous step response).
+    pub const ZERO: Self = Self(Seconds::ZERO);
+
+    /// Construct a validated motor lag duration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TimingError::InvalidMotorLag`] when `duration` is negative or non-finite.
+    pub fn try_new(duration: Seconds) -> Result<Self, TimingError> {
+        if duration.is_finite() && duration.as_seconds() >= 0.0 {
+            Ok(Self(duration))
+        } else {
+            Err(TimingError::InvalidMotorLag)
+        }
+    }
+
+    /// Return the validated lag time constant.
+    #[must_use]
+    pub const fn duration(self) -> Seconds {
+        self.0
+    }
 }
 
 /// Current delivered over one interval of constant authority and demand.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Delivered {
-    /// Mean current for computing mechanical impulse (A).
-    pub mean: f64,
-    /// Current at the end of the interval (A).
-    pub end: f64,
-    /// The delayed target or starting current exceeded instantaneous authority.
-    pub limited: bool,
+    mean: Current,
+    end: Current,
+    limited: bool,
+}
+
+impl Delivered {
+    /// Mean current for computing mechanical impulse.
+    #[must_use]
+    pub const fn mean(self) -> Current {
+        self.mean
+    }
+
+    /// Current at the end of the interval.
+    #[must_use]
+    pub const fn end(self) -> Current {
+        self.end
+    }
+
+    /// Return `true` when the delayed target or starting current exceeded instantaneous authority.
+    #[must_use]
+    pub const fn is_limited(self) -> bool {
+        self.limited
+    }
+}
+
+/// Delayed first-order motor response, initially at rest.
+#[derive(Clone, Debug, Default)]
+pub struct Drive<const N: usize> {
+    commands: Delay<FiniteCurrent, N>,
+    current: Current,
+}
+
+fn step_response_gains(dt: TimeStep, lag: MotorLag) -> (f64, f64) {
+    // Exact integral of the step response. The series avoids losing the
+    // entire mean increment when dt is tiny relative to the time constant.
+    let ratio = if lag.duration().is_zero() {
+        f64::INFINITY
+    } else {
+        dt.duration() / lag.duration()
+    };
+    let gain = -(-ratio).exp_m1();
+    let mean_gain = if ratio < 1e-5 {
+        ratio * (0.5 - ratio / 6.0)
+    } else {
+        1.0 - gain / ratio
+    };
+    (gain, mean_gain)
 }
 
 impl<const N: usize> Drive<N> {
-    /// Advance by dt seconds. Limits are the signed feasible interval in
-    /// amps at the motor now, independent of limits at command issue time.
-    /// This ideal hard limit omits firmware modulation and winding transients.
-    /// Invalid inputs reject the step without consuming queued commands.
+    /// Advance by `dt`. `authority` is the signed feasible interval at the motor
+    /// now, independent of authority at command issue time. This ideal hard limit
+    /// omits firmware modulation and winding transients.
     pub fn advance(
         &mut self,
-        request: f64,
-        limits: (f64, f64),
-        dt: f64,
-        lag: f64,
-    ) -> Option<Delivered> {
-        let (min, max) = limits;
-        if ![request, min, max, dt, lag].into_iter().all(f64::is_finite)
-            || min > 0.0
-            || max < 0.0
-            || dt <= 0.0
-            || lag < 0.0
-            || !(max - min).is_finite()
-        {
-            return None;
-        }
-        let delayed = self.commands.push(Some(request)).unwrap_or_default();
-        let start = self.current.clamp(min, max);
-        let target = delayed.clamp(min, max);
-        let limited = !(min..=max).contains(&delayed) || !(min..=max).contains(&self.current);
-        // Exact integral of the step response. The series avoids losing the
-        // entire mean increment when dt is tiny relative to the time constant.
-        let ratio = if lag == 0.0 { f64::INFINITY } else { dt / lag };
-        let gain = -(-ratio).exp_m1();
-        let mean_gain = if ratio < 1e-5 {
-            ratio * (0.5 - ratio / 6.0)
-        } else {
-            1.0 - gain / ratio
-        };
-        let at = |weight: f64| (start + (target - start) * weight).clamp(min, max);
+        request: FiniteCurrent,
+        authority: CurrentAuthority,
+        dt: TimeStep,
+        lag: MotorLag,
+    ) -> Delivered {
+        let delayed = self
+            .commands
+            .push(Some(request))
+            .unwrap_or_default()
+            .current();
+        let start = authority.clamp(self.current);
+        let target = authority.clamp(delayed);
+        let limited = !authority.contains(delayed) || !authority.contains(self.current);
+        let (gain, mean_gain) = step_response_gains(dt, lag);
+        let at = |weight: f64| authority.clamp(start + (target - start) * weight);
         self.current = at(gain);
-        Some(Delivered {
+        Delivered {
             mean: at(mean_gain),
             end: self.current,
             limited,
-        })
+        }
     }
 }

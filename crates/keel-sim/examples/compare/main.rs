@@ -12,10 +12,30 @@ mod terrain;
 mod tests;
 mod trail_feel;
 use keel_sim::{
-    Exit, Loads, Model, State,
-    timing::{Delivered, Drive, Sensor},
+    AppliedLoads, BoardMechanics, EnvelopeExit, FrictionLimit, GRAVITY, Plant, PlantState,
+    RiderMechanics, TerrainProfile, TimeStep,
+    timing::{CurrentAuthority, Delivered, Drive, FiniteCurrent, MotorLag, Sensor},
+    units::{Angle, Current, Force, Mass, Seconds, Speed, Torque},
 };
 use refloat::Refloat;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Exit {
+    Invalid,
+    Lift,
+    Slip,
+    Angle,
+}
+
+impl From<EnvelopeExit> for Exit {
+    fn from(exit: EnvelopeExit) -> Self {
+        match exit {
+            EnvelopeExit::Lift => Self::Lift,
+            EnvelopeExit::Slip => Self::Slip,
+            EnvelopeExit::Angle => Self::Angle,
+        }
+    }
+}
 
 const DT: f64 = 0.002;
 const CRUISE: f64 = 7.0;
@@ -76,12 +96,14 @@ impl Default for Case {
 }
 
 impl Case {
-    fn model(self) -> Model {
-        Model {
-            mass: self.mass,
-            rider_mass: self.mass - 15.0,
-            ..Model::default()
-        }
+    fn plant(self) -> Plant {
+        Plant::new(
+            BoardMechanics::default_fixture(),
+            RiderMechanics::default_fixture()
+                .try_with_mass(Mass::from_kilograms(self.mass - 15.0))
+                .expect("valid rider mass"),
+            TerrainProfile::flat(),
+        )
     }
 
     fn end(self) -> u32 {
@@ -116,7 +138,7 @@ fn keel(pitch: f64, rate: f64) -> f64 {
 #[derive(Debug, Clone, Copy)]
 struct Row {
     tick: u32,
-    state: State,
+    state: PlantState,
     request: f64,
     current: f64,
     ankle: f64,
@@ -154,21 +176,30 @@ struct Experiment<const N: usize, const R: usize> {
 
 impl<const N: usize, const R: usize> Experiment<N, R> {
     fn apply(&mut self, request: f64) -> Option<Delivered> {
-        let delivered = self.motor.advance(request, (-LIMIT, LIMIT), DT, 0.002)?;
-        self.delivered_mean = delivered.mean;
+        let req = FiniteCurrent::try_new(Current::from_amps(request)).ok()?;
+        let delivered = self.motor.advance(
+            req,
+            CurrentAuthority::symmetric(Current::from_amps(LIMIT)).expect("valid limit"),
+            TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt"),
+            MotorLag::try_new(Seconds::from_seconds(0.002)).expect("valid lag"),
+        );
+        self.delivered_mean = delivered.mean().as_amps();
         Some(delivered)
     }
 
-    fn command(&mut self, tick: u32, s: State, model: Model, mode: Mode) -> f64 {
-        let rotor = s.speed / model.radius - s.deck_rate;
+    fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> f64 {
+        let deck = state.deck().as_radians();
+        let deck_rate = state.deck_rate().as_radians_per_second();
+        let rotor =
+            (state.speed() / plant.board().radius() - state.deck_rate()).as_radians_per_second();
         if let Mode::Study(policy, stress) = mode {
             return self
                 .bench
-                .command(tick, policy, stress, s.deck, s.deck_rate, rotor);
+                .command(tick, policy, stress, deck, deck_rate, rotor);
         }
         let imu = self
             .imu
-            .sample(tick, Some((s.deck, s.deck_rate, self.acceleration)));
+            .sample(tick, Some((deck, deck_rate, self.acceleration)));
         // Pair the rotor reading with current over the interval ending here.
         let motor = self
             .encoder
@@ -263,26 +294,112 @@ fn trial<const N: usize, const R: usize>(
     profile: riders::Profile,
     record: impl FnMut(Row),
 ) -> Score {
-    let mut model = case.model();
+    let mut plant = case.plant();
     if let Mode::Study(_, stress) = mode {
-        model.radius *= stress.radius_scale();
+        let board = plant
+            .board()
+            .try_with_radius(plant.board().radius() * stress.radius_scale())
+            .expect("valid scaled radius");
+        plant = plant.with_board(board);
     }
-    trial_on::<N, R>(case, mode, profile, model, mode.end(case), record)
+    trial_on::<N, R>(case, mode, profile, plant, mode.end(case), record)
+}
+
+impl Score {
+    fn record_sample(
+        &mut self,
+        state: PlantState,
+        response: keel_sim::Response,
+        plant: Plant,
+    ) -> f64 {
+        let total_mass = plant.total_mass().as_kilograms();
+        let normal =
+            response.normal().as_newtons() / (total_mass * GRAVITY.as_meters_per_second_squared());
+        let (low, high) = self.normal_range.get_or_insert((normal, normal));
+        *low = low.min(normal);
+        *high = high.max(normal);
+        let pitch = state.deck().as_degrees().abs();
+        self.peak_deg = self.peak_deg.max(pitch);
+        self.peak_shift = self
+            .peak_shift
+            .max((plant.rider().height().as_meters() * state.rider().sin()).abs());
+        pitch
+    }
+
+    fn record_release_metrics(
+        &mut self,
+        tick: u32,
+        case: Case,
+        state: PlantState,
+        response: keel_sim::Response,
+        plant: Plant,
+        in_band: &mut u32,
+    ) {
+        let release = case.release();
+        if tick < release {
+            return;
+        }
+        if state.deck().as_degrees().abs() > 1.0
+            || state.deck_rate().as_degrees_per_second().abs() > 5.0
+        {
+            *in_band = tick + 1;
+        }
+        // Undisturbed level coasting is the exact zero-acceleration solution.
+        if tick < release + 500 {
+            self.impulse += plant.total_mass().as_kilograms()
+                * response.axle().abs().as_meters_per_second_squared()
+                * DT;
+        }
+    }
+}
+
+fn prepare_tick_loads<const N: usize, const R: usize>(
+    rig: &mut Experiment<N, R>,
+    case: Case,
+    mode: Mode,
+    tick: u32,
+    state: PlantState,
+    plant: Plant,
+    mut loads: AppliedLoads,
+) -> Option<AppliedLoads> {
+    if let Mode::Study(_, momentum::Stress::Drag) = mode
+        && tick >= START
+    {
+        let drag = Force::from_newtons(-case.direction * plant.total_mass().as_kilograms() * 0.20);
+        loads = loads.try_with_force(drag).ok()?;
+    }
+    if let Mode::Ride = mode {
+        // Sample before computing the command, with the previous interval's torque.
+        loads = loads
+            .try_with_motor(Torque::from_newton_meters(KT * rig.delivered_mean))
+            .ok()?;
+        let imu = plant.observe(state, loads).expect("valid rolling sample");
+        rig.acceleration = imu.up().as_meters_per_second_squared() * state.deck().cos()
+            - imu.forward().as_meters_per_second_squared() * state.deck().sin()
+            - GRAVITY.as_meters_per_second_squared();
+    }
+    Some(loads)
 }
 
 fn trial_on<const N: usize, const R: usize>(
     case: Case,
     mode: Mode,
     profile: riders::Profile,
-    model: Model,
+    plant: Plant,
     end: u32,
     mut record: impl FnMut(Row),
 ) -> Score {
+    let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt");
+    let friction_limit = FrictionLimit::try_new(0.8).expect("valid friction");
     let initial_speed = CRUISE * case.direction;
-    let mut state = State {
-        speed: initial_speed,
-        deck: case.initial_pitch,
-        ..State::default()
+    let Ok(mut state) = PlantState::at_rest()
+        .try_with_speed(Speed::from_meters_per_second(initial_speed))
+        .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)))
+    else {
+        return Score {
+            exit: Some((0, Exit::Invalid)),
+            ..Score::default()
+        };
     };
     let mut rider = riders::Rider::new(profile);
     let mut rig = Experiment::<N, R>::default();
@@ -290,84 +407,73 @@ fn trial_on<const N: usize, const R: usize>(
     let mut in_band = case.release();
     let mut squares = 0.0;
     let mut count = 0;
+    let radius = plant.board().radius().as_meters();
     for tick in 0..end {
         let body = rig
             .body
-            .sample(tick, Some((state.rider, state.rider_rate)))
-            .map(|s| s.value)
-            .unwrap_or_default();
-        let mut loads = rider.loads(case, tick, body, model);
-        if let Mode::Study(_, momentum::Stress::Drag) = mode
-            && tick >= START
-        {
-            loads.force = -case.direction * model.mass * 0.20;
-        }
-        if let Mode::Ride = mode {
-            // Sample before computing the command, with the previous interval's torque.
-            loads.motor = KT * rig.delivered_mean;
-            let imu = model.observe(state, loads).expect("valid rolling sample");
-            rig.acceleration = imu.up * state.deck.cos() - imu.forward * state.deck.sin() - 9.81;
-        }
-        let request = rig.command(tick, state, model, mode);
+            .sample(
+                tick,
+                Some((
+                    state.rider().as_radians(),
+                    state.rider_rate().as_radians_per_second(),
+                )),
+            )
+            .map_or_else(Default::default, |s| s.value);
+        let base_loads = rider.loads(case, tick, body, plant);
+        let Some(loads) = prepare_tick_loads(&mut rig, case, mode, tick, state, plant, base_loads)
+        else {
+            score.exit = Some((tick, Exit::Invalid));
+            break;
+        };
+        let request = rig.command(tick, state, plant, mode);
         let Some(delivered) = rig.apply(request) else {
             score.exit = Some((tick, Exit::Invalid));
             break;
         };
-        loads.motor = KT * delivered.mean;
-        // Diagnostic oracle only. Add the external impulse at the plant
-        // boundary so it ages with the measured current for this interval.
-        rig.bench.mean_iq = if let Mode::Study(momentum::Policy::KnownForce, _) = mode {
-            delivered.mean + loads.force * model.radius / KT
-        } else {
-            delivered.mean
-        };
-        let Some(response) = model.evaluate(state, loads) else {
+        let delivered_mean = delivered.mean().as_amps();
+        let Ok(loads) = loads.try_with_motor(Torque::from_newton_meters(KT * delivered_mean))
+        else {
             score.exit = Some((tick, Exit::Invalid));
             break;
         };
-        let normal = response.normal / (model.mass * 9.81);
-        let (low, high) = score.normal_range.get_or_insert((normal, normal));
-        *low = low.min(normal);
-        *high = high.max(normal);
-        let pitch = state.deck.to_degrees().abs();
-        score.peak_deg = score.peak_deg.max(pitch);
-        score.peak_shift = score
-            .peak_shift
-            .max((model.height * state.rider.sin()).abs());
+        // Diagnostic oracle only. Add the external impulse at the plant
+        // boundary so it ages with the measured current for this interval.
+        rig.bench.mean_iq = if let Mode::Study(momentum::Policy::KnownForce, _) = mode {
+            delivered_mean + loads.force().as_newtons() * radius / KT
+        } else {
+            delivered_mean
+        };
+        let Ok(response) = plant.evaluate(state, loads) else {
+            score.exit = Some((tick, Exit::Invalid));
+            break;
+        };
+        let _ = score.record_sample(state, response, plant);
         record(Row {
             tick,
             state,
             request,
-            current: delivered.mean,
-            ankle: loads.ankle,
-            force: loads.force,
-            accel: response.axle,
+            current: delivered_mean,
+            ankle: loads.ankle().as_newton_meters(),
+            force: loads.force().as_newtons(),
+            accel: response.axle().as_meters_per_second_squared(),
         });
-        if let Some(exit) = response.exit(state, 0.8) {
-            score.exit = Some((tick, exit));
+        if let Err(exit) = response.check_envelope(state, friction_limit) {
+            score.exit = Some((tick, Exit::from(exit)));
             break;
         }
-        if tick >= case.release() {
-            if pitch > 1.0 || state.deck_rate.to_degrees().abs() > 5.0 {
-                in_band = tick + 1;
-            }
-            // Undisturbed level coasting is the exact zero-acceleration solution.
-            if tick < case.release() + 500 {
-                score.impulse += model.mass * response.axle.abs() * DT;
-            }
-        }
-        if delivered.limited || rig.reference.limited() || request.abs() >= LIMIT {
+        score.record_release_metrics(tick, case, state, response, plant, &mut in_band);
+        if delivered.is_limited() || rig.reference.limited() || request.abs() >= LIMIT {
             score.constrained_ms += 2;
         }
-        squares += delivered.mean.powi(2);
+        squares += delivered_mean.powi(2);
         count += 1;
-        let Some(next) = model.step(state, loads, DT) else {
+        let Ok(next) = plant.step(state, loads, dt) else {
             score.exit = Some((tick, Exit::Invalid));
             break;
         };
         state = next;
     }
-    score.delta_speed = state.speed - initial_speed;
+    score.delta_speed = state.speed().as_meters_per_second() - initial_speed;
     if count > 0 {
         score.rms_a = (squares / f64::from(count)).sqrt();
     }
@@ -472,11 +578,11 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
                 println!(
                     "{key},{mode:?},{},{},{},{},{},{},{},{},{},{},{}",
                     row.tick * 2,
-                    s.deck,
-                    s.deck_rate,
-                    s.rider,
-                    s.rider_rate,
-                    s.speed,
+                    s.deck().as_radians(),
+                    s.deck_rate().as_radians_per_second(),
+                    s.rider().as_radians(),
+                    s.rider_rate().as_radians_per_second(),
+                    s.speed().as_meters_per_second(),
                     row.ankle,
                     row.force,
                     row.request,

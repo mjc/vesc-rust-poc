@@ -1,4 +1,5 @@
-use super::{Case, DT, KT, Mode, Model, Row, START, Score, status};
+use super::{Case, DT, KT, Mode, Plant, Row, START, Score, status};
+use keel_sim::{BoardMechanics, RiderMechanics, TerrainProfile, units::Mass};
 
 #[cfg(test)]
 mod tests;
@@ -11,26 +12,31 @@ struct Sample {
     mean_iq: f64, // interval ending at tick
 }
 
-fn residual(m: Model, before: Sample, after: Sample) -> Option<[f64; 2]> {
+fn residual(plant: Plant, before: Sample, after: Sample) -> Option<[f64; 2]> {
     if after.tick.wrapping_sub(before.tick) != 1 {
         return None;
     }
-    let axle = |s: Sample| m.radius * (s.rotor + s.gyro);
+    let board = plant.board();
+    let rider = plant.rider();
+    let radius = board.radius().as_meters();
+    let total_mass = plant.total_mass().as_kilograms();
+    let axle = |s: Sample| radius * (s.rotor + s.gyro);
     let accel = (axle(after) - axle(before)) / DT;
     let torque = after.mean_iq * KT;
     // Trail Feel's matched free-minus-measured acceleration, in newtons,
     // for the lossless, level fixture.
-    let rigid = torque / m.radius - m.mass * accel;
+    let rigid = torque / radius - total_mass * accel;
 
     // Eliminate the internal joint torque and rider angular acceleration
     // from the linearized equations at upright. A leaning rider still
     // contributes a gravity term. This is not an estimate of grade.
-    let arm = m.rider_mass * m.height;
-    let ratio = arm / (m.rider_inertia + m.height * arm);
-    let effective = m.mass + m.wheel_inertia / m.radius.powi(2) - arm * ratio;
+    let arm = rider.lever_arm_kg_m();
+    let ratio = arm / rider.inertia_about_axle().as_kilogram_meters_squared();
+    let effective = plant.effective_translating_mass().as_kilograms() - arm * ratio;
     let deck_accel = (after.gyro - before.gyro) / DT;
-    let coupled =
-        torque / m.radius + ratio * (torque + m.deck_inertia * deck_accel) - effective * accel;
+    let coupled = torque / radius
+        + ratio * (torque + board.deck_inertia().as_kilogram_meters_squared() * deck_accel)
+        - effective * accel;
     (rigid.is_finite() && coupled.is_finite()).then_some([rigid, coupled])
 }
 
@@ -44,11 +50,12 @@ impl Input {
     fn sample(self, r: Row, mean_iq: f64) -> Sample {
         // Derive the encoder from the plant geometry, independently of the
         // observer's mass hypothesis. All runs use the same wheel.
-        let radius = Model::default().radius;
+        let radius = BoardMechanics::default_fixture().radius().as_meters();
+        let deck_rate = r.state.deck_rate().as_radians_per_second();
         let mut sample = Sample {
             tick: r.tick,
-            rotor: r.state.speed / radius - r.state.deck_rate,
-            gyro: r.state.deck_rate,
+            rotor: r.state.speed().as_meters_per_second() / radius - deck_rate,
+            gyro: deck_rate,
             mean_iq,
         };
         if let Self::Noisy = self {
@@ -88,7 +95,7 @@ impl Audit {
 
     // The prefix ends at the current simulation tick. Buffer the faster
     // channel until the gyro, rotor and preceding mean Iq can be paired.
-    fn arrive(&mut self, history: &[Row], delay: usize, m: Model) -> Option<[f64; 2]> {
+    fn arrive(&mut self, history: &[Row], delay: usize, plant: Plant) -> Option<[f64; 2]> {
         let captured = history.get(..history.len().checked_sub(delay)?)?;
         let [.., a, b] = captured else { return None };
         // Encoder and gyro are endpoint readings. Current in row a is the
@@ -97,7 +104,7 @@ impl Audit {
         let after = self.input.sample(*b, a.current);
         let aligned = self.last.is_none_or(|last| last == a.tick);
         self.last = Some(b.tick);
-        let Some(raw) = residual(m, before, after).filter(|_| aligned) else {
+        let Some(raw) = residual(plant, before, after).filter(|_| aligned) else {
             self.filtered = [0.; 2];
             return None;
         };
@@ -112,7 +119,7 @@ impl Audit {
         mut self,
         case: Case,
         imu_delay: usize,
-        assumed: Model,
+        assumed: Plant,
         rows: &[Row],
     ) -> [Window; 2] {
         let mut active = Window::default();
@@ -148,8 +155,8 @@ impl Window {
         for (sum, value) in self.squared_error.iter_mut().zip(estimated) {
             *sum += (value + a.force).powi(2);
         }
-        let deck = b.state.deck - a.state.deck;
-        let relative = b.state.rider - a.state.rider - deck;
+        let deck = (b.state.deck() - a.state.deck()).as_radians();
+        let relative = (b.state.rider() - a.state.rider()).as_radians() - deck;
         self.ankle_j += a.ankle * relative;
         self.motor_deck_j -= a.current * KT * deck;
     }
@@ -179,11 +186,13 @@ pub(super) fn report(
     rows: &[Row],
 ) {
     for mass in [55., 85., 115.] {
-        let assumed = Model {
-            mass,
-            rider_mass: mass - 15.,
-            ..Model::default()
-        };
+        let assumed = Plant::new(
+            BoardMechanics::default_fixture(),
+            RiderMechanics::default_fixture()
+                .try_with_mass(Mass::from_kilograms(mass - 15.))
+                .expect("valid rider mass"),
+            TerrainProfile::flat(),
+        );
         for input in [Input::Clean, Input::Noisy] {
             for tau_ms in [10, 30, 120] {
                 let [active, release] =

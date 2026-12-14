@@ -1,6 +1,13 @@
 //! Find a mechanically consistent history for an established climb.
 //! Only the fixture knows the slope and the rider's equilibrium posture.
-use super::{CRUISE, Case, DT, Experiment, KT, LIMIT, Mode, Model, State};
+use keel_sim::{
+    FrictionLimit, GRAVITY, GradeAngle, GradeEntry, GradeProfile, Plant, PlantState,
+    TerrainProfile, TimeStep,
+    timing::{CurrentAuthority, FiniteCurrent, MotorLag},
+    units::{Angle, AngularVelocity, Current, Distance, Seconds, Speed, Torque},
+};
+
+use super::{CRUISE, Case, DT, Exit, Experiment, KT, LIMIT, Mode};
 #[derive(Clone, Copy, Debug)]
 struct Trim {
     mode: Mode,
@@ -14,10 +21,18 @@ impl Trim {
     // At constant speed the motor supplies the gravity load at the rim.
     // Invert only the steady *measured* response to find the deck angle.
     // Reject a missing or discontinuous root rather than assuming one.
-    fn solve(case: Case, mode: Mode, model: Model) -> Option<Self> {
-        let torque = model.mass * 9.81 * model.radius * model.grade.sin();
+    fn solve(case: Case, mode: Mode, plant: Plant) -> Option<Self> {
+        let grade = plant.terrain().grade().nominal_grade();
+        let torque = plant.total_mass().as_kilograms()
+            * GRAVITY.as_meters_per_second_squared()
+            * plant.board().radius().as_meters()
+            * grade.sin();
         let iq = torque / KT;
-        let lean = (torque / (model.rider_mass * 9.81 * model.height)).asin();
+        let lean = (torque
+            / (plant.rider().mass().as_kilograms()
+                * GRAVITY.as_meters_per_second_squared()
+                * plant.rider().height().as_meters()))
+        .asin();
         let limit = 15_f64.to_radians();
         if !(iq.abs() < LIMIT && lean.abs() < limit) {
             return None;
@@ -27,14 +42,18 @@ impl Trim {
                 delivered_mean: iq,
                 ..Experiment::default()
             };
-            let state = State {
-                deck: pitch,
-                speed: case.direction * CRUISE,
-                ..State::default()
-            };
+            let state = PlantState::try_new(
+                Distance::ZERO,
+                Speed::from_meters_per_second(case.direction * CRUISE),
+                Angle::from_radians(pitch),
+                AngularVelocity::ZERO,
+                Angle::ZERO,
+                AngularVelocity::ZERO,
+            )
+            .expect("valid trim state");
             let mut request = 0.;
             for t in 0..HISTORY {
-                request = rig.command(t, state, model, mode);
+                request = rig.command(t, state, plant, mode);
             }
             request - iq
         };
@@ -58,31 +77,40 @@ impl Trim {
             mode,
             pitch,
             lean,
-            ankle: model.stiffness * (lean - pitch) - torque,
+            ankle: plant.rider().stiffness().as_newton_meters_per_radian() * (lean - pitch)
+                - torque,
             iq,
         })
     }
 
-    fn state(self, case: Case) -> State {
-        State {
-            speed: case.direction * CRUISE,
-            deck: self.pitch,
-            rider: self.lean,
-            ..State::default()
-        }
+    fn state(self, case: Case) -> PlantState {
+        PlantState::try_new(
+            Distance::ZERO,
+            Speed::from_meters_per_second(case.direction * CRUISE),
+            Angle::from_radians(self.pitch),
+            AngularVelocity::ZERO,
+            Angle::from_radians(self.lean),
+            AngularVelocity::ZERO,
+        )
+        .expect("valid trim state")
     }
 
-    fn initialize<const R: usize>(self, case: Case, model: Model) -> Experiment<2, R> {
+    fn initialize<const R: usize>(self, case: Case, plant: Plant) -> Experiment<2, R> {
         let mut rig = Experiment::<2, R> {
             delivered_mean: self.iq,
             ..Experiment::default()
         };
         let state = self.state(case);
+        let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid timestep");
+        let lag = MotorLag::try_new(Seconds::from_seconds(DT)).expect("valid motor lag");
+        let authority =
+            CurrentAuthority::symmetric(Current::from_amps(LIMIT)).expect("valid authority");
+        let request = FiniteCurrent::try_new(Current::from_amps(self.iq)).expect("valid current");
         for t in 0..HISTORY {
             // Store deviation from the desired posture, already zero.
             rig.body.sample(t, Some((0., 0.)));
-            rig.command(t, state, model, self.mode);
-            rig.motor.advance(self.iq, (-LIMIT, LIMIT), DT, DT).unwrap();
+            rig.command(t, state, plant, self.mode);
+            rig.motor.advance(request, authority, dt, lag);
         }
         rig
     }
@@ -103,13 +131,13 @@ const END: u32 = 2500;
 
 struct Run {
     rows: Vec<super::Row>,
-    exit: Option<(u32, keel_sim::Exit)>,
+    exit: Option<(u32, Exit)>,
 }
 
 impl Run {
     fn simulate<const R: usize>(
         case: Case,
-        mut model: Model,
+        mut plant: Plant,
         profile: super::riders::Profile,
         approach: Approach,
         trim: Trim,
@@ -118,7 +146,12 @@ impl Run {
         let initial = match approach {
             Approach::Established => trim,
             Approach::Entry => {
-                model.grade_entry = Some(CRUISE * case.direction);
+                let entry = GradeEntry::try_new(Distance::from_meters(CRUISE * case.direction))
+                    .expect("valid grade entry");
+                let grade = plant.terrain().grade().nominal_grade();
+                plant = plant.with_terrain(TerrainProfile::from_grade(GradeProfile::ramped(
+                    grade, entry,
+                )));
                 Trim {
                     mode: trim.mode,
                     pitch: 0.,
@@ -129,12 +162,14 @@ impl Run {
             }
         };
         let mut state = initial.state(case);
-        let mut rig = initial.initialize::<R>(case, model);
+        let mut rig = initial.initialize::<R>(case, plant);
         let mut run = Self {
             rows: Vec::with_capacity(END as usize),
             exit: None,
         };
         let mut rider = Rider::new(profile);
+        let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid timestep");
+        let friction_limit = FrictionLimit::try_new(0.8).expect("valid friction limit");
         for tick in 0..END {
             let now = tick + HISTORY;
             // For entry the rider anticipates a one-second change in
@@ -150,36 +185,48 @@ impl Run {
                 .body
                 .sample(
                     now,
-                    Some((state.rider - weight * trim.lean, state.rider_rate)),
+                    Some((
+                        state.rider().as_radians() - weight * trim.lean,
+                        state.rider_rate().as_radians_per_second(),
+                    )),
                 )
                 .unwrap();
-            let mut loads = rider.loads(case, tick.saturating_sub(LEAD), body.value, model);
-            loads.ankle += weight * trim.ankle;
-            let request = rig.command(now, state, model, trim.mode);
+            let loads = rider.loads(case, tick.saturating_sub(LEAD), body.value, plant);
+            let loads = loads
+                .try_with_ankle(Torque::from_newton_meters(
+                    loads.ankle().as_newton_meters() + weight * trim.ankle,
+                ))
+                .expect("valid ankle torque");
+            let request = rig.command(now, state, plant, trim.mode);
             let Some(delivered) = rig.apply(request) else {
-                run.exit = Some((tick, keel_sim::Exit::Invalid));
+                run.exit = Some((tick, Exit::Invalid));
                 break;
             };
-            loads.motor = KT * delivered.mean;
-            let Some(response) = model.evaluate(state, loads) else {
-                run.exit = Some((tick, keel_sim::Exit::Invalid));
+            let Ok(loads) =
+                loads.try_with_motor(Torque::from_newton_meters(KT * delivered.mean().as_amps()))
+            else {
+                run.exit = Some((tick, Exit::Invalid));
+                break;
+            };
+            let Ok(response) = plant.evaluate(state, loads) else {
+                run.exit = Some((tick, Exit::Invalid));
                 break;
             };
             run.rows.push(Row {
                 tick,
                 state,
                 request,
-                current: delivered.mean,
-                ankle: loads.ankle,
-                force: loads.force,
-                accel: response.axle,
+                current: delivered.mean().as_amps(),
+                ankle: loads.ankle().as_newton_meters(),
+                force: loads.force().as_newtons(),
+                accel: response.axle().as_meters_per_second_squared(),
             });
-            if let Some(exit) = response.exit(state, 0.8) {
-                run.exit = Some((tick, exit));
+            if let Err(exit) = response.check_envelope(state, friction_limit) {
+                run.exit = Some((tick, exit.into()));
                 break;
             }
-            let Some(next) = model.step(state, loads, DT) else {
-                run.exit = Some((tick, keel_sim::Exit::Invalid));
+            let Ok(next) = plant.step(state, loads, dt) else {
+                run.exit = Some((tick, Exit::Invalid));
                 break;
             };
             state = next;
@@ -190,22 +237,28 @@ impl Run {
     fn metrics(&self, c: Case, trim: Trim, coast: &Self) -> String {
         let mut peak = 0_f64;
         for r in &self.rows {
-            peak = peak.max(r.state.deck.abs().to_degrees());
+            peak = peak.max(r.state.deck().abs().as_degrees());
         }
         if let Some((tick, reason)) = self.exit {
             return format!("{reason:?}@{}ms,{peak:.8},,,,,,,", tick * 2);
         }
         let tail = &self.rows[self.rows.len() - 250..];
-        let final_dv = c.direction * tail.last().unwrap().state.speed - CRUISE;
+        let final_dv =
+            c.direction * tail.last().unwrap().state.speed().as_meters_per_second() - CRUISE;
         let accel = c.direction * tail.iter().map(|r| r.accel).sum::<f64>() / 250.;
-        let mean = c.direction * tail.iter().map(|r| r.state.deck.to_degrees()).sum::<f64>() / 250.;
+        let mean = c.direction
+            * tail
+                .iter()
+                .map(|r| r.state.deck().as_degrees())
+                .sum::<f64>()
+            / 250.;
         let swing = tail
             .iter()
-            .map(|r| r.state.deck.to_degrees())
+            .map(|r| r.state.deck().as_degrees())
             .fold(f64::NEG_INFINITY, f64::max)
             - tail
                 .iter()
-                .map(|r| r.state.deck.to_degrees())
+                .map(|r| r.state.deck().as_degrees())
                 .fold(f64::INFINITY, f64::min);
         let prefix = format!("complete,{peak:.8},{final_dv:.8},{accel:.8},{mean:.8},{swing:.8}");
         if coast.exit.is_some() {
@@ -213,8 +266,9 @@ impl Run {
         }
         let start = (LEAD + super::START) as usize;
         let release = (LEAD + c.release()) as usize;
-        let response =
-            c.direction * (self.rows[release].state.speed - coast.rows[release].state.speed);
+        let response = c.direction
+            * (self.rows[release].state.speed().as_meters_per_second()
+                - coast.rows[release].state.speed().as_meters_per_second());
         let effort = (self.rows[start..release]
             .iter()
             .map(|r| (r.ankle - trim.ankle).powi(2))
@@ -223,22 +277,34 @@ impl Run {
         .sqrt();
         let work: f64 = self.rows[start..release + 500]
             .iter()
-            .map(|r| ((r.ankle - trim.ankle) * (r.state.rider_rate - r.state.deck_rate)).abs() * DT)
+            .map(|r| {
+                ((r.ankle - trim.ankle)
+                    * (r.state.rider_rate() - r.state.deck_rate()).as_radians_per_second())
+                .abs()
+                    * DT
+            })
             .sum();
         format!("{prefix},{response:.8},{effort:.8},{work:.8}")
     }
 }
 
-fn compare<const R: usize>(case: Case, model: Model, trim: Trim, prefix: &str) {
+fn compare<const R: usize>(case: Case, plant: Plant, trim: Trim, prefix: &str) {
     use super::{Maneuver, riders::Profile};
     for profile in [Profile::Original, Profile::Reduced] {
         for approach in [Approach::Established, Approach::Entry] {
-            let coast = Run::simulate::<R>(case, model, profile, approach, trim);
+            let coast = Run::simulate::<R>(case, plant, profile, approach, trim);
             let key = format!(
                 "{prefix}{},{},{:.2},{},{},{profile:?},{approach:?},{:.8},{:.8},{:.8},{:.8}",
                 case.mass,
                 case.direction,
-                model.grade.tan() * case.direction,
+                plant
+                    .terrain()
+                    .grade()
+                    .nominal_grade()
+                    .angle()
+                    .as_radians()
+                    .tan()
+                    * case.direction,
                 R * 2,
                 case.rider_rate_gain,
                 case.direction * trim.pitch.to_degrees(),
@@ -249,7 +315,7 @@ fn compare<const R: usize>(case: Case, model: Model, trim: Trim, prefix: &str) {
             println!("{key},Coast,{}", coast.metrics(case, trim, &coast));
             for maneuver in [Maneuver::Bump, Maneuver::Accelerate, Maneuver::Brake] {
                 let active = Case { maneuver, ..case };
-                let run = Run::simulate::<R>(active, model, profile, approach, trim);
+                let run = Run::simulate::<R>(active, plant, profile, approach, trim);
                 println!("{key},{maneuver:?},{}", run.metrics(active, trim, &coast));
             }
         }
@@ -280,21 +346,25 @@ pub(super) fn report(paired: bool) {
                 ..Case::default()
             };
             for grade in [-0.05_f64, 0.05] {
-                let model = Model {
-                    grade: direction * grade.atan(),
-                    ..c.model()
-                };
+                let grade_angle =
+                    GradeAngle::try_new(Angle::from_radians(direction * grade.atan()))
+                        .expect("valid grade angle");
+                let plant =
+                    c.plant()
+                        .with_terrain(TerrainProfile::from_grade(GradeProfile::constant(
+                            grade_angle,
+                        )));
                 for &(mode, prefix) in controllers {
-                    let trim = Trim::solve(c, mode, model).expect("no steady pitch for grade");
+                    let trim = Trim::solve(c, mode, plant).expect("no steady pitch for grade");
                     for rider_rate_gain in [0.05, 0.1, 0.2, 0.4] {
                         let case = Case {
                             rider_rate_gain,
                             ..c
                         };
-                        compare::<0>(case, model, trim, prefix);
-                        compare::<10>(case, model, trim, prefix);
-                        compare::<20>(case, model, trim, prefix);
-                        compare::<40>(case, model, trim, prefix);
+                        compare::<0>(case, plant, trim, prefix);
+                        compare::<10>(case, plant, trim, prefix);
+                        compare::<20>(case, plant, trim, prefix);
+                        compare::<40>(case, plant, trim, prefix);
                     }
                 }
             }

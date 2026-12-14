@@ -41,9 +41,16 @@ fn reversing_every_input_mirrors_the_whole_trajectory() {
             assert_eq!(a.len(), b.len());
             assert!(first.peak_deg > 0.0);
             for (left, right) in a.iter().zip(b) {
-                assert!((left.state.deck + right.state.deck).abs() < 1e-9);
+                assert!(
+                    (left.state.deck().as_radians() + right.state.deck().as_radians()).abs() < 1e-9
+                );
                 assert!((left.current + right.current).abs() < 1e-9);
-                assert!((left.state.speed + right.state.speed).abs() < 1e-9);
+                assert!(
+                    (left.state.speed().as_meters_per_second()
+                        + right.state.speed().as_meters_per_second())
+                    .abs()
+                        < 1e-9
+                );
             }
         }
     }
@@ -169,13 +176,22 @@ fn check_replay(mode: Mode) {
     let mut replay = predictive::Predictive::default();
     replay.coupled = matches!(mode, Mode::Coupled);
     let mut motor = Drive::<3>::default();
+    let authority = CurrentAuthority::symmetric(Current::from_amps(LIMIT)).unwrap();
+    let dt = TimeStep::try_new(Seconds::from_seconds(DT)).unwrap();
+    let lag = MotorLag::try_new(Seconds::from_seconds(0.002)).unwrap();
+    let radius = case.plant().board().radius();
     let mut peak = 0_f64;
     for (tick, row) in rows.iter().enumerate() {
         let expected = if let Some(t) = tick.checked_sub(2) {
             let s = rows[t].state;
-            let rotor = s.speed / case.model().radius - s.deck_rate;
+            let rotor = (s.speed() / radius - s.deck_rate()).as_radians_per_second();
             let iq = t.checked_sub(1).map_or(0., |k| rows[k].current);
-            replay.command(s.deck, s.deck_rate, rotor, iq)
+            replay.command(
+                s.deck().as_radians(),
+                s.deck_rate().as_radians_per_second(),
+                rotor,
+                iq,
+            )
         } else {
             0.
         };
@@ -184,9 +200,14 @@ fn check_replay(mode: Mode) {
             (row.request - expected).abs() < 1e-10,
             "request at tick {tick}"
         );
-        let delivered = motor.advance(expected, (-LIMIT, LIMIT), DT, 0.002).unwrap();
+        let delivered = motor.advance(
+            FiniteCurrent::try_new(Current::from_amps(expected)).unwrap(),
+            authority,
+            dt,
+            lag,
+        );
         assert!(
-            (row.current - delivered.mean).abs() < 1e-10,
+            (row.current - delivered.mean().as_amps()).abs() < 1e-10,
             "motor at tick {tick}"
         );
         peak = peak.max(expected.abs());

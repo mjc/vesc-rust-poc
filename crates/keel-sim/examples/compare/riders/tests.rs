@@ -1,5 +1,9 @@
 use super::*;
 use crate::{Maneuver, START};
+use keel_sim::{
+    AppliedLoads, Plant, PlantState,
+    units::{Angle, AngularVelocity, Force, Speed, Torque},
+};
 
 fn request() -> Case {
     Case {
@@ -10,8 +14,13 @@ fn request() -> Case {
 
 #[test]
 fn moving_base_changes_only_the_feedback_and_open_loop_keeps_the_request() {
-    let m = Model::default();
-    let apply = |variant, body| Rider::new(variant).loads(request(), START, body, m).ankle;
+    let plant = Plant::default_fixture();
+    let apply = |variant, body| {
+        Rider::new(variant)
+            .loads(request(), START, body, plant)
+            .ankle()
+            .as_newton_meters()
+    };
     let input = apply(Profile::Original, (0., 0.));
     let leaning = (0.1, -0.05);
     let raw = apply(Profile::Original, leaning) - input;
@@ -22,16 +31,19 @@ fn moving_base_changes_only_the_feedback_and_open_loop_keeps_the_request() {
     // opposing motor torque. Compare the rider accelerations against a
     // stationary-motor control using the full plant equations.
     let response = |torque, motor| {
-        m.evaluate(
-            keel_sim::State::default(),
-            Loads {
-                ankle: torque,
-                force: 0.,
-                motor,
-            },
-        )
-        .unwrap()
-        .rider
+        plant
+            .evaluate(
+                PlantState::at_rest(),
+                AppliedLoads::try_new(
+                    Torque::from_newton_meters(motor),
+                    Torque::from_newton_meters(torque),
+                    Force::ZERO,
+                )
+                .unwrap(),
+            )
+            .unwrap()
+            .rider()
+            .as_radians_per_second_squared()
     };
     let scaled = apply(Profile::Reduced, leaning) - input;
     assert!((response(scaled, -scaled) - response(raw, 0.)).abs() < 1e-10);
@@ -44,11 +56,11 @@ fn smoothing_the_input_preserves_angular_impulse_in_both_directions() {
             direction: sign,
             ..request()
         };
-        let m = Model::default();
+        let plant = Plant::default_fixture();
         let trace = |profile| {
             let mut r = Rider::new(profile);
             (START..=c.release())
-                .map(|k| r.loads(c, k, (0., 0.), m).ankle)
+                .map(|k| r.loads(c, k, (0., 0.), plant).ankle().as_newton_meters())
                 .collect::<Vec<_>>()
         };
         let step = trace(Profile::Original);
@@ -62,11 +74,14 @@ fn smoothing_the_input_preserves_angular_impulse_in_both_directions() {
 
 #[test]
 fn activation_has_memory_and_a_torque_bound_is_symmetric() {
-    let m = Model::default();
+    let plant = Plant::default_fixture();
     let mut lag = Rider::new(Profile::Lag);
     let mut total = 0.;
     for k in START..request().release() + 500 {
-        let command = lag.loads(request(), k, (0., 0.), m).ankle;
+        let command = lag
+            .loads(request(), k, (0., 0.), plant)
+            .ankle()
+            .as_newton_meters();
         if k == START {
             assert!(command > 0. && command < 1.);
         }
@@ -78,7 +93,10 @@ fn activation_has_memory_and_a_torque_bound_is_symmetric() {
     assert!((total - 0.7 * 0.35 * 3_f64.to_radians() * 70. * 9.81).abs() < 1e-8);
     for sign in [-1., 1.] {
         let mut capped = Rider::new(Profile::Capped);
-        let torque = capped.loads(request(), START, (sign, 0.), m).ankle;
+        let torque = capped
+            .loads(request(), START, (sign, 0.), plant)
+            .ankle()
+            .as_newton_meters();
         assert!((torque + sign * 70. * 9.81 * 0.05).abs() < 1e-10);
     }
 }
@@ -132,22 +150,25 @@ fn release_delta_speed_is_relative_to_travel_not_the_sign_of_the_axle() {
 
 #[test]
 fn moving_the_axle_under_the_rider_need_not_move_the_center_of_mass() {
-    let model = Model::default();
-    let mut s = keel_sim::State {
-        speed: 7.,
-        rider_rate: -0.25,
-        ..keel_sim::State::default()
-    };
-    s.speed += 0.25 * model.rider_mass / model.mass;
-    assert!((com_speed(s, model) - 7.).abs() < 1e-12);
-    s.rider = core::f64::consts::FRAC_PI_2;
-    assert!((com_speed(s, model) - s.speed).abs() < 1e-12);
+    let plant = Plant::default_fixture();
+    let mut s = PlantState::at_rest()
+        .try_with_speed(Speed::from_meters_per_second(
+            7. + 0.25 * plant.rider().mass().as_kilograms() / plant.total_mass().as_kilograms(),
+        ))
+        .unwrap()
+        .try_with_rider_rate(AngularVelocity::from_radians_per_second(-0.25))
+        .unwrap();
+    assert!((com_speed(s, plant) - 7.).abs() < 1e-12);
+    s = s
+        .try_with_rider(Angle::from_radians(core::f64::consts::FRAC_PI_2))
+        .unwrap();
+    assert!((com_speed(s, plant) - s.speed().as_meters_per_second()).abs() < 1e-12);
 }
 
 #[test]
 fn release_impulse_matches_external_contact_forces() {
     let c = request();
-    let m = c.model();
+    let plant = c.plant();
     let mut rows = Vec::new();
     let mut motion = Motion::default();
     let score = trial::<2, 0>(c, Mode::Keel, Profile::Original, |r| {
@@ -158,11 +179,16 @@ fn release_impulse_matches_external_contact_forces() {
     });
     assert!(score.exit.is_none());
     assert_eq!(rows.len(), 501);
+    let wheel_inertia = plant.board().wheel_inertia().as_kilogram_meters_squared();
+    let radius = plant.board().radius().as_meters();
     let expected: f64 = rows
         .windows(2)
         .map(|w| {
-            let wheel = m.wheel_inertia * (w[1].state.speed - w[0].state.speed) / m.radius.powi(2);
-            ((w[0].current * crate::KT / m.radius + w[0].force) * DT - wheel).abs()
+            let wheel = wheel_inertia
+                * (w[1].state.speed().as_meters_per_second()
+                    - w[0].state.speed().as_meters_per_second())
+                / radius.powi(2);
+            ((w[0].current * crate::KT / radius + w[0].force) * DT - wheel).abs()
         })
         .sum();
     assert!(expected > 1.);
@@ -180,16 +206,26 @@ fn scaling_every_term_holds_the_ratio_between_request_and_correction() {
             mass: total,
             ..request()
         };
-        let m = c.model();
-        let fixed = m.rider_inertia + m.rider_mass * m.height.powi(2);
-        let translation = m.mass + m.wheel_inertia / m.radius.powi(2);
-        let ratio = 1. - (m.rider_mass * m.height).powi(2) / (translation * fixed);
-        let original = |profile, body| Rider::new(profile).loads(c, START, body, m).ankle;
+        let plant = c.plant();
+        let rider_mass = plant.rider().mass().as_kilograms();
+        let height = plant.rider().height().as_meters();
+        let radius = plant.board().radius().as_meters();
+        let fixed =
+            plant.rider().inertia().as_kilogram_meters_squared() + rider_mass * height.powi(2);
+        let translation = plant.total_mass().as_kilograms()
+            + plant.board().wheel_inertia().as_kilogram_meters_squared() / radius.powi(2);
+        let ratio = 1. - (rider_mass * height).powi(2) / (translation * fixed);
+        let original = |profile, body| {
+            Rider::new(profile)
+                .loads(c, START, body, plant)
+                .ankle()
+                .as_newton_meters()
+        };
         for body in [(0., 0.), (0.01, -0.3), (-0.02, 0.2)] {
             let base = original(Profile::Original, body);
             let all = original(Profile::AllReduced, body);
             let matched = original(Profile::InertiaMatched, body);
-            assert!((all - base * Profile::Reduced.feedback(m)).abs() < 1e-10);
+            assert!((all - base * Profile::Reduced.feedback(plant)).abs() < 1e-10);
             assert!((matched - ratio * all).abs() < 1e-10);
         }
     }
@@ -211,10 +247,9 @@ fn the_full_window_includes_both_edges_of_the_ramp() {
         };
         let row = Row {
             tick,
-            state: keel_sim::State {
-                speed: CRUISE + change,
-                ..keel_sim::State::default()
-            },
+            state: PlantState::at_rest()
+                .try_with_speed(Speed::from_meters_per_second(CRUISE + change))
+                .unwrap(),
             current: 0.,
             request: 0.,
             force: 0.,

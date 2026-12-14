@@ -17,5 +17,8 @@ test = true
 name = "turns"
 test = true
 
+[dependencies]
+vescpkg-rs-units = { path = "../vescpkg-rs-units", features = ["std"] }
+
 [dev-dependencies]
 keel-core = { path = "../keel-core" }

@@ -53,7 +53,7 @@ fn delayed_stiffness_drives_slow_rocking_even_though_it_damps_fast_motion() {
 fn sample(tick: u32) -> Row {
     Row {
         tick,
-        state: keel_sim::State::default(),
+        state: keel_sim::PlantState::at_rest(),
         request: 0.,
         current: 0.,
         ankle: 0.,
@@ -64,6 +64,7 @@ fn sample(tick: u32) -> Row {
 
 #[test]
 fn release_compares_against_the_same_coast_and_keeps_both_impulse_signs() {
+    use keel_sim::units::Speed;
     let case = Case {
         maneuver: Maneuver::Accelerate,
         ..Case::default()
@@ -71,7 +72,10 @@ fn release_compares_against_the_same_coast_and_keeps_both_impulse_signs() {
     let coast: Vec<_> = (0..TICKS)
         .map(|t| {
             let mut row = sample(t);
-            row.state.speed = f64::from(t) * DT;
+            row.state = row
+                .state
+                .try_with_speed(Speed::from_meters_per_second(f64::from(t) * DT))
+                .unwrap();
             row.accel = 1.;
             row.ankle = 7.;
             row
@@ -83,33 +87,47 @@ fn release_compares_against_the_same_coast_and_keeps_both_impulse_signs() {
             row.ankle += 3.;
         }
         if row.tick == case.release() {
-            row.state.speed += 0.5;
+            row.state = row
+                .state
+                .try_with_speed(Speed::from_meters_per_second(
+                    row.state.speed().as_meters_per_second() + 0.5,
+                ))
+                .unwrap();
         }
         if (case.release()..case.release() + 500).contains(&row.tick) {
             row.accel += if row.tick % 2 == 0 { 1. } else { -1. };
         }
     }
-    let m = paired(case.model(), &actual, &coast, case.release()).unwrap();
+    let m = paired(case.plant(), &actual, &coast, case.release()).unwrap();
     assert!((m.delta_speed - 0.5).abs() < 1e-10);
     assert!((m.absolute - 85.).abs() < 1e-9);
     assert!(m.signed.abs() < 1e-9);
     assert!((m.effort - 3.).abs() < 1e-10);
-    assert!(paired(case.model(), &actual, &coast[..500], case.release()).is_none());
-    assert!(paired(case.model(), &actual[..500], &coast, case.release()).is_none());
+    assert!(paired(case.plant(), &actual, &coast[..500], case.release()).is_none());
+    assert!(paired(case.plant(), &actual[..500], &coast, case.release()).is_none());
 }
 
 #[test]
 fn along_track_speed_includes_the_rider_on_a_grade() {
-    let model = Model {
-        grade: 0.12,
-        ..Model::default()
+    use keel_sim::{
+        GradeAngle, GradeProfile, TerrainProfile,
+        units::{Angle, AngularVelocity, Distance, Speed},
     };
+    let grade = GradeAngle::try_new(Angle::from_radians(0.12)).unwrap();
+    let plant = Plant::default_fixture()
+        .with_terrain(TerrainProfile::from_grade(GradeProfile::constant(grade)));
     let mut row = sample(0);
-    row.state.rider_rate = 0.78;
-    row.state.rider = 0.05;
-    row.state.speed = 3.;
+    row.state = keel_sim::PlantState::try_new(
+        Distance::ZERO,
+        Speed::from_meters_per_second(3.),
+        Angle::ZERO,
+        AngularVelocity::ZERO,
+        Angle::from_radians(0.05),
+        AngularVelocity::from_radians_per_second(0.78),
+    )
+    .unwrap();
     let expected = 3. + 70. / 85. * 0.78 * 0.17_f64.cos();
-    assert!((along_track(model, row) - expected).abs() < 1e-10);
+    assert!((along_track(plant, row) - expected).abs() < 1e-10);
 }
 
 #[test]
@@ -136,17 +154,20 @@ fn crossing_a_feature_does_not_make_a_later_exit_a_completion() {
         maneuver: Maneuver::Coast,
         ..Case::default()
     };
-    let model = Terrain::Rise.model(case);
+    let plant = Terrain::Rise.model(case);
     let mut row = sample(101);
-    row.state.x = 6.;
+    row.state = row
+        .state
+        .try_with_position(keel_sim::units::Distance::from_meters(6.))
+        .unwrap();
     let trace = Trace {
         score: Score {
-            exit: Some((101, keel_sim::Exit::Angle)),
+            exit: Some((101, crate::Exit::Angle)),
             ..Score::default()
         },
         rows: (0..101).map(sample).chain([row]).collect(),
     };
-    let csv = trace.outcome(case, model, None);
+    let csv = trace.outcome(case, plant, None);
     let fields: Vec<_> = csv.split(',').collect();
     assert_eq!(fields.len(), 16);
     assert_eq!(fields[0], "Angle@202ms");
@@ -157,25 +178,36 @@ fn crossing_a_feature_does_not_make_a_later_exit_a_completion() {
 // Prescribed motion with the same sensor and actuator delays as trial_on.
 // Use the mean torque actually applied to the deck over each angle increment.
 fn delivered_work(law: Law, period: u32) -> f64 {
+    use keel_sim::{
+        CurrentAuthority, FiniteCurrent, MotorLag, TimeStep,
+        units::{Angle, AngularVelocity, Current, Distance, Seconds, Speed},
+    };
     let mut rig = crate::Experiment::<2, 0>::default();
     let omega = TAU / (f64::from(period) * DT);
+    let dt = TimeStep::try_new(Seconds::from_seconds(DT)).unwrap();
+    let lag = MotorLag::try_new(Seconds::from_seconds(0.002)).unwrap();
+    let authority = CurrentAuthority::symmetric(Current::from_amps(crate::LIMIT)).unwrap();
+    let plant = Plant::default_fixture();
     let mut energy = 0.;
     for tick in 0..5000 + period {
         let phase = omega * f64::from(tick) * DT;
-        let state = keel_sim::State {
-            deck: 0.002 * phase.sin(),
-            deck_rate: 0.002 * omega * phase.cos(),
-            ..keel_sim::State::default()
-        };
-        let iq = rig.command(tick, state, Model::default(), Mode::Impedance(law));
+        let deck = Angle::from_radians(0.002 * phase.sin());
+        let state = keel_sim::PlantState::try_new(
+            Distance::ZERO,
+            Speed::ZERO,
+            deck,
+            AngularVelocity::from_radians_per_second(0.002 * omega * phase.cos()),
+            Angle::ZERO,
+            AngularVelocity::ZERO,
+        )
+        .unwrap();
+        let iq = rig.command(tick, state, plant, Mode::Impedance(law));
         assert!(iq.abs() < crate::LIMIT);
-        let delivered = rig
-            .motor
-            .advance(iq, (-crate::LIMIT, crate::LIMIT), DT, 0.002)
-            .unwrap();
+        let request = FiniteCurrent::try_new(Current::from_amps(iq)).unwrap();
+        let delivered = rig.motor.advance(request, authority, dt, lag);
         if tick >= 5000 {
             let next = 0.002 * (phase + omega * DT).sin();
-            energy -= crate::KT * delivered.mean * (next - state.deck);
+            energy -= crate::KT * delivered.mean().as_amps() * (next - deck.as_radians());
         }
     }
     energy
@@ -214,7 +246,7 @@ fn delayed_graded_requests_reflect_through_the_entire_control_loop() {
             assert!(a.rows.iter().any(|r| r.current.abs() > 0.1));
             for (f, r) in a.rows.iter().zip(b.rows) {
                 assert!((f.current + r.current).abs() < 1e-9);
-                assert!((f.state.deck + r.state.deck).abs() < 1e-9);
+                assert!((f.state.deck().as_radians() + r.state.deck().as_radians()).abs() < 1e-9);
             }
         }
     }
@@ -227,16 +259,16 @@ fn a_quiet_deck_can_hide_continued_acceleration_on_a_grade() {
         rider_rate_gain: 0.1,
         ..Case::default()
     };
-    let model = Terrain::Uphill.model(case);
+    let plant = Terrain::Uphill.model(case);
     let mode = Mode::Study(Policy::Support, Stress::Clean);
-    let original = Trace::run::<10>(case, mode, Profile::Original, model);
-    let reduced = Trace::run::<10>(case, mode, Profile::Reduced, model);
+    let original = Trace::run::<10>(case, mode, Profile::Original, plant);
+    let reduced = Trace::run::<10>(case, mode, Profile::Reduced, plant);
     for trace in [&original, &reduced] {
         assert!(trace.score.exit.is_none());
         let tail = &trace.rows[trace.rows.len() - 250..];
         assert!(
             tail.iter()
-                .all(|r| r.state.deck_rate.to_degrees().abs() < 0.2)
+                .all(|r| r.state.deck_rate().as_degrees_per_second().abs() < 0.2)
         );
     }
     assert!(original.final_acceleration().abs() < 0.05);
@@ -252,15 +284,15 @@ fn the_same_rider_can_damp_a_small_perturbation_and_fail_the_climb() {
         ..Case::default()
     };
     let mode = Mode::Study(Policy::Support, Stress::Clean);
-    let probe = Trace::run::<40>(case, mode, Profile::Reduced, case.model());
+    let probe = Trace::run::<40>(case, mode, Profile::Reduced, case.plant());
     assert!(probe.score.exit.is_none());
     assert!(
         probe.rows.iter().rev().take(250).all(|r| r
             .state
-            .rider
+            .rider()
             .abs()
-            .max(r.state.deck.abs())
-            .to_degrees()
+            .max(r.state.deck().abs())
+            .as_degrees()
             < 0.001)
     );
     let climb = Case {
@@ -271,27 +303,25 @@ fn the_same_rider_can_damp_a_small_perturbation_and_fail_the_climb() {
     let baseline = Trace::run::<40>(climb, Mode::Keel, Profile::Reduced, slope);
     let support = Trace::run::<40>(climb, mode, Profile::Reduced, slope);
     assert!(support.score.exit.unwrap().0 < baseline.score.exit.unwrap().0);
-    assert!(matches!(
-        support.score.exit,
-        Some((_, keel_sim::Exit::Angle))
-    ));
+    assert!(matches!(support.score.exit, Some((_, crate::Exit::Angle))));
 }
 
 #[test]
 fn forward_inputs_preserve_separate_masses_and_geometry_on_a_rise() {
     let setup = Forward::parse(["65", "12", "0.94", "0.128"]).unwrap();
     let case = setup.case();
-    let model = setup.model(Terrain::Rise, case);
+    let plant = setup.plant(Terrain::Rise, case);
     assert!((case.direction - 1.).abs() < 1e-12);
     assert!((case.mass - 77.).abs() < 1e-12);
-    assert!((model.mass - 77.).abs() < 1e-12);
-    assert!((model.rider_mass - 65.).abs() < 1e-12);
-    assert!((model.height - 0.94).abs() < 1e-12);
-    assert!((model.radius - 0.128).abs() < 1e-12);
-    assert!(model.feature.unwrap().center > 0.);
-    let trace = Trace::run::<10>(case, Mode::Predictive, Profile::Reduced, model);
+    assert!((plant.total_mass().as_kilograms() - 77.).abs() < 1e-12);
+    assert!((plant.rider().mass().as_kilograms() - 65.).abs() < 1e-12);
+    assert!((plant.board().mass().as_kilograms() - 12.).abs() < 1e-12);
+    assert!((plant.rider().height().as_meters() - 0.94).abs() < 1e-12);
+    assert!((plant.board().radius().as_meters() - 0.128).abs() < 1e-12);
+    assert!(plant.terrain().feature().unwrap().center().as_meters() > 0.);
+    let trace = Trace::run::<10>(case, Mode::Predictive, Profile::Reduced, plant);
     assert!(trace.score.peak_shift > 0.);
-    assert!(trace.release(case, model).is_some());
+    assert!(trace.release(case, plant).is_some());
 }
 
 #[test]
