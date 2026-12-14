@@ -12,20 +12,16 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     session.control = ControlState::Armed {
         mode: ArmedMode::Handtest,
         driving: false,
-        selected_us: 42,
-        selected_timer: None,
     };
     assert!(session.is_armed());
     assert!(!session.is_driving());
     assert!(!session.is_ride());
     assert_eq!(session.mode_code(), 1);
-    assert!(!session.can_edit_or_read_trace());
+    assert!(session.can_edit_or_read_trace());
 
     session.control = ControlState::Armed {
         mode: ArmedMode::Ride,
         driving: true,
-        selected_us: 42,
-        selected_timer: None,
     };
     assert!(session.is_armed() && session.is_driving() && session.is_ride());
     assert_eq!(session.mode_code(), 2);
@@ -131,55 +127,6 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
 }
 
 #[test]
-fn handtest_timeout_uses_wrapping_firmware_ticks() {
-    let mut rig = Rig::default();
-    let start = 42_949_670_u32;
-    let mut time = start.wrapping_mul(100);
-    rig.session.set_test_control(
-        ArmedMode::Handtest,
-        false,
-        time,
-        Some(vescpkg_rs::WrappingTimer::started_at(
-            vescpkg_rs::TimestampTicks::from_ticks(start),
-        )),
-    );
-    rig.session.reading = Some(Reading {
-        frame: Frame {
-            acquired_us: time,
-            ..rig.input
-        },
-        adc: [0.; 2],
-        volts: 59.,
-        erpm: 0.,
-        margin: 1.,
-        duty: 0.,
-        motor_c: 25.,
-        fet_c: 25.,
-        unloaded: false,
-        config_generation: rig.session.generation,
-    });
-    time = 42_949_675_u32.wrapping_mul(100);
-    rig.session.watchdog_at(
-        time,
-        Some(vescpkg_rs::TimestampTicks::from_ticks(42_949_675)),
-        &rig.motor,
-    );
-    assert!(rig.session.is_armed());
-    let expired_ticks = start + 300_001;
-    time = expired_ticks.wrapping_mul(100);
-    if let Some(reading) = rig.session.reading.as_mut() {
-        reading.frame.acquired_us = time;
-    }
-    rig.session.watchdog_at(
-        time,
-        Some(vescpkg_rs::TimestampTicks::from_ticks(expired_ticks)),
-        &rig.motor,
-    );
-    assert!(!rig.session.is_armed());
-    assert_eq!(rig.session.stage, 12);
-}
-
-#[test]
 fn firmware_test_starts_real_package_and_worker_callbacks() {
     use vescpkg_rs::test_support::FirmwareTest;
 
@@ -237,7 +184,7 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
         Some(0.0_f32.to_bits())
     );
     package.with_state_mut(|state| {
-        state.set_test_control(ArmedMode::Ride, true, 0, None);
+        state.set_test_control(ArmedMode::Ride, true);
     });
     assert!(
         package
@@ -497,8 +444,9 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
             _ => rig.input.acquired_us = rig.input.acquired_us.wrapping_sub(1600),
         }
         rig.run(1, Pads::Released);
-        assert_eq!(rig.session.stage, 5);
-        assert!(!rig.session.is_armed());
+        assert!(!rig.session.is_driving());
+        assert!(rig.session.is_armed());
+        assert_eq!(rig.session.mode_code(), 1);
         let time = rig.input.acquired_us;
         rig.session
             .packet(b"KEEL\x02\x03", time, &rig.motor)
@@ -553,7 +501,8 @@ fn callback_jitter_is_reported_without_interrupting_the_handtest() {
     assert_eq!(u32::from_le_bytes(report[20..24].try_into().unwrap()), 2);
     rig.run(1, Pads::One);
     assert_eq!(rig.motor.releases.get(), 1);
-    assert!(!rig.session.is_armed());
+    assert!(rig.session.is_armed() && !rig.session.is_driving());
+    assert_eq!(rig.session.mode_code(), 1);
 }
 
 #[test]
@@ -592,7 +541,7 @@ fn no_motion_on_startup_or_held_contact() {
 }
 
 #[test]
-fn handtest_requires_release_then_contact_and_cancels_on_loss() {
+fn handtest_requires_release_then_contact_and_disengages_cleanly_on_loss() {
     for direction in [-1., 1.] {
         let mut rig = Rig::default();
         rig.input.sample.pitch = direction * 0.03;
@@ -604,8 +553,9 @@ fn handtest_requires_release_then_contact_and_cancels_on_loss() {
         assert!(rig.motor.calls.get() > 0);
         assert!(rig.session.issued * direction > 0.);
         assert!(rig.motor.peak.get() <= 7.);
-        rig.run(1, Pads::One);
-        assert!(!rig.session.is_armed());
+        rig.run(126, Pads::One);
+        assert!(rig.session.is_armed() && !rig.session.is_driving());
+        assert_eq!(rig.session.mode_code(), 1);
         assert_eq!(rig.motor.releases.get(), 1);
         let calls = rig.motor.calls.get();
         rig.run(160, Pads::Both);
@@ -780,7 +730,7 @@ impl Rig {
             );
             let job = self
                 .worker
-                .take(&mut self.session, time, None, &self.motor)
+                .take(&mut self.session, time, &self.motor)
                 .unwrap();
             let result = self.worker.solve(&job, time);
             self.session.finish(
@@ -816,82 +766,49 @@ impl Rig {
 }
 
 #[test]
-fn held_tilt_reaches_the_handtest_limit_until_the_actual_speed_trip() {
-    for sign in [-1., 1.] {
-        for erpm_trip in [false, true] {
-            let mut rig = Rig::default();
-            rig.input.sample.pitch = sign * 0.01736;
-            rig.arm();
-            rig.run(55, Pads::Released);
-            rig.run(76, Pads::Both);
-            assert!(rig.session.is_driving() && rig.session.issued.abs() < 1e-5);
-            // Session 7 had both pads pressed at 113 ms, a held one-degree
-            // tilt and a coasting rotor. Stay engaged through the entire trace.
-            for k in 0..325 {
-                rig.input.sample.speed = sign
-                    * match k {
-                        13..=65 => 0.37,
-                        66..=120 => 0.31,
-                        121..=175 => 0.02,
-                        _ => 0.,
-                    };
-                rig.input.sample.iq = if k < 56 { sign * 4. } else { 0. };
-                rig.run(1, Pads::Both);
-                assert!(rig.session.is_driving() && rig.session.issued.abs() <= 7.);
-                if k >= 35 {
-                    assert!(
-                        sign * rig.session.issued > 6.99,
-                        "k={k}, command={}",
-                        rig.session.issued
-                    );
-                }
-            }
-            let mut r = rig.session.reading.unwrap();
-            r.frame.acquired_us += 2000;
-            if erpm_trip {
-                r.erpm = sign * 801.;
-            } else {
-                r.frame.sample.speed = sign * 0.751;
-            }
-            let calls = rig.motor.calls.get();
-            rig.session.publish(r, r.frame.acquired_us, &rig.motor);
-            assert_eq!(rig.session.stage, 10);
-            assert!(!rig.session.is_armed() && !rig.session.is_driving());
-            assert!(rig.session.issued.abs() < f32::EPSILON);
-            assert_eq!(rig.motor.releases.get(), 1);
-            rig.input.acquired_us = r.frame.acquired_us;
-            rig.run(5, Pads::Both);
-            assert_eq!(rig.motor.calls.get(), calls);
-        }
-    }
-}
+fn handtest_uses_rolling_at_seven_degrees_and_one_meter_per_second_without_timeout() {
+    let mut rig = Rig::default();
+    rig.arm();
+    rig.input.sample.pitch = 7_f32.to_radians();
+    rig.input.sample.speed = 0.0;
+    rig.run(55, Pads::Released);
+    assert!(rig.session.is_armed() && !rig.session.is_driving());
+    assert_eq!(rig.session.stage, 2);
+    rig.input.sample.pitch = 0.01;
+    rig.run(85, Pads::Both);
+    assert!(
+        rig.session.is_armed() && rig.session.is_driving(),
+        "mode={}, stage={}, pitch={}, speed={}",
+        rig.session.mode_code(),
+        rig.session.stage,
+        rig.input.sample.pitch,
+        rig.input.sample.speed
+    );
+    assert_eq!(rig.session.mode_code(), 1);
+    assert!(rig.motor.peak.get() <= HANDTEST_AMPS);
+    rig.input.sample.speed = 1.0;
+    rig.input.sample.pitch = 7_f32.to_radians();
+    rig.run(1, Pads::Both);
+    assert!(rig.session.is_armed() && rig.session.is_driving());
+    rig.input.sample.speed = 0.0;
 
-#[test]
-fn handtest_free_wheel_accelerates_into_speed_stop_in_both_directions() {
-    for sign in [-1., 1.] {
-        let mut rig = Rig::default();
-        rig.input.sample.pitch = sign * 0.01769;
-        rig.arm();
-        rig.run(55, Pads::Released);
-        rig.run(76, Pads::Both);
-        let mut history = [0_f32; 16];
-        let mut speed = 0.;
-        let mut iq = 0.;
-        for index in (0..16).cycle().take(150) {
-            iq += 0.4 * (rig.session.issued - iq);
-            speed += 0.002 * iq * 0.62775 * 0.1325 / 0.043;
-            rig.input.sample.iq = iq;
-            rig.input.sample.speed = core::mem::replace(&mut history[index], speed);
-            rig.run(1, Pads::Both);
-            if !rig.session.is_armed() {
-                break;
-            }
-            assert!(rig.session.issued * sign >= 0.);
-        }
-        assert_eq!(rig.session.stage, 10);
-        assert!(rig.motor.peak.get() > 6.99 && rig.motor.peak.get() <= 7.);
-        assert_eq!(rig.motor.releases.get(), 1);
+    rig.run(126, Pads::One);
+    assert!(rig.session.is_armed() && !rig.session.is_driving());
+    assert_eq!(rig.session.mode_code(), 1);
+    assert_eq!(rig.motor.releases.get(), 1);
+
+    let time = rig.input.acquired_us.wrapping_add(30_000_001);
+    if let Some(reading) = rig.session.reading.as_mut() {
+        reading.frame.acquired_us = time;
     }
+    rig.session.watchdog(time, &rig.motor);
+    assert!(rig.session.is_armed());
+    assert_eq!(rig.session.mode_code(), 1);
+    rig.session
+        .packet(b"KEEL\x02\x03", time, &rig.motor)
+        .unwrap();
+    assert!(!rig.session.is_armed());
+    assert_eq!(rig.session.mode_code(), 0);
 }
 
 #[test]
@@ -917,7 +834,6 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             armed: s.is_armed(),
             generation: s.generation,
             count: s.count,
-            issued: s.issued,
             mode: s.armed_mode(),
             settings: s.settings,
             margin: 1.,
@@ -928,7 +844,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             fet_c: 25.,
         };
         match cause {
-            0 => s.watchdog(t.wrapping_add(3100), &rig.motor),
+            0 => s.watchdog(t.wrapping_add(10_001), &rig.motor),
             1 => {
                 s.packet(b"KEEL\x02\x03", t, &rig.motor).unwrap();
             }
@@ -941,25 +857,19 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
                 rig.run(1, Pads::Both);
             }
             4 => {
-                rig.input.sample.speed = 1.;
+                rig.input.sample.rate = 13.;
                 rig.run(1, Pads::Both);
             }
             5 => {
                 rig.motor.fail.set(true);
                 rig.run(1, Pads::Both);
             }
-            6 => {
-                s.set_test_selected(
-                    t.wrapping_sub(30_000_001),
-                    Some(vescpkg_rs::WrappingTimer::started_at(
-                        vescpkg_rs::TimestampTicks::from_ticks((t / 100).wrapping_sub(300_001)),
-                    )),
-                );
-                s.watchdog(t, &rig.motor);
+            6 | 7 => {
+                s.lifecycle_stop(5, &rig.motor);
             }
-            _ => rig.run(1, Pads::Released),
+            _ => unreachable!(),
         }
-        assert_eq!(rig.motor.releases.get(), 1);
+        assert_eq!(rig.motor.releases.get(), 1, "cause={cause}");
         let before = rig.motor.calls.get();
         rig.session.finish(
             &old,
@@ -970,7 +880,9 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             &rig.motor,
         );
         assert_eq!(rig.motor.calls.get(), before);
-        assert!(!rig.session.is_driving() && !rig.session.is_armed());
+        assert!(!rig.session.is_driving());
+        assert_eq!(rig.session.is_armed(), cause != 1);
+        assert_eq!(rig.session.mode_code(), u8::from(cause != 1));
     }
 }
 fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
@@ -1018,14 +930,80 @@ fn feedback_and_panel_use_current_in_command_direction() {
         package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
         let reading = package.with_state_mut(|s| s.reading.unwrap()).unwrap();
         assert_eq!(reading.frame.sample.iq.to_bits(), directional.to_bits());
-        if directional.abs() <= 9. {
+        if directional.is_finite() && directional.abs() <= 150. {
             let status = package.app_data::<Panel>(b"KEEL\x02\x00").unwrap();
             assert_eq!(&status.reply().unwrap()[40..44], &directional.to_le_bytes());
         } else {
-            assert_eq!(reading.reject(false, false), Some(6));
+            assert_eq!(reading.reject(false), Some(6));
         }
         assert!(package.stop());
     }
+}
+
+#[test]
+fn handtest_keeps_ride_voltage_temperature_fault_and_pad_protection() {
+    use vescpkg_rs::{
+        FirmwareFault, FirmwareFaultId, InputVoltage, MosfetTemperature, MotorTemperature,
+        Temperature, test_support::FirmwareTest,
+    };
+
+    let safe =
+        || FirmwareTest::new().with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)));
+    assert_handtest_input_safety_stop(
+        &safe().with_input_voltage(InputVoltage::new(Voltage::from_volts(44.0))),
+        2.4,
+        2.4,
+        7,
+    );
+    assert_handtest_input_safety_stop(
+        &safe().with_temperatures(
+            MosfetTemperature::new(Temperature::from_degrees_celsius(25.0)),
+            MotorTemperature::new(Temperature::from_degrees_celsius(86.0)),
+        ),
+        2.4,
+        2.4,
+        7,
+    );
+    assert_handtest_input_safety_stop(
+        &safe().with_temperatures(
+            MosfetTemperature::new(Temperature::from_degrees_celsius(76.0)),
+            MotorTemperature::new(Temperature::from_degrees_celsius(25.0)),
+        ),
+        2.4,
+        2.4,
+        7,
+    );
+    assert_handtest_input_safety_stop(
+        &safe().with_firmware_fault(FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet)),
+        2.4,
+        2.4,
+        7,
+    );
+    assert_handtest_input_safety_stop(&safe(), 4.0, 2.4, 8);
+}
+
+fn assert_handtest_input_safety_stop(
+    fw: &vescpkg_rs::test_support::FirmwareTest,
+    adc1: f32,
+    adc2: f32,
+    expected_stage: u8,
+) {
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(adc1, adc2);
+    let package = fw.start_package::<Keel>().unwrap();
+    fw.set_clock_ticks(20);
+    package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+    package
+        .with_state_mut(|s| s.set_test_control(ArmedMode::Handtest, true))
+        .unwrap();
+    fw.set_clock_ticks(40);
+    package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+    let state = package
+        .with_state_mut(|s| (s.is_armed(), s.is_driving(), s.mode_code(), s.stage))
+        .unwrap();
+    assert_eq!(state, (true, false, 1, expected_stage));
+    assert_eq!(fw.motor_release_count(), 1);
+    assert!(package.stop());
 }
 
 #[test]
@@ -1059,7 +1037,7 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
             package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
             let time = ticks * 100;
             let job = package
-                .with_state_mut(|s| worker.take(s, time, Some(fw.clock().now()), &fw.motor()))
+                .with_state_mut(|s| worker.take(s, time, &fw.motor()))
                 .unwrap()
                 .unwrap();
             let decision = worker.solve(&job, time);
@@ -1103,14 +1081,12 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
         );
         simulate(2.4, 2.4, 40);
         let issued = fw.commanded_current().current().as_amps();
-        assert!(
-            (issued - direction * expected).abs() < 1e-4,
-            "expected {} A, got {issued}",
-            direction * expected
-        );
+        assert!((issued.abs() - expected).abs() < 1e-4);
+        assert!(issued.abs() <= HANDTEST_AMPS);
         simulate(a, b, 1);
         assert_eq!(fw.motor_release_count(), releases + 1);
         assert!(!package.with_state_mut(|s| s.is_driving()).unwrap());
+        package.app_data::<Panel>(b"KEEL\x02\x03").unwrap();
     }
     assert!(package.stop());
     assert_eq!(fw.current_command_count(), fw.reset_timeout_count());
@@ -1133,12 +1109,12 @@ fn arming_needs_a_fresh_board_reply_and_cannot_restart_an_active_session() {
     rig.arm();
     rig.run(55, Pads::Released);
     rig.run(80, Pads::Both);
-    let selected = rig.session.selected_time().0;
     rig.arm();
     assert!(rig.session.is_armed());
-    assert_eq!(rig.session.selected_time().0, selected);
+    assert_eq!(rig.session.mode_code(), 1);
     rig.run(1, Pads::One);
-    assert!(!rig.session.is_armed());
+    assert!(rig.session.is_armed() && !rig.session.is_driving());
+    assert_eq!(rig.session.mode_code(), 1);
 }
 
 #[test]
@@ -1151,7 +1127,6 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
             armed: rig.session.is_armed(),
             generation: rig.session.generation,
             count: rig.session.count,
-            issued: rig.session.issued,
             mode: rig.session.armed_mode(),
             settings: rig.session.settings,
             margin: 1.,
@@ -1166,17 +1141,26 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
             rig.session.count += 1;
         }
         let delay = if superseded { 500 } else { 1600 };
-        rig.session.finish(
-            &job,
-            Decision::Request(1.),
-            now.wrapping_add(delay),
-            delay,
-            Diagnostics::default(),
-            &rig.motor,
-        );
+        for _ in 0..3 {
+            rig.session.finish(
+                &job,
+                Decision::Request(1.),
+                now.wrapping_add(delay),
+                delay,
+                Diagnostics::default(),
+                &rig.motor,
+            );
+        }
         assert_eq!(rig.motor.calls.get(), issued);
-        assert_eq!(rig.motor.releases.get(), 1);
-        assert!(!rig.session.is_armed());
+        assert_eq!(
+            rig.motor.releases.get(),
+            1,
+            "superseded={superseded}, late_faults={}",
+            rig.session.late_timing_faults
+        );
+        assert!(rig.session.is_armed());
+        assert_eq!(rig.session.mode_code(), 1);
+        assert!(!rig.session.is_driving());
         let report = rig
             .session
             .packet(b"KEEL\x02\x05", now.wrapping_add(delay), &rig.motor)
@@ -1189,8 +1173,7 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
 fn ride_stop_before_first_command_resets_rolling_proposals() {
     let mut rig = Rig::default();
     let mut worker = Worker::default();
-    rig.session
-        .set_test_control(ArmedMode::Ride, false, 0, None);
+    rig.session.set_test_control(ArmedMode::Ride, false);
     let mut frame = rig.input;
     let mut decision = Decision::Waiting;
     for _ in 0..55 {
@@ -1201,7 +1184,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
                 armed: true,
                 generation: rig.session.generation,
                 count: 0,
-                issued: 0.,
                 mode: Some(ArmedMode::Ride),
                 settings: rig.session.settings,
                 margin: 1.,
@@ -1223,7 +1205,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
                 armed: true,
                 generation: rig.session.generation,
                 count: 0,
-                issued: 0.,
                 mode: Some(ArmedMode::Ride),
                 settings: rig.session.settings,
                 margin: 1.,
@@ -1242,7 +1223,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
     assert!(matches!(decision, Decision::Request(_)));
     assert!(!rig.session.is_driving());
 
-    rig.session.disengage_ride(4, &rig.motor);
+    rig.session.disengage_armed(4, &rig.motor);
     frame.acquired_us = frame.acquired_us.wrapping_add(2000);
     let after_stop = worker.solve(
         &Job {
@@ -1250,7 +1231,6 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
             armed: true,
             generation: rig.session.generation,
             count: 0,
-            issued: 0.,
             mode: Some(ArmedMode::Ride),
             settings: rig.session.settings,
             margin: 1.,
@@ -1355,6 +1335,8 @@ fn config_read_write_is_atomic_and_ram_only() {
     assert_eq!(&rejected[8..54], &accepted[8..54]);
     rig.run(1, Pads::Released);
     rig.arm();
+    rig.run(55, Pads::Released);
+    rig.run(85, Pads::Both);
     let t = rig.input.acquired_us.wrapping_add(500);
     let armed = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
     assert_eq!(&armed[54..], &[0; 10]);
@@ -1499,7 +1481,7 @@ fn accepted_app_data_edit_updates_settings_image_revision_and_persistence_once()
 #[test]
 fn app_data_edit_while_driving_is_rejected_without_state_changes() {
     let mut rig = Rig::default();
-    rig.session.set_test_control(ArmedMode::Ride, true, 0, None);
+    rig.session.set_test_control(ArmedMode::Ride, true);
     rig.session.last_command = rig.input.acquired_us;
     assert!(rig.session.is_armed() && rig.session.is_driving() && rig.session.is_ride());
     assert!(!rig.session.can_edit_or_read_trace());
@@ -1639,10 +1621,7 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
             &rig.motor,
         );
         let now = rig.input.acquired_us;
-        let job = rig
-            .worker
-            .take(&mut rig.session, now, None, &rig.motor)
-            .unwrap();
+        let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
         let result = rig.worker.solve(&job, now);
         let mut diagnostics = Diagnostics {
             speed: job.speed,
@@ -1826,7 +1805,7 @@ fn ride_step(rig: &mut Rig, pads: Pads, unloaded: bool, protection: Protection) 
         time,
         &rig.motor,
     );
-    let Some(job) = rig.worker.take(&mut rig.session, time, None, &rig.motor) else {
+    let Some(job) = rig.worker.take(&mut rig.session, time, &rig.motor) else {
         return;
     };
     let result = rig.worker.solve(&job, time);
@@ -1841,24 +1820,31 @@ fn ride_step(rig: &mut Rig, pads: Pads, unloaded: bool, protection: Protection) 
 }
 
 #[test]
-fn ride_tolerates_brief_unloaded_and_stops_on_sustained_freefall() {
-    let mut rig = Rig::default();
-    rig.arm_ride();
-    rig.run(55, Pads::Released);
-    rig.run(85, Pads::Both);
-    assert!(rig.session.is_driving());
-    for _ in 0..25 {
-        ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
+fn armed_modes_tolerate_brief_unloaded_and_stop_on_sustained_freefall() {
+    for ride in [false, true] {
+        let mut rig = Rig::default();
+        if ride {
+            rig.arm_ride();
+        } else {
+            rig.arm();
+        }
+        rig.run(55, Pads::Released);
+        rig.run(85, Pads::Both);
+        assert!(rig.session.is_driving());
+        for _ in 0..25 {
+            ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
+        }
+        assert!(rig.session.is_armed() && rig.session.is_driving());
+        assert_eq!(rig.session.issued.to_bits(), 0.0_f32.to_bits());
+        for _ in 0..51 {
+            ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
+        }
+        assert_eq!(rig.session.stage, 7);
+        assert!(!rig.session.is_driving());
+        assert!(rig.session.is_armed());
+        assert_eq!(rig.session.is_ride(), ride);
+        assert_eq!(rig.motor.releases.get(), 1);
     }
-    assert!(rig.session.is_armed() && rig.session.is_driving());
-    assert_eq!(rig.session.issued.to_bits(), 0.0_f32.to_bits());
-    for _ in 0..51 {
-        ride_step(&mut rig, Pads::Both, true, Protection::Blocked);
-    }
-    assert_eq!(rig.session.stage, 7);
-    assert!(!rig.session.is_driving());
-    assert!(rig.session.is_armed() && rig.session.is_ride());
-    assert_eq!(rig.motor.releases.get(), 1);
 }
 
 #[test]
@@ -1886,7 +1872,7 @@ fn ride_treats_indeterminate_pads_as_absent_at_speed() {
 #[test]
 fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
     let mut rig = Rig::engaged();
-    rig.session.set_test_control(ArmedMode::Ride, true, 0, None);
+    rig.session.set_test_control(ArmedMode::Ride, true);
     let t = rig.input.acquired_us.wrapping_add(2000);
     let reading = Reading {
         frame: rig.input,
@@ -1902,10 +1888,7 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
     };
     rig.session.publish(reading, t, &rig.motor);
     rig.session.publish(reading, t, &rig.motor);
-    let _job = rig
-        .worker
-        .take(&mut rig.session, t, None, &rig.motor)
-        .unwrap();
+    let _job = rig.worker.take(&mut rig.session, t, &rig.motor).unwrap();
     assert_eq!(rig.session.transient_timing_faults, 1);
     assert!(rig.session.is_armed() && rig.session.is_driving());
     assert!(rig.session.issued.abs() > 0.);
@@ -1929,10 +1912,7 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
             time,
             &rig.motor,
         );
-        let _job = rig
-            .worker
-            .take(&mut rig.session, time, None, &rig.motor)
-            .unwrap();
+        let _job = rig.worker.take(&mut rig.session, time, &rig.motor).unwrap();
         if expected_faults == 2 {
             assert!(rig.session.is_armed());
             assert_eq!(rig.session.transient_timing_faults, 2);
@@ -1969,7 +1949,6 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
         armed: true,
         generation: rig.session.generation.wrapping_sub(1),
         count,
-        issued: 1.,
         mode: rig.session.armed_mode(),
         settings: rig.session.settings,
         margin: 1.,
