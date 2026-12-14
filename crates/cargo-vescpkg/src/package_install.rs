@@ -113,7 +113,8 @@ impl From<crate::package::PackageError> for PackageInstallError {
         match error {
             crate::package::PackageError::Io(error) => Self::Io(error.to_string()),
             crate::package::PackageError::InvalidPackage(reason) => Self::InvalidPackage(reason),
-            other @ crate::package::PackageError::Wire(_) => Self::Io(other.to_string()),
+            other @ (crate::package::PackageError::Wire(_)
+            | crate::package::PackageError::InvalidField(_)) => Self::Io(other.to_string()),
         }
     }
 }

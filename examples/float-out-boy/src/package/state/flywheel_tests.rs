@@ -653,7 +653,7 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
     for packet in malformed {
         let mut state =
             FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(80.0), Angle::ZERO));
-        let before = state;
+        let before = FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(80.0), Angle::ZERO));
 
         assert!(
             !send_flywheel(&mut state, &firmware.telemetry(), &packet),
@@ -671,7 +671,10 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
             run_state,
             FloatOutBoyMode::Normal,
         ));
-        let before = state;
+        let before = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+            run_state,
+            FloatOutBoyMode::Normal,
+        ));
 
         assert!(send_flywheel(&mut state, &firmware.telemetry(), &valid));
         assert_eq!(state, before, "run_state={run_state:?}");
@@ -681,7 +684,10 @@ fn flywheel_rejection_matrix_never_mutates_package_state() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::HandTest,
     ));
-    let before = handtest;
+    let before = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
+        FloatOutBoyRunState::Ready,
+        FloatOutBoyMode::HandTest,
+    ));
 
     assert!(send_flywheel(&mut handtest, &firmware.telemetry(), &valid));
     assert_eq!(handtest, before);

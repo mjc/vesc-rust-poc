@@ -895,12 +895,16 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
         .remote_control
         .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
 
-    let sample = super::remote_control::ControllerInputSnapshot {
-        source: super::remote_control::ControllerInputSource::Remote,
-        raw: Some(SignedRatio::from_ratio_const(0.8)),
-        age_at_sample: Some(VescSeconds::from_seconds(0.1)),
-        sampled_at: vescpkg_rs::TimerInstant::from_raw(0),
-    };
+    let sample = super::remote_control::ControllerInputSnapshot::sample_with(
+        super::remote_control::ControllerInputSource::Remote,
+        || {
+            Some((
+                SignedRatio::from_ratio_const(0.8),
+                VescSeconds::from_seconds(0.1),
+            ))
+        },
+        || vescpkg_rs::TimerInstant::from_raw(0),
+    );
     assert!(state.remote_control.input().as_ratio() > 0.0);
     assert!(state.remote_control.move_target_for_test().is_some());
 
@@ -949,7 +953,7 @@ fn controller_input_sample_that_ages_past_timeout_before_commit_is_discarded() {
     state.refresh_controller_input(
         sample,
         firmware.clock().now(),
-        firmware.clock().timer_elapsed_since(sample.sampled_at),
+        firmware.clock().timer_elapsed_since(sample.sampled_at()),
     );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
@@ -991,7 +995,7 @@ fn controller_input_expires_when_the_system_timestamp_stalls_between_real_ticks(
     state.refresh_controller_input(
         sample,
         firmware.clock().now(),
-        firmware.clock().timer_elapsed_since(sample.sampled_at),
+        firmware.clock().timer_elapsed_since(sample.sampled_at()),
     );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
@@ -1066,7 +1070,7 @@ fn controller_ppm_age_truncation_cannot_keep_input_after_the_timeout() {
     state.refresh_controller_input(
         sample,
         firmware.clock().now(),
-        firmware.clock().timer_elapsed_since(sample.sampled_at),
+        firmware.clock().timer_elapsed_since(sample.sampled_at()),
     );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
@@ -1089,12 +1093,16 @@ fn controller_input_sub_tick_age_rounding_cannot_accept_an_expired_sample() {
         .remote_control
         .set_move_target_for_test(Some(Speed::from_kilometers_per_hour(5.0)));
 
-    let sample = super::remote_control::ControllerInputSnapshot {
-        source: super::remote_control::ControllerInputSource::Remote,
-        raw: Some(SignedRatio::from_ratio_const(0.8)),
-        age_at_sample: Some(VescSeconds::from_seconds(0.49994)),
-        sampled_at: vescpkg_rs::TimerInstant::from_raw(0),
-    };
+    let sample = super::remote_control::ControllerInputSnapshot::sample_with(
+        super::remote_control::ControllerInputSource::Remote,
+        || {
+            Some((
+                SignedRatio::from_ratio_const(0.8),
+                VescSeconds::from_seconds(0.49994),
+            ))
+        },
+        || vescpkg_rs::TimerInstant::from_raw(0),
+    );
     state.refresh_controller_input(
         sample,
         TimestampTicks::from_ticks(0),
@@ -1123,7 +1131,12 @@ fn controller_input_sample_anchors_before_reading_firmware_age() {
         },
     );
 
-    assert_eq!(sample.age_at_sample, Some(VescSeconds::from_seconds(0.2)));
+    assert_eq!(
+        sample.raw_at(VescSeconds::from_seconds(0.299)),
+        Some(SignedRatio::from_ratio_const(0.8))
+    );
+    assert_eq!(sample.raw_at(VescSeconds::from_seconds(0.301)), None);
+    assert_eq!(sample.sampled_at(), vescpkg_rs::TimerInstant::from_raw(0));
     assert_eq!(clock_reads.get(), 1);
 }
 
@@ -1141,9 +1154,9 @@ fn controller_input_sample_ages_from_before_the_firmware_read() {
         || firmware.clock().timer_now(),
     );
 
-    assert_eq!(sample.sampled_at, vescpkg_rs::TimerInstant::from_raw(0));
+    assert_eq!(sample.sampled_at(), vescpkg_rs::TimerInstant::from_raw(0));
     assert_eq!(
-        sample.raw_at(firmware.clock().timer_elapsed_since(sample.sampled_at)),
+        sample.raw_at(firmware.clock().timer_elapsed_since(sample.sampled_at())),
         None
     );
 }

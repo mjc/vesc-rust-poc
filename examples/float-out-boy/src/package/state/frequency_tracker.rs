@@ -3,11 +3,7 @@ use vescpkg_rs::prelude::{Frequency, Ratio, SampleRate, TimestampTicks};
 pub(super) type FrequencyTracker = vescpkg_rs::SampleRateTracker;
 
 pub(super) const TRACKING_POLICY: vescpkg_rs::SampleRateTrackingPolicy =
-    vescpkg_rs::SampleRateTrackingPolicy::new(
-        Frequency::from_hertz(1.0),
-        core::num::NonZeroU32::MIN,
-        Ratio::from_ratio_const(0.03),
-    );
+    vescpkg_rs::SampleRateTrackingPolicy::DEFAULT;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct FrequencyTrackers {

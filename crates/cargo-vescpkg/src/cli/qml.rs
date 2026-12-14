@@ -105,7 +105,14 @@ pub(super) fn run_qml_read(command: &QmlReadArgs) -> ExitCode {
         eprintln!("{error}");
         return ExitCode::from(1);
     }
-    let report = match deploy::run_qml_read_probe(command.device.clone().into_target()) {
+    let target = match command.device.clone().try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("qml-read failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = match deploy::run_qml_read_probe(target) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("qml-read failed: {error}");

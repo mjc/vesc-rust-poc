@@ -169,10 +169,12 @@ pub fn decode_trail_tuning_data_page(
 /// Returns an error when BLE, firmware preflight, protocol framing, or sample decoding fails.
 pub fn run_fob_trail_dump_probe(
     target: LoopbackTarget,
-    arm_only: bool,
-    decimation: Option<std::num::NonZeroU8>,
-    start: bool,
+    action: TrailDumpAction,
 ) -> Result<FobTrailDumpReport, DeployError> {
+    let arm_options = match action {
+        TrailDumpAction::Arm { decimation, start } => Some((decimation, start)),
+        TrailDumpAction::Download => None,
+    };
     let transport = BtlePackageInstallTransport::new().map_err(DeployError::Transport)?;
     transport.open(target).map_err(DeployError::Transport)?;
     let result = (|| {
@@ -191,7 +193,7 @@ pub fn run_fob_trail_dump_probe(
             )))
         })?;
 
-        if arm_only {
+        if let Some((decimation, start)) = arm_options {
             let ack_raw = transport
                 .custom_app_data(
                     &encode_data_recorder_select_profile(DataRecorderProfile::TrailTuning),
@@ -328,6 +330,20 @@ pub enum ContactDumpAction {
         /// Send stop (`[1, 1, 0]`) before requesting header and sample pages.
         stop_first: bool,
     },
+}
+
+/// TrailTuning CCM recorder operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailDumpAction {
+    /// Select the TrailTuning profile and optionally start recording.
+    Arm {
+        /// Optional sample decimation divisor when arming the TrailTuning recorder.
+        decimation: Option<std::num::NonZeroU8>,
+        /// Start recording immediately after arming.
+        start: bool,
+    },
+    /// Download retained TrailTuning samples.
+    Download,
 }
 
 /// Downloaded Profile `2` (`TrailContactInput`) CCM RAM session, raw frames, and decoded samples.

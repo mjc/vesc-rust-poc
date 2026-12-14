@@ -25,10 +25,19 @@ const UPRIGHT_ROLL_LOWER: Angle = Angle::from_degrees(100.0);
 const UPRIGHT_ROLL_UPPER: Angle = Angle::from_degrees(135.0);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum DarkRidePhase {
+    #[default]
+    Disabled,
+    Enabled,
+    ActiveUnstarted,
+    Active {
+        fault_ticks: WrappingTimer,
+    },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DarkRide {
-    enabled: bool,
-    started: bool,
-    fault_ticks: WrappingTimer,
+    phase: DarkRidePhase,
 }
 
 impl DarkRide {
@@ -46,10 +55,16 @@ impl DarkRide {
             match ride_state.darkride() {
                 FloatOutBoyDarkRideState::Active if roll_abs < CLEAR_ROLL => {
                     ride_state = ride_state.with_darkride(FloatOutBoyDarkRideState::Upright);
+                    self.phase = match self.phase {
+                        DarkRidePhase::ActiveUnstarted | DarkRidePhase::Active { .. } => {
+                            DarkRidePhase::Enabled
+                        }
+                        phase => phase,
+                    };
                 }
-                FloatOutBoyDarkRideState::Upright if self.enabled && roll_abs > ACTIVATE_ROLL => {
+                FloatOutBoyDarkRideState::Upright if self.enabled() && roll_abs > ACTIVATE_ROLL => {
                     ride_state = ride_state.with_darkride(FloatOutBoyDarkRideState::Active);
-                    self.started = false;
+                    self.phase = DarkRidePhase::ActiveUnstarted;
                 }
                 FloatOutBoyDarkRideState::Active | FloatOutBoyDarkRideState::Upright => {}
             }
@@ -67,7 +82,7 @@ impl DarkRide {
             .darkride()
             .is_active()
             .then_some(FloatOutBoyBeeperAlert::Long(1));
-        self.enabled = false;
+        self.phase = DarkRidePhase::Disabled;
         (
             ride_state.with_darkride(FloatOutBoyDarkRideState::Upright),
             alert,
@@ -125,7 +140,7 @@ impl DarkRide {
     ) -> Option<FloatOutBoyStopCondition> {
         if motor_erpm > TIMED_HIGH_ERPM {
             let wheelslip_runaway = wheelslip == FloatOutBoyWheelSlipState::Detected
-                && self.fault_ticks.older_than(now, WHEELSLIP_GRACE)
+                && self.fault_ticks().older_than(now, WHEELSLIP_GRACE)
                 && fault_switch_ticks.older_than(now, WHEELSLIP_DELAY);
             if fault_switch_ticks.older_than(now, TIMED_HIGH_DELAY)
                 || motor_erpm > HIGH_ERPM
@@ -156,10 +171,34 @@ impl DarkRide {
         darkride: FloatOutBoyDarkRideState,
         now: TimestampTicks,
     ) {
-        self.enabled = true;
-        if darkride.is_active() && !self.started {
-            self.started = true;
-            self.fault_ticks.restart(now);
+        match (self.phase, darkride.is_active()) {
+            (DarkRidePhase::Active { .. }, true) => {}
+            (_, true) => {
+                self.phase = DarkRidePhase::Active {
+                    fault_ticks: WrappingTimer::started_at(now),
+                };
+            }
+            (_, false) => {
+                self.phase = DarkRidePhase::Enabled;
+            }
+        }
+    }
+
+    fn enabled(self) -> bool {
+        match self.phase {
+            DarkRidePhase::Disabled => false,
+            DarkRidePhase::Enabled
+            | DarkRidePhase::ActiveUnstarted
+            | DarkRidePhase::Active { .. } => true,
+        }
+    }
+
+    fn fault_ticks(self) -> WrappingTimer {
+        match self.phase {
+            DarkRidePhase::Active { fault_ticks } => fault_ticks,
+            DarkRidePhase::Disabled | DarkRidePhase::Enabled | DarkRidePhase::ActiveUnstarted => {
+                WrappingTimer::default()
+            }
         }
     }
 
@@ -170,13 +209,14 @@ impl DarkRide {
 
     #[cfg(test)]
     pub(super) fn enable_for_test(&mut self) {
-        self.enabled = true;
+        self.phase = DarkRidePhase::Enabled;
     }
 
     #[cfg(test)]
     pub(super) fn start_fault_timer_for_test(&mut self, started_at: TimestampTicks) {
-        self.started = true;
-        self.fault_ticks.restart(started_at);
+        self.phase = DarkRidePhase::Active {
+            fault_ticks: WrappingTimer::started_at(started_at),
+        };
     }
 }
 

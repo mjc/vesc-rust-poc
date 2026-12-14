@@ -1,6 +1,7 @@
 //! Allocation-free haptic pulse sequencing shared by VESC packages.
 
 use core::num::NonZeroU32;
+use core::{error::Error, fmt};
 
 use crate::{Ratio, Speed, TimestampTicks, WrappingTimer};
 
@@ -142,32 +143,111 @@ impl<T: Copy + Eq> HapticPulsePlayer<T> {
     }
 }
 
-/// Scale haptic strength quadratically from a configured minimum to full strength.
-#[must_use]
-pub fn haptic_strength_scale(
-    speed: Speed,
+/// Invalid parameter in a haptic strength curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HapticStrengthCurveError {
+    /// The maximum speed must be finite and positive.
+    InvalidMaximumSpeed,
+}
+
+impl fmt::Display for HapticStrengthCurveError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidMaximumSpeed => {
+                formatter.write_str("maximum speed must be finite and positive")
+            }
+        }
+    }
+}
+
+impl Error for HapticStrengthCurveError {}
+
+fn parse_maximum_speed(speed: Speed) -> Result<Speed, HapticStrengthCurveError> {
+    let kilometers_per_hour = speed.as_kilometers_per_hour();
+    if !kilometers_per_hour.is_finite() || kilometers_per_hour <= 0.0 {
+        return Err(HapticStrengthCurveError::InvalidMaximumSpeed);
+    }
+    Ok(speed)
+}
+
+/// Validated quadratic haptic strength response from a minimum to full strength.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HapticStrengthCurve {
     minimum: Ratio,
     maximum_speed: Speed,
     curvature: Ratio,
-) -> Ratio {
-    let configured_maximum = maximum_speed.as_kilometers_per_hour();
-    let maximum = if configured_maximum > 0.0 {
-        configured_maximum
-    } else {
-        1.0
+}
+
+impl HapticStrengthCurve {
+    /// Default curve used by the standard VESC feedback policy.
+    pub const DEFAULT: Self = Self {
+        minimum: Ratio::from_ratio_const(0.35),
+        maximum_speed: Speed::from_meters_per_second(8.0),
+        curvature: Ratio::from_ratio_const(0.5),
     };
-    let speed = speed.as_kilometers_per_hour().abs();
-    let minimum = minimum.as_ratio();
-    let linear = (1.0 - curvature.as_ratio()) * (1.0 - minimum) / maximum;
-    let quadratic = (1.0 - minimum - linear * maximum) / (maximum * maximum);
-    Ratio::clamped(minimum + linear * speed + quadratic * speed * speed)
+
+    /// Validate the minimum strength, full-strength speed, and quadratic curvature.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HapticStrengthCurveError`] if `maximum_speed` is invalid.
+    pub fn try_new(
+        minimum: Ratio,
+        maximum_speed: Speed,
+        curvature: Ratio,
+    ) -> Result<Self, HapticStrengthCurveError> {
+        Ok(Self {
+            minimum,
+            maximum_speed: parse_maximum_speed(maximum_speed)?,
+            curvature,
+        })
+    }
+
+    /// Scale speed magnitude along this curve, independent of travel direction.
+    #[must_use]
+    pub fn scale(self, speed: Speed) -> Ratio {
+        let maximum = self.maximum_speed.as_kilometers_per_hour();
+        let speed = speed.as_kilometers_per_hour().abs();
+        if speed.is_nan() {
+            return self.minimum;
+        }
+        let minimum = self.minimum.as_ratio();
+        let curvature = self.curvature.as_ratio();
+        let linear = (1.0 - curvature) * (1.0 - minimum) / maximum;
+        let quadratic = curvature * (1.0 - minimum) / (maximum * maximum);
+        Ratio::clamped(minimum + linear * speed + quadratic * speed * speed)
+    }
+
+    /// Return the minimum strength at zero speed.
+    #[must_use]
+    pub const fn minimum(self) -> Ratio {
+        self.minimum
+    }
+
+    /// Return the speed at which the curve reaches full strength.
+    #[must_use]
+    pub const fn maximum_speed(self) -> Speed {
+        self.maximum_speed
+    }
+
+    /// Return the fraction of the ramp assigned to its quadratic component.
+    #[must_use]
+    pub const fn curvature(self) -> Ratio {
+        self.curvature
+    }
+}
+
+/// Scale haptic strength using a validated curve.
+#[must_use]
+pub fn haptic_strength_scale(speed: Speed, curve: HapticStrengthCurve) -> Ratio {
+    curve.scale(speed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
-        haptic_strength_scale,
+        HapticStrengthCurve, HapticStrengthCurveError, haptic_strength_scale,
     };
     use crate::{Ratio, Speed, TimestampTicks};
     use core::num::NonZeroU32;
@@ -263,34 +343,46 @@ mod tests {
     #[test]
     fn haptic_strength_curve_is_direction_independent_and_bounded() {
         let minimum = Ratio::from_ratio_const(0.2);
-        let curvature = Ratio::from_ratio_const(0.6);
-        let maximum_speed = Speed::from_kilometers_per_hour(30.0);
-        let forward = haptic_strength_scale(
-            Speed::from_kilometers_per_hour(18.0),
+        let curve = HapticStrengthCurve::try_new(
             minimum,
-            maximum_speed,
-            curvature,
-        );
-        let reverse = haptic_strength_scale(
-            Speed::from_kilometers_per_hour(-18.0),
-            minimum,
-            maximum_speed,
-            curvature,
-        );
+            Speed::from_kilometers_per_hour(30.0),
+            Ratio::from_ratio_const(0.6),
+        )
+        .unwrap();
+        let forward = haptic_strength_scale(Speed::from_kilometers_per_hour(18.0), curve);
+        let reverse = haptic_strength_scale(Speed::from_kilometers_per_hour(-18.0), curve);
 
         assert_eq!(forward, reverse);
+        assert_eq!(haptic_strength_scale(Speed::ZERO, curve), minimum);
         assert_eq!(
-            haptic_strength_scale(Speed::ZERO, minimum, maximum_speed, curvature),
-            minimum
+            haptic_strength_scale(Speed::from_kilometers_per_hour(60.0), curve),
+            Ratio::FULL
+        );
+    }
+
+    #[test]
+    fn haptic_curve_rejects_nonpositive_or_nonfinite_maximum_speed() {
+        for speed in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                HapticStrengthCurve::try_new(
+                    Ratio::ZERO,
+                    Speed::from_meters_per_second(speed),
+                    Ratio::ZERO,
+                ),
+                Err(HapticStrengthCurveError::InvalidMaximumSpeed),
+            );
+        }
+        assert_eq!(
+            HapticStrengthCurve::DEFAULT.scale(Speed::ZERO),
+            Ratio::from_ratio_const(0.35)
         );
         assert_eq!(
-            haptic_strength_scale(
-                Speed::from_kilometers_per_hour(60.0),
-                minimum,
-                maximum_speed,
-                curvature,
-            ),
-            Ratio::FULL
+            HapticStrengthCurve::DEFAULT.scale(Speed::from_meters_per_second(f32::NAN)),
+            HapticStrengthCurve::DEFAULT.minimum(),
+        );
+        assert_eq!(
+            HapticStrengthCurve::DEFAULT.scale(Speed::from_meters_per_second(f32::INFINITY)),
+            Ratio::FULL,
         );
     }
 }

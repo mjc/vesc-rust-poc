@@ -64,10 +64,43 @@ impl TurnWindow {
     }
 }
 
-struct Errors {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TurnComparison {
     speed: Speed,
     yaw: AngularVelocity,
     lateral: Acceleration,
+}
+
+impl TurnComparison {
+    fn new(speed: Speed, yaw: AngularVelocity, lateral: Acceleration) -> Result<Self, String> {
+        let values = [
+            speed.as_meters_per_second(),
+            yaw.as_radians_per_second(),
+            lateral.as_meters_per_second_squared(),
+        ];
+        if values
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0)
+        {
+            Ok(Self {
+                speed,
+                yaw,
+                lateral,
+            })
+        } else {
+            Err("comparison errors must be finite and non-negative".into())
+        }
+    }
+
+    const fn speed(self) -> Speed {
+        self.speed
+    }
+    const fn yaw(self) -> AngularVelocity {
+        self.yaw
+    }
+    const fn lateral(self) -> Acceleration {
+        self.lateral
+    }
 }
 
 struct Capture {
@@ -256,7 +289,7 @@ impl Capture {
         })
     }
 
-    fn compare(&self, window: TurnWindow) -> Result<Errors, String> {
+    fn compare(&self, window: TurnWindow) -> Result<TurnComparison, String> {
         let peak = window.speed / window.radius;
         let period_s = TAU * window.path.amplitude() / peak.as_radians_per_second();
         let period = Seconds::from_seconds(period_s);
@@ -304,18 +337,18 @@ impl Capture {
         let reference = |s: &Sample| {
             window.direction.sign() * window.path.course(TAU * ((s.imu - begin) / period), peak).1
         };
-        Ok(Errors {
-            speed: Speed::from_meters_per_second(rms(wheels, |s| {
+        TurnComparison::new(
+            Speed::from_meters_per_second(rms(wheels, |s| {
                 (s.speed - window.speed).as_meters_per_second()
             })),
-            yaw: AngularVelocity::from_radians_per_second(rms(imu_window, |s| {
+            AngularVelocity::from_radians_per_second(rms(imu_window, |s| {
                 (s.yaw - reference(s)).as_radians_per_second()
             })),
-            lateral: Acceleration::from_meters_per_second_squared(rms(imu_window, |s| {
+            Acceleration::from_meters_per_second_squared(rms(imu_window, |s| {
                 s.lateral.as_meters_per_second_squared()
                     - window.speed.as_meters_per_second() * reference(s).as_radians_per_second()
             })),
-        })
+        )
     }
 }
 
@@ -373,9 +406,9 @@ fn run(text: &str, args: &[String]) -> Result<(), String> {
         "path={:?} start_s={} speed_rmse_m_s={:.5} heading_rate_rmse_rad_s={:.5} left_rmse_m_s2={:.5}",
         window.path,
         window.start.as_seconds(),
-        e.speed.as_meters_per_second(),
-        e.yaw.as_radians_per_second(),
-        e.lateral.as_meters_per_second_squared(),
+        e.speed().as_meters_per_second(),
+        e.yaw().as_radians_per_second(),
+        e.lateral().as_meters_per_second_squared(),
     );
     Ok(())
 }

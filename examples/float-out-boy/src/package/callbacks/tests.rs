@@ -282,7 +282,10 @@ fn assert_real_handtest_restore_context() {
         FloatOutBoyMode::Normal,
     ));
     assert!(state.store_serialized_config(&default_float_out_boy_config_bytes()));
-    assert_eq!(state.prepare_handtest_command(&[1]), Some(false));
+    assert!(matches!(
+        state.prepare_handtest_command(&[1]),
+        Some(super::super::state::PreparedConfigRestore::AcceptedWithoutRead)
+    ));
 
     let _ = TestCallbackContext::new(&mut state).app_data::<FloatOutBoyAppData>(&[
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -301,10 +304,10 @@ fn assert_real_flywheel_restore_context() {
         FloatOutBoyMode::Normal,
     ));
     assert!(state.store_serialized_config(&default_float_out_boy_config_bytes()));
-    assert_eq!(
+    assert!(matches!(
         state.prepare_flywheel_command(&[0x81, 90, 50, 30, 20, 1]),
-        Some(false)
-    );
+        Some(super::super::state::PreparedConfigRestore::AcceptedWithoutRead)
+    ));
 
     let _ = TestCallbackContext::new(&mut state).app_data::<FloatOutBoyAppData>(&[
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -402,7 +405,7 @@ fn tune_application_uses_one_state_phase() {
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
     ));
-    let mut expected = state;
+    let mut expected = state.clone();
     let mut sent = Vec::new();
     for packet in packets {
         assert!(handle_packet(
@@ -439,7 +442,7 @@ fn app_data_callback_encodes_alerts_list_in_single_state_phase() {
         &firmware.imu(),
         TimestampTicks::from_ticks(42),
     );
-    let mut expected_state = state;
+    let mut expected_state = state.clone();
     let mut expected_sent = Vec::new();
     let request = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -511,7 +514,7 @@ fn phased_query_test_firmware() -> FirmwareTest {
 fn query_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
     let firmware = phased_query_test_firmware();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    let mut expected = state;
+    let mut expected = state.clone();
 
     let mut selected_with_gnss = vec![
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -592,7 +595,7 @@ fn lcm_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
             0xbb,
         ],
     ));
-    let mut expected = state;
+    let mut expected = state.clone();
 
     let p = FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
     let cases: [(&[u8], usize, bool); 5] = [

@@ -3,9 +3,32 @@
 
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
-    DeferredPersistence, DeferredPersistenceStatus, EepromError, EepromWord, EepromWordOffset,
-    PersistedLoadOutcome,
+    BeginRead, BeginWrite, BlockReason, DeferredPersistence, DeferredPersistenceStatus,
+    EepromAddress, EepromError, EepromRange, EepromRangeError, EepromWord, EepromWordOffset,
+    PersistedLoadOutcome, ReadToken, StaleReadToken, WriteOutcome, WriteToken,
 };
+
+fn begin<T: Clone>(state: &mut DeferredPersistence<T>) -> (T, WriteToken) {
+    match state.begin_pending() {
+        BeginWrite::Started { value, token } => (value, token),
+        BeginWrite::Blocked(reason) => panic!("write blocked: {reason:?}"),
+    }
+}
+
+fn finish<T>(state: &mut DeferredPersistence<T>, token: WriteToken, outcome: WriteOutcome) {
+    assert!(state.finish(token, outcome).is_ok());
+}
+
+fn begin_read<T>(state: &mut DeferredPersistence<T>) -> ReadToken {
+    match state.begin_read() {
+        BeginRead::Started(token) => token,
+        BeginRead::Blocked(reason) => panic!("read blocked: {reason:?}"),
+    }
+}
+
+fn finish_read<T>(state: &mut DeferredPersistence<T>, token: ReadToken) {
+    assert!(state.finish_read(token).is_ok());
+}
 
 #[test]
 fn deferred_persistence_reports_the_state_of_the_latest_value() {
@@ -14,29 +37,30 @@ fn deferred_persistence_reports_the_state_of_the_latest_value() {
     assert_eq!(state.requested_revision(), 0);
     assert_eq!(state.stored_revision(), None);
 
-    assert_eq!(state.request(1, false), None);
+    state.request(1);
     assert_eq!(state.requested_revision(), 1);
     assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
-    assert_eq!(state.begin_pending(true), Some(1));
+    let (first_val, first) = begin(&mut state);
+    assert_eq!(first_val, 1);
     assert_eq!(state.status(), DeferredPersistenceStatus::Writing);
 
-    assert_eq!(state.request(2, true), None);
+    state.request(2);
     assert_eq!(
         state.status(),
         DeferredPersistenceStatus::WritingWithPending
     );
-    state.finish(1, true);
+    finish(&mut state, first, WriteOutcome::Stored);
     assert_eq!(state.stored_revision(), Some(1));
     assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
-    assert_eq!(state.begin_pending(true), Some(2));
-    state.finish(2, false);
+    let (_, second) = begin(&mut state);
+    finish(&mut state, second, WriteOutcome::Failed);
     assert_eq!(state.stored_revision(), Some(1));
     assert_eq!(state.status(), DeferredPersistenceStatus::Failed);
 
     state.retry_failed();
     assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
-    assert_eq!(state.begin_pending(true), Some(2));
-    state.finish(2, true);
+    let (_, retry) = begin(&mut state);
+    finish(&mut state, retry, WriteOutcome::Stored);
     assert_eq!(state.stored_revision(), Some(2));
     assert_eq!(state.status(), DeferredPersistenceStatus::Clean);
 }
@@ -45,92 +69,177 @@ fn deferred_persistence_reports_the_state_of_the_latest_value() {
 fn deferred_persistence_keeps_the_latest_value_and_retries_failures() {
     let mut state = DeferredPersistence::default();
 
-    assert_eq!(state.request(1, false), None);
-    assert_eq!(state.request(2, false), None);
-    assert_eq!(state.begin_pending(true), Some(2));
+    state.request(1);
+    state.request(2);
+    let (active_val, active) = begin(&mut state);
+    assert_eq!(active_val, 2);
     assert!(state.is_writing());
 
-    assert_eq!(state.request(3, true), None);
-    state.finish(2, true);
-    assert_eq!(state.begin_pending(true), Some(3));
-    state.finish(3, false);
-    assert_eq!(state.begin_pending(true), None);
+    state.request(3);
+    finish(&mut state, active, WriteOutcome::Stored);
+    let (_, active) = begin(&mut state);
+    finish(&mut state, active, WriteOutcome::Failed);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::NothingPending)
+    );
 
     state.retry_failed();
-    assert_eq!(state.begin_pending(true), Some(3));
+    let (_, active) = begin(&mut state);
     state.supersede(4);
-    state.finish(3, true);
-    assert_eq!(state.begin_pending(true), Some(4));
+    finish(&mut state, active, WriteOutcome::Stored);
+    assert_eq!(begin(&mut state).0, 4);
 }
 
 #[test]
 fn deferred_persistence_keeps_newer_pending_value_when_write_fails() {
     let mut state = DeferredPersistence::default();
 
-    assert_eq!(state.request(2, true), Some(2));
-    assert_eq!(state.request(3, true), None);
-    state.finish(2, false);
-
-    assert_eq!(state.begin_pending(true), Some(3));
+    state.request(2);
+    let (_, active) = begin(&mut state);
+    state.request(3);
+    finish(&mut state, active, WriteOutcome::Failed);
+    assert_eq!(begin(&mut state).0, 3);
 }
 
 #[test]
 fn deferred_persistence_reads_exclude_writes_and_preserve_queued_values() {
     let mut state = DeferredPersistence::default();
 
-    assert!(state.begin_read());
-    assert!(!state.begin_read());
-    assert_eq!(state.request(1, true), None);
-    assert_eq!(state.begin_pending(true), None);
+    let read_token = begin_read(&mut state);
+    assert_eq!(state.begin_read(), BeginRead::Blocked(BlockReason::Busy));
+    state.request(1);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::Busy)
+    );
     assert!(state.has_pending());
-    state.finish_read();
-    assert_eq!(state.begin_pending(true), Some(1));
+    finish_read(&mut state, read_token);
+    let (_, active) = begin(&mut state);
     assert!(state.is_writing());
-    assert!(!state.begin_read());
-    state.finish(1, true);
+    assert_eq!(state.begin_read(), BeginRead::Blocked(BlockReason::Busy));
+    finish(&mut state, active, WriteOutcome::Stored);
 
-    assert_eq!(state.request(2, false), None);
-    state.retry_failed();
-    assert!(state.begin_read());
+    state.request(2);
+    let read_token = begin_read(&mut state);
     assert!(state.has_pending());
-    state.finish_read();
-    assert_eq!(state.begin_pending(true), Some(2));
-    state.finish(2, false);
-    assert!(state.begin_read());
-    assert_eq!(state.begin_pending(true), None);
-    state.finish_read();
+    finish_read(&mut state, read_token);
+    let (_, active) = begin(&mut state);
+    finish(&mut state, active, WriteOutcome::Failed);
+    let read_token = begin_read(&mut state);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::Busy)
+    );
+    finish_read(&mut state, read_token);
     state.retry_failed();
-    assert_eq!(state.begin_pending(true), Some(2));
+    let (active_val, active) = begin(&mut state);
+    assert_eq!(active_val, 2);
+    finish(&mut state, active, WriteOutcome::Stored);
 }
 
 #[test]
 fn deferred_persistence_read_lock_does_not_clear_failed_or_pending_values() {
     let mut state = DeferredPersistence::default();
-    assert_eq!(state.request(7, false), None);
-    assert!(state.begin_read());
-    state.finish_read();
-    assert_eq!(state.begin_pending(true), Some(7));
-    state.finish(7, false);
-    assert!(state.begin_read());
-    state.finish_read();
+    state.request(7);
+    let read_token = begin_read(&mut state);
+    finish_read(&mut state, read_token);
+    let (_, active) = begin(&mut state);
+    finish(&mut state, active, WriteOutcome::Failed);
+    let read_token = begin_read(&mut state);
+    finish_read(&mut state, read_token);
     state.retry_failed();
-    assert_eq!(state.begin_pending(true), Some(7));
+    let (active_val, _active) = begin(&mut state);
+    assert_eq!(active_val, 7);
+}
+
+#[test]
+fn deferred_persistence_request_during_read_resumes_as_pending() {
+    let mut state = DeferredPersistence::default();
+    let read_token = begin_read(&mut state);
+
+    state.request(17);
+    assert!(state.is_reading());
+    assert!(state.has_pending());
+    assert_eq!(state.status(), DeferredPersistenceStatus::Pending);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::Busy)
+    );
+
+    finish_read(&mut state, read_token);
+    let (write_val, write_token) = begin(&mut state);
+    assert_eq!(write_val, 17);
+    finish(&mut state, write_token, WriteOutcome::Stored);
+}
+
+#[test]
+fn deferred_write_controls_update_the_read_resume_state() {
+    let mut state = DeferredPersistence::default();
+    state.request(3);
+    let read_token = begin_read(&mut state);
+    state.drop_pending();
+    assert!(!state.has_pending());
+    finish_read(&mut state, read_token);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::NothingPending)
+    );
+
+    let read_token = begin_read(&mut state);
+    state.request(4);
+    state.supersede(5);
+    assert!(!state.has_pending());
+    finish_read(&mut state, read_token);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::NothingPending)
+    );
+
+    state.request(6);
+    let (_, active) = begin(&mut state);
+    finish(&mut state, active, WriteOutcome::Failed);
+    let read_token = begin_read(&mut state);
+    state.retry_failed();
+    assert!(state.has_pending());
+    finish_read(&mut state, read_token);
+    assert_eq!(begin(&mut state).0, 6);
+}
+
+#[test]
+fn read_token_from_another_instance_is_stale_and_preserves_the_active_read() {
+    let mut first = DeferredPersistence::<u32>::default();
+    let mut second = DeferredPersistence::<u32>::default();
+    let first_token = begin_read(&mut first);
+    let second_token = begin_read(&mut second);
+
+    assert_eq!(second.finish_read(first_token), Err(StaleReadToken));
+    assert!(second.is_reading());
+    finish_read(&mut second, second_token);
+    assert!(first.is_reading());
 }
 
 #[test]
 fn drop_pending_clears_queued_follow_up_without_clearing_active_write() {
     let mut state = DeferredPersistence::default();
 
-    assert_eq!(state.request(1, false), None);
+    state.request(1);
     state.drop_pending();
-    assert_eq!(state.begin_pending(true), None);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::NothingPending)
+    );
 
-    assert_eq!(state.request(2, true), Some(2));
-    assert_eq!(state.request(3, true), None);
+    state.request(2);
+    let (_, active) = begin(&mut state);
+    state.request(3);
     state.drop_pending();
     assert!(state.is_writing());
-    state.finish(2, true);
-    assert_eq!(state.begin_pending(true), None);
+    finish(&mut state, active, WriteOutcome::Stored);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::NothingPending)
+    );
 }
 
 #[test]
@@ -302,7 +411,12 @@ fn fixed_size_image_reads_are_owned_and_report_missing_words() {
 #[test]
 fn typed_offset_conversion_rejects_an_abi_overflow() {
     let firmware = FirmwareTest::new();
-    let offset = EepromWordOffset::from_index(i32::MAX as usize + 1);
+    let offset = EepromWordOffset::from_index(
+        usize::try_from(i32::MAX)
+            .expect("positive max")
+            .checked_add(1)
+            .expect("offset increment"),
+    );
     let mut image = [0; 4];
 
     let eeprom = firmware.effects().eeprom();
@@ -326,4 +440,86 @@ fn eeprom_offset_rejects_indices_outside_the_signed_abi_range() {
             .read(EepromWordOffset::from_index(usize::MAX)),
         None
     );
+}
+
+#[test]
+fn checked_eeprom_addresses_and_ranges_enforce_the_firmware_limit() {
+    let last = EepromAddress::try_new(i32::MAX.unsigned_abs()).expect("last address is valid");
+    assert_eq!(last.index(), i32::MAX.unsigned_abs());
+    assert_eq!(
+        last.as_offset().index(),
+        usize::try_from(i32::MAX).expect("positive max")
+    );
+    assert_eq!(
+        EepromAddress::try_new(i32::MAX.unsigned_abs().saturating_add(1)),
+        Err(EepromRangeError::OffsetOutOfRange)
+    );
+
+    let start = EepromWordOffset::from_index(12);
+    let range = EepromRange::try_new(start, 3).expect("valid range");
+    assert_eq!(range.start().index(), 12);
+    assert_eq!(range.word_count(), 3);
+    assert_eq!(
+        range
+            .offsets()
+            .map(EepromAddress::index)
+            .collect::<Vec<_>>(),
+        [12, 13, 14]
+    );
+    assert_eq!(
+        EepromRange::try_new(start, 0),
+        Err(EepromRangeError::EmptyRange)
+    );
+    assert_eq!(
+        EepromRange::try_new(
+            EepromWordOffset::from_index(usize::try_from(i32::MAX).expect("positive max")),
+            2,
+        ),
+        Err(EepromRangeError::EndOutOfRange)
+    );
+}
+
+#[test]
+fn checked_eeprom_word_range_helpers_read_and_write() {
+    let firmware = FirmwareTest::new();
+    let eeprom = firmware.effects().eeprom();
+    let range = EepromRange::try_new(EepromWordOffset::from_index(20), 2).expect("valid range");
+    let expected = [EepromWord::from_u32(0x1234), EepromWord::from_u32(0xabcd)];
+    assert_eq!(eeprom.write_words(range, &expected), Ok(()));
+
+    let mut actual = [EepromWord::from_u32(0); 2];
+    assert_eq!(eeprom.read_words(range, &mut actual), Ok(()));
+    assert_eq!(actual, expected);
+    assert_eq!(
+        eeprom.read_words(range, &mut []),
+        Err(EepromError::WordCountMismatch)
+    );
+    assert_eq!(
+        eeprom.write_words(range, &[]),
+        Err(EepromError::WordCountMismatch)
+    );
+}
+
+#[test]
+fn deferred_write_tokens_gate_start_and_preserve_revision_tracking() {
+    let mut state = DeferredPersistence::default();
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::NothingPending)
+    );
+    state.request(10);
+    let (val, token) = begin(&mut state);
+    assert_eq!(val, 10);
+    assert_eq!(
+        state.begin_pending(),
+        BeginWrite::Blocked(BlockReason::Busy)
+    );
+    state.request(11);
+    finish(&mut state, token, WriteOutcome::Stored);
+    assert_eq!(state.stored_revision(), Some(1));
+    let (val, token) = begin(&mut state);
+    assert_eq!(val, 11);
+    finish(&mut state, token, WriteOutcome::Stored);
+    assert_eq!(state.stored_revision(), Some(2));
+    assert_eq!(state.status(), DeferredPersistenceStatus::Clean);
 }

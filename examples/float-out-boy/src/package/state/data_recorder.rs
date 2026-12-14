@@ -4,7 +4,7 @@ use crate::protocol::{
     FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
     counted_item_ids_len, realtime_value, write_counted_item_ids,
 };
-use vescpkg_rs::{DataRecorder, SampleRate, TimestampTicks, VescMessage};
+use vescpkg_rs::{DataRecorder, RecordingWindow, SampleRate, TimestampTicks, VescMessage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VescMessage)]
 #[vesc_message(prefix = [
@@ -38,7 +38,8 @@ const DEFAULT_SAMPLE_RATE: core::num::NonZeroU16 =
         Some(rate) => rate,
         None => core::num::NonZeroU16::MIN,
     };
-const TARGET_RECORDING_SECONDS: u16 = 10;
+const TARGET_RECORDING_WINDOW: vescpkg_rs::VescSeconds =
+    vescpkg_rs::VescSeconds::from_seconds(10.0);
 #[cfg(test)]
 const TEST_SAMPLE_CAPACITY: usize = 24;
 
@@ -99,25 +100,38 @@ impl FloatOutBoyPackageState {
         &mut self,
         buffer: Option<vescpkg_rs::FirmwareDataRecorderBuffer>,
     ) {
+        let Ok(window) = RecordingWindow::try_new(TARGET_RECORDING_WINDOW) else {
+            self.data_recorder.replace_storage(None);
+            return;
+        };
         #[cfg(not(test))]
-        self.data_recorder.initialize(
-            buffer.filter(|buffer| buffer.len() >= SAMPLE_SIZE),
-            TARGET_RECORDING_SECONDS,
-        );
+        let initialized = self
+            .data_recorder
+            .initialize(buffer.filter(|buffer| buffer.len() >= SAMPLE_SIZE), window);
         #[cfg(test)]
         {
             let storage = buffer
                 .filter(|buffer| buffer.len() >= SAMPLE_SIZE)
                 .map(|_| [0; TEST_SAMPLE_CAPACITY * SAMPLE_SIZE]);
-            self.data_recorder
-                .initialize(storage, TARGET_RECORDING_SECONDS);
+            let initialized = self.data_recorder.initialize(storage, window);
+            if initialized.is_err() {
+                self.data_recorder.replace_storage(None);
+            }
+        }
+        #[cfg(not(test))]
+        if initialized.is_err() {
+            self.data_recorder.replace_storage(None);
         }
     }
 
     pub(crate) fn configure_data_recorder_sample_rate(&mut self, sample_rate: SampleRate) {
-        self.data_recorder
+        let Ok(window) = RecordingWindow::try_new(TARGET_RECORDING_WINDOW) else {
+            return;
+        };
+        let _ = self
+            .data_recorder
             .records_mut()
-            .configure_sample_rate(sample_rate, Some(TARGET_RECORDING_SECONDS));
+            .configure_sample_rate(sample_rate, Some(window));
     }
 
     pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {

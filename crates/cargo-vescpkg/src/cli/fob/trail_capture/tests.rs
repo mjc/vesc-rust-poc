@@ -128,6 +128,26 @@ fn fob_trail_dump_parses_decodes_page_and_writes_csv_with_bit31_masks() {
     assert!(args.arm);
     assert_eq!(args.decimation.map(std::num::NonZeroU8::get), Some(2));
     assert!(args.start);
+    assert_eq!(
+        args.action(),
+        super::TrailDumpAction::Arm {
+            decimation: std::num::NonZeroU8::new(2),
+            start: true,
+        }
+    );
+
+    let Command::FobTrailDump(download_args) =
+        parse_args(["cargo-vescpkg", "fob-trail-dump", "download.csv"])
+            .expect("parse trail download")
+    else {
+        panic!("expected FobTrailDump command");
+    };
+    assert_eq!(
+        download_args.action(),
+        super::TrailDumpAction::Download {
+            output: "download.csv".into(),
+        }
+    );
 
     assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--compact"]).is_err());
     assert!(parse_args(["cargo-vescpkg", "fob-trail-dump", "--start"]).is_err());

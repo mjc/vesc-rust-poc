@@ -21,17 +21,18 @@ fn format_delta(delta: isize, baseline: usize) -> String {
 #[must_use]
 pub fn format_text_report(report: &SizeReport) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "=== VESC Native Size Report: {} ===", report.label);
+    let _ = writeln!(out, "=== VESC Native Size Report: {} ===", report.label());
 
-    if let (Some(bytes), Some(sha)) = (report.flat_bin_bytes, report.flat_bin_sha256.as_deref()) {
-        let path_display = report
-            .flat_bin_path
-            .as_deref()
-            .map_or_else(|| "package_lib.bin".to_owned(), |p| p.display().to_string());
-        let _ = writeln!(out, "Flat native payload: {bytes} B ({path_display})");
-        let _ = writeln!(out, "Flat payload SHA-256: {sha}");
+    if let Some(flat) = report.flat_binary() {
+        let _ = writeln!(
+            out,
+            "Flat native payload: {} B ({})",
+            flat.bytes(),
+            flat.path().display()
+        );
+        let _ = writeln!(out, "Flat payload SHA-256: {}", flat.sha256());
     }
-    if let Some(pkg) = report.package.as_ref() {
+    if let Some(pkg) = report.package() {
         let path_display = pkg
             .path
             .as_deref()
@@ -66,133 +67,136 @@ pub fn format_text_report(report: &SizeReport) -> String {
         );
     }
 
-    if !report.sections.is_empty() {
-        let _ = writeln!(
-            out,
-            "\n-- Allocated ELF Sections (total {} B; unwind sections: {}) --",
-            report.total_alloc_bytes,
-            if report.has_unwind_sections {
-                "PRESENT"
+    if let Some(elf) = report.elf() {
+        if !elf.sections().is_empty() {
+            let _ = writeln!(
+                out,
+                "\n-- Allocated ELF Sections (total {} B; unwind sections: {}) --",
+                elf.total_alloc_bytes(),
+                if elf.has_unwind_sections() {
+                    "PRESENT"
+                } else {
+                    "none"
+                }
+            );
+            for sec in elf.sections() {
+                let flags = format!(
+                    "{}{}",
+                    if sec.writable { "W" } else { "R" },
+                    if sec.executable { "X" } else { "" }
+                );
+                let _ = writeln!(
+                    out,
+                    "  {:<24} {:>8} B  (addr {:#010x}, {flags})",
+                    sec.name, sec.size, sec.addr
+                );
+            }
+
+            let _ = writeln!(
+                out,
+                "\n-- Symbol Categories (attributed {} B, unattributed/padding {} B) --",
+                elf.attributed_symbol_bytes(),
+                elf.unattributed_bytes()
+            );
+            for row in elf.categories() {
+                let _ = writeln!(
+                    out,
+                    "  {:<30} {:>8} B  ({} symbols)",
+                    row.category.label(),
+                    row.bytes,
+                    row.symbol_count
+                );
+            }
+            if !elf.has_symbol_table() {
+                let _ = writeln!(
+                    out,
+                    "  Symbol table: STRIPPED (no .symtab; symbol attribution and double soft-float counts unavailable)"
+                );
             } else {
-                "none"
-            }
-        );
-        for sec in &report.sections {
-            let flags = format!(
-                "{}{}",
-                if sec.writable { "W" } else { "R" },
-                if sec.executable { "X" } else { "" }
-            );
-            let _ = writeln!(
-                out,
-                "  {:<24} {:>8} B  (addr {:#010x}, {flags})",
-                sec.name, sec.size, sec.addr
-            );
-        }
-
-        let _ = writeln!(
-            out,
-            "\n-- Symbol Categories (attributed {} B, unattributed/padding {} B) --",
-            report.attributed_symbol_bytes, report.unattributed_bytes
-        );
-        for row in &report.categories {
-            let _ = writeln!(
-                out,
-                "  {:<30} {:>8} B  ({} symbols)",
-                row.category.label(),
-                row.bytes,
-                row.symbol_count
-            );
-        }
-        if report.has_symbol_table == Some(false) {
-            let _ = writeln!(
-                out,
-                "  Symbol table: STRIPPED (no .symtab; symbol attribution and double soft-float counts unavailable)"
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "  Config XML copies: {} | Double soft-float total: {} B",
-                report.config_xml_symbol_count, report.double_soft_float_bytes
-            );
-        }
-        match report.disassembly_status {
-            DisassemblyStatus::ToolUnavailable => {
                 let _ = writeln!(
                     out,
-                    "  Disassembly: unavailable (`arm-none-eabi-objdump` not found)"
+                    "  Config XML copies: {} | Double soft-float total: {} B",
+                    elf.config_xml_symbol_count(),
+                    elf.double_soft_float_bytes()
                 );
             }
-            DisassemblyStatus::CommandFailed => {
-                let _ = writeln!(
-                    out,
-                    "  Disassembly: failed (`arm-none-eabi-objdump` exited with an error)"
-                );
-            }
-            DisassemblyStatus::NotApplicable | DisassemblyStatus::Available => {}
-        }
-    }
-
-    if !report.double_float_call_paths.is_empty() {
-        let _ = writeln!(out, "\n-- Double Soft-Float Owning Call Paths --");
-        for entry in &report.double_float_call_paths {
-            let _ = writeln!(out, "  {} ({} B)", entry.symbol, entry.size);
-            if entry.call_chains.is_empty() {
-                if !entry.direct_callers.is_empty() {
+            match elf.disassembly_status() {
+                DisassemblyStatus::ToolUnavailable => {
                     let _ = writeln!(
                         out,
-                        "    direct callers: {}",
-                        entry.direct_callers.join(", ")
+                        "  Disassembly: unavailable (`arm-none-eabi-objdump` not found)"
                     );
-                } else if report.disassembly_status == DisassemblyStatus::Available {
-                    let _ = writeln!(out, "    callers: <none observed in disassembly>");
+                }
+                DisassemblyStatus::CommandFailed => {
+                    let _ = writeln!(
+                        out,
+                        "  Disassembly: failed (`arm-none-eabi-objdump` exited with an error)"
+                    );
+                }
+                DisassemblyStatus::NotApplicable | DisassemblyStatus::Available => {}
+            }
+        }
+
+        if !elf.double_float_call_paths().is_empty() {
+            let _ = writeln!(out, "\n-- Double Soft-Float Owning Call Paths --");
+            for entry in elf.double_float_call_paths() {
+                let _ = writeln!(out, "  {} ({} B)", entry.symbol, entry.size);
+                if entry.call_chains.is_empty() {
+                    if !entry.direct_callers.is_empty() {
+                        let _ = writeln!(
+                            out,
+                            "    direct callers: {}",
+                            entry.direct_callers.join(", ")
+                        );
+                    } else if elf.disassembly_status() == DisassemblyStatus::Available {
+                        let _ = writeln!(out, "    callers: <none observed in disassembly>");
+                    } else {
+                        let _ = writeln!(out, "    callers: <disassembly unavailable>");
+                    }
                 } else {
-                    let _ = writeln!(out, "    callers: <disassembly unavailable>");
-                }
-            } else {
-                for chain in &entry.call_chains {
-                    let _ = writeln!(out, "    {}", chain.join(" -> "));
-                }
-            }
-        }
-    }
-
-    if !report.thread_entries.is_empty() {
-        let _ = writeln!(out, "\n-- Thread & Callback Entrypoints --");
-        for entry in &report.thread_entries {
-            let _ = writeln!(out, "  {} ({} B)", entry.name, entry.own_bytes);
-            for child in &entry.top_children {
-                match child.size {
-                    Some(size) => {
-                        let _ = writeln!(out, "    -> {:>6} B  {}", size, child.name);
-                    }
-                    None => {
-                        let _ = writeln!(out, "    ->      ?    {}", child.name);
+                    for chain in &entry.call_chains {
+                        let _ = writeln!(out, "    {}", chain.join(" -> "));
                     }
                 }
             }
         }
-    }
 
-    if !report.top_symbols.is_empty() {
-        let _ = writeln!(
-            out,
-            "\n-- Top {} Loaded Symbols --",
-            report.top_symbols.len()
-        );
-        for sym in &report.top_symbols {
+        if !elf.thread_entries().is_empty() {
+            let _ = writeln!(out, "\n-- Thread & Callback Entrypoints --");
+            for entry in elf.thread_entries() {
+                let _ = writeln!(out, "  {} ({} B)", entry.name, entry.own_bytes);
+                for child in &entry.top_children {
+                    match child.size {
+                        Some(size) => {
+                            let _ = writeln!(out, "    -> {:>6} B  {}", size, child.name);
+                        }
+                        None => {
+                            let _ = writeln!(out, "    ->      ?    {}", child.name);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !elf.top_symbols().is_empty() {
             let _ = writeln!(
                 out,
-                "  {:>8} B  {:<12} {:<26} {}",
-                sym.size,
-                sym.section,
-                sym.category.key(),
-                sym.demangled_name
+                "\n-- Top {} Loaded Symbols --",
+                elf.top_symbols().len()
             );
+            for sym in elf.top_symbols() {
+                let _ = writeln!(
+                    out,
+                    "  {:>8} B  {:<12} {:<26} {}",
+                    sym.size,
+                    sym.section,
+                    sym.category.key(),
+                    sym.demangled_name
+                );
+            }
         }
     }
-
-    if let Some(cmp) = report.comparison.as_ref() {
+    if let Some(cmp) = report.comparison() {
         let up = &cmp.upstream;
         let _ = writeln!(out, "\n-- Upstream Comparison ({}) --", up.package_name);
         let _ = writeln!(
@@ -274,40 +278,40 @@ fn package_summary_json(pkg: &PackageSizeSummary) -> Value {
 #[must_use]
 pub fn report_to_json(report: &SizeReport) -> Value {
     json!({
-        "label": report.label,
-        "elf_path": report.elf_path.as_ref().map(|p| p.display().to_string()),
-        "flat_bin_path": report.flat_bin_path.as_ref().map(|p| p.display().to_string()),
-        "flat_bin_bytes": report.flat_bin_bytes,
-        "flat_bin_sha256": report.flat_bin_sha256,
-        "package": report.package.as_ref().map(package_summary_json),
-        "total_alloc_bytes": report.total_alloc_bytes,
-        "attributed_symbol_bytes": report.attributed_symbol_bytes,
-        "unattributed_bytes": report.unattributed_bytes,
-        "has_unwind_sections": report.has_unwind_sections,
-        "has_symbol_table": report.has_symbol_table,
-        "disassembly_status": report.disassembly_status.as_str(),
-        "config_xml_symbol_count": report.config_xml_symbol_count,
-        "double_soft_float_bytes": report.double_soft_float_bytes,
-        "sections": report.sections.iter().map(|sec| json!({
+        "label": report.label(),
+        "elf_path": report.elf().and_then(|elf| elf.path()).map(|p| p.display().to_string()),
+        "flat_bin_path": report.flat_binary().map(|flat| flat.path().display().to_string()),
+        "flat_bin_bytes": report.flat_binary().map(|flat| flat.bytes()),
+        "flat_bin_sha256": report.flat_binary().map(|flat| flat.sha256()),
+        "package": report.package().map(package_summary_json),
+        "total_alloc_bytes": report.elf().map_or(0, |elf| elf.total_alloc_bytes()),
+        "attributed_symbol_bytes": report.elf().map_or(0, |elf| elf.attributed_symbol_bytes()),
+        "unattributed_bytes": report.elf().map_or(0, |elf| elf.unattributed_bytes()),
+        "has_unwind_sections": report.elf().is_some_and(|elf| elf.has_unwind_sections()),
+        "has_symbol_table": report.elf().map(|elf| elf.has_symbol_table()),
+        "disassembly_status": report.elf().map_or(DisassemblyStatus::NotApplicable.as_str(), |elf| elf.disassembly_status().as_str()),
+        "config_xml_symbol_count": report.elf().map_or(0, |elf| elf.config_xml_symbol_count()),
+        "double_soft_float_bytes": report.elf().map_or(0, |elf| elf.double_soft_float_bytes()),
+        "sections": report.elf().into_iter().flat_map(|elf| elf.sections()).map(|sec| json!({
             "name": sec.name,
             "addr": sec.addr,
             "size": sec.size,
             "writable": sec.writable,
             "executable": sec.executable,
         })).collect::<Vec<_>>(),
-        "categories": report.categories.iter().map(|cat| json!({
+        "categories": report.elf().into_iter().flat_map(|elf| elf.categories()).map(|cat| json!({
             "key": cat.category.key(),
             "label": cat.category.label(),
             "bytes": cat.bytes,
             "symbol_count": cat.symbol_count,
         })).collect::<Vec<_>>(),
-        "double_float_call_paths": report.double_float_call_paths.iter().map(|entry| json!({
+        "double_float_call_paths": report.elf().into_iter().flat_map(|elf| elf.double_float_call_paths()).map(|entry| json!({
             "symbol": entry.symbol,
             "size": entry.size,
             "direct_callers": entry.direct_callers,
             "call_chains": entry.call_chains,
         })).collect::<Vec<_>>(),
-        "thread_entries": report.thread_entries.iter().map(|entry| json!({
+        "thread_entries": report.elf().into_iter().flat_map(|elf| elf.thread_entries()).map(|entry| json!({
             "name": entry.name,
             "own_bytes": entry.own_bytes,
             "top_children": entry.top_children.iter().map(|child| json!({
@@ -315,14 +319,14 @@ pub fn report_to_json(report: &SizeReport) -> Value {
                 "size": child.size,
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "top_symbols": report.top_symbols.iter().map(|sym| json!({
+        "top_symbols": report.elf().into_iter().flat_map(|elf| elf.top_symbols()).map(|sym| json!({
             "raw_name": sym.raw_name,
             "demangled_name": sym.demangled_name,
             "section": sym.section,
             "size": sym.size,
             "category": sym.category.key(),
         })).collect::<Vec<_>>(),
-        "comparison": report.comparison.as_ref().map(|cmp| json!({
+        "comparison": report.comparison().map(|cmp| json!({
             "upstream": package_summary_json(&cmp.upstream),
             "vescpkg_delta_bytes": cmp.vescpkg_delta_bytes,
             "lisp_data_delta_bytes": cmp.lisp_data_delta_bytes,

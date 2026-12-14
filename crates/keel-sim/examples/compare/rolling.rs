@@ -838,13 +838,15 @@ fn dispatch_controller(
             let measured_accel =
                 previous_delayed_speed.map_or(0.0, |prev| (delayed_speed - prev) / DT);
             *previous_delayed_speed = Some(delayed_speed);
-            let amps = c.step(
+            let input = super::trail_feel::StepInput::try_new(
                 f64::from(frame.sample.pitch.as_radians()),
                 f64::from(frame.sample.rate.as_radians_per_second()),
                 delayed_speed,
                 f64::from(frame.sample.iq.as_amps()),
                 measured_accel,
-            );
+            )
+            .expect("finite simulated Trail Feel inputs");
+            let amps = c.step(input);
             (
                 amps,
                 [c.theta_load_deg(), c.feedforward_a(), c.integral_a()],

@@ -23,11 +23,21 @@ pub(in crate::package) enum ControllerInputSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+enum ControllerInputState {
+    Disconnected {
+        source: ControllerInputSource,
+    },
+    Connected {
+        source: ControllerInputSource,
+        raw: SignedRatio,
+        age_at_sample: VescSeconds,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) struct ControllerInputSnapshot {
-    pub(super) source: ControllerInputSource,
-    pub(super) raw: Option<SignedRatio>,
-    pub(super) age_at_sample: Option<VescSeconds>,
-    pub(in crate::package) sampled_at: TimerInstant,
+    state: ControllerInputState,
+    sampled_at: TimerInstant,
 }
 
 impl ControllerInputSnapshot {
@@ -68,19 +78,30 @@ impl ControllerInputSnapshot {
             read_input().filter(|(_, age)| *age < REMOTE_INPUT_TIMEOUT)
         };
 
-        Self {
-            source,
-            raw: observed.map(|(raw, _)| raw),
-            age_at_sample: observed.map(|(_, age)| age),
-            sampled_at,
-        }
+        let state = match observed {
+            Some((raw, age_at_sample)) => ControllerInputState::Connected {
+                source,
+                raw,
+                age_at_sample,
+            },
+            None => ControllerInputState::Disconnected { source },
+        };
+        Self { state, sampled_at }
     }
 
     pub(super) fn raw_at(self, elapsed_since_sample: VescSeconds) -> Option<SignedRatio> {
-        let (raw, age) = self.raw.zip(self.age_at_sample)?;
+        let (source, raw, age) = match self.state {
+            ControllerInputState::Disconnected { .. } => return None,
+            ControllerInputState::Connected {
+                source,
+                raw,
+                age_at_sample,
+                ..
+            } => (source, raw, age_at_sample),
+        };
         // `servodec_get_time_since_update()` reports whole milliseconds, so
         // the actual PPM age can approach one millisecond beyond its value.
-        let age_uncertainty = if self.source == ControllerInputSource::Ppm {
+        let age_uncertainty = if source == ControllerInputSource::Ppm {
             PPM_AGE_TRUNCATION.as_seconds()
         } else {
             0.0
@@ -89,12 +110,27 @@ impl ControllerInputSnapshot {
         // strict cutoff and compare directly in seconds. Rounding the age to
         // system ticks can understate arbitrary sub-tick values by 50 us.
         let latest_fresh_age = REMOTE_INPUT_TIMEOUT.as_seconds() - age_uncertainty;
-        (elapsed_since_sample.as_seconds() >= 0.0
+        if elapsed_since_sample.as_seconds() >= 0.0
             && age.as_seconds()
                 + elapsed_since_sample.as_seconds()
                 + FRESHNESS_ROUNDING_MARGIN_SECONDS
-                < latest_fresh_age)
-            .then_some(raw)
+                < latest_fresh_age
+        {
+            Some(raw)
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::package) const fn sampled_at(self) -> TimerInstant {
+        self.sampled_at
+    }
+
+    pub(super) const fn source(self) -> ControllerInputSource {
+        match self.state {
+            ControllerInputState::Disconnected { source }
+            | ControllerInputState::Connected { source, .. } => source,
+        }
     }
 }
 

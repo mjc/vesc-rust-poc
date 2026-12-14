@@ -635,6 +635,172 @@ fn parse_args_supports_size_report_options() {
 }
 
 #[test]
+fn device_args_parse_to_explicit_routes() {
+    use super::{BleSelector, DeviceTarget, parse_args};
+
+    let Command::Probe(named) = parse_args([
+        "cargo-vescpkg",
+        "loopback",
+        "--device",
+        "VESC BLE UART",
+        "--address",
+        "AA:BB",
+    ])
+    .expect("parse named BLE route") else {
+        panic!("expected loopback command");
+    };
+    assert_eq!(
+        named.try_into_target().expect("valid BLE selector"),
+        DeviceTarget::Ble(BleSelector::NameAndAddress {
+            name: "VESC BLE UART".to_owned(),
+            address: "AA:BB".to_owned(),
+        })
+    );
+
+    let Command::Probe(port) = parse_args(["cargo-vescpkg", "loopback", "--port", "/dev/ttyUSB0"])
+        .expect("parse serial route")
+    else {
+        panic!("expected loopback command");
+    };
+    assert_eq!(
+        port.try_into_target().expect("valid serial route"),
+        DeviceTarget::SerialPort("/dev/ttyUSB0".to_owned())
+    );
+
+    let Command::Probe(usb) =
+        parse_args(["cargo-vescpkg", "loopback", "--usb"]).expect("parse USB route")
+    else {
+        panic!("expected loopback command");
+    };
+    assert_eq!(
+        usb.try_into_target().expect("valid USB route"),
+        DeviceTarget::Usb
+    );
+
+    let Command::Probe(auto) =
+        parse_args(["cargo-vescpkg", "loopback"]).expect("parse automatic route")
+    else {
+        panic!("expected loopback command");
+    };
+    assert_eq!(
+        auto.try_into_target().expect("valid auto route"),
+        DeviceTarget::Auto
+    );
+
+    let name_only = super::DeviceArgs {
+        device_name: Some("VESC".to_owned()),
+        address: None,
+        port: None,
+        usb: false,
+    };
+    assert_eq!(
+        name_only.try_into_target(),
+        Ok(DeviceTarget::Ble(BleSelector::Name("VESC".to_owned())))
+    );
+    let address_only = super::DeviceArgs {
+        device_name: None,
+        address: Some("AA:BB".to_owned()),
+        port: None,
+        usb: false,
+    };
+    assert_eq!(
+        address_only.try_into_target(),
+        Ok(DeviceTarget::Ble(BleSelector::Address("AA:BB".to_owned())))
+    );
+    let conflicting = super::DeviceArgs {
+        device_name: Some("VESC".to_owned()),
+        address: None,
+        port: Some("/dev/tty".to_owned()),
+        usb: false,
+    };
+    assert!(conflicting.try_into_target().is_err());
+}
+
+#[test]
+fn size_report_input_distinguishes_build_and_explicit_files() {
+    use super::{ExplicitArtifacts, SizeReportInput, parse_args};
+
+    let Command::SizeReport(build) =
+        parse_args(["cargo-vescpkg", "size-report", "--build"]).expect("parse build size report")
+    else {
+        panic!("expected size-report command");
+    };
+    assert!(matches!(
+        build.try_into_input().expect("valid build input"),
+        SizeReportInput::PackageBuild { build: true, .. }
+    ));
+
+    let Command::SizeReport(elf) = parse_args([
+        "cargo-vescpkg",
+        "size-report",
+        "--elf",
+        "target/device.elf",
+        "--compare",
+        "base.vescpkg",
+    ])
+    .expect("parse explicit ELF report") else {
+        panic!("expected size-report command");
+    };
+    assert_eq!(
+        elf.try_into_input().expect("valid ELF input"),
+        SizeReportInput::Explicit {
+            package: "vesc-example-float-out-boy".to_owned(),
+            artifacts: ExplicitArtifacts::Elf("target/device.elf".into()),
+        }
+    );
+
+    let Command::SizeReport(archive) = parse_args([
+        "cargo-vescpkg",
+        "size-report",
+        "--vescpkg",
+        "target/device.vescpkg",
+    ])
+    .expect("parse explicit archive report") else {
+        panic!("expected size-report command");
+    };
+    assert_eq!(
+        archive.try_into_input().expect("valid archive input"),
+        SizeReportInput::Explicit {
+            package: "vesc-example-float-out-boy".to_owned(),
+            artifacts: ExplicitArtifacts::Vescpkg("target/device.vescpkg".into()),
+        }
+    );
+
+    let Command::SizeReport(both) = parse_args([
+        "cargo-vescpkg",
+        "size-report",
+        "--elf",
+        "device.elf",
+        "--vescpkg",
+        "device.vescpkg",
+    ])
+    .expect("parse explicit ELF and archive report") else {
+        panic!("expected size-report command");
+    };
+    assert_eq!(
+        both.try_into_input()
+            .expect("valid combined explicit input"),
+        SizeReportInput::Explicit {
+            package: "vesc-example-float-out-boy".to_owned(),
+            artifacts: ExplicitArtifacts::ElfAndVescpkg {
+                elf: "device.elf".into(),
+                vescpkg: "device.vescpkg".into(),
+            },
+        }
+    );
+    assert!(
+        parse_args([
+            "cargo-vescpkg",
+            "size-report",
+            "--build",
+            "--elf",
+            "device.elf"
+        ])
+        .is_err()
+    );
+}
+
+#[test]
 fn motion_log_requires_a_fresh_destination_and_nonzero_count() {
     let args = ["cargo-vescpkg", "motion-log", "--device", "VESC BLE UART"];
     assert!(parse_args(args).is_err());

@@ -237,7 +237,10 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             }
             Mode::Refloat => {
                 let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
-                self.reference.step(pitch, rate, erpm, DT)
+                self.reference.step(
+                    refloat::StepInput::try_new(pitch, rate, erpm, DT)
+                        .expect("finite simulation input"),
+                )
             }
             Mode::Predictive | Mode::Coupled => {
                 self.prediction.coupled = matches_mode_coupled(mode);
@@ -731,11 +734,12 @@ fn main() {
         [arg, mode] if arg == "--climbs" && mode == "compare" => return climbs::report(true),
         [arg] if arg == "--impedance" => return impedance::report(),
         [arg, rider, board, height, radius] if arg == "--forward" => {
-            let Some(setup) = impedance::Forward::parse([rider, board, height, radius]) else {
-                eprintln!(
-                    "expected positive finite rider kg, board kg, axle-to-COM height m and rolling radius m"
-                );
-                std::process::exit(2)
+            let setup = match impedance::ForwardSetup::parse([rider, board, height, radius]) {
+                Ok(setup) => setup,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2)
+                }
             };
             return setup.report();
         }

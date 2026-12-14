@@ -1,11 +1,36 @@
 use super::stack_audit::{
-    APP_DATA_CALLBACK_STACK_BUDGET, StackAuditCache, VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES,
-    VESC_PACKET_THREAD_STACK_BYTES, disassembled_functions,
-    validate_app_data_callback_stack_functions, validate_app_data_callback_stack_report,
-    validate_firmware_thread_stack_functions, validate_firmware_thread_stack_report,
-    validate_imu_callback_stack_functions, validate_imu_callback_stack_report,
-    validate_lbm_extension_stack_report, validate_loader_init_stack_report,
+    APP_DATA_CALLBACK_STACK_BUDGET, DisassembledFunction, StackAuditCache,
+    VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES, VESC_PACKET_THREAD_STACK_BYTES,
+    disassembled_functions, validate_app_data_callback_stack_functions,
+    validate_app_data_callback_stack_report, validate_firmware_thread_stack_functions,
+    validate_firmware_thread_stack_report, validate_imu_callback_stack_functions,
+    validate_imu_callback_stack_report, validate_lbm_extension_stack_report,
+    validate_loader_init_stack_report,
 };
+
+#[test]
+fn disassembly_results_separate_parsed_metrics_from_parse_errors() {
+    let functions = disassembled_functions(
+        "00001000 <valid>:\n    1000: b510 push {r4, lr}\n00002000 <invalid>:\n    2000: 44a5 add sp, r4\n",
+    );
+    assert_eq!(functions.len(), 2);
+    match &functions[0] {
+        DisassembledFunction::Parsed(function) => {
+            assert_eq!(function.name, "valid");
+            assert_eq!(function.stack_bytes, 8);
+        }
+        DisassembledFunction::Unparsed(function) => {
+            panic!("unexpected parse error: {}", function.error)
+        }
+    }
+    match &functions[1] {
+        DisassembledFunction::Parsed(_) => panic!("invalid stack adjustment parsed successfully"),
+        DisassembledFunction::Unparsed(function) => {
+            assert_eq!(function.name, "invalid");
+            assert!(function.error.contains("dynamic stack adjustment"));
+        }
+    }
+}
 use crate::elf_audit::{ElfStackAuditKind, ElfStackAuditRecord};
 
 #[test]

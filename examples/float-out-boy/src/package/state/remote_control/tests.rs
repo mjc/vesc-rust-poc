@@ -1,4 +1,6 @@
-use super::{PhysicalRemoteInput, RemoteControlState};
+use super::{
+    ControllerInputSnapshot, ControllerInputSource, PhysicalRemoteInput, RemoteControlState,
+};
 use crate::motor_torque::REFLOAT_COMPAT_TORQUE_CONSTANT;
 use crate::package::state::FloatOutBoyPackageState;
 use crate::protocol::{
@@ -18,6 +20,17 @@ fn remote_packet(value: i8) -> [u8; 3] {
 
 fn physical_input(value: f32) -> SignedRatio {
     SignedRatio::clamped(value)
+}
+
+#[test]
+fn disconnected_controller_snapshot_carries_no_active_values() {
+    let sampled_at = vescpkg_rs::TimerInstant::from_raw(42);
+    let snapshot =
+        ControllerInputSnapshot::sample_with(ControllerInputSource::Remote, || None, || sampled_at);
+
+    assert_eq!(snapshot.source(), ControllerInputSource::Remote);
+    assert_eq!(snapshot.sampled_at(), sampled_at);
+    assert_eq!(snapshot.raw_at(VescSeconds::ZERO), None);
 }
 
 fn handle_packet(

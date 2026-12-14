@@ -4,6 +4,8 @@ const START_8B: u8 = 2;
 const START_16B: u8 = 3;
 const START_24B: u8 = 4;
 const STOP_BYTE: u8 = 3;
+const MIN_FRAME_LENGTH: usize = 1;
+const MAX_FRAME_LENGTH: usize = 1024 * 1024;
 
 const CRC16_TABLE: [u16; 256] = crc16_table();
 
@@ -31,13 +33,51 @@ const fn crc16_table() -> [u16; 256] {
 /// Incremental decoder for VESC UART packet frames.
 #[derive(Debug, Default)]
 pub struct PacketDecoder {
-    buffer: Vec<u8>,
+    state: DecoderState,
+}
+
+#[derive(Debug)]
+enum DecoderState {
+    Header(Vec<u8>),
+    Body(PendingFrame),
+}
+
+impl Default for DecoderState {
+    fn default() -> Self {
+        Self::Header(Vec::new())
+    }
+}
+
+#[derive(Debug)]
+struct PendingFrame {
+    length: FrameLength,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FrameLength(usize);
+
+impl FrameLength {
+    fn new(length: usize, minimum: usize) -> Option<Self> {
+        length.checked_sub(minimum)?;
+        MAX_FRAME_LENGTH.checked_sub(length)?;
+        Some(Self(length))
+    }
+}
+
+impl PendingFrame {
+    fn new(length: FrameLength) -> Self {
+        Self {
+            length,
+            bytes: Vec::with_capacity(length.0 + 3),
+        }
+    }
 }
 
 impl PacketDecoder {
     /// Drops any buffered partial bytes.
     pub fn clear(&mut self) {
-        self.buffer.clear();
+        self.state = DecoderState::default();
     }
 
     /// Pushes bytes into the decoder and returns complete payloads.
@@ -46,18 +86,69 @@ impl PacketDecoder {
     ///
     /// Returns an error when a complete frame is malformed.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, PacketDecodeError> {
-        self.buffer.extend_from_slice(bytes);
         let mut packets = Vec::new();
+        for byte in bytes {
+            self.accept_byte(*byte, &mut packets);
+        }
+        Ok(packets)
+    }
 
-        loop {
-            match try_decode_packet(&self.buffer) {
-                DecodeOutcome::NeedMore => return Ok(packets),
-                DecodeOutcome::Discard(bytes) => {
-                    self.buffer.drain(..bytes);
+    fn accept_byte(&mut self, byte: u8, packets: &mut Vec<Vec<u8>>) {
+        match std::mem::take(&mut self.state) {
+            DecoderState::Header(mut header) => {
+                if header.is_empty() {
+                    if byte == START_8B || byte == START_16B || byte == START_24B {
+                        header.push(byte);
+                    }
+                    self.state = DecoderState::Header(header);
+                    return;
                 }
-                DecodeOutcome::Packet { packet, consumed } => {
-                    packets.push(packet);
-                    self.buffer.drain(..consumed);
+
+                header.push(byte);
+                let header_len = match header[0] {
+                    START_8B => 2,
+                    START_16B => 3,
+                    START_24B => 4,
+                    _ => unreachable!("header starts with a UART start byte"),
+                };
+                if header.len() < header_len {
+                    self.state = DecoderState::Header(header);
+                    return;
+                }
+
+                let (raw_length, minimum) = match header[0] {
+                    START_8B => (usize::from(header[1]), MIN_FRAME_LENGTH),
+                    START_16B => (usize::from(u16::from_be_bytes([header[1], header[2]])), 255),
+                    START_24B => (
+                        (usize::from(header[1]) << 16)
+                            | (usize::from(header[2]) << 8)
+                            | usize::from(header[3]),
+                        65_535,
+                    ),
+                    _ => unreachable!("header starts with a UART start byte"),
+                };
+
+                if let Some(length) = FrameLength::new(raw_length, minimum) {
+                    self.state = DecoderState::Body(PendingFrame::new(length));
+                } else {
+                    let suffix = header[1..].to_vec();
+                    for byte in suffix {
+                        self.accept_byte(byte, packets);
+                    }
+                }
+            }
+            DecoderState::Body(mut frame) => {
+                frame.bytes.push(byte);
+                if frame.bytes.len() < frame.length.0 + 3 {
+                    self.state = DecoderState::Body(frame);
+                    return;
+                }
+
+                let payload = &frame.bytes[..frame.length.0];
+                let crc_rx = u16::from(frame.bytes[frame.length.0]) << 8
+                    | u16::from(frame.bytes[frame.length.0 + 1]);
+                if frame.bytes[frame.length.0 + 2] == STOP_BYTE && crc16(payload) == crc_rx {
+                    packets.push(payload.to_vec());
                 }
             }
         }
@@ -110,73 +201,6 @@ pub fn crc16(buf: &[u8]) -> u16 {
     buf.iter().fold(0u16, |crc, byte| {
         CRC16_TABLE[usize::from((crc >> 8) as u8 ^ *byte)] ^ (crc << 8)
     })
-}
-
-enum DecodeOutcome {
-    NeedMore,
-    Discard(usize),
-    Packet { packet: Vec<u8>, consumed: usize },
-}
-
-fn try_decode_packet(buffer: &[u8]) -> DecodeOutcome {
-    if buffer.is_empty() {
-        return DecodeOutcome::NeedMore;
-    }
-
-    let start = buffer[0];
-    let (len, header_len) = match start {
-        START_8B => {
-            if buffer.len() < 2 {
-                return DecodeOutcome::NeedMore;
-            }
-            let len = buffer[1] as usize;
-            if len == 0 {
-                return DecodeOutcome::Discard(1);
-            }
-            (len, 2)
-        }
-        START_16B => {
-            if buffer.len() < 3 {
-                return DecodeOutcome::NeedMore;
-            }
-            let len = ((buffer[1] as usize) << 8) | buffer[2] as usize;
-            if len < 255 {
-                return DecodeOutcome::Discard(1);
-            }
-            (len, 3)
-        }
-        START_24B => {
-            if buffer.len() < 4 {
-                return DecodeOutcome::NeedMore;
-            }
-            let len =
-                ((buffer[1] as usize) << 16) | ((buffer[2] as usize) << 8) | buffer[3] as usize;
-            if len < 65535 {
-                return DecodeOutcome::Discard(1);
-            }
-            (len, 4)
-        }
-        _ => return DecodeOutcome::Discard(1),
-    };
-
-    let needed = header_len + len + 3;
-    if buffer.len() < needed {
-        return DecodeOutcome::NeedMore;
-    }
-    if buffer[header_len + len + 2] != STOP_BYTE {
-        return DecodeOutcome::Discard(1);
-    }
-
-    let payload = &buffer[header_len..header_len + len];
-    let crc_rx = u16::from(buffer[header_len + len]) << 8 | u16::from(buffer[header_len + len + 1]);
-    if crc16(payload) != crc_rx {
-        return DecodeOutcome::Discard(1);
-    }
-
-    DecodeOutcome::Packet {
-        packet: payload.to_vec(),
-        consumed: needed,
-    }
 }
 
 #[cfg(test)]
@@ -241,5 +265,51 @@ mod tests {
         decoder.clear();
 
         assert!(decoder.push(&packet[3..]).expect("old tail").is_empty());
+    }
+
+    #[test]
+    fn rejects_giant_24_bit_length_without_buffering_and_recovers() {
+        let payload = [131_u8, 1];
+        let mut decoder = PacketDecoder::default();
+
+        assert!(
+            decoder
+                .push(&[START_24B, 0xff, 0xff, 0xff])
+                .expect("reject oversized header")
+                .is_empty()
+        );
+        assert!(match &decoder.state {
+            super::DecoderState::Header(header) => header.is_empty(),
+            super::DecoderState::Body(_) => false,
+        });
+        assert_eq!(
+            decoder
+                .push(&encode_packet(&payload))
+                .expect("valid packet"),
+            vec![payload.to_vec()]
+        );
+    }
+
+    #[test]
+    fn rejects_zero_length_without_buffering_and_recovers() {
+        let payload = [131_u8, 1];
+        let mut decoder = PacketDecoder::default();
+
+        assert!(
+            decoder
+                .push(&[super::START_8B, 0])
+                .expect("reject zero length")
+                .is_empty()
+        );
+        assert!(match &decoder.state {
+            super::DecoderState::Header(header) => header.is_empty(),
+            super::DecoderState::Body(_) => false,
+        });
+        assert_eq!(
+            decoder
+                .push(&encode_packet(&payload))
+                .expect("valid packet"),
+            vec![payload.to_vec()]
+        );
     }
 }

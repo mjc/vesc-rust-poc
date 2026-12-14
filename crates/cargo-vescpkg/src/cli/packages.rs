@@ -1,14 +1,20 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use super::{
     BuildArgs, DeployArgs, ElfAuditArgs, PackageEraseArgs, PackageInstallArgs, PackagePackArgs,
-    SizeReportArgs,
+    SizeReportArgs, SizeReportInput,
 };
 use crate::{build, deploy, elf_audit, package_format, package_install, size_report};
 
 pub(super) fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
-    let target = command.device.into_target();
+    let target = match command.device.try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("control-loop-deploy failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let compression = command.build.compression;
     let package_path = match build_package(command.build) {
         Ok(package_path) => package_path,
@@ -48,14 +54,21 @@ pub(super) fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
 
 pub(super) fn run_deploy(command: DeployArgs) -> ExitCode {
     let compression = command.build.compression;
+    let device_target = match command.device.try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("deploy failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     match build_package(command.build) {
-        Ok(package_path) => run_package_install(PackageInstallArgs {
+        Ok(package_path) => run_package_install_with_target(
             package_path,
-            device: command.device,
-            skip_qml: command.skip_qml,
+            device_target,
+            command.skip_qml,
             compression,
-            plain_progress: command.plain_progress,
-        }),
+            command.plain_progress,
+        ),
         Err(error) => {
             eprintln!("deploy failed: {error}");
             ExitCode::from(1)
@@ -112,79 +125,105 @@ pub(super) fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
     }
 }
 
-pub(super) fn run_size_report(args: &SizeReportArgs) -> ExitCode {
-    let request = if args.elf.is_some() || args.vescpkg.is_some() {
-        let label = args
-            .vescpkg
-            .as_deref()
-            .or(args.elf.as_deref())
-            .and_then(Path::file_name)
-            .map_or_else(
-                || args.package.clone(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-        let vescpkg = match args.vescpkg.clone() {
-            Some(path) => size_report::VescpkgInput::Required(path),
-            None => size_report::VescpkgInput::None,
-        };
-        size_report::SizeReportRequest {
-            label,
-            elf_path: args.elf.clone(),
-            flat_bin_path: None,
-            vescpkg,
-            compare_vescpkg_path: args.compare.clone(),
-            top_symbols_limit: args.top,
-            compression: args.compression,
+pub(super) fn run_size_report(args: SizeReportArgs) -> ExitCode {
+    let compare = args.compare.clone();
+    let has_compare = args.compare.is_some();
+    let json = args.json;
+    let top_symbols_limit = args.top;
+    let compression = args.compression;
+    let request = match args.try_into_input() {
+        Err(error) => {
+            eprintln!("size-report failed: {error}");
+            return ExitCode::FAILURE;
         }
-    } else {
-        let root = match std::env::current_dir() {
-            Ok(root) => root,
-            Err(error) => {
-                eprintln!("size-report failed: {error}");
-                return ExitCode::from(1);
+        Ok(input) => match input {
+            SizeReportInput::Explicit { package, artifacts } => {
+                let (label_path, elf_path, vescpkg) = match artifacts {
+                    super::ExplicitArtifacts::Elf(path) => {
+                        (path.clone(), Some(path), size_report::VescpkgInput::None)
+                    }
+                    super::ExplicitArtifacts::Vescpkg(path) => (
+                        path.clone(),
+                        None,
+                        size_report::VescpkgInput::Required(path),
+                    ),
+                    super::ExplicitArtifacts::ElfAndVescpkg { elf, vescpkg } => (
+                        elf.clone(),
+                        Some(elf),
+                        size_report::VescpkgInput::Required(vescpkg),
+                    ),
+                };
+                let label = label_path
+                    .file_name()
+                    .map_or(package, |name| name.to_string_lossy().into_owned());
+                size_report::SizeReportRequest {
+                    label,
+                    elf_path,
+                    flat_bin_path: None,
+                    vescpkg,
+                    compare_vescpkg_path: compare.clone(),
+                    top_symbols_limit,
+                    compression,
+                }
             }
-        };
-        let options = build::BuildOptions {
-            package: args.package.clone(),
-            manifest_path: args.manifest_path.clone(),
-            target: args.target.clone(),
-            profile: args.profile.clone(),
-            features: args.features.clone(),
-            compression: args.compression,
-        };
-        let paths = match build::resolve_package_artifacts(&root, &options, args.build) {
-            Ok(paths) => paths,
-            Err(error) => {
-                eprintln!("size-report failed: {error}");
-                return ExitCode::from(1);
-            }
-        };
-        let vescpkg = match (paths.vescpkg_path, args.compare.is_some()) {
-            (Some(path), true) => size_report::VescpkgInput::Required(path),
-            (Some(path), false) => size_report::VescpkgInput::Optional(path),
-            (None, true) => {
-                eprintln!(
-                    "size-report failed: no up-to-date staged `.vescpkg` matches the current build \
+            SizeReportInput::PackageBuild {
+                package,
+                manifest_path,
+                target,
+                profile,
+                features,
+                build: should_build,
+            } => {
+                let root = match std::env::current_dir() {
+                    Ok(root) => root,
+                    Err(error) => {
+                        eprintln!("size-report failed: {error}");
+                        return ExitCode::from(1);
+                    }
+                };
+                let options = build::BuildOptions {
+                    package,
+                    manifest_path,
+                    target,
+                    profile,
+                    features,
+                    compression,
+                };
+                let paths = match build::resolve_package_artifacts(&root, &options, should_build) {
+                    Ok(paths) => paths,
+                    Err(error) => {
+                        eprintln!("size-report failed: {error}");
+                        return ExitCode::from(1);
+                    }
+                };
+                let vescpkg = match (paths.vescpkg_path, has_compare) {
+                    (Some(path), true) => size_report::VescpkgInput::Required(path),
+                    (Some(path), false) => size_report::VescpkgInput::Optional(path),
+                    (None, true) => {
+                        eprintln!(
+                            "size-report failed: no up-to-date staged `.vescpkg` matches the current build \
                      (re-run with `--build` or pass `--vescpkg` explicitly for `--compare`)"
-                );
-                return ExitCode::from(1);
+                        );
+                        return ExitCode::from(1);
+                    }
+                    (None, false) => size_report::VescpkgInput::None,
+                };
+                size_report::SizeReportRequest {
+                    label: format!("{} ({})", paths.display_name, paths.package_name),
+                    elf_path: Some(paths.elf_path),
+                    flat_bin_path: paths.flat_bin_path,
+                    vescpkg,
+                    compare_vescpkg_path: compare,
+                    top_symbols_limit,
+                    compression,
+                }
             }
-            (None, false) => size_report::VescpkgInput::None,
-        };
-        size_report::SizeReportRequest {
-            label: format!("{} ({})", paths.display_name, paths.package_name),
-            elf_path: Some(paths.elf_path),
-            flat_bin_path: paths.flat_bin_path,
-            vescpkg,
-            compare_vescpkg_path: args.compare.clone(),
-            top_symbols_limit: args.top,
-            compression: args.compression,
-        }
+        },
     };
 
     match size_report::generate_size_report(&request) {
         Ok(report) => {
-            if args.json {
+            if json {
                 match serde_json::to_string_pretty(&size_report::report_to_json(&report)) {
                     Ok(rendered) => println!("{rendered}"),
                     Err(error) => {
@@ -246,13 +285,35 @@ pub(super) fn run_package_pack(command: &PackagePackArgs) -> ExitCode {
 }
 
 pub(super) fn run_package_install(command: PackageInstallArgs) -> ExitCode {
-    let target = command.device.into_target();
-    let options = package_install::PackageInstallOptions {
-        skip_qml: command.skip_qml,
-        compression: command.compression,
-        plain_progress: command.plain_progress,
+    let target = match command.device.try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("package install failed: {error}");
+            return ExitCode::FAILURE;
+        }
     };
-    match package_install::install_over_ble_with_options(command.package_path, target, options) {
+    run_package_install_with_target(
+        command.package_path,
+        target,
+        command.skip_qml,
+        command.compression,
+        command.plain_progress,
+    )
+}
+
+fn run_package_install_with_target(
+    package_path: PathBuf,
+    target: crate::loopback::LoopbackTarget,
+    skip_qml: bool,
+    compression: crate::package_format::PackageCompression,
+    plain_progress: bool,
+) -> ExitCode {
+    let options = package_install::PackageInstallOptions {
+        skip_qml,
+        compression,
+        plain_progress,
+    };
+    match package_install::install_over_ble_with_options(package_path, target, options) {
         Ok(report) => {
             println!("Installed {}", report.package_name);
             ExitCode::SUCCESS
@@ -265,7 +326,13 @@ pub(super) fn run_package_install(command: PackageInstallArgs) -> ExitCode {
 }
 
 pub(super) fn run_package_erase(command: PackageEraseArgs) -> ExitCode {
-    let target = command.device.into_target();
+    let target = match command.device.try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("package erase failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     match package_install::erase_over_ble_with_options(
         target,
         command.no_preflight,

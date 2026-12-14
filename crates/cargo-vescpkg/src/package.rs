@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -13,16 +14,11 @@ pub(crate) enum QmlAppUiMode {
 }
 
 impl QmlAppUiMode {
-    const fn from_package_value(value: u8) -> Self {
-        if value == 0 {
-            Self::Embedded
-        } else {
-            Self::Fullscreen
-        }
-    }
-
     pub(crate) const fn is_fullscreen(self) -> bool {
-        matches!(self, Self::Fullscreen)
+        match self {
+            Self::Embedded => false,
+            Self::Fullscreen => true,
+        }
     }
 }
 
@@ -67,6 +63,7 @@ struct PackageDecoder {
     package: Package,
     qml_source: Option<String>,
     qml_mode: QmlAppUiMode,
+    seen_keys: HashSet<String>,
 }
 
 impl PackageDecoder {
@@ -82,11 +79,18 @@ impl PackageDecoder {
             },
             qml_source: None,
             qml_mode: QmlAppUiMode::Embedded,
+            seen_keys: HashSet::new(),
         }
     }
 
     fn apply(mut self, field: PackageField) -> Result<Self, PackageError> {
         let PackageField { key, value } = field;
+
+        if !self.seen_keys.insert(key.clone()) {
+            return Err(PackageError::InvalidField(format!(
+                "duplicate .vescpkg field `{key}`"
+            )));
+        }
 
         match key.as_str() {
             "name" => self.package.name = decode_text(value)?,
@@ -95,8 +99,16 @@ impl PackageDecoder {
             "lispData" => self.package.lisp_data = value,
             "qmlFile" => self.qml_source = Some(decode_text(value)?),
             "qmlIsFullscreen" => {
-                self.qml_mode =
-                    QmlAppUiMode::from_package_value(value.first().copied().unwrap_or_default());
+                self.qml_mode = match value.as_slice() {
+                    [0] => QmlAppUiMode::Embedded,
+                    [1] => QmlAppUiMode::Fullscreen,
+                    _ => {
+                        return Err(PackageError::InvalidField(
+                            "qmlIsFullscreen must contain exactly one mode byte (0 or 1)"
+                                .to_owned(),
+                        ));
+                    }
+                };
             }
             _ => {}
         }
@@ -109,6 +121,7 @@ impl PackageDecoder {
             package,
             qml_source,
             qml_mode,
+            seen_keys: _,
         } = self;
         let package = Package {
             qml_app_ui: qml_source
@@ -134,6 +147,8 @@ pub enum PackageError {
     Wire(WireError),
     /// Decoded package failed installability validation.
     InvalidPackage(&'static str),
+    /// A package field has an invalid value or is repeated.
+    InvalidField(String),
 }
 
 impl fmt::Display for PackageError {
@@ -142,6 +157,7 @@ impl fmt::Display for PackageError {
             Self::Io(error) => write!(f, "io error: {error}"),
             Self::Wire(error) => error.fmt(f),
             Self::InvalidPackage(reason) => write!(f, "invalid VESC package: {reason}"),
+            Self::InvalidField(reason) => write!(f, "invalid VESC package field: {reason}"),
         }
     }
 }
@@ -203,6 +219,29 @@ mod tests {
     use flate2::{Compression, write::ZlibEncoder};
     use std::io::Write;
 
+    fn package_bytes(fields: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut raw = b"VESC Packet\0".to_vec();
+        for (key, value) in fields {
+            raw.extend_from_slice(key.as_bytes());
+            raw.push(0);
+            raw.extend_from_slice(
+                &i32::try_from(value.len())
+                    .expect("test field length fits wire format")
+                    .to_be_bytes(),
+            );
+            raw.extend_from_slice(value);
+        }
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&raw).expect("compress test package");
+        let compressed = encoder.finish().expect("finish test package");
+        let mut bytes = u32::try_from(raw.len())
+            .expect("test package length fits wire format")
+            .to_be_bytes()
+            .to_vec();
+        bytes.extend(compressed);
+        bytes
+    }
+
     #[test]
     fn decoder_keeps_qml_mode_when_seen_before_source() {
         let package = [
@@ -230,6 +269,55 @@ mod tests {
                 source: "Item {}".to_owned(),
                 mode: QmlAppUiMode::Fullscreen,
             })
+        );
+    }
+
+    #[test]
+    fn decoder_rejects_duplicate_fields() {
+        let decoder = PackageDecoder::new()
+            .apply(PackageField {
+                key: "name".to_owned(),
+                value: b"first".to_vec(),
+            })
+            .expect("first field");
+        let error = decoder
+            .apply(PackageField {
+                key: "name".to_owned(),
+                value: b"second".to_vec(),
+            })
+            .expect_err("duplicate field");
+
+        assert!(
+            error
+                .to_string()
+                .contains("duplicate .vescpkg field `name`")
+        );
+        assert!(
+            Package::from_bytes(&package_bytes(&[
+                ("name", b"first"),
+                ("name", b"second"),
+                ("lispData", b"payload"),
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn decoder_rejects_invalid_qml_fullscreen_mode_bytes() {
+        let error = PackageDecoder::new()
+            .apply(PackageField {
+                key: "qmlIsFullscreen".to_owned(),
+                value: vec![2],
+            })
+            .expect_err("undefined mode byte");
+
+        assert!(error.to_string().contains("mode byte (0 or 1)"));
+        assert!(
+            Package::from_bytes(&package_bytes(&[
+                ("qmlFile", b"Item {}"),
+                ("qmlIsFullscreen", &[2]),
+            ]))
+            .is_err()
         );
     }
 

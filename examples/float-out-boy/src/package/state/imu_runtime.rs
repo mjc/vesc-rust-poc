@@ -7,7 +7,8 @@ use super::reverse_stop::ReverseStop;
 use super::{
     Angle, Current, FloatOutBoyBeeperAlert, FloatOutBoyChargingState, FloatOutBoyFootpadState,
     FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
-    FloatOutBoyStateTransitionEffect, FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition,
+    FloatOutBoyStateTransitionAction, FloatOutBoyStateTransitionEffect,
+    FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition, FloatOutBoyStopReason,
     FloatOutBoyWheelSlipState, Imu, RideModifierInput, Rpm, TimestampTicks,
     float_out_boy_state_transition,
 };
@@ -503,6 +504,31 @@ fn prepare_phase_inputs(
     }
 }
 
+fn select_transition_action(
+    fault_outcome: RunningFaultOutcome,
+    state_engage: bool,
+    ready_flywheel_stop: bool,
+) -> FloatOutBoyStateTransitionAction {
+    let stop_reason = fault_outcome
+        .stop_condition()
+        .and_then(FloatOutBoyStopReason::from_condition);
+    match (
+        stop_reason,
+        fault_outcome.flywheel_footpad_pressed(),
+        state_engage,
+        ready_flywheel_stop,
+    ) {
+        (Some(reason), true, _, _) => {
+            FloatOutBoyStateTransitionAction::StopAndAbortFlywheel(reason)
+        }
+        (Some(reason), false, _, _) => FloatOutBoyStateTransitionAction::Stop(reason),
+        (None, true, _, _) => FloatOutBoyStateTransitionAction::FlywheelFootpadStop,
+        (None, false, true, _) => FloatOutBoyStateTransitionAction::Engage,
+        (None, false, false, true) => FloatOutBoyStateTransitionAction::RestoreFlywheel,
+        (None, false, false, false) => FloatOutBoyStateTransitionAction::None,
+    }
+}
+
 fn evaluate_transition_phase(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
@@ -570,22 +596,19 @@ fn evaluate_transition_phase(
             },
             system_time_ticks,
         );
-    let stop_condition = fault_outcome.stop_condition();
+    let action = select_transition_action(fault_outcome, state_engage, ready_flywheel_stop);
     let motor_acceleration = state.motor_kinematics.0.average();
     let transition = float_out_boy_state_transition(FloatOutBoyStateTransitionInput {
         previous: ride_state,
         run_state,
-        ready_flywheel_stop,
-        flywheel_footpad_stop: fault_outcome.flywheel_footpad_pressed(),
-        state_engage,
-        stop_condition,
+        action,
     });
     match transition.effect {
         FloatOutBoyStateTransitionEffect::Stopped => state.record_fault_stop(
             system_time_ticks,
-            stop_condition,
+            action.stop_condition(),
             darkride_active,
-            fault_outcome.flywheel_footpad_pressed(),
+            action.aborts_flywheel(),
         ),
         FloatOutBoyStateTransitionEffect::Engaged => state.record_engage(system_time_ticks),
         FloatOutBoyStateTransitionEffect::Unchanged => {}

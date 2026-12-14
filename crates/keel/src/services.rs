@@ -1,8 +1,8 @@
 use crate::{Session, Worker, config_store, control::ControlState, feedback};
-use vescpkg_rs::{Current, Firmware, Voltage};
+use vescpkg_rs::{BeginWrite, Current, Firmware, Voltage, WriteOutcome};
 
 enum ServiceWork {
-    Idle(Option<(crate::settings::KeelSettings, u32)>),
+    Idle(Option<(crate::settings::KeelSettings, u32, vescpkg_rs::WriteToken)>),
     Driving(Option<DrivingReading>),
 }
 
@@ -28,7 +28,14 @@ impl Worker {
             }
             ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. } => {
                 state.eeprom_persist.retry_failed();
-                ServiceWork::Idle(state.eeprom_persist.begin_pending(true))
+                let pending = match state.eeprom_persist.begin_pending() {
+                    BeginWrite::Started {
+                        value: (settings, revision),
+                        token,
+                    } => Some((settings, revision, token)),
+                    BeginWrite::Blocked(_) => None,
+                };
+                ServiceWork::Idle(pending)
             }
         })?;
 
@@ -37,11 +44,19 @@ impl Worker {
                 self.live_output = None;
                 self.shutdown_guard = None;
                 self.haptic.silence(fw.audio());
-                if let Some((saved_settings, saved_rev)) = pending {
-                    let stored = ctx
-                        .with_effects(|effects| config_store::persist(fw, effects, saved_settings));
+                if let Some((settings, revision, token)) = pending {
+                    let stored =
+                        ctx.with_effects(|effects| config_store::persist(fw, effects, settings));
                     ctx.with_state_mut(|state| {
-                        state.record_persistence_result(saved_settings, saved_rev, stored);
+                        state.record_persistence_result(
+                            token,
+                            revision,
+                            if stored {
+                                WriteOutcome::Stored
+                            } else {
+                                WriteOutcome::Failed
+                            },
+                        );
                     })?;
                 }
                 Some(false)

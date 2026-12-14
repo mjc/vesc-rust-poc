@@ -12,6 +12,48 @@ const KP2: f32 = 0.6;
 const KI: f32 = 0.005;
 const KI_LIMIT: f32 = 30.0;
 
+#[derive(Debug, Clone, Copy)]
+pub struct StepInput {
+    pitch: f32,
+    rate: f32,
+    speed: f32,
+    iq: f32,
+    measured_accel: f32,
+}
+
+impl StepInput {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Match firmware f32 sensor precision"
+    )]
+    pub fn try_new(
+        pitch: f64,
+        rate: f64,
+        speed: f64,
+        iq: f64,
+        measured_accel: f64,
+    ) -> Result<Self, &'static str> {
+        let values = [pitch, rate, speed, iq, measured_accel];
+        if !values.iter().all(|value| value.is_finite()) {
+            return Err("Trail Feel inputs must be finite");
+        }
+        let [pitch, rate, speed, iq, measured_accel] = values.map(|value| value as f32);
+        if ![pitch, rate, speed, iq, measured_accel]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return Err("Trail Feel inputs exceed firmware precision range");
+        }
+        Ok(Self {
+            pitch,
+            rate,
+            speed,
+            iq,
+            measured_accel,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
     Trail,
@@ -117,26 +159,14 @@ impl TrailFeel {
     }
 
     /// Compute the forward positive motor current for nose-down positive pitch.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "Match firmware f32 sensor precision"
-    )]
-    pub fn step(&mut self, pitch: f64, rate: f64, speed: f64, iq: f64, measured_accel: f64) -> f64 {
-        let (pitch, rate, speed, iq, measured_accel) = (
-            pitch as f32,
-            rate as f32,
-            speed as f32,
-            iq as f32,
-            measured_accel as f32,
-        );
-        if !pitch.is_finite()
-            || !rate.is_finite()
-            || !speed.is_finite()
-            || !iq.is_finite()
-            || !measured_accel.is_finite()
-        {
-            return f64::from(self.current_a);
-        }
+    pub fn step(&mut self, input: StepInput) -> f64 {
+        let StepInput {
+            pitch,
+            rate,
+            speed,
+            iq,
+            measured_accel,
+        } = input;
         let alpha = DT / (self.tuning.tau + DT);
         let free = (KT / (RADIUS * MASS)) * iq; // zero rolling and aerodynamic drag
         let clamped_accel = measured_accel.clamp(-15.0, 15.0);
@@ -228,13 +258,32 @@ impl Default for TrailFeel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn step(
+        controller: &mut TrailFeel,
+        pitch: f64,
+        rate: f64,
+        speed: f64,
+        iq: f64,
+        accel: f64,
+    ) -> f64 {
+        controller.step(StepInput::try_new(pitch, rate, speed, iq, accel).unwrap())
+    }
+
+    #[test]
+    fn invalid_or_unrepresentable_inputs_are_rejected() {
+        assert!(StepInput::try_new(f64::NAN, 0.0, 0.0, 0.0, 0.0).is_err());
+        assert!(StepInput::try_new(0.0, 0.0, 0.0, f64::INFINITY, 0.0).is_err());
+        assert!(StepInput::try_new(0.0, 0.0, 0.0, 0.0, f64::MAX).is_err());
+    }
+
     #[test]
     fn mirror_symmetry_and_allocator_reserve() {
         let mut p = TrailFeel::new(Preset::Trail);
         let mut n = TrailFeel::new(Preset::Trail);
         for _ in 0..1500 {
-            let a = p.step(0.03, 0.1, 3.0, 8.0, 0.0);
-            let b = n.step(-0.03, -0.1, -3.0, -8.0, 0.0);
+            let a = step(&mut p, 0.03, 0.1, 3.0, 8.0, 0.0);
+            let b = step(&mut n, -0.03, -0.1, -3.0, -8.0, 0.0);
             assert!((a + b).abs() < 1e-4, "a={a} b={b}");
         }
         assert!(p.feedforward_a().abs() <= 30.0);
@@ -243,7 +292,7 @@ mod tests {
     fn setpoint_is_separated_from_integral_and_bounded_by_half_feedback() {
         let mut c = TrailFeel::new(Preset::Trail);
         for _ in 0..1000 {
-            c.step(0.0, 0.0, 3.0, 8.3, 0.0);
+            step(&mut c, 0.0, 0.0, 3.0, 8.3, 0.0);
         }
         assert!(c.theta_load_deg() > 0.0);
         // At zero baseline pitch error, integral stays zero even with nonzero `theta_load`.
@@ -253,7 +302,7 @@ mod tests {
         // With positive feedback (accumulated integral or pitch error), optional current activates up to 50% of feedback.
         let mut loaded = TrailFeel::new(Preset::Trail);
         for _ in 0..1000 {
-            loaded.step(0.01, 0.0, 3.0, 8.3, 0.0);
+            step(&mut loaded, 0.01, 0.0, 3.0, 8.3, 0.0);
         }
         assert!(loaded.integral_a() > 0.5);
         assert!(loaded.feedforward_a() > 0.5);

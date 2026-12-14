@@ -481,7 +481,8 @@ fn with_link<T>(
     action: impl FnOnce(&BtlePackageInstallTransport) -> Result<T, String>,
 ) -> Result<T, String> {
     let link = BtlePackageInstallTransport::new().map_err(|e| e.to_string())?;
-    link.open(device.into_target()).map_err(|e| e.to_string())?;
+    let target = device.try_into_target()?.into_loopback_target();
+    link.open(target).map_err(|e| e.to_string())?;
     let result = action(&link);
     link.close();
     result

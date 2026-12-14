@@ -4,7 +4,7 @@ use super::*;
 fn starts_disabled_with_no_emission_state() {
     let stream = RtPlot::new();
     assert!(!stream.is_enabled());
-    assert_eq!(stream.state, RtPlotState::Disabled);
+    assert!(matches!(stream.state, RtPlotState::Disabled));
 }
 
 #[test]
@@ -28,21 +28,20 @@ fn interval_uses_wrapping_ticks() {
 fn enabling_and_disabling_transition_through_states() {
     let mut stream = RtPlot::new();
     stream.set_enabled(true);
-    assert_eq!(stream.state, RtPlotState::NeedsInit);
-    stream.state = RtPlotState::Ready { last_emit: None };
+    assert!(matches!(stream.state, RtPlotState::NeedsInit));
     stream.set_enabled(false);
-    assert_eq!(stream.state, RtPlotState::Disabled);
+    assert!(matches!(stream.state, RtPlotState::Disabled));
     stream.set_enabled(true);
-    assert_eq!(stream.state, RtPlotState::NeedsInit);
+    assert!(matches!(stream.state, RtPlotState::NeedsInit));
 }
 
 #[test]
 fn failed_initialization_remains_retryable() {
     let mut stream = RtPlot::new();
     stream.set_enabled(true);
-    // Plot handles cannot be constructed in unit tests; the transition
-    // remains NeedsInit until init_graphs completes successfully.
-    assert_eq!(stream.state, RtPlotState::NeedsInit);
+    // Plot cannot be constructed in a unit test; enabling leaves initialization
+    // pending so the next firmware plot can be tried.
+    assert!(matches!(stream.state, RtPlotState::NeedsInit));
 }
 
 #[test]

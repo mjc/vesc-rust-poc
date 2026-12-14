@@ -123,16 +123,16 @@ pub use temperature::Temperature;
 pub use time::{
     Frequency, SYSTEM_TICK_RATE_HZ, SampleRate, SystemTicks, TimestampTicks, VescSeconds,
 };
-
 /// Common package-author imports for typed unit calculations.
 pub mod prelude {
     pub use crate::{
         Acceleration, AccelerationG, Angle, AngularVelocity, BoundedUnitError, Charge, Current,
-        DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage,
-        Frequency, Height, Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power,
-        PropulsionGain, PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond,
-        STANDARD_GRAVITY_MPS2, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks,
-        TachometerSteps, Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
+        DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, Finite,
+        FiniteScalarValue, FluxLinkage, Frequency, Height, Inductance, Latitude, Longitude,
+        MagneticFluxDensity, NonFiniteValueError, Percent, Power, PropulsionGain,
+        PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2,
+        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, TachometerSteps,
+        Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
     };
 }
 
@@ -145,6 +145,50 @@ pub struct BoundedUnitError {
     value: f32,
     min: f32,
     max: f32,
+}
+
+/// Error returned when a scalar measurement contains a non-finite value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NonFiniteValueError;
+
+impl core::fmt::Display for NonFiniteValueError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("value must be finite")
+    }
+}
+
+impl core::error::Error for NonFiniteValueError {}
+
+/// A value known to be finite.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+#[repr(transparent)]
+pub struct Finite<T>(T);
+
+impl<T: FiniteScalarValue> Finite<T> {
+    /// Construct a finite-value witness.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NonFiniteValueError`] when `value` is `NaN` or infinite.
+    pub fn try_new(value: T) -> Result<Self, NonFiniteValueError> {
+        if value.is_finite_value() {
+            Ok(Self(value))
+        } else {
+            Err(NonFiniteValueError)
+        }
+    }
+
+    /// Return the wrapped finite value.
+    #[must_use]
+    pub const fn get(self) -> T {
+        self.0
+    }
+}
+
+/// A scalar unit whose primitive representation can be checked for finiteness.
+pub trait FiniteScalarValue: Copy {
+    /// Return whether this value is finite.
+    fn is_finite_value(self) -> bool;
 }
 
 impl BoundedUnitError {

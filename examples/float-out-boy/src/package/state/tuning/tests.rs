@@ -1,7 +1,7 @@
 use super::{
-    FULL_RES_RUNTIME_RULES, FULL_RES_RUNTIME_TUNE_LEN, FULL_RES_RUNTIME_TUNE_OFFSET,
-    edit_full_res_runtime_tune, tune_angle_from, tune_booster_current, tune_brake_gain,
-    tune_torque_tilt_strength,
+    FULL_RES_RUNTIME_RULES, FULL_RES_RUNTIME_TUNE_LEN, FULL_RES_RUNTIME_TUNE_OFFSET, FullResRange,
+    RangeHandling, edit_full_res_runtime_tune, tune_angle_from, tune_booster_current,
+    tune_brake_gain, tune_torque_tilt_strength,
 };
 use crate::config::{
     FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigEditor,
@@ -89,6 +89,18 @@ fn full_res_runtime_tune_applies_and_clamps_values() {
         100.0
     );
     assert_f32_eq!(balance.turn_tilt_yaw_aggregate().as_degrees(), 50.0);
+}
+
+#[test]
+fn full_res_range_names_clamp_and_reject_policies() {
+    let range = FullResRange::new(-3_i16, 7_i16);
+
+    assert_eq!(range.handle(-4, RangeHandling::Clamp), Some(-3));
+    assert_eq!(range.handle(7, RangeHandling::Clamp), Some(7));
+    assert_eq!(range.handle(8, RangeHandling::Clamp), Some(7));
+    assert_eq!(range.handle(-4, RangeHandling::Reject), None);
+    assert_eq!(range.handle(0, RangeHandling::Reject), Some(0));
+    assert_eq!(range.handle(8, RangeHandling::Reject), None);
 }
 
 #[test]

@@ -61,7 +61,7 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
             elapsed: VescSeconds::from_seconds(0.002),
         },
         || firmware.clock().now(),
-        || firmware.clock().timer_elapsed_since(input.sampled_at),
+        || firmware.clock().timer_elapsed_since(input.sampled_at()),
     );
 
     assert_eq!(
@@ -221,7 +221,7 @@ fn prepare_main_thread_state_tick_defers_foc_audio_until_after_lock_phase() {
             elapsed: VescSeconds::from_seconds(0.002),
         },
         || firmware.clock().now(),
-        || firmware.clock().timer_elapsed_since(input.sampled_at),
+        || firmware.clock().timer_elapsed_since(input.sampled_at()),
     );
 
     assert_eq!(firmware.foc_tone_command_count(), 0);
@@ -268,7 +268,7 @@ fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling()
             elapsed: VescSeconds::from_seconds(0.002),
         },
         || firmware.clock().now(),
-        || firmware.clock().timer_elapsed_since(input.sampled_at),
+        || firmware.clock().timer_elapsed_since(input.sampled_at()),
     );
 
     assert_eq!(

@@ -109,10 +109,10 @@ fn incomplete_runs_do_not_produce_performance_deltas() {
 #[test]
 fn refloat_saturation_is_visible_before_smoothing() {
     let mut r = Refloat::new();
-    let request = r.step(0.20, 0.0, 0.0, DT);
+    let request = r.step(refloat::StepInput::try_new(0.20, 0.0, 0.0, DT).unwrap());
     assert!(request.abs() < LIMIT);
     assert!(r.limited());
-    r.step(0.0, 0.0, 0.0, DT);
+    r.step(refloat::StepInput::try_new(0.0, 0.0, 0.0, DT).unwrap());
     assert!(!r.limited());
 }
 
