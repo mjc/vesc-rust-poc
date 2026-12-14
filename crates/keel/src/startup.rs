@@ -44,7 +44,7 @@ pub(crate) fn start_package(
     let mut runtime = install_session_state(start)?;
     runtime.spawn_threads([vescpkg_rs::ThreadSpec::stateful::<
         vescpkg_rs::WorkerThread<Worker>,
-        3072,
+        3584,
     >(vescpkg_rs::thread_name!("Keel"))])?;
     runtime.register_imu_read_callback::<Sample>()?;
     runtime.register_callbacks::<

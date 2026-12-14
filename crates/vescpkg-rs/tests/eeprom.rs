@@ -362,6 +362,24 @@ fn byte_images_can_start_at_an_explicit_word_address() {
 }
 
 #[test]
+fn write_bytes_at_rejects_address_overflow_without_partial_writes() {
+    let firmware = FirmwareTest::new();
+    let start = EepromWordOffset::from_index(i32::MAX as usize);
+    let eeprom = firmware.effects().eeprom();
+
+    assert_eq!(
+        eeprom.write_bytes_at(start, &[1, 2, 3, 4, 5, 6, 7, 8]),
+        Err(EepromError::AddressOverflow)
+    );
+    assert_eq!(eeprom.read(start), None);
+    assert_eq!(
+        eeprom.write_signature_committed_image_at(start, &[1, 2, 3, 4, 5, 6, 7, 8]),
+        Err(EepromError::AddressOverflow)
+    );
+    assert_eq!(eeprom.read(start), None);
+}
+
+#[test]
 fn typed_offsets_round_trip_a_signature_prefixed_image() {
     let firmware = FirmwareTest::new();
     let signature = EepromWordOffset::from_index(7);
