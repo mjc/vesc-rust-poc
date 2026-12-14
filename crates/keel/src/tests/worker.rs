@@ -1,0 +1,426 @@
+use super::*;
+
+#[test]
+fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
+    let mut session = Session::default();
+    assert!(!session.is_armed());
+    assert!(!session.is_driving());
+    assert!(!session.is_ride());
+    assert_eq!(session.mode_code(), 0);
+    assert!(session.can_edit_or_read_trace());
+
+    session.control = ControlState::waiting(ArmedMode::Handtest);
+    assert!(session.is_armed());
+    assert!(!session.is_driving());
+    assert!(!session.is_ride());
+    assert_eq!(session.mode_code(), 1);
+    assert!(session.can_edit_or_read_trace());
+
+    session.control = ControlState::Driving {
+        mode: ArmedMode::Ride,
+        command: Command {
+            time: 1024,
+            issued: 2.,
+        },
+    };
+    assert!(session.is_armed() && session.is_driving() && session.is_ride());
+    assert_eq!(session.mode_code(), 2);
+    assert!(!session.can_edit_or_read_trace());
+    session.control = ControlState::waiting(ArmedMode::Ride);
+    assert!(session.can_edit_or_read_trace());
+    session.control = ControlState::Disarmed {
+        challenge: Some(ArmChallenge {
+            token: 99,
+            timer: None,
+        }),
+    };
+    assert!(!session.is_armed() && !session.is_driving() && !session.is_ride());
+    assert_eq!(session.mode_code(), 0);
+    assert!(session.can_edit_or_read_trace());
+
+    let stamp = vescpkg_rs::TimestampTicks::from_ticks(100);
+    let mut guard = bms_guard::BmsGuard::new();
+    assert_eq!(
+        guard.status().availability(),
+        bms_guard::BmsAvailability::Disabled
+    );
+    guard.enable(stamp);
+    assert_eq!(
+        guard.status().availability(),
+        bms_guard::BmsAvailability::Grace
+    );
+    let sample = vescpkg_rs::BmsSample::try_from_telemetry(3.5, 4.30, 20, 20, 20, 0.0)
+        .expect("valid BMS telemetry");
+    guard.record_sample(sample, stamp);
+    let bms = guard.refresh(stamp);
+    assert!(bms.is_available());
+    assert!(bms.warning_active() && bms.hv_alert());
+    assert!(!bms.lv_alert() && !bms.over_temp() && !bms.connection_lost());
+
+    let mut haptics = feedback::HapticFeedback::new();
+    let warning = haptics.select_warning_full(
+        feedback::WarningConditions {
+            pads: Pads::Both,
+            margin: 0.5,
+            duty: Ratio::clamped(0.2),
+            motor_temp: Temperature::from_degrees_celsius(25.0),
+            fet_temp: Temperature::from_degrees_celsius(25.0),
+            battery_voltage: Voltage::from_volts(63.0),
+            min_voltage: Voltage::from_volts(45.0),
+            max_voltage: Voltage::from_volts(66.0),
+            current: Current::from_amps(10.0),
+            current_limit: Current::from_amps(20.0),
+            bms: feedback::BmsWarningFlags {
+                high_voltage: bms.hv_alert(),
+                low_voltage: bms.lv_alert(),
+                over_temp: bms.over_temp(),
+            },
+        },
+        stamp,
+    );
+    assert_eq!(warning, Some(feedback::WarningKind::Voltage));
+
+    let mut pixels = [[0; 3]; leds::LED_COUNT];
+    leds::encode_status_bar(
+        leds::StatusLedSnapshot {
+            activity: leds::LedActivity::Driving {
+                ride_mode: true,
+                warning: warning.is_some(),
+            },
+            fault: false,
+            battery_fraction: 0.5,
+        },
+        &mut pixels,
+    );
+    assert_eq!(pixels[0], [255, 72, 0]);
+}
+
+#[test]
+fn firmware_test_starts_real_package_and_worker_callbacks() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+    let mut worker = package.worker::<Worker>().expect("start Keel worker");
+
+    let default_image = package
+        .current_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>()
+        .expect("installed custom config");
+    assert_eq!(default_image.len(), config_store::VESC_TOOL_CONFIG_LEN);
+
+    fw.set_clock_ticks(20);
+    assert!(
+        package
+            .imu_read::<Sample>(pitch_rate_imu_sample())
+            .is_some()
+    );
+    assert!(worker.step().is_some());
+
+    let status = package
+        .dispatch_app_data(b"KEEL\x02\x00")
+        .expect("registered Panel callback");
+    assert_eq!(status.as_bytes().unwrap().len(), 64);
+
+    let mut settings = config_store::decode_vesc_tool_config(&default_image)
+        .expect("decode installed VESC Tool config");
+    settings = settings::KeelSettings::parse_stored(
+        settings.board().to_raw(),
+        settings::RawElectricalLimits {
+            drive_a: 54.0,
+            brake_a: settings.brake_a(),
+            discharge_a: settings.discharge_a(),
+            charge_a: 0.0,
+            min_v: settings.min_v(),
+            max_v: settings.max_v(),
+        },
+        settings.resistance_ohm(),
+    )
+    .expect("valid VESC Tool edit");
+    let updated = config_store::encode_vesc_tool_config(settings);
+    assert!(
+        package
+            .set_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(&updated)
+            .is_some_and(|result| result.is_ok())
+    );
+    assert_eq!(
+        package.current_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(),
+        Some(updated)
+    );
+    assert_eq!(
+        package.with_state(|state| state.settings.charge_a().to_bits()),
+        Some(0.0_f32.to_bits())
+    );
+    package.with_state_mut(|state| {
+        state.control = ControlState::Driving {
+            mode: ArmedMode::Ride,
+            command: Command {
+                time: 0,
+                issued: 0.,
+            },
+        };
+    });
+    assert!(
+        package
+            .set_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(&updated)
+            .is_some_and(|result| result.is_err())
+    );
+    package.with_state_mut(|state| state.control = ControlState::waiting(ArmedMode::Ride));
+    let mut foreign = updated;
+    foreign[..4].copy_from_slice(b"FOB1");
+    assert!(
+        package
+            .set_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>(&foreign)
+            .is_some_and(|result| result.is_err())
+    );
+
+    assert!(package.stop());
+}
+
+#[test]
+fn worker_starts_and_steps_when_terminal_slot_is_already_owned() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    let terminal = fw
+        .terminal()
+        .register_stateful::<terminal_cmd::KeelTerminal>(c"other", c"occupied", c"")
+        .expect("claim terminal slot");
+    let package = fw.start_package::<Keel>().expect("start package");
+    let mut worker = package
+        .worker::<Worker>()
+        .expect("start worker despite busy terminal");
+    assert!(worker.step().is_some());
+    drop(terminal);
+    assert!(package.stop());
+}
+
+#[test]
+fn worker_ingests_bms_sample_at_firmware_clock_time() {
+    use vescpkg_rs::{BmsSample, TimestampTicks, test_support::FirmwareTest};
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_clock_ticks(1234);
+    let package = fw.start_package::<Keel>().expect("start package");
+    let mut worker = package.worker::<Worker>().expect("start worker");
+    let sample =
+        BmsSample::try_from_telemetry(3.2, 4.35, 20, 25, 30, 0.0).expect("valid BMS sample");
+    package.with_state_mut(|session| session.record_bms_sample(sample));
+
+    assert!(worker.step().is_some());
+    let bms = worker
+        .inner_mut()
+        .bms
+        .refresh(TimestampTicks::from_ticks(1234));
+    assert!(bms.hv_alert());
+    assert!(bms.warning_active());
+    assert!(package.stop());
+}
+
+#[test]
+fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new().with_ride_totals(
+        vescpkg_rs::OdometerMeters::from_meters(0),
+        vescpkg_rs::AmpHoursDischarged::from_amp_hours(0.0),
+        vescpkg_rs::AmpHoursCharged::from_amp_hours(0.0),
+        vescpkg_rs::WattHoursDischarged::from_watt_hours(0.0),
+        vescpkg_rs::WattHoursCharged::from_watt_hours(0.0),
+        vescpkg_rs::BatteryLevel::from_fraction(0.5),
+    );
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(2.0, 0.2);
+    let package = fw.start_package::<Keel>().expect("start package");
+    fw.set_clock_ticks(20);
+    package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+    package.with_state_mut(|session| {
+        assert!(session.is_armed());
+        session.reading.as_mut().unwrap().volts = 55.5;
+    });
+    let mut worker = package.worker::<Worker>().expect("start worker");
+    assert!(worker.step().is_some());
+    assert!((worker.inner().battery_fraction - 0.05).abs() < 1e-6);
+
+    let mut pixels = [[0; 3]; leds::LED_COUNT];
+    let snapshot = package
+        .with_state_mut(|s| leds::StatusLedSnapshot {
+            activity: leds::LedActivity::ArmedIdle {
+                pad_left: s.reading.unwrap().adc[0] >= 1.5,
+                pad_right: s.reading.unwrap().adc[1] >= 1.5,
+            },
+            fault: false,
+            battery_fraction: worker.inner().battery_fraction,
+        })
+        .unwrap();
+    leds::encode_status_bar(snapshot, &mut pixels);
+    assert_eq!(pixels[0], [0, 90, 255]);
+    assert_eq!(pixels[5], [220, 0, 0]);
+    assert!(package.stop());
+}
+
+#[test]
+fn worker_enables_and_emits_real_plot_sample() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_clock_ticks(20);
+    let package = fw.start_package::<Keel>().expect("start package");
+    package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+    package.with_state_mut(|session| {
+        session.plot_enabled = true;
+        let reading = session.reading.as_mut().unwrap();
+        reading.frame.sample.pitch = 0.1;
+        session.diagnostics.equilibrium = 12.0;
+        session.diagnostics.attitude = -3.0;
+        session.diagnostics.margin = 0.4;
+        session.diagnostics.pushback = 1.5;
+    });
+    let mut worker = package.worker::<Worker>().expect("start worker");
+    worker.inner_mut().last = package.with_state_mut(|session| session.count).unwrap();
+    assert!(worker.step().is_some());
+    assert!(worker.inner().plot.is_enabled());
+    assert!(
+        package
+            .with_state_mut(|session| {
+                let sample = rt_plot::PlotSample {
+                    pitch_deg: session.reading.unwrap().frame.sample.pitch.to_degrees(),
+                    eq_amps: session.diagnostics.equilibrium,
+                    att_amps: session.diagnostics.attitude,
+                    margin: session.diagnostics.margin,
+                    pushback_deg: session.diagnostics.pushback,
+                };
+                sample.pitch_deg != 0.0
+                    && sample.eq_amps != 0.0
+                    && sample.att_amps != 0.0
+                    && sample.margin != 0.0
+                    && sample.pushback_deg != 0.0
+            })
+            .unwrap()
+    );
+    assert!(package.stop());
+}
+
+#[test]
+fn feedback_and_panel_use_current_in_command_direction() {
+    use vescpkg_rs::{DirectionalMotorCurrent, InputVoltage, QCurrent, test_support::FirmwareTest};
+    for (raw, directional) in [
+        (1.492, -1.492),
+        (-1.492, 1.492),
+        (1.492, 1.492),
+        (0., 9.1),
+        (0., f32::NAN),
+    ] {
+        let fw = FirmwareTest::new()
+            .with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)))
+            .with_q_axis_current(QCurrent::new(Current::from_amps(raw)))
+            .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(
+                directional,
+            )));
+        fw.set_imu_ready(true);
+        fw.set_analog_voltages(0., 0.);
+        let package = fw.start_package::<Keel>().unwrap();
+        fw.set_clock_ticks(20);
+        package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+        let reading = package.with_state_mut(|s| s.reading.unwrap()).unwrap();
+        assert_eq!(reading.frame.sample.iq.to_bits(), directional.to_bits());
+        if directional.is_finite() && directional.abs() <= 150. {
+            let status = package.app_data::<Panel>(b"KEEL\x02\x00").unwrap();
+            assert_eq!(&status.reply().unwrap()[40..44], &directional.to_le_bytes());
+        } else {
+            assert_eq!(
+                reading.reject(Motion::Idle),
+                Some(keel_core::lifecycle::Stop::Sensor)
+            );
+        }
+        assert!(package.stop());
+    }
+}
+
+#[test]
+fn worker_cannot_relabel_a_pending_preview_as_armed() {
+    let mut rig = Rig::default();
+    let reading = rig.session.reading.unwrap();
+    let now = reading.frame.acquired_us;
+    rig.session.publish(reading, now, &rig.motor);
+    rig.arm();
+    assert!(rig.session.is_armed());
+    assert!(rig.worker.take(&mut rig.session, now, &rig.motor).is_none());
+    rig.run(1, Pads::Released);
+    assert_eq!(rig.session.transient_timing_faults, 0);
+    assert_eq!(rig.motor.calls.get(), 0);
+}
+
+#[test]
+fn idle_decision_releases_the_live_command_once() {
+    for decision in [Decision::Waiting, Decision::Ready, Decision::Settling] {
+        let mut rig = Rig::engaged();
+        let now = rig.input.acquired_us.wrapping_add(500);
+        rig.session
+            .publish(rig.session.reading.unwrap(), now, &rig.motor);
+        let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
+        rig.session
+            .finish(&job, decision, now, 0, Diagnostics::default(), &rig.motor);
+        assert!(matches!(
+            rig.session.control,
+            ControlState::ArmedIdle { .. }
+        ));
+        assert!(rig.session.control.command().is_none());
+        rig.session.stop(&rig.motor);
+        assert_eq!(rig.motor.releases.get(), 1);
+    }
+}
+
+#[test]
+fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
+    let mut rig = Rig::engaged();
+    let count = rig.session.count;
+    let mut stale = rig.session.reading.unwrap();
+    stale.config_generation = rig.session.generation.wrapping_sub(1);
+    rig.session
+        .publish(stale, rig.input.acquired_us, &rig.motor);
+    assert_eq!(rig.session.count, count);
+    rig.session.diagnostics = Diagnostics {
+        equilibrium: 1.,
+        attitude: 2.,
+        pushback: 3.,
+        grade: 4.,
+        margin: 5.,
+        ..Diagnostics::default()
+    };
+    let job = Job {
+        frame: rig.input,
+        generation: rig.session.generation.wrapping_sub(1),
+        count,
+        mode: rig.session.armed_mode(),
+        settings: rig.session.settings,
+        margin: 1.,
+        unloaded: false,
+        speed: 0.,
+        duty: 0.,
+        motor_c: 0.,
+        fet_c: 0.,
+    };
+    rig.session.finish(
+        &job,
+        Decision::Request(2.),
+        rig.input.acquired_us,
+        10,
+        Diagnostics::default(),
+        &rig.motor,
+    );
+    assert_eq!(
+        rig.session.diagnostics.pushback.to_bits(),
+        3.0_f32.to_bits()
+    );
+    rig.session.stop(&rig.motor);
+    let d = rig.session.diagnostics;
+    assert_eq!(
+        [d.equilibrium, d.attitude, d.pushback, d.grade, d.margin].map(f32::to_bits),
+        [0.0_f32; 5].map(f32::to_bits)
+    );
+}
