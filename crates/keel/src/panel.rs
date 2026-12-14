@@ -1,8 +1,48 @@
-use super::wire::{ArmCommand, ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
+use super::wire::{ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Output, Pads, Panel, Session,
     StatefulCallbackContext, now,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PanelRequest<'a> {
+    Status,
+    Stop,
+    Timing,
+    Trace(super::trace::TraceRequest),
+    ConfigRead,
+    Persistence,
+    ConfigWrite { eq: u8, payload: &'a [u8] },
+    Diagnostics,
+    Arm { mode: super::ArmMode, token: u32 },
+}
+
+impl<'a> PanelRequest<'a> {
+    pub(super) fn parse(data: &'a [u8]) -> Option<Self> {
+        let action = data.strip_prefix(b"KEEL\x02")?;
+        match action {
+            [0] => Some(Self::Status),
+            [3] => Some(Self::Stop),
+            [4, a, b, c, d] => Some(Self::Arm {
+                mode: super::ArmMode::Handtest,
+                token: u32::from_le_bytes([*a, *b, *c, *d]),
+            }),
+            [5] => Some(Self::Timing),
+            [6..=8, ..] => Some(Self::Trace(super::trace::TraceRequest::parse(action)?)),
+            [9, a, b, c, d] => Some(Self::Arm {
+                mode: super::ArmMode::Ride,
+                token: u32::from_le_bytes([*a, *b, *c, *d]),
+            }),
+            [10] => Some(Self::ConfigRead),
+            [11, eq, payload @ ..] if payload.len() == 49 => {
+                Some(Self::ConfigWrite { eq: *eq, payload })
+            }
+            [12] => Some(Self::Diagnostics),
+            [13] => Some(Self::Persistence),
+            _ => None,
+        }
+    }
+}
 
 impl Session {
     fn arm(&mut self, time: u32, mode: super::ArmMode) -> bool {
@@ -59,50 +99,37 @@ impl Session {
         now_ticks: Option<vescpkg_rs::TimestampTicks>,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
+        let request = PanelRequest::parse(data)?;
         self.watchdog_at(time, now_ticks, motor);
-        let action = data.strip_prefix(b"KEEL\x02")?;
         let mut accepted = true;
-        match action {
-            [0] => {}
-            [3] => self.stop(0, motor),
-            [5] => return Some(self.timing.encode(self.count, self.armed)),
-            [6..=8, ..]
+        match request {
+            PanelRequest::Status => {}
+            PanelRequest::Stop => self.stop(0, motor),
+            PanelRequest::Timing => return Some(self.timing.encode(self.count, self.armed)),
+            PanelRequest::Trace(trace_request)
                 if !self.armed
                     || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3) =>
             {
-                return self.trace.packet(action);
+                return self.trace.packet(trace_request);
             }
-            [10] => return Some(self.encode_config(10, true)),
-            [13] => return Some(self.encode_persistence(true)),
-            [11, eq, ..] => {
+            PanelRequest::Trace(_) => return None,
+            PanelRequest::ConfigRead => return Some(self.encode_config(10, true)),
+            PanelRequest::Persistence => return Some(self.encode_persistence(true)),
+            PanelRequest::ConfigWrite { eq, payload } => {
                 let accepted = (!self.armed
                     || (self.mode == super::ArmMode::Ride && !self.driving && self.stage != 3))
-                    && self.decode_config(*eq, action.get(2..).unwrap_or_default());
+                    && self.decode_config(eq, payload);
                 return Some(self.encode_config(11, accepted));
             }
-            [12] => return Some(self.encode_diagnostics(time)),
-            // Old clients label commands 1 and 2 as 2 A and 6 A. Reject both.
-            [4, ..] => {
-                let command = ArmCommand::decode(data)?;
-                let token = command.token;
+            PanelRequest::Diagnostics => return Some(self.encode_diagnostics(time)),
+            PanelRequest::Arm { mode, token } => {
                 accepted = self.challenge.take() == Some(token)
                     && self.challenge_valid(token, time, now_ticks)
-                    && self.arm(time, super::ArmMode::Handtest);
+                    && self.arm(time, mode);
                 if accepted {
                     self.selected_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
                 }
             }
-            [9, ..] => {
-                let command = ArmCommand::decode(data)?;
-                let token = command.token;
-                accepted = self.challenge.take() == Some(token)
-                    && self.challenge_valid(token, time, now_ticks)
-                    && self.arm(time, super::ArmMode::Ride);
-                if accepted {
-                    self.selected_timer = now_ticks.map(vescpkg_rs::WrappingTimer::started_at);
-                }
-            }
-            _ => return None,
         }
         if !self.armed {
             self.challenge = Some(time);
@@ -253,5 +280,41 @@ impl AppDataHandler for Panel {
         }) {
             let _ = reply.write(&bytes);
         }
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::{super::ArmMode, PanelRequest};
+
+    #[test]
+    fn parses_supported_requests_and_rejects_malformed_envelopes() {
+        assert_eq!(
+            PanelRequest::parse(b"KEEL\x02\x00"),
+            Some(PanelRequest::Status)
+        );
+        assert_eq!(PanelRequest::parse(b"KEEL\x02\x01"), None);
+        assert_eq!(PanelRequest::parse(b"KEEL\x02\x02"), None);
+        assert_eq!(
+            PanelRequest::parse(b"KEEL\x02\x04\x78\x56\x34\x12"),
+            Some(PanelRequest::Arm {
+                mode: ArmMode::Handtest,
+                token: 0x1234_5678
+            })
+        );
+        assert_eq!(PanelRequest::parse(b"KEEL\x02\x04\x01"), None);
+        assert_eq!(
+            PanelRequest::parse(b"KEEL\x02\x06"),
+            Some(PanelRequest::Trace(
+                super::super::trace::TraceRequest::Summary
+            ))
+        );
+        assert_eq!(PanelRequest::parse(b"KEEL\x02\x07\0\0\0\0\0"), None);
+        let mut config = [0; 56];
+        config[..7].copy_from_slice(b"KEEL\x02\x0b\x03");
+        assert!(
+            matches!(PanelRequest::parse(&config), Some(PanelRequest::ConfigWrite { eq: 3, payload }) if payload.len() == 49)
+        );
+        assert_eq!(PanelRequest::parse(&config[..55]), None);
     }
 }

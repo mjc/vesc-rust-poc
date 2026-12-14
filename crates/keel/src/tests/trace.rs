@@ -173,7 +173,9 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
             None,
         );
     }
-    let header = trace.packet(b"\x06").unwrap();
+    let header = trace
+        .packet(super::super::trace::TraceRequest::Summary)
+        .unwrap();
     assert_eq!(
         u16::from_le_bytes([header[12], header[13]]) as usize,
         capacity
@@ -181,12 +183,22 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
     let mut page = [0; 7];
     page[0] = 7;
     page[1..5].copy_from_slice(&header[8..12]);
-    let data = trace.packet(&page).unwrap();
+    let data = trace
+        .packet(super::super::trace::TraceRequest::parse(&page).unwrap())
+        .unwrap();
     assert_eq!(u32::from_le_bytes(data[16..20].try_into().unwrap()), 3);
-    assert!(trace.packet(b"\x08\0\0\0\0").is_none());
+    assert!(
+        trace
+            .packet(super::super::trace::TraceRequest::parse(b"\x08\0\0\0\0").unwrap())
+            .is_none()
+    );
     let mut resume = [8, 0, 0, 0, 0];
     resume[1..].copy_from_slice(&header[8..12]);
-    assert!(trace.packet(&resume).is_some());
+    assert!(
+        trace
+            .packet(super::super::trace::TraceRequest::parse(&resume).unwrap())
+            .is_some()
+    );
 
     let mut fallback = super::super::trace::Trace::new_with_recorder(None).unwrap();
     let mut frame = rig.input;
@@ -206,6 +218,50 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
         },
         None,
     );
-    let heap_header = fallback.packet(b"\x06").unwrap();
+    let heap_header = fallback
+        .packet(super::super::trace::TraceRequest::Summary)
+        .unwrap();
     assert_eq!(u16::from_le_bytes([heap_header[12], heap_header[13]]), 1);
+}
+
+#[test]
+fn trace_capture_state_freezes_once_and_resume_returns_to_capture() {
+    use super::super::trace::{Trace, TraceRequest};
+
+    let mut trace = Trace::new().unwrap();
+    trace.record(
+        Reading {
+            frame: Rig::default().input,
+            adc: [0., 0.],
+            erpm: 0.,
+            volts: 58.,
+            margin: 1.,
+            duty: 0.,
+            motor_c: 25.,
+            fet_c: 25.,
+            unloaded: false,
+            config_generation: 0,
+        },
+        None,
+    );
+    assert!(!trace.frozen());
+    let first = trace.packet(TraceRequest::Summary).unwrap();
+    assert!(trace.frozen());
+    trace.freeze(Some(7));
+    let page = TraceRequest::Page {
+        id: word(&first, 8),
+        start: 0,
+        count: 2,
+    };
+    let frozen = trace.packet(page).unwrap();
+    assert_eq!(frozen[6], 0);
+    assert!(
+        trace
+            .packet(TraceRequest::Resume {
+                id: word(&first, 8)
+            })
+            .is_some()
+    );
+    assert!(!trace.frozen());
+    assert!(trace.packet(page).is_none());
 }
