@@ -44,8 +44,8 @@ pub(super) struct Timing {
 
 impl Timing {
     pub fn acquire(&mut self, last: TimestampUs, frame: &Frame) {
-        let gap = TimestampUs::from_micros(frame.acquired_us).elapsed_since(last);
-        let period = frame.sample.dt * 1e6;
+        let gap = frame.acquired.elapsed_since(last);
+        let period = frame.sample.dt.as_seconds() * 1e6;
         // This includes dispatch jitter and 100 us timestamp quantization.
         // Keep the 250 us threshold as a diagnostic, never a stop condition.
         let error = (period - f32::from(u16::try_from(gap.as_micros()).unwrap_or(u16::MAX))).abs();

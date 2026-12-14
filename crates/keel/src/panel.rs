@@ -1,7 +1,7 @@
 use super::wire::{ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Current, Micros, Output, Pads, Panel, Session,
-    StatefulCallbackContext, TimestampUs, now,
+    Speed, StatefulCallbackContext, TimestampUs, now,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,11 +78,10 @@ impl Session {
         let r = self.reading?;
         if r.frame.pads != Pads::Released
             || r.reject(super::Motion::Idle).is_some()
-            || time.elapsed_since(TimestampUs::from_micros(r.frame.acquired_us))
-                > Micros::from_millis(3)
+            || time.elapsed_since(r.frame.acquired) > Micros::from_millis(3)
             || r.erpm.as_revolutions_per_minute().abs() > 70.0
-            || r.frame.sample.speed.abs() > 0.1
-            || r.frame.sample.iq.abs() > 0.5
+            || r.frame.sample.speed.abs() > Speed::from_meters_per_second(0.1)
+            || r.frame.sample.iq.abs() > Current::from_amps(0.5)
         {
             return None;
         }
@@ -190,14 +189,14 @@ impl Session {
                 (
                     r.adc[0].as_volts(),
                     r.adc[1].as_volts(),
-                    -s.pitch.to_degrees(),
+                    -s.pitch.as_degrees(),
                     r.erpm.as_revolutions_per_minute(),
-                    s.iq,
+                    s.iq.as_amps(),
                     self.control.issued().as_amps(),
                     r.volts.as_volts(),
                     self.predicted.as_amps(),
-                    r.frame.roll.to_degrees(),
-                    r.frame.acquired_us,
+                    r.frame.roll.as_degrees(),
+                    r.frame.acquired.as_micros(),
                 )
             },
         );

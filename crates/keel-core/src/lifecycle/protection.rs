@@ -1,7 +1,7 @@
 //! Independent vetoes for a low-speed test fixture. The phase-current
 //! caps must already account for firmware derating and battery authority.
 
-use vescpkg_rs_units::{Current, Power, Resistance, Speed, Temperature, Voltage};
+use vescpkg_rs_units::{Current, Power, Ratio, Resistance, Speed, Temperature, Voltage};
 
 use super::{Bounds, Protection};
 use crate::ride::BoardParams;
@@ -268,9 +268,8 @@ fn check_electrical_interlocks(e: Electrical) -> Option<()> {
     }
 }
 
-fn parse_finite_speed(speed_mps: f32) -> Option<Speed> {
-    let speed = Speed::from_meters_per_second(speed_mps);
-    if speed.is_finite() { Some(speed) } else { None }
+fn parse_finite_speed(wheel: Speed) -> Option<Speed> {
+    if wheel.is_finite() { Some(wheel) } else { None }
 }
 
 fn check_voltage_window(volts: Voltage, min_v: Voltage, max_v: Voltage) -> Option<Voltage> {
@@ -425,21 +424,21 @@ impl Envelope {
     /// Inhibit outside the fixture envelope. Near zero wheel speed both
     /// directions receive only the smaller of drive and braking authority.
     #[must_use]
-    pub fn check(self, e: Electrical, wheel_speed_mps: f32) -> Protection {
-        match self.try_check(e, wheel_speed_mps) {
+    pub fn check(self, e: Electrical, wheel_speed: Speed) -> Protection {
+        match self.try_check(e, wheel_speed) {
             Some(bounds) => Protection::Available(bounds),
             None => Protection::Blocked,
         }
     }
 
-    fn try_check(self, e: Electrical, wheel_speed_mps: f32) -> Option<Bounds> {
+    fn try_check(self, e: Electrical, wheel_speed: Speed) -> Option<Bounds> {
         check_duty_within_limit(e.duty, self.max_abs_duty)?;
-        self.phase_limits(e, wheel_speed_mps)
+        self.phase_limits(e, wheel_speed)
     }
 
-    fn phase_limits(self, e: Electrical, wheel_speed_mps: f32) -> Option<Bounds> {
+    fn phase_limits(self, e: Electrical, wheel_speed: Speed) -> Option<Bounds> {
         check_electrical_interlocks(e)?;
-        let wheel_speed = parse_finite_speed(wheel_speed_mps)?;
+        let wheel_speed = parse_finite_speed(wheel_speed)?;
         check_voltage_window(e.volts, self.min_voltage, self.max_voltage)?;
         check_temp_window(e.motor_temp, self.max_motor_temp)?;
         check_temp_window(e.fet_temp, self.max_fet_temp)?;
@@ -692,10 +691,10 @@ impl Supply {
 
 impl Envelope {
     /// Compute the constrained phase interval and remaining terrain assistance.
-    /// Input speed is relative wheel surface speed in m/s. A duty warning
+    /// Input speed is relative wheel surface speed. A duty warning
     /// suppresses assistance while preserving available feedback current.
     #[must_use]
-    pub fn rolling(self, e: Electrical, supply: Supply, wheel: f32) -> (Protection, f32) {
+    pub fn rolling(self, e: Electrical, supply: Supply, wheel: Speed) -> (Protection, Ratio) {
         self.rolling_with_params(e, supply, wheel, BoardParams::pint())
     }
 
@@ -705,9 +704,9 @@ impl Envelope {
         self,
         e: Electrical,
         supply: Supply,
-        wheel: f32,
+        wheel: Speed,
         params: BoardParams,
-    ) -> (Protection, f32) {
+    ) -> (Protection, Ratio) {
         let warn_duty = if self.max_abs_duty > DEFAULT_WARN_DUTY {
             DEFAULT_WARN_DUTY
         } else {
@@ -722,13 +721,13 @@ impl Envelope {
         self,
         e: Electrical,
         supply: Supply,
-        wheel: f32,
+        wheel: Speed,
         params: BoardParams,
         warn_abs_duty: f32,
-    ) -> (Protection, f32) {
+    ) -> (Protection, Ratio) {
         match self.rolling_authority(e, supply, wheel, params, warn_abs_duty) {
             Some((bounds, margin)) => (Protection::Available(bounds), margin),
-            None => (Protection::Blocked, 0.0),
+            None => (Protection::Blocked, Ratio::ZERO),
         }
     }
 
@@ -736,17 +735,21 @@ impl Envelope {
         self,
         e: Electrical,
         supply: Supply,
-        wheel: f32,
+        wheel: Speed,
         params: BoardParams,
         warn_abs_duty: f32,
-    ) -> Option<(Bounds, f32)> {
+    ) -> Option<(Bounds, Ratio)> {
         let abs_duty = check_duty_within_limit(e.duty, self.max_abs_duty)?;
         let warn_duty = parse_warn_abs_duty(warn_abs_duty, self.max_abs_duty)?;
         let phase = self.phase_limits(e, wheel)?;
-        let bounds =
-            supply.limit_with_params(phase, e.volts(), wheel / params.radius_m(), params)?;
+        let bounds = supply.limit_with_params(
+            phase,
+            e.volts(),
+            wheel.as_meters_per_second() / params.radius_m(),
+            params,
+        )?;
         // Fade over the final 10 duty points, 2 V or 5 °C before warning.
-        let margin = crate::clamp_f32(
+        let margin = Ratio::clamped(
             duty_margin(abs_duty, warn_duty)
                 .min(voltage_margin(e.volts, self.min_voltage, self.max_voltage))
                 .min(thermal_margin(
@@ -755,8 +758,6 @@ impl Envelope {
                     e.fet_temp,
                     self.max_fet_temp,
                 )),
-            0.0,
-            1.0,
         );
         Some((bounds, margin))
     }

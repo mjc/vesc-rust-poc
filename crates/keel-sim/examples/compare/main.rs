@@ -18,6 +18,7 @@ use keel_sim::{
     units::{Angle, Current, Force, Mass, Seconds, Speed, Torque},
 };
 use refloat::Refloat;
+use vescpkg_rs_units as vesc_units;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Exit {
@@ -288,19 +289,22 @@ fn ride_command(
 ) -> f64 {
     use keel_core::balance::{Bounds, Observation};
     let sample = Observation {
-        pitch: pitch as f32,
-        rate: rate as f32,
-        speed: (rotor + rate) as f32 * keel_core::ride::RADIUS,
-        iq: iq as f32,
-        dt: DT as f32,
+        pitch: vesc_units::Angle::from_radians(pitch as f32),
+        rate: vesc_units::AngularVelocity::from_radians_per_second(rate as f32),
+        speed: vesc_units::Speed::from_meters_per_second(
+            (rotor + rate) as f32 * keel_core::ride::RADIUS,
+        ),
+        iq: vesc_units::Current::from_amps(iq as f32),
+        dt: vesc_units::VescSeconds::from_seconds(DT as f32),
     };
     f64::from(
         ride.update(
             sample,
-            vertical as f32,
+            vesc_units::Acceleration::from_meters_per_second_squared(vertical as f32),
             Bounds::try_symmetric(LIMIT as f32).unwrap(),
         )
-        .expect("valid rolling observation"),
+        .expect("valid rolling observation")
+        .as_amps(),
     )
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use keel_core::TimestampUs;
 use vescpkg_rs::Rpm;
 
 #[test]
@@ -95,15 +96,15 @@ fn reject_validates_contact_sensors_and_protection_individually() {
     let base = Reading {
         frame: Frame {
             sample: Observation {
-                pitch: 0.0,
-                rate: 0.0,
-                speed: 0.0,
-                iq: 0.0,
-                dt: 0.002,
+                pitch: Angle::ZERO,
+                rate: AngularVelocity::ZERO,
+                speed: Speed::ZERO,
+                iq: Current::ZERO,
+                dt: VescSeconds::from_seconds(0.002),
             },
-            vertical: 0.0,
-            roll: 0.0,
-            acquired_us: 0,
+            vertical: Acceleration::ZERO,
+            roll: Angle::ZERO,
+            acquired: TimestampUs::ZERO,
             pads: Pads::Both,
             protection: Protection::Available(Bounds::try_symmetric(10.0).unwrap()),
         },
@@ -127,21 +128,21 @@ fn reject_validates_contact_sensors_and_protection_individually() {
     );
 
     let mut bad_rate = base;
-    bad_rate.frame.sample.rate = MAX_RATE_RAD_S + 0.1;
+    bad_rate.frame.sample.rate = AngularVelocity::from_radians_per_second(MAX_RATE_RAD_S + 0.1);
     assert_eq!(
         bad_rate.reject(super::super::Motion::Idle),
         Some(Stop::Sensor)
     );
 
     let mut bad_iq = base;
-    bad_iq.frame.sample.iq = -(MAX_IQ_AMPS + 0.1);
+    bad_iq.frame.sample.iq = Current::from_amps(-(MAX_IQ_AMPS + 0.1));
     assert_eq!(
         bad_iq.reject(super::super::Motion::Idle),
         Some(Stop::Sensor)
     );
 
     let mut bad_dt = base;
-    bad_dt.frame.sample.dt = 0.01;
+    bad_dt.frame.sample.dt = VescSeconds::from_seconds(0.01);
     assert_eq!(
         bad_dt.reject(super::super::Motion::Idle),
         Some(Stop::Sensor)
@@ -226,15 +227,15 @@ fn reading_exposes_typed_units_without_changing_values() {
     let reading = Reading {
         frame: Frame {
             sample: Observation {
-                pitch: 0.0,
-                rate: 0.0,
-                speed: 4.25,
-                iq: -12.5,
-                dt: 0.002,
+                pitch: Angle::ZERO,
+                rate: AngularVelocity::ZERO,
+                speed: Speed::from_meters_per_second(4.25),
+                iq: Current::from_amps(-12.5),
+                dt: VescSeconds::from_seconds(0.002),
             },
-            vertical: 0.0,
-            roll: 0.0,
-            acquired_us: 0,
+            vertical: Acceleration::ZERO,
+            roll: Angle::ZERO,
+            acquired: TimestampUs::ZERO,
             pads: Pads::Both,
             protection: Protection::Blocked,
         },

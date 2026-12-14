@@ -35,8 +35,8 @@ impl Model {
     };
     pub(super) fn new(s: Observation, iq: f32, surge: f32, torque: f32) -> Self {
         Self {
-            pitch: s.pitch,
-            rate: s.rate,
+            pitch: s.pitch.as_radians(),
+            rate: s.rate.as_radians_per_second(),
             iq,
             surge,
             torque,

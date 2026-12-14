@@ -274,7 +274,7 @@ fn worker_enables_and_emits_real_plot_sample() {
     package.with_state_mut(|session| {
         session.plot_enabled = true;
         let reading = session.reading.as_mut().unwrap();
-        reading.frame.sample.pitch = 0.1;
+        reading.frame.sample.pitch = Angle::from_radians(0.1);
         session.diagnostics.equilibrium = Current::from_amps(12.0);
         session.diagnostics.attitude = Current::from_amps(-3.0);
         session.diagnostics.margin = Ratio::from_ratio_const(0.4);
@@ -288,7 +288,7 @@ fn worker_enables_and_emits_real_plot_sample() {
         package
             .with_state_mut(|session| {
                 let sample = rt_plot::PlotSample {
-                    pitch_deg: session.reading.unwrap().frame.sample.pitch.to_degrees(),
+                    pitch_deg: session.reading.unwrap().frame.sample.pitch.as_degrees(),
                     eq_amps: session.diagnostics.equilibrium.as_amps(),
                     att_amps: session.diagnostics.attitude.as_amps(),
                     margin: session.diagnostics.margin.as_ratio(),
@@ -327,7 +327,10 @@ fn feedback_and_panel_use_current_in_command_direction() {
         fw.set_clock_ticks(20);
         package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
         let reading = package.with_state_mut(|s| s.reading.unwrap()).unwrap();
-        assert_eq!(reading.frame.sample.iq.to_bits(), directional.to_bits());
+        assert_eq!(
+            reading.frame.sample.iq.as_amps().to_bits(),
+            directional.to_bits()
+        );
         if directional.is_finite() && directional.abs() <= 150. {
             let status = package.app_data::<Panel>(b"KEEL\x02\x00").unwrap();
             assert_eq!(&status.reply().unwrap()[40..44], &directional.to_le_bytes());
@@ -345,7 +348,7 @@ fn feedback_and_panel_use_current_in_command_direction() {
 fn worker_cannot_relabel_a_pending_preview_as_armed() {
     let mut rig = Rig::default();
     let reading = rig.session.reading.unwrap();
-    let now = TimestampUs::from_micros(reading.frame.acquired_us);
+    let now = reading.frame.acquired;
     rig.session.publish(reading, now, &rig.motor);
     rig.arm();
     assert!(rig.session.is_armed());
@@ -359,8 +362,7 @@ fn worker_cannot_relabel_a_pending_preview_as_armed() {
 fn idle_decision_releases_the_live_command_once() {
     for decision in [Decision::Waiting, Decision::Ready, Decision::Settling] {
         let mut rig = Rig::engaged();
-        let now =
-            TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
+        let now = rig.input.acquired.wrapping_add(Micros::from_micros(500));
         rig.session
             .publish(rig.session.reading.unwrap(), now, &rig.motor);
         let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
@@ -388,11 +390,7 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
     let count = rig.session.count;
     let mut stale = rig.session.reading.unwrap();
     stale.config_generation = rig.session.generation.wrapping_sub(1);
-    rig.session.publish(
-        stale,
-        TimestampUs::from_micros(rig.input.acquired_us),
-        &rig.motor,
-    );
+    rig.session.publish(stale, rig.input.acquired, &rig.motor);
     assert_eq!(rig.session.count, count);
     rig.session.diagnostics = Diagnostics {
         equilibrium: Current::from_amps(1.),
@@ -417,8 +415,8 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
     };
     rig.session.finish(
         &job,
-        Decision::Request(2.),
-        TimestampUs::from_micros(rig.input.acquired_us),
+        Decision::Request(Current::from_amps(2.)),
+        rig.input.acquired,
         Micros::from_micros(10),
         Diagnostics::default(),
         &rig.motor,

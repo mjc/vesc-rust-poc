@@ -14,7 +14,7 @@ fn no_motion_on_startup_or_held_contact() {
 fn handtest_requires_release_then_contact_and_disengages_cleanly_on_loss() {
     for direction in [-1., 1.] {
         let mut rig = Rig::default();
-        rig.input.sample.pitch = direction * 0.03;
+        rig.input.sample.pitch = Angle::from_radians(direction * 0.03);
         rig.arm();
         rig.run(60, Pads::Released);
         rig.run(70, Pads::Both);
@@ -37,16 +37,16 @@ fn handtest_requires_release_then_contact_and_disengages_cleanly_on_loss() {
 fn handtest_uses_rolling_at_seven_degrees_and_one_meter_per_second_without_timeout() {
     let mut rig = Rig::default();
     rig.arm();
-    rig.input.sample.pitch = 7_f32.to_radians();
-    rig.input.sample.speed = 0.0;
+    rig.input.sample.pitch = Angle::from_degrees(7.);
+    rig.input.sample.speed = Speed::ZERO;
     rig.run(55, Pads::Released);
     assert!(rig.session.is_armed() && !rig.session.is_driving());
     assert_eq!(rig.session.control.stage(), 2);
-    rig.input.sample.pitch = 0.01;
+    rig.input.sample.pitch = Angle::from_radians(0.01);
     rig.run(85, Pads::Both);
     assert!(
         rig.session.is_armed() && rig.session.is_driving(),
-        "mode={}, stage={}, pitch={}, speed={}",
+        "mode={}, stage={}, pitch={:?}, speed={:?}",
         rig.session.mode_code(),
         rig.session.control.stage(),
         rig.input.sample.pitch,
@@ -54,21 +54,23 @@ fn handtest_uses_rolling_at_seven_degrees_and_one_meter_per_second_without_timeo
     );
     assert_eq!(rig.session.mode_code(), 1);
     assert!(rig.motor.peak.get() <= HANDTEST_CURRENT.as_amps());
-    rig.input.sample.speed = 1.0;
-    rig.input.sample.pitch = 7_f32.to_radians();
+    rig.input.sample.speed = Speed::from_meters_per_second(1.0);
+    rig.input.sample.pitch = Angle::from_degrees(7.);
     rig.run(1, Pads::Both);
     assert!(rig.session.is_armed() && rig.session.is_driving());
-    rig.input.sample.speed = 0.0;
+    rig.input.sample.speed = Speed::ZERO;
 
     rig.run(126, Pads::One);
     assert!(rig.session.is_armed() && !rig.session.is_driving());
     assert_eq!(rig.session.mode_code(), 1);
     assert_eq!(rig.motor.releases.get(), 1);
 
-    let time = TimestampUs::from_micros(rig.input.acquired_us)
+    let time = rig
+        .input
+        .acquired
         .wrapping_add(Micros::from_micros(30_000_001));
     if let Some(reading) = rig.session.reading.as_mut() {
-        reading.frame.acquired_us = time.as_micros();
+        reading.frame.acquired = time;
     }
     rig.session.watchdog_at(time, &rig.motor);
     assert!(rig.session.is_armed());
@@ -262,18 +264,14 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
 #[test]
 fn arming_needs_a_fresh_board_reply_and_cannot_restart_an_active_session() {
     let mut rig = Rig::default();
-    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
+    let t = rig.input.acquired.wrapping_add(Micros::from_micros(500));
     let mut request = *b"KEEL\x02\x04\0\0\0\0";
     request[6..].copy_from_slice(&t.as_micros().to_le_bytes());
     assert_eq!(rig.session.packet(&request, t, &rig.motor).unwrap()[5], 0);
     rig.run(400, Pads::Released);
     assert_eq!(
         rig.session
-            .packet(
-                &request,
-                TimestampUs::from_micros(rig.input.acquired_us),
-                &rig.motor,
-            )
+            .packet(&request, rig.input.acquired, &rig.motor)
             .unwrap()[5],
         0
     );
@@ -371,7 +369,7 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
 #[test]
 fn old_panel_requests_cannot_arm_the_higher_limit() {
     let mut rig = Rig::default();
-    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
+    let t = rig.input.acquired.wrapping_add(Micros::from_micros(500));
     for op in [1, 2] {
         rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
         let mut request = *b"KEEL\x02\x00\0\0\0\0";
@@ -406,11 +404,7 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
     request[52..54].copy_from_slice(&15_u16.to_le_bytes());
     assert_eq!(
         rig.session
-            .packet(
-                &request,
-                TimestampUs::from_micros(rig.input.acquired_us),
-                &rig.motor,
-            )
+            .packet(&request, rig.input.acquired, &rig.motor)
             .unwrap()[6],
         1
     );
@@ -419,17 +413,17 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
     let mut custom = Handtest::with_params(params);
     let mut standard = Handtest::default();
     let mut frame = rig.input;
-    frame.sample.pitch = 0.001;
+    frame.sample.pitch = Angle::from_radians(0.001);
     frame.protection = Protection::Available(Bounds::try_symmetric(7.).unwrap());
     let mut custom_current = 0.;
     let mut standard_current = 0.;
     for _ in 0..20 {
         custom_current = match custom.preview(frame) {
-            Decision::Request(amps) => amps,
+            Decision::Request(amps) => amps.as_amps(),
             other => panic!("configured Handtest preview failed: {other:?}"),
         };
         standard_current = match standard.preview(frame) {
-            Decision::Request(amps) => amps,
+            Decision::Request(amps) => amps.as_amps(),
             other => panic!("default Handtest preview failed: {other:?}"),
         };
     }
@@ -445,34 +439,42 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
     let (mut after_invalid, mut after_invalid_standard) = (0., 0.);
     for _ in 0..20 {
         after_invalid = match custom.preview(frame) {
-            Decision::Request(amps) => amps,
+            Decision::Request(amps) => amps.as_amps(),
             other => panic!("configured Handtest did not recover after invalid preview: {other:?}"),
         };
         after_invalid_standard = match standard.preview(frame) {
-            Decision::Request(amps) => amps,
+            Decision::Request(amps) => amps.as_amps(),
             other => panic!("default Handtest did not recover after invalid preview: {other:?}"),
         };
     }
     assert!((after_invalid / after_invalid_standard - 0.62775 / 0.4).abs() < 0.02);
 
-    frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+    frame.acquired = frame.acquired.wrapping_add(Micros::from_micros(2000));
     assert!(matches!(
-        custom.tick(frame, frame.acquired_us + 5000, 0.),
+        custom.tick(
+            frame,
+            frame.acquired.wrapping_add(Micros::from_micros(5000)),
+            Current::ZERO,
+        ),
         Decision::Stopped(Stop::Timing)
     ));
-    frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+    frame.acquired = frame.acquired.wrapping_add(Micros::from_micros(2000));
     assert!(matches!(
-        standard.tick(frame, frame.acquired_us + 5000, 0.),
+        standard.tick(
+            frame,
+            frame.acquired.wrapping_add(Micros::from_micros(5000)),
+            Current::ZERO,
+        ),
         Decision::Stopped(Stop::Timing)
     ));
     let (mut after_stop, mut after_stop_standard) = (0., 0.);
     for _ in 0..20 {
         after_stop = match custom.preview(frame) {
-            Decision::Request(amps) => amps,
+            Decision::Request(amps) => amps.as_amps(),
             other => panic!("configured Handtest did not recover after stop: {other:?}"),
         };
         after_stop_standard = match standard.preview(frame) {
-            Decision::Request(amps) => amps,
+            Decision::Request(amps) => amps.as_amps(),
             other => panic!("default Handtest did not recover after stop: {other:?}"),
         };
     }

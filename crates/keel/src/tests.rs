@@ -71,15 +71,15 @@ impl Default for Rig {
             worker: Worker::default(),
             input: Frame {
                 sample: Observation {
-                    pitch: 0.01,
-                    rate: 0.,
-                    speed: 0.,
-                    iq: 0.,
-                    dt: 0.002,
+                    pitch: Angle::from_radians(0.01),
+                    rate: AngularVelocity::ZERO,
+                    speed: Speed::ZERO,
+                    iq: Current::ZERO,
+                    dt: VescSeconds::from_seconds(0.002),
                 },
-                acquired_us: u32::MAX - 150_000,
-                vertical: 0.,
-                roll: 0.,
+                acquired: TimestampUs::from_micros(u32::MAX - 150_000),
+                vertical: Acceleration::ZERO,
+                roll: Angle::ZERO,
                 pads: Pads::Released,
                 protection: Protection::Available(Bounds::try_symmetric(7.).unwrap()),
             },
@@ -90,8 +90,7 @@ impl Default for Rig {
 }
 impl Rig {
     fn arm(&mut self) {
-        let t =
-            TimestampUs::from_micros(self.input.acquired_us).wrapping_add(Micros::from_micros(500));
+        let t = self.input.acquired.wrapping_add(Micros::from_micros(500));
         let status = self
             .session
             .packet(b"KEEL\x02\x00", t, &self.motor)
@@ -102,9 +101,9 @@ impl Rig {
     }
     fn run(&mut self, n: usize, pads: Pads) {
         for _ in 0..n {
-            self.input.acquired_us = self.input.acquired_us.wrapping_add(2000);
+            self.input.acquired = self.input.acquired.wrapping_add(Micros::from_micros(2000));
             self.input.pads = pads;
-            let time = TimestampUs::from_micros(self.input.acquired_us);
+            let time = self.input.acquired;
             self.session.publish(
                 Reading {
                     frame: self.input,
@@ -151,8 +150,7 @@ impl Rig {
     }
 
     fn arm_ride(&mut self) {
-        let t =
-            TimestampUs::from_micros(self.input.acquired_us).wrapping_add(Micros::from_micros(500));
+        let t = self.input.acquired.wrapping_add(Micros::from_micros(500));
         let status = self
             .session
             .packet(b"KEEL\x02\x00", t, &self.motor)

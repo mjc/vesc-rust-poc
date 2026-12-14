@@ -7,9 +7,9 @@ use keel_core::lifecycle::{
     Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Stop, Supply,
 };
 use vescpkg_rs::{
-    AdcVoltage, AnalogPin, AttitudeEstimate, AttitudeStep, CentripetalAttitude, Current,
-    FirmwareFault, FirmwareImu, ImuReadHandler, ImuReadSample, ImuReadiness, Ratio,
-    ReadyFirmwareImu, SignedRatio, Speed, Temperature, Voltage,
+    Acceleration, AdcVoltage, AnalogPin, Angle, AngularVelocity, AttitudeEstimate, AttitudeStep,
+    CentripetalAttitude, Current, FirmwareFault, FirmwareImu, ImuReadHandler, ImuReadSample,
+    ImuReadiness, Ratio, ReadyFirmwareImu, SignedRatio, Speed, Temperature, VescSeconds, Voltage,
 };
 
 const PAD_MIN_V: Voltage = Voltage::ZERO;
@@ -104,8 +104,8 @@ struct InertialSample {
     q: [f32; 4],
     accel_g: [f32; 3],
     gyro: [f32; 3],
-    speed: f32,
-    dt: f32,
+    speed: Speed,
+    dt: VescSeconds,
 }
 
 enum ElectricalAssessment {
@@ -145,7 +145,7 @@ impl InertialSample {
         reason = "a separate diagnostic frame exceeds the 640-byte IMU stack budget on Cortex-M"
     )]
     fn diagnostic(&self, imu: FirmwareImu, observer: &mut CentripetalAttitude) -> AttitudeEstimate {
-        let _ = observer.sync(self.q, self.speed);
+        let _ = observer.sync(self.q, self.speed.as_meters_per_second());
         let (vertical_mps2, pitch_rate_rad_s) =
             project(self.q, self.accel_g, self.gyro[1], self.gyro[2]);
         AttitudeEstimate {
@@ -164,7 +164,13 @@ impl InertialSample {
         observer: &mut CentripetalAttitude,
         raw: RawElectrical,
     ) -> Assessment {
-        let attitude = match observer.step(self.gyro, self.accel_g, self.speed, self.dt, self.q) {
+        let attitude = match observer.step(
+            self.gyro,
+            self.accel_g,
+            self.speed.as_meters_per_second(),
+            self.dt.as_seconds(),
+            self.q,
+        ) {
             AttitudeStep::Updated(estimate) => estimate,
             AttitudeStep::Rejected => self.diagnostic(imu.as_imu(), observer),
         };
@@ -223,10 +229,9 @@ impl InertialSample {
                     self.speed,
                     settings.board(),
                 ) {
-                    (Protection::Available(bounds), margin) => ElectricalAssessment::Available {
-                        bounds,
-                        margin: Ratio::clamped(margin),
-                    },
+                    (Protection::Available(bounds), margin) => {
+                        ElectricalAssessment::Available { bounds, margin }
+                    }
                     (Protection::Blocked, _) => ElectricalAssessment::Blocked,
                 },
                 Err(_) => ElectricalAssessment::Blocked,
@@ -244,7 +249,7 @@ impl Reading {
         self.volts
     }
     pub(super) fn wheel_speed(&self) -> Speed {
-        Speed::from_meters_per_second(self.frame.sample.speed)
+        self.frame.sample.speed
     }
     pub(super) fn duty_ratio(&self) -> SignedRatio {
         self.duty
@@ -256,7 +261,7 @@ impl Reading {
         self.fet_temp
     }
     pub(super) fn phase_current(&self) -> Current {
-        Current::from_amps(self.frame.sample.iq)
+        self.frame.sample.iq
     }
     fn read(
         fw: Firmware,
@@ -264,7 +269,7 @@ impl Reading {
         session: &Session,
         observer: &mut CentripetalAttitude,
     ) -> (Self, FirmwareFault) {
-        let acquired_us = now(fw).as_micros();
+        let acquired = now(fw);
         let imu_state = fw.imu();
         let readiness = imu_state.readiness();
         let motor = fw.telemetry();
@@ -289,8 +294,8 @@ impl Reading {
             gyro.pitch().as_radians_per_second(),
             gyro.yaw().as_radians_per_second(),
         ];
-        let speed = motor.vehicle_speed().speed().as_meters_per_second();
-        let dt = imu.period().as_seconds();
+        let speed = motor.vehicle_speed().speed();
+        let dt = imu.period();
         let inertial = InertialSample {
             q,
             accel_g,
@@ -322,21 +327,22 @@ impl Reading {
         };
         let attitude = assessment.attitude;
         let (protection, margin, unloaded) = assessment.into_frame_fields();
+        let iq = motor.directional_motor_current().current();
         let sample = Observation {
-            pitch: attitude.pitch_rad,
-            rate: attitude.pitch_rate_rad_s,
+            pitch: Angle::from_radians(attitude.pitch_rad),
+            rate: AngularVelocity::from_radians_per_second(attitude.pitch_rate_rad_s),
             speed,
             // VESC applies motor inversion to current commands. Raw FOC Iq omits it.
-            iq: motor.directional_motor_current().current().as_amps(),
+            iq,
             dt,
         };
         (
             Self {
                 frame: Frame {
                     sample,
-                    vertical: attitude.vertical_mps2,
-                    roll: attitude.roll_rad,
-                    acquired_us,
+                    vertical: Acceleration::from_meters_per_second_squared(attitude.vertical_mps2),
+                    roll: Angle::from_radians(attitude.roll_rad),
+                    acquired,
                     pads: pads(adc_typed),
                     protection,
                 },
@@ -358,11 +364,11 @@ impl Reading {
         let f = self.frame;
         let s = f.sample;
         check_pads(f.pads)?;
-        check_finite(s.pitch)?;
-        check_finite(f.vertical)?;
-        check_bounded_abs(s.rate, MAX_RATE_RAD_S)?;
-        check_finite(f.roll)?;
-        check_bounded_abs(s.iq, MAX_IQ_AMPS)?;
+        check_finite(s.pitch.as_radians())?;
+        check_finite(f.vertical.as_meters_per_second_squared())?;
+        check_bounded_abs(s.rate.as_radians_per_second(), MAX_RATE_RAD_S)?;
+        check_finite(f.roll.as_radians())?;
+        check_bounded_abs(s.iq.as_amps(), MAX_IQ_AMPS)?;
         check_imu_period(s.dt)?;
         check_protection(f.protection, self.unloaded, contact)
     }
@@ -395,7 +401,7 @@ fn check_bounded_abs(value: f32, max_abs: f32) -> Result<(), Stop> {
     }
 }
 
-fn check_imu_period(dt: f32) -> Result<(), Stop> {
+fn check_imu_period(dt: VescSeconds) -> Result<(), Stop> {
     if IMU_PERIOD.contains(&dt) {
         Ok(())
     } else {

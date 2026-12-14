@@ -8,7 +8,7 @@ mod thresholds;
 
 use core::f32::consts::TAU;
 
-use vescpkg_rs_units::{Angle, AngularVelocity, Current, VescSeconds};
+use vescpkg_rs_units::{Acceleration, Angle, AngularVelocity, Current, VescSeconds};
 
 use crate::balance::{Bounds, Observation, relax};
 pub use board_params::{
@@ -20,11 +20,11 @@ use thresholds::attitude;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ControlContext {
-    pub vertical: f32,
-    pub bounds: Bounds,
-    pub contact: ContactInput,
-    pub pushback_deg: f32,
-    pub roll: f32,
+    pub(crate) vertical: Acceleration,
+    pub(crate) roll: Angle,
+    pub(crate) contact: ContactInput,
+    pub(crate) bounds: Bounds,
+    pub(crate) pushback: Angle,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -214,36 +214,41 @@ impl Ride {
         self.equilibrium.vertical_bias_mps2()
     }
 
-    /// Return a phase-current proposal in amps. Vertical acceleration is in
+    /// Return a phase-current proposal. Vertical acceleration is in
     /// world m/s², gravity removed. Invalid samples discard the entire history.
-    pub fn update(&mut self, s: Observation, vertical: f32, bounds: Bounds) -> Option<f32> {
+    pub fn update(
+        &mut self,
+        s: Observation,
+        vertical: Acceleration,
+        bounds: Bounds,
+    ) -> Option<Current> {
         self.control(
             s,
             ControlContext {
                 vertical,
                 bounds,
                 contact: ContactInput::Active(Assistance::Active(1.0)),
-                pushback_deg: 0.,
-                roll: 0.,
+                pushback: Angle::ZERO,
+                roll: Angle::ZERO,
             },
         )
     }
 
-    pub(crate) fn control(&mut self, s: Observation, context: ControlContext) -> Option<f32> {
+    pub(crate) fn control(&mut self, s: Observation, context: ControlContext) -> Option<Current> {
         if let Ok(sample) = ValidatedSample::parse(s, context) {
-            Some(self.step_validated(sample).as_amps())
+            Some(self.step_validated(sample, context))
         } else {
             *self = self.cleared();
             None
         }
     }
 
-    fn step_validated(&mut self, sample: ValidatedSample) -> Current {
+    fn step_validated(&mut self, sample: ValidatedSample, context: ControlContext) -> Current {
         let torque_scale = self.params.attitude_torque_scale();
         let pitch = sample.pitch;
         let dt = sample.dt;
-        let pushback = sample.pushback;
-        let bounds = sample.bounds;
+        let pushback = context.pushback;
+        let bounds = context.bounds;
         let (center, is_first) = self.soft_start.advance_center(pitch, dt);
         if is_first {
             self.equilibrium.on_initial_sample(sample.speed);

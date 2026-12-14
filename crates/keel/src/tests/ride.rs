@@ -43,12 +43,14 @@ fn ride_attitude_stays_level_through_a_banked_carve() {
         let ok = rig.session.attitude.update(gyro, accel, speed, 0.002, q);
         assert!(ok);
         let attitude = &rig.session.attitude;
-        rig.input.sample.pitch = attitude.pitch_rad();
-        rig.input.sample.rate = attitude.pitch_rate_rad_s(gyro);
-        rig.input.sample.speed = speed;
-        rig.input.sample.dt = 0.002;
-        rig.input.vertical = attitude.vertical_mps2(accel);
-        rig.input.roll = attitude.roll_rad();
+        rig.input.sample.pitch = Angle::from_radians(attitude.pitch_rad());
+        rig.input.sample.rate =
+            AngularVelocity::from_radians_per_second(attitude.pitch_rate_rad_s(gyro));
+        rig.input.sample.speed = Speed::from_meters_per_second(speed);
+        rig.input.sample.dt = VescSeconds::from_seconds(0.002);
+        rig.input.vertical =
+            Acceleration::from_meters_per_second_squared(attitude.vertical_mps2(accel));
+        rig.input.roll = Angle::from_radians(attitude.roll_rad());
         rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
         rig.run(1, Pads::Both);
     }
@@ -70,7 +72,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
     let mut frame = rig.input;
     let mut decision = Decision::Waiting;
     for _ in 0..55 {
-        frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+        frame.acquired = frame.acquired.wrapping_add(Micros::from_micros(2000));
         decision = worker.solve(
             &Job {
                 frame,
@@ -80,17 +82,17 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
                 settings: rig.session.settings,
                 margin: Ratio::FULL,
                 unloaded: false,
-                speed: Speed::from_meters_per_second(frame.sample.speed),
+                speed: frame.sample.speed,
                 duty: SignedRatio::ZERO,
                 motor_temp: Temperature::from_degrees_celsius(25.),
                 fet_temp: Temperature::from_degrees_celsius(25.),
             },
-            TimestampUs::from_micros(frame.acquired_us),
+            frame.acquired,
         );
     }
     frame.pads = Pads::Both;
     for _ in 0..100 {
-        frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+        frame.acquired = frame.acquired.wrapping_add(Micros::from_micros(2000));
         decision = worker.solve(
             &Job {
                 frame,
@@ -100,12 +102,12 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
                 settings: rig.session.settings,
                 margin: Ratio::FULL,
                 unloaded: false,
-                speed: Speed::from_meters_per_second(frame.sample.speed),
+                speed: frame.sample.speed,
                 duty: SignedRatio::ZERO,
                 motor_temp: Temperature::from_degrees_celsius(25.),
                 fet_temp: Temperature::from_degrees_celsius(25.),
             },
-            TimestampUs::from_micros(frame.acquired_us),
+            frame.acquired,
         );
         if matches!(decision, Decision::Request(_)) {
             break;
@@ -115,7 +117,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
     assert!(!rig.session.is_driving());
 
     rig.session.lifecycle_stop(Stop::Contact, &rig.motor);
-    frame.acquired_us = frame.acquired_us.wrapping_add(2000);
+    frame.acquired = frame.acquired.wrapping_add(Micros::from_micros(2000));
     let after_stop = worker.solve(
         &Job {
             frame,
@@ -125,12 +127,12 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
             settings: rig.session.settings,
             margin: Ratio::FULL,
             unloaded: false,
-            speed: Speed::from_meters_per_second(frame.sample.speed),
+            speed: frame.sample.speed,
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
             fet_temp: Temperature::from_degrees_celsius(25.),
         },
-        TimestampUs::from_micros(frame.acquired_us),
+        frame.acquired,
     );
     assert!(!matches!(after_stop, Decision::Request(_)));
     assert_eq!(worker.generation, rig.session.generation);
@@ -140,7 +142,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
 #[test]
 fn ride_arm_uses_fresh_challenge_and_reports_mode_two() {
     let mut rig = Rig::default();
-    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
+    let t = rig.input.acquired.wrapping_add(Micros::from_micros(500));
     let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
     let mut req = *b"KEEL\x02\x09\0\0\0\0";
     req[6..10].copy_from_slice(&status[8..12]);
@@ -153,7 +155,7 @@ fn ride_arm_uses_fresh_challenge_and_reports_mode_two() {
 #[test]
 fn rolling_mode_accepts_speed_above_handtest_cutoff_and_one_zone_carve() {
     let mut rig = Rig::default();
-    let t = TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500));
+    let t = rig.input.acquired.wrapping_add(Micros::from_micros(500));
     let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
     let mut req = *b"KEEL\x02\x09\0\0\0\0";
     req[6..10].copy_from_slice(&status[8..12]);
@@ -161,7 +163,7 @@ fn rolling_mode_accepts_speed_above_handtest_cutoff_and_one_zone_carve() {
     rig.run(55, Pads::Released);
     rig.run(85, Pads::Both);
     assert!(rig.session.is_armed());
-    rig.input.sample.speed = 1.2;
+    rig.input.sample.speed = Speed::from_meters_per_second(1.2);
     rig.run(1, Pads::One);
     assert!(
         rig.session.is_armed(),
@@ -178,7 +180,7 @@ fn ride_stays_engaged_through_cruise_carving_and_slow_heel_lift() {
     rig.run(85, Pads::Both);
     assert!(rig.session.is_driving());
 
-    rig.input.sample.speed = 0.9;
+    rig.input.sample.speed = Speed::from_meters_per_second(0.9);
     rig.run(1, Pads::Both);
     assert!(rig.session.is_driving());
     assert!(rig.session.control.issued().abs() > Current::from_amps(7.));
@@ -193,7 +195,7 @@ fn ride_stays_engaged_through_cruise_carving_and_slow_heel_lift() {
         rig.session.is_driving(),
         "one-pad carve above heel-lift speed must continue"
     );
-    rig.input.sample.speed = 0.1;
+    rig.input.sample.speed = Speed::from_meters_per_second(0.1);
     rig.run(126, Pads::One);
     assert_eq!(rig.session.control.stage(), 8);
     assert!(!rig.session.is_driving());
@@ -207,12 +209,12 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
     rig.arm_ride();
     rig.run(55, Pads::Released);
     rig.run(85, Pads::Both);
-    rig.input.sample.speed = 1.;
+    rig.input.sample.speed = Speed::from_meters_per_second(1.);
     rig.run(1, Pads::Both);
     for _ in 0..80 {
-        rig.input.acquired_us = rig.input.acquired_us.wrapping_add(2000);
+        rig.input.acquired = rig.input.acquired.wrapping_add(Micros::from_micros(2000));
         rig.input.pads = Pads::Both;
-        let now = TimestampUs::from_micros(rig.input.acquired_us);
+        let now = rig.input.acquired;
         rig.session.publish(
             Reading {
                 frame: rig.input,
@@ -247,7 +249,7 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
         .session
         .packet(
             b"KEEL\x02\x0c",
-            TimestampUs::from_micros(rig.input.acquired_us).wrapping_add(Micros::from_micros(500)),
+            rig.input.acquired.wrapping_add(Micros::from_micros(500)),
             &rig.motor,
         )
         .unwrap();
@@ -271,7 +273,7 @@ fn ride_fault_stops_release_the_motor() {
         assert!(rig.session.is_driving());
         match fault {
             0 => {
-                rig.input.sample.pitch = 0.28;
+                rig.input.sample.pitch = Angle::from_radians(0.28);
                 rig.run(1, Pads::Both);
                 assert_eq!(rig.session.control.stage(), 9);
             }
@@ -281,8 +283,7 @@ fn ride_fault_stops_release_the_motor() {
                 assert_eq!(rig.session.control.stage(), 7);
             }
             _ => {
-                let t = TimestampUs::from_micros(rig.input.acquired_us)
-                    .wrapping_add(Micros::from_micros(10_001));
+                let t = rig.input.acquired.wrapping_add(Micros::from_micros(10_001));
                 rig.session.watchdog_at(t, &rig.motor);
                 assert_eq!(rig.session.control.stage(), 5);
             }
@@ -294,10 +295,10 @@ fn ride_fault_stops_release_the_motor() {
 }
 
 fn ride_step(rig: &mut Rig, pads: Pads, unloaded: bool, protection: Protection) {
-    rig.input.acquired_us = rig.input.acquired_us.wrapping_add(2000);
+    rig.input.acquired = rig.input.acquired.wrapping_add(Micros::from_micros(2000));
     rig.input.pads = pads;
     rig.input.protection = protection;
-    let time = TimestampUs::from_micros(rig.input.acquired_us);
+    let time = rig.input.acquired;
     rig.session.publish(
         Reading {
             frame: rig.input,
@@ -365,7 +366,7 @@ fn ride_treats_indeterminate_pads_as_absent_at_speed() {
     rig.arm_ride();
     rig.run(55, Pads::Released);
     rig.run(85, Pads::Both);
-    rig.input.sample.speed = 2.;
+    rig.input.sample.speed = Speed::from_meters_per_second(2.);
     rig.run(1, Pads::Both);
     for _ in 0..126 {
         ride_step(
@@ -388,7 +389,7 @@ fn ride_boots_armed_never_auto_disarms_and_remounts_after_dismount() {
         ..Rig::default()
     };
     rig.worker = Worker::default();
-    rig.input.acquired_us = 30_000_001;
+    rig.input.acquired = TimestampUs::from_micros(30_000_001);
     rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
     assert!(rig.session.is_armed() && rig.session.is_ride() && !rig.session.is_driving());
     rig.session
@@ -400,7 +401,7 @@ fn ride_boots_armed_never_auto_disarms_and_remounts_after_dismount() {
     rig.run(55, Pads::Released);
     rig.run(85, Pads::Both);
     assert!(rig.session.is_driving());
-    rig.input.sample.speed = 0.1;
+    rig.input.sample.speed = Speed::from_meters_per_second(0.1);
     rig.run(126, Pads::One);
     assert_eq!(rig.session.control.stage(), 8);
     assert!(!rig.session.is_driving());

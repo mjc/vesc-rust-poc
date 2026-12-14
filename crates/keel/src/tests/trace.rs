@@ -3,7 +3,7 @@ use super::*;
 fn request(r: &mut Rig, op: &[u8]) -> Option<[u8; 64]> {
     r.session.packet(
         op,
-        TimestampUs::from_micros(r.input.acquired_us).wrapping_add(Micros::from_micros(600)),
+        r.input.acquired.wrapping_add(Micros::from_micros(600)),
         &r.motor,
     )
 }
@@ -23,10 +23,10 @@ fn signed(b: &[u8], i: usize) -> i16 {
 #[test]
 fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
     let mut r = Rig::default();
-    r.input.acquired_us = u32::MAX - 1_000_000;
-    r.input.sample.rate = -0.25;
-    r.input.sample.speed = 0.125;
-    r.input.sample.iq = -1.5;
+    r.input.acquired = TimestampUs::from_micros(u32::MAX - 1_000_000);
+    r.input.sample.rate = AngularVelocity::from_radians_per_second(-0.25);
+    r.input.sample.speed = Speed::from_meters_per_second(0.125);
+    r.input.sample.iq = Current::from_amps(-1.5);
     r.run(641, Pads::Released);
     let head = request(&mut r, b"KEEL\x02\x06").unwrap();
     assert_eq!(&head[..8], b"KEEL\x02\x06\0\0");
@@ -52,9 +52,9 @@ fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
     }
     assert!(request(&mut r, &page(&head, count)).is_none());
     assert_eq!(r.motor.calls.get(), 0);
-    r.input.sample.speed = 0.;
-    r.input.sample.iq = 0.;
-    r.input.sample.rate = 0.;
+    r.input.sample.speed = Speed::ZERO;
+    r.input.sample.iq = Current::ZERO;
+    r.input.sample.rate = AngularVelocity::ZERO;
     r.run(1, Pads::Released);
     r.arm();
     assert!(r.session.is_armed());
@@ -78,7 +78,7 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     let mut r = Rig::engaged();
     let command = r.session.control.issued();
     let mut f = r.input;
-    f.acquired_us = f.acquired_us.wrapping_add(2000);
+    f.acquired = f.acquired.wrapping_add(Micros::from_micros(2000));
     f.pads = Pads::One;
     r.session.publish(
         Reading {
@@ -93,7 +93,7 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
             unloaded: false,
             config_generation: r.session.generation,
         },
-        TimestampUs::from_micros(f.acquired_us),
+        f.acquired,
         &r.motor,
     );
     r.session.lifecycle_stop(Stop::Contact, &r.motor);
@@ -104,7 +104,7 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     assert_eq!(&head[6..8], &[1, 8]);
     let count = u16::from_le_bytes([head[12], head[13]]);
     let last = request(&mut r, &page(&head, count - 1)).unwrap();
-    assert_eq!(word(&last, 16), f.acquired_us);
+    assert_eq!(word(&last, 16), f.acquired.as_micros());
     assert_eq!(signed(&last, 22), 1600);
     assert_eq!(signed(&last, 30), -201);
     assert!((f32::from(signed(&last, 34)) * 0.005 - command.as_amps()).abs() < 0.0026);
@@ -116,8 +116,8 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
 #[test]
 fn trace_high_range_keeps_rolling_speed_and_current_without_clipping() {
     let mut r = Rig::default();
-    r.input.sample.speed = 18.5;
-    r.input.sample.iq = 48.;
+    r.input.sample.speed = Speed::from_meters_per_second(18.5);
+    r.input.sample.iq = Current::from_amps(48.);
     r.run(1, Pads::Released);
     let head = request(&mut r, b"KEEL\x02\x06").unwrap();
     let n = u16::from_le_bytes([head[12], head[13]]);
@@ -163,7 +163,7 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
     let rig = Rig::default();
     for index in 0..capacity + 3 {
         let mut frame = rig.input;
-        frame.acquired_us = u32::try_from(index).unwrap();
+        frame.acquired = TimestampUs::from_micros(u32::try_from(index).unwrap());
         trace.record(
             Reading {
                 frame,
@@ -209,7 +209,7 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
 
     let mut fallback = super::super::trace::Trace::new_with_recorder(None).unwrap();
     let mut frame = rig.input;
-    frame.acquired_us = 99;
+    frame.acquired = TimestampUs::from_micros(99);
     fallback.record(
         Reading {
             frame,

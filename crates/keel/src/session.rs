@@ -257,9 +257,10 @@ impl Session {
             ControlState::ArmedIdle { .. } => (Micros::from_millis(3), None),
             ControlState::Driving { command, .. } => (Micros::from_millis(10), Some(command)),
         };
-        self.timing.stop = if self.reading.is_none_or(|r| {
-            time.elapsed_since(TimestampUs::from_micros(r.frame.acquired_us)) > limit
-        }) {
+        self.timing.stop = if self
+            .reading
+            .is_none_or(|r| time.elapsed_since(r.frame.acquired) > limit)
+        {
             timing::Cause::Acquisition
         } else if command.is_some_and(|cmd| time.elapsed_since(cmd.time) > limit) {
             timing::Cause::Command
@@ -284,10 +285,7 @@ impl Session {
         let previous = self.control.command().map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
         if let Some(last) = self.reading {
-            self.timing.acquire(
-                TimestampUs::from_micros(last.frame.acquired_us),
-                &reading.frame,
-            );
+            self.timing.acquire(last.frame.acquired, &reading.frame);
         }
         self.count = self.count.wrapping_add(1);
         self.reading = Some(reading);
@@ -318,7 +316,7 @@ impl Session {
         motor: &impl Output,
     ) {
         self.max_work = self.max_work.max(elapsed);
-        let age = time.elapsed_since(TimestampUs::from_micros(job.frame.acquired_us));
+        let age = time.elapsed_since(job.frame.acquired);
         self.timing.finish(age, job.count != self.count);
         if job.generation != self.generation {
             return;
@@ -404,11 +402,11 @@ impl Session {
                 self.lifecycle_stop(reason, motor);
                 return;
             }
-            Decision::Request(amps) => {
+            Decision::Request(current) => {
                 if active.motion == Motion::Idle && self.trace.frozen() {
                     self.trace.reset();
                 }
-                let current = match active.authorize(Current::from_amps(amps)) {
+                let current = match active.authorize(current) {
                     Ok(current) => current,
                     Err(reason) => return self.lifecycle_stop(reason, motor),
                 };
@@ -447,7 +445,7 @@ trait DecisionPreview {
 impl DecisionPreview for Decision {
     fn preview_current(self) -> Current {
         match self {
-            Self::Request(amps) => Current::from_amps(amps),
+            Self::Request(current) => current,
             Self::Waiting | Self::Ready | Self::Settling | Self::Stopped(_) => Current::ZERO,
         }
     }

@@ -171,25 +171,24 @@ impl Trace {
             return;
         };
         let s = r.frame.sample;
-        let time = r.frame.acquired_us;
-        let acquired = TimestampUs::from_micros(time);
+        let time = r.frame.acquired;
         let (age, amps) = previous.map_or((u16::MAX, Current::ZERO), |(issued, amps)| {
             (
-                u16::try_from(acquired.elapsed_since(issued).as_micros())
+                u16::try_from(time.elapsed_since(issued).as_micros())
                     .unwrap_or(u16::MAX - 1)
                     .min(u16::MAX - 1),
                 amps,
             )
         });
         let row = TraceRow {
-            time_us: time,
-            period_us: quantize(s.dt * 1e6),
+            time_us: time.as_micros(),
+            period_us: quantize(s.dt.as_seconds() * 1e6),
             command_age_us: age,
-            pitch: quantize(s.pitch * 10_000.),
-            rate: quantize(s.rate * 1_000.),
-            speed: quantize(s.speed * 1_000.),
+            pitch: quantize(s.pitch.as_radians() * 10_000.),
+            rate: quantize(s.rate.as_radians_per_second() * 1_000.),
+            speed: quantize(s.speed.as_meters_per_second() * 1_000.),
             erpm: quantize(r.erpm.as_revolutions_per_minute()),
-            iq: quantize(s.iq * 200.),
+            iq: quantize(s.iq.as_amps() * 200.),
             amps: quantize(amps.as_amps() * 200.),
             adc0: quantize(r.adc[0].as_volts() * 1000.),
             adc1: quantize(r.adc[1].as_volts() * 1000.),

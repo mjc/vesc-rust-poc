@@ -5,7 +5,7 @@ use crate::{
 };
 use keel_core::lifecycle::{Decision, Handtest, Rolling, Stop};
 use keel_core::{Micros, TimestampUs};
-use vescpkg_rs::{Angle, Current, Firmware, Voltage};
+use vescpkg_rs::{Firmware, Speed, Voltage};
 
 const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
 
@@ -71,11 +71,7 @@ impl Worker {
         if reading.config_generation != state.generation {
             return None;
         }
-        state.timing.take(
-            time,
-            TimestampUs::from_micros(reading.frame.acquired_us),
-            skipped,
-        );
+        state.timing.take(time, reading.frame.acquired, skipped);
         state.transient_timing_faults = match (skipped, state.control) {
             (0, _) | (_, ControlState::Disarmed { .. }) => 0,
             (1..=2, ControlState::Driving { .. }) => state
@@ -96,7 +92,7 @@ impl Worker {
             settings: state.settings,
             margin: reading.margin,
             unloaded: reading.unloaded,
-            speed: reading.wheel_speed(),
+            speed: reading.frame.sample.speed,
             duty: reading.duty,
             motor_temp: reading.motor_temp,
             fet_temp: reading.fet_temp,
@@ -112,16 +108,19 @@ impl Worker {
         // Firmware reports rotor travel relative to the pitching deck.
         // The callback keeps the raw wheel speed for its independent trip.
         let mut frame = job.frame;
-        frame.sample.speed += job.settings.board().radius_m() * frame.sample.rate;
+        frame.sample.speed = Speed::from_meters_per_second(
+            frame.sample.speed.as_meters_per_second()
+                + job.settings.board().radius_m() * frame.sample.rate.as_radians_per_second(),
+        );
         match job.mode {
             Some(ArmedMode::Handtest | ArmedMode::Ride) => {
                 let rolling = self
                     .rolling
                     .get_or_insert_with(|| Rolling::with_params(job.settings.board()));
                 if job.unloaded {
-                    rolling.tick_unloaded(frame, time.as_micros())
+                    rolling.tick_unloaded(frame, time)
                 } else {
-                    rolling.tick(frame, time.as_micros(), job.margin.as_ratio())
+                    rolling.tick(frame, time, job.margin)
                 }
             }
             None => self.bench.preview(frame),
@@ -154,7 +153,7 @@ impl Worker {
         if let Some(fault) = fault {
             monitors.observe_fault(fault, stamp);
         }
-        monitors.observe_sample(stamp, dt);
+        monitors.observe_sample(stamp, dt.as_seconds());
         let observed_hz =
             vesc_protocol::buffer::saturating_trunc_f32_to_u32(monitors.observed_hz());
         let active_fault = monitors.active_fault_code();
@@ -192,9 +191,9 @@ impl Worker {
             ..Diagnostics::default()
         };
         if let Some(r) = &self.rolling {
-            diagnostics.equilibrium = Current::from_amps(r.equilibrium_amps());
-            diagnostics.attitude = Current::from_amps(r.attitude_amps());
-            diagnostics.pushback = Angle::from_degrees(r.pushback_deg());
+            diagnostics.equilibrium = r.equilibrium_current();
+            diagnostics.attitude = r.attitude_current();
+            diagnostics.pushback = r.pushback();
             diagnostics.grade = r.estimated_grade();
         }
         diagnostics
@@ -240,7 +239,7 @@ impl Worker {
         };
         self.battery_fraction += 0.1 * (target_battery - self.battery_fraction);
         let plot_sample = rt_plot::PlotSample {
-            pitch_deg: reading.map_or(0.0, |r| r.frame.sample.pitch.to_degrees()),
+            pitch_deg: reading.map_or(0.0, |r| r.frame.sample.pitch.as_degrees()),
             eq_amps: diagnostics.equilibrium.as_amps(),
             att_amps: diagnostics.attitude.as_amps(),
             margin: diagnostics.margin.as_ratio(),
