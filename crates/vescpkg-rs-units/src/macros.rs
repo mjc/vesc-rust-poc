@@ -248,6 +248,184 @@ macro_rules! scalar_unit_f64 {
     };
 }
 
+macro_rules! scalar_unit_f64_ops {
+    ($name:ident, $from:ident, $as:ident, $unit:literal) => {
+        #[doc = concat!("High-precision measurement value stored in ", $unit, ".")]
+        #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
+        #[repr(transparent)]
+        pub struct $name(f64);
+
+        impl $name {
+            /// Zero value for this unit.
+            pub const ZERO: Self = Self(0.0);
+
+            #[doc = concat!("Create a value from ", $unit, ".")]
+            #[must_use]
+            pub const fn $from(value: f64) -> Self {
+                Self(value)
+            }
+
+            #[doc = concat!("Return this value in ", $unit, ".")]
+            #[must_use]
+            pub const fn $as(self) -> f64 {
+                self.0
+            }
+
+            /// Scale this value without converting it to its primitive representation.
+            #[must_use]
+            #[inline(always)]
+            pub const fn scaled_by(self, factor: f64) -> Self {
+                Self(self.0 * factor)
+            }
+
+            /// Return the absolute magnitude in the same unit.
+            #[must_use]
+            pub const fn abs(self) -> Self {
+                Self(self.0.abs())
+            }
+
+            /// Return -1.0 for negative values and 1.0 otherwise, matching VESC `SIGN`.
+            #[must_use]
+            pub const fn signum(self) -> f64 {
+                if self.0 < 0.0 { -1.0 } else { 1.0 }
+            }
+
+            /// Return true when this value is greater than zero.
+            #[must_use]
+            pub const fn is_positive(self) -> bool {
+                self.0 > 0.0
+            }
+
+            /// Return true when this value is less than zero.
+            #[must_use]
+            pub const fn is_negative(self) -> bool {
+                self.0 < 0.0
+            }
+
+            /// Return true when this value is exactly zero.
+            #[must_use]
+            pub const fn is_zero(self) -> bool {
+                self.0 == 0.0
+            }
+
+            /// Return true when this value is finite.
+            #[must_use]
+            pub const fn is_finite(self) -> bool {
+                self.0.is_finite()
+            }
+
+            /// Return the smaller same-unit value.
+            #[must_use]
+            pub fn min(self, rhs: Self) -> Self {
+                Self(self.0.min(rhs.0))
+            }
+
+            /// Return the larger same-unit value.
+            #[must_use]
+            pub fn max(self, rhs: Self) -> Self {
+                Self(self.0.max(rhs.0))
+            }
+
+            /// Clamp this value into the inclusive range `min..=max` without panicking.
+            #[must_use]
+            pub const fn clamp(self, min: Self, max: Self) -> Self {
+                let (lo, hi) = if min.0 <= max.0 {
+                    (min, max)
+                } else {
+                    (max, min)
+                };
+                if self.0 < lo.0 {
+                    lo
+                } else if self.0 > hi.0 {
+                    hi
+                } else {
+                    self
+                }
+            }
+        }
+
+        impl core::ops::Add for $name {
+            type Output = Self;
+
+            fn add(self, rhs: Self) -> Self::Output {
+                Self(self.0 + rhs.0)
+            }
+        }
+
+        impl core::ops::AddAssign for $name {
+            fn add_assign(&mut self, rhs: Self) {
+                self.0 += rhs.0;
+            }
+        }
+
+        impl core::ops::Sub for $name {
+            type Output = Self;
+
+            fn sub(self, rhs: Self) -> Self::Output {
+                Self(self.0 - rhs.0)
+            }
+        }
+
+        impl core::ops::SubAssign for $name {
+            fn sub_assign(&mut self, rhs: Self) {
+                self.0 -= rhs.0;
+            }
+        }
+
+        impl core::ops::Mul<f64> for $name {
+            type Output = Self;
+
+            fn mul(self, rhs: f64) -> Self::Output {
+                self.scaled_by(rhs)
+            }
+        }
+
+        impl core::ops::Mul<$name> for f64 {
+            type Output = $name;
+
+            fn mul(self, rhs: $name) -> Self::Output {
+                rhs.scaled_by(self)
+            }
+        }
+
+        impl core::ops::MulAssign<f64> for $name {
+            fn mul_assign(&mut self, rhs: f64) {
+                self.0 *= rhs;
+            }
+        }
+
+        impl core::ops::Div<f64> for $name {
+            type Output = Self;
+
+            fn div(self, rhs: f64) -> Self::Output {
+                Self(self.0 / rhs)
+            }
+        }
+
+        impl core::ops::DivAssign<f64> for $name {
+            fn div_assign(&mut self, rhs: f64) {
+                self.0 /= rhs;
+            }
+        }
+
+        impl core::ops::Div for $name {
+            type Output = f64;
+
+            fn div(self, rhs: Self) -> Self::Output {
+                self.0 / rhs.0
+            }
+        }
+
+        impl core::ops::Neg for $name {
+            type Output = Self;
+
+            fn neg(self) -> Self::Output {
+                Self(-self.0)
+            }
+        }
+    };
+}
+
 macro_rules! scalar_int_unit {
     ($name:ident, $from:ident, $as:ident, $storage:ty, $unit:literal) => {
         #[doc = concat!("Generic measurement value stored in ", $unit, ".")]
@@ -377,3 +555,4 @@ pub(crate) use bounded_unit;
 pub(crate) use scalar_int_unit;
 pub(crate) use scalar_unit;
 pub(crate) use scalar_unit_f64;
+pub(crate) use scalar_unit_f64_ops;
