@@ -16,7 +16,6 @@ use indicatif::ProgressBar;
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time;
 
-use super::serial::open_serial_port_session;
 #[cfg(test)]
 use super::serial::open_serial_stream_session;
 use super::{
@@ -36,10 +35,10 @@ use super::{
     UPLOAD_RECONNECT_ATTEMPTS, VESC_BLE_UART_RX_UUID, VESC_BLE_UART_TX_UUID, VescSession,
     WRITE_CHUNK_TIMEOUT, WRITE_PACKET_TIMEOUT, WRITE_RESPONSE_TIMEOUT, WRITE_RETRIES,
     app_config_imu_ahrs_offset, bar_style, build_command_packet, build_lisp_upload_payload,
-    build_qml_upload_payload, malformed_reply, map_discovery_error, parse_firmware_imu_settings,
-    parse_firmware_setup_values, parse_lisp_stats, parse_qml_app_chunk, parse_simple_ack,
-    parse_write_ack, patch_firmware_imu_settings, retry_unless_fatal, spinner_style,
-    target_progress_label,
+    build_qml_upload_payload, malformed_reply, map_discovery_error, open_transport_session,
+    parse_firmware_imu_settings, parse_firmware_setup_values, parse_lisp_stats,
+    parse_qml_app_chunk, parse_simple_ack, parse_write_ack, patch_firmware_imu_settings,
+    retry_unless_fatal, spinner_style, target_progress_label,
 };
 use crate::ble_discovery::{find_matching_peripheral, vesc_tool_scan_filter};
 use crate::loopback::{LoopbackTarget, LoopbackTransportError};
@@ -458,17 +457,16 @@ impl BtlePackageInstallTransport {
         expected_peripheral_id: Option<PeripheralId>,
         reporter: &StageReporter<'_>,
     ) -> Result<VescSession, PackageInstallError> {
-        if target.is_serial() {
-            reporter.report(&format!(
-                "Opening serial port ({})",
-                target_progress_label(&target)
-            ));
-            return open_serial_port_session(&target);
-        }
-        let runtime = self.runtime.handle().clone();
-        self.runtime.block_on(async move {
-            open_ble_session(target, expected_peripheral_id, runtime, reporter).await
-        })
+        open_transport_session(
+            target,
+            expected_peripheral_id,
+            reporter,
+            |target, peripheral_id| {
+                let runtime = self.runtime.handle().clone();
+                self.runtime
+                    .block_on(open_ble_session(target, peripheral_id, runtime, reporter))
+            },
+        )
     }
 
     fn open_session_with_reporter(

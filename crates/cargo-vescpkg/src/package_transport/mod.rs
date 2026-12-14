@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use btleplug::api::{Central, Manager as _, ScanFilter};
 use btleplug::api::{Characteristic, Peripheral as _};
-use btleplug::platform::{Manager, Peripheral};
+use btleplug::platform::{Manager, Peripheral, PeripheralId};
 use indicatif::{ProgressBar, ProgressStyle};
 use tokio::runtime::Handle;
 use tokio::time;
@@ -299,31 +299,56 @@ pub fn discover_devices(timeout: Duration) -> Result<Vec<DiscoveredDevice>, Vesc
 
 /// Open a reusable VESC session for the selected BLE or USB target.
 pub fn open_vesc_session(target: &LoopbackTarget) -> Result<VescSession, VescClientError> {
-    if target.is_serial() {
-        return serial::open_serial_port_session(target)
-            .map_err(|error| VescClientError::new(VescClientFailure::Connect, error.to_string()));
-    }
-    static CLIENT_RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
-        std::sync::OnceLock::new();
-    let runtime = CLIENT_RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(|error| VescClientError::new(VescClientFailure::Connect, error.clone()))?;
     let progress = ProgressBar::hidden();
     let reporter = StageReporter::new(ProgressMode::Hidden, &progress, None);
-    runtime
-        .block_on(ble::open_ble_session(
-            target.clone(),
-            None,
-            runtime.handle().clone(),
-            &reporter,
-        ))
-        .map_err(|error| VescClientError::new(VescClientFailure::Connect, error.to_string()))
+    open_transport_session(
+        target.clone(),
+        None,
+        &reporter,
+        |target, expected_peripheral_id| {
+            static CLIENT_RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+                std::sync::OnceLock::new();
+            let runtime = CLIENT_RUNTIME
+                .get_or_init(|| {
+                    tokio::runtime::Builder::new_multi_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| error.to_string())
+                })
+                .as_ref()
+                .map_err(|error| {
+                    PackageInstallError::Device(format!("failed to start the BLE runtime: {error}"))
+                })?;
+            runtime.block_on(ble::open_ble_session(
+                target,
+                expected_peripheral_id,
+                runtime.handle().clone(),
+                &reporter,
+            ))
+        },
+    )
+    .map_err(|error| VescClientError::new(VescClientFailure::Connect, error.to_string()))
+}
+
+fn open_transport_session(
+    target: LoopbackTarget,
+    expected_peripheral_id: Option<PeripheralId>,
+    reporter: &StageReporter<'_>,
+    open_ble: impl FnOnce(
+        LoopbackTarget,
+        Option<PeripheralId>,
+    ) -> Result<VescSession, PackageInstallError>,
+) -> Result<VescSession, PackageInstallError> {
+    match target.is_serial() {
+        true => {
+            reporter.report(&format!(
+                "Opening serial port ({})",
+                target_progress_label(&target)
+            ));
+            serial::open_serial_port_session(&target)
+        }
+        false => open_ble(target, expected_peripheral_id),
+    }
 }
 
 const COMM_GET_QML_UI_APP: u8 = 118;
