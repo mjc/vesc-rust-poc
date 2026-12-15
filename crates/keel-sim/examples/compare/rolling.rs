@@ -19,6 +19,8 @@ use keel_sim::{
 };
 use vescpkg_rs_units as vesc_units;
 
+mod effort;
+
 use super::{DT, KT};
 
 #[derive(Clone, Copy, Debug)]
@@ -646,6 +648,7 @@ fn climb_into_duty_pushback_retains_equilibrium_and_lifts_nose() {
     }
 }
 
+#[derive(Clone)]
 struct Row {
     tick: u32,
     state: PlantState,
@@ -656,6 +659,7 @@ struct Row {
     atr: f64,
     torque_tilt: f64,
     ankle: f64,
+    holding: f64,
     integral: f64,
     #[cfg(test)]
     margin: f32,
@@ -663,11 +667,16 @@ struct Row {
     pushback_deg: f64,
 }
 
+pub(super) fn effort_report(binary: Option<&str>) {
+    effort::effort_report(binary);
+}
+
 enum Controller {
     Keel,
     WithoutVertical,
     Integral,
     Refloat(Oracle),
+    RefloatLevel(super::Refloat),
     TrailFeel(TrailFeel),
 }
 
@@ -735,7 +744,7 @@ pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
 // Delayed body feedback and a slow speed correction. At constant acceleration
 // a the wheel needs torque M_eff*a*r. The lean also has to balance that torque
 // through the ankle. The controller has no access to this rider policy.
-fn ankle(trial: Trial, p: Plant, body: PlantState, goal: f64) -> f64 {
+fn ankle(trial: Trial, p: Plant, body: PlantState, goal: f64) -> (f64, f64) {
     // The axle moves backward relative to a rider leaning into a launch.
     // Use the level-ground approximation to center-of-mass speed on all roads.
     let total_mass = p.total_mass().as_kilograms();
@@ -754,9 +763,9 @@ fn ankle(trial: Trial, p: Plant, body: PlantState, goal: f64) -> f64 {
     let torque = mass * accel * radius;
     let lean = (arm * accel + torque) / (arm * 9.81);
     let gain = arm * 9.81 / (1. + arm / (radius * mass));
-    let effort = p.rider().stiffness().as_newton_meters_per_radian() * lean - torque
-        + gain * (1.25 * (lean - body.rider().as_radians()) - 0.2 * rider_rate);
-    effort.clamp(-32., 32.)
+    let holding = p.rider().stiffness().as_newton_meters_per_radian() * lean - torque;
+    let effort = holding + gain * (1.25 * (lean - body.rider().as_radians()) - 0.2 * rider_rate);
+    (effort.clamp(-32., 32.), holding)
 }
 
 #[expect(
@@ -829,6 +838,20 @@ fn dispatch_controller(
     keel_request: vesc_units::Current,
 ) -> (f64, [f64; 3]) {
     match controller {
+        Controller::RefloatLevel(c) => {
+            let sample = frame.sample;
+            let rate = f64::from(sample.rate.as_radians_per_second());
+            let rotor =
+                f64::from(sample.speed.as_meters_per_second() / keel_core::ride::RADIUS) - rate;
+            let input = super::refloat::StepInput::try_new(
+                f64::from(sample.pitch.as_radians()),
+                rate,
+                rotor * 15. * 60. / std::f64::consts::TAU,
+                DT,
+            )
+            .expect("finite rolling sample");
+            (c.step(input), [0.; 3])
+        }
         Controller::Refloat(c) => {
             let [amps, atr, torque, integral] = c.current(frame.sample, electrical);
             (amps, [atr, torque, integral])
@@ -1040,7 +1063,7 @@ fn run_configured<const S: usize, const M: usize>(
             .map_or_else(PlantState::at_rest, |r| r.value);
         // Keep asking for 3 m/s throughout the uphill/crest cruise.
         let goal = goal(t);
-        let ankle_nm = ankle(trial, plant, body, goal);
+        let (ankle_nm, holding_nm) = ankle(trial, plant, body, goal);
         loads = loads
             .try_with_ankle(Torque::from_newton_meters(ankle_nm))
             .expect("finite rolling ankle torque");
@@ -1092,6 +1115,7 @@ fn run_configured<const S: usize, const M: usize>(
             torque_tilt: modifiers[1],
             integral: modifiers[2],
             ankle: ankle_nm,
+            holding: holding_nm,
             iq,
             vertical: frame.vertical.as_meters_per_second_squared(),
             pads: frame.pads,

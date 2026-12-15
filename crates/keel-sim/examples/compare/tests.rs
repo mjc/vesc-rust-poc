@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn paired_conditions_reach_the_plant_and_the_actuator() {
+    let case = Case {
+        maneuver: Maneuver::Accelerate,
+        direction: -1.,
+        ..Case::default()
+    };
+    let conditions = Conditions {
+        speed_m_s: 3.,
+        limit_a: 0.25,
+        bump: true,
+        ..Conditions::default()
+    };
+    for mode in [Mode::Ride, Mode::Refloat, Mode::Trail] {
+        let mut trace = Vec::new();
+        let score = trial_with::<2, 0>(
+            case,
+            mode,
+            riders::Profile::Reduced,
+            case.plant(),
+            START + 52,
+            conditions,
+            |row| trace.push(row),
+        );
+        assert_eq!(score.exit(), None);
+        assert_eq!(trace[0].state.speed().as_meters_per_second(), -3.);
+        assert_eq!(trace.iter().filter(|r| r.force > 0.).count(), 50);
+        assert!(trace[START as usize].ankle.abs() > 1.);
+        assert!(score.constrained_ms > 0);
+        assert!(trace.iter().all(|r| r.current.abs() <= 0.25 + 1e-12));
+    }
+}
+
+#[test]
 fn pitch_and_rate_have_separate_physical_effects() {
     assert!(keel(0.01, 0.0) > 0.0);
     assert!(keel(0.0, 0.1) > 0.0);

@@ -207,8 +207,15 @@ if __name__ == "__main__":
         if len(sys.argv) == 5 and sys.argv[1] == "--rolling":
             rolling(build(Path(sys.argv[2]), Path(directory), rolling=True),
                     Path(sys.argv[3]), Path(sys.argv[4]))
-        elif len(sys.argv) == 2 and sys.argv[1] != "--rolling":
+        elif len(sys.argv) == 4 and sys.argv[1] == "--effort":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            env = os.environ.copy()
+            env.pop("KEEL_COMPARE_ZERO_KI", None)
+            check_rolling(binary, env)
+            subprocess.run([Path(sys.argv[3]).resolve(), "--effort", binary], check=True, env=env)
+        elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
             check(build(Path(sys.argv[1]), Path(directory)))
         else:
             sys.exit("usage: compare --trace | python3 verify.py REFLOAT_REPO\n"
+                     "    or python3 verify.py --effort REFLOAT_REPO COMPARE_BINARY\n"
                      "    or python3 verify.py --rolling REFLOAT_REPO COMPARE_BINARY OUTPUT_DIR")

@@ -5,8 +5,10 @@ mod loads;
 mod momentum;
 mod predictive;
 mod refloat;
+mod response;
 mod riders;
 mod rolling;
+mod support;
 mod terrain;
 #[cfg(test)]
 mod tests;
@@ -48,11 +50,13 @@ const LIMIT: f64 = 60.0;
 #[derive(Debug, Clone, Copy)]
 enum Mode {
     Refloat,
+    Trail,
     Ride,
     Keel,
     Predictive,
     Coupled,
     Impedance(impedance::Law),
+    Support(support::Variant),
     Study(momentum::Policy, momentum::Stress),
 }
 
@@ -180,8 +184,35 @@ struct Score {
     normal_range: Option<(f64, f64)>,
 }
 
+/// Host-only stimulus and actuator conditions shared by both boards in a pair.
+#[derive(Clone, Copy, Debug)]
+struct Conditions {
+    speed_m_s: f64,
+    limit_a: f64,
+    jitter: bool,
+    lean_deg: f64,
+    bump: bool,
+    reversal: bool,
+}
+
+impl Default for Conditions {
+    fn default() -> Self {
+        Self {
+            speed_m_s: CRUISE,
+            limit_a: LIMIT,
+            jitter: false,
+            lean_deg: 3.,
+            bump: false,
+            reversal: false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Experiment<const N: usize, const R: usize> {
+    conditions: Conditions,
+    trail: trail_feel::TrailFeel,
+    last_speed: Option<f64>,
     imu: Sensor<(f64, f64, f64), N>,
     encoder: Sensor<(f64, f64), 2>,
     delivered_mean: f64,
@@ -193,6 +224,7 @@ struct Experiment<const N: usize, const R: usize> {
     reference: Refloat,
     bench: momentum::Bench<N>,
     filter: impedance::Filter,
+    support: support::Filter,
 }
 
 impl<const N: usize, const R: usize> Experiment<N, R> {
@@ -200,7 +232,8 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         let req = FiniteCurrent::try_new(Current::from_amps(request)).ok()?;
         let delivered = self.motor.advance(
             req,
-            CurrentAuthority::symmetric(Current::from_amps(LIMIT)).expect("valid limit"),
+            CurrentAuthority::symmetric(Current::from_amps(self.conditions.limit_a))
+                .expect("valid limit"),
             TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt"),
             MotorLag::try_new(Seconds::from_seconds(0.002)).expect("valid lag"),
         );
@@ -218,22 +251,43 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                 .bench
                 .command(tick, policy, stress, deck, deck_rate, rotor);
         }
-        let imu = self
-            .imu
-            .sample(tick, Some((deck, deck_rate, self.acceleration)));
+        // A missed capture holds the last synchronized measurements at delivery.
+        // The plant, rider and motor still advance on the normal 2 ms clock.
+        let capture = !self.conditions.jitter || tick % 17 != 16;
+        let imu = self.imu.sample(
+            tick,
+            capture.then_some((deck, deck_rate, self.acceleration)),
+        );
         // Pair the rotor reading with current over the interval ending here.
         let motor = self
             .encoder
-            .sample(tick, Some((rotor, self.delivered_mean)));
+            .sample(tick, capture.then_some((rotor, self.delivered_mean)));
         let (Some(angle), Some(speed)) = (imu, motor) else {
             return 0.0;
         };
         let (pitch, rate, vertical) = angle.value;
         let (rotor, iq) = speed.value;
         match mode {
-            Mode::Ride => {
+            Mode::Trail => {
                 assert_eq!(angle.tick, speed.tick);
-                ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical)
+                let speed = (rotor + rate) * f64::from(keel_core::ride::RADIUS);
+                let accel = self
+                    .last_speed
+                    .replace(speed)
+                    .map_or(0., |last| (speed - last) / DT);
+                self.trail.step(
+                    trail_feel::StepInput::try_new(pitch, rate, speed, iq, accel)
+                        .expect("finite Trail measurements"),
+                )
+            }
+            Mode::Ride | Mode::Support(_) => {
+                assert_eq!(angle.tick, speed.tick);
+                let amps = ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical);
+                if let Mode::Support(variant) = mode {
+                    self.support.command(variant, amps, pitch, rate)
+                } else {
+                    amps
+                }
             }
             Mode::Refloat => {
                 let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
@@ -414,7 +468,7 @@ fn prepare_tick_loads<const N: usize, const R: usize>(
         let drag = Force::from_newtons(-case.direction * plant.total_mass().as_kilograms() * 0.20);
         loads = loads.try_with_force(drag).ok()?;
     }
-    if let Mode::Ride = mode {
+    if let Mode::Ride | Mode::Support(_) = mode {
         // Sample before computing the command, with the previous interval's torque.
         loads = loads
             .try_with_motor(Torque::from_newton_meters(KT * rig.delivered_mean))
@@ -446,7 +500,7 @@ impl Score {
             self.rms_a = (squares / f64::from(count)).sqrt();
         }
         if let RunOutcome::Completed(settlement) = &mut self.outcome
-            && end - in_band >= 125
+            && end.saturating_sub(in_band) >= 125
         {
             *settlement = Settlement::Settled {
                 ms: 2 * (in_band - release),
@@ -462,11 +516,31 @@ fn trial_on<const N: usize, const R: usize>(
     profile: riders::Profile,
     plant: Plant,
     end: u32,
+    record: impl FnMut(Row),
+) -> Score {
+    trial_with::<N, R>(
+        case,
+        mode,
+        profile,
+        plant,
+        end,
+        Conditions::default(),
+        record,
+    )
+}
+
+fn trial_with<const N: usize, const R: usize>(
+    case: Case,
+    mode: Mode,
+    profile: riders::Profile,
+    plant: Plant,
+    end: u32,
+    conditions: Conditions,
     mut record: impl FnMut(Row),
 ) -> Score {
     let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt");
     let friction_limit = FrictionLimit::try_new(0.8).expect("valid friction");
-    let initial_speed = CRUISE * case.direction;
+    let initial_speed = conditions.speed_m_s * case.direction;
     let Ok(mut state) = PlantState::at_rest()
         .try_with_speed(Speed::from_meters_per_second(initial_speed))
         .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)))
@@ -476,7 +550,10 @@ fn trial_on<const N: usize, const R: usize>(
         return score;
     };
     let mut rider = riders::Rider::new(profile);
-    let mut rig = Experiment::<N, R>::default();
+    let mut rig = Experiment::<N, R> {
+        conditions,
+        ..Experiment::default()
+    };
     let mut score = Score::default();
     let mut in_band = case.release();
     let mut squares = 0.0;
@@ -493,7 +570,7 @@ fn trial_on<const N: usize, const R: usize>(
                 )),
             )
             .map_or_else(Default::default, |s| s.value);
-        let base_loads = rider.loads(case, tick, body, plant);
+        let base_loads = rider.loads_with(case, tick, body, plant, conditions);
         let Some(loads) = prepare_tick_loads(&mut rig, case, mode, tick, state, plant, base_loads)
         else {
             score.mark_exit(tick, Exit::Invalid);
@@ -536,7 +613,8 @@ fn trial_on<const N: usize, const R: usize>(
             break;
         }
         score.record_release_metrics(tick, case, state, response, plant, &mut in_band);
-        if delivered.is_limited() || rig.reference.limited() || request.abs() >= LIMIT {
+        if delivered.is_limited() || rig.reference.limited() || request.abs() >= conditions.limit_a
+        {
             score.constrained_ms += 2;
         }
         squares += delivered_mean.powi(2);
@@ -732,6 +810,10 @@ fn main() {
         [arg] if arg == "--riders" => Output::Riders,
         [arg] if arg == "--climbs" => return climbs::report(false),
         [arg, mode] if arg == "--climbs" && mode == "compare" => return climbs::report(true),
+        [arg] if arg == "--effort" => return rolling::effort_report(None),
+        [arg, binary] if arg == "--effort" => return rolling::effort_report(Some(binary)),
+        [arg] if arg == "--response" => return response::report(),
+        [arg] if arg == "--support" => return support::report(),
         [arg] if arg == "--impedance" => return impedance::report(),
         [arg, rider, board, height, radius] if arg == "--forward" => {
             let setup = match impedance::ForwardSetup::parse([rider, board, height, radius]) {
@@ -751,7 +833,7 @@ fn main() {
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }
