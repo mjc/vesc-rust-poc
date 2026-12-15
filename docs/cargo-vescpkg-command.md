@@ -63,11 +63,12 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `custom-config` | read-only | Fetch raw custom-config bytes (index defaults to 0); print hex or write exact bytes with `--output` |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings |
+| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings, and `device qml read` inspects the installed QML app |
 | `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or request storage of the firmware app config |
+| `device qml read` | read-only | Read QML app metadata and bytes, verify decompression, and optionally dump or compare the UI |
 | `firmware-imu` | compatibility alias | Same firmware IMU config operation in the existing flat command form |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
-| `qml-read` | read-only | Read `COMM_FW_VERSION` QML/`hwConfCrc` metadata and `COMM_GET_QML_UI_APP`, verify `qUncompress`, and optionally dump (`-o`) or compare (`--vescpkg`) |
+| `qml-read` | compatibility alias | Same QML inspection operation as `device qml read`, retaining its existing flags |
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |
 | `control-loop-deploy` | package-mutating | Build and install a package, then run the control-loop probe |
 | `package-install` | package-mutating | Decode, validate, and install an existing `.vescpkg` file |
@@ -179,8 +180,13 @@ cargo run -p cargo-vescpkg -- firmware-values --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- motion-log --device "Floatwheel PintV" --samples 100 --output motion.csv
 cargo run -p cargo-vescpkg -- firmware-imu --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- lisp-stats --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- device qml read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 ```
+
+`device qml read` groups the existing read-only QML inspection under the device
+command. `qml-read` remains a compatibility alias with the same flags and
+behavior.
 
 `custom-config` reads the firmware response for the selected index. Without
 `--output`, it prints the bytes in hex; `-o, --output <PATH>` writes the

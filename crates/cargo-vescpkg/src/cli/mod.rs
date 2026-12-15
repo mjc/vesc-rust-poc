@@ -110,6 +110,7 @@ struct DeviceCliArgs {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceCommand {
     Config(DeviceConfigArgs),
+    Qml(DeviceQmlArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Args)]
@@ -121,6 +122,17 @@ struct DeviceConfigArgs {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceConfigCommand {
     Imu(FirmwareImuArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceQmlArgs {
+    #[command(subcommand)]
+    command: DeviceQmlCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceQmlCommand {
+    Read(QmlReadArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -473,6 +485,9 @@ fn run_command(command: Command) -> ExitCode {
         Command::Device(command) => match command.command {
             DeviceCommand::Config(config) => match config.command {
                 DeviceConfigCommand::Imu(args) => probes::run_firmware_imu(args),
+            },
+            DeviceCommand::Qml(qml) => match qml.command {
+                DeviceQmlCommand::Read(args) => qml::run_qml_read(&args),
             },
         },
         Command::Deploy(command) => packages::run_deploy(command),

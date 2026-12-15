@@ -484,7 +484,9 @@ fn parse_args_exposes_firmware_imu_under_device_config_and_keeps_legacy_name() {
     let Command::Device(device) = grouped else {
         panic!("expected device command");
     };
-    let super::DeviceCommand::Config(config) = device.command;
+    let super::DeviceCommand::Config(config) = device.command else {
+        panic!("expected device config command");
+    };
     let super::DeviceConfigCommand::Imu(args) = config.command;
     assert_eq!(args.set_live, Some(vec![0.4, 0.0, 0.1]));
     assert!(args.store);
@@ -510,6 +512,57 @@ fn parse_args_exposes_firmware_imu_under_device_config_and_keeps_legacy_name() {
     };
     assert_eq!(legacy_args.set_live, Some(vec![0.4, 0.0, 0.1]));
     assert!(legacy_args.store);
+}
+
+#[test]
+fn parse_args_groups_qml_read_under_device_and_preserves_legacy_alias() {
+    let grouped = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "qml",
+        "read",
+        "--vescpkg",
+        "firmware-ui.vescpkg",
+        "--output",
+        "firmware-ui.qml",
+        "--usb",
+    ])
+    .expect("parse grouped QML read");
+    let Command::Device(device) = grouped else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Qml(qml) = device.command else {
+        panic!("expected device qml command");
+    };
+    let super::DeviceQmlCommand::Read(args) = qml.command;
+    assert_eq!(
+        args.vescpkg.as_deref(),
+        Some(std::path::Path::new("firmware-ui.vescpkg"))
+    );
+    assert_eq!(
+        args.output.as_deref(),
+        Some(std::path::Path::new("firmware-ui.qml"))
+    );
+    assert_eq!(args.device.try_into_target(), Ok(super::DeviceTarget::Usb));
+
+    let Command::QmlRead(legacy) = parse_args([
+        "cargo-vescpkg",
+        "qml-read",
+        "--vescpkg",
+        "firmware-ui.vescpkg",
+        "--usb",
+    ])
+    .expect("parse legacy qml-read alias") else {
+        panic!("expected legacy QmlRead command");
+    };
+    assert_eq!(
+        legacy.vescpkg.as_deref(),
+        Some(std::path::Path::new("firmware-ui.vescpkg"))
+    );
+    assert_eq!(
+        legacy.device.try_into_target(),
+        Ok(super::DeviceTarget::Usb)
+    );
 }
 
 #[test]
