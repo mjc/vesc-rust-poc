@@ -63,7 +63,9 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `custom-config` | read-only | Fetch custom-config index 0 as raw bytes |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `firmware-imu` | read-only or firmware-config-mutating | Read IMU gains, update them live, or update and store them |
+| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings |
+| `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or save them to EEPROM |
+| `firmware-imu` | compatibility alias | Same firmware IMU config operation in the existing flat command form |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
 | `qml-read` | read-only | Read `COMM_FW_VERSION` QML/`hwConfCrc` metadata and `COMM_GET_QML_UI_APP`, verify `qUncompress`, and optionally dump (`-o`) or compare (`--vescpkg`) |
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |
@@ -239,6 +241,7 @@ Read current values by omitting mutation flags. Update the running firmware
 configuration with:
 
 ```console
+cargo run -p cargo-vescpkg -- device config imu --set-live 0.2 0.0 0.1 --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- firmware-imu --set-live 0.2 0.0 0.1 --device "Floatwheel PintV"
 ```
 
@@ -248,6 +251,7 @@ cargo run -p cargo-vescpkg -- firmware-imu --set-live 0.2 0.0 0.1 --device "Floa
 Persist the same change with:
 
 ```console
+cargo run -p cargo-vescpkg -- device config imu --set-live 0.2 0.0 0.1 --store --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- firmware-imu --set-live 0.2 0.0 0.1 --store --device "Floatwheel PintV"
 ```
 
@@ -256,7 +260,10 @@ cargo run -p cargo-vescpkg -- firmware-imu --set-live 0.2 0.0 0.1 --store --devi
 
 The command first reads the complete application configuration, replaces the
 three IMU fields, writes the live or stored configuration through the matching
-firmware command, then reads the values back.
+firmware command, then reads the values back. A successful live update reports
+`accepted in RAM`; `--store` reports `saved to EEPROM`. Both outcomes are
+reported only after the firmware acknowledgement and readback succeed. Reads
+without `--set-live` report `read only`.
 
 ## Install, deploy, and erase
 

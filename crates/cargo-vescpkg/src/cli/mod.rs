@@ -77,6 +77,7 @@ enum Command {
     ControlLoopProbe(DeviceArgs),
     #[command(name = "control-loop-deploy")]
     ControlLoopDeploy(DeployArgs),
+    Device(DeviceCliArgs),
     PackageInstall(PackageInstallArgs),
     /// Explicitly start or stop the installed LispBM package.
     Run(PackageRunArgs),
@@ -98,6 +99,28 @@ struct PackageRunArgs {
     device: DeviceArgs,
     #[arg(long)]
     plain_progress: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceCliArgs {
+    #[command(subcommand)]
+    command: DeviceCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceCommand {
+    Config(DeviceConfigArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceConfigArgs {
+    #[command(subcommand)]
+    command: DeviceConfigCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceConfigCommand {
+    Imu(FirmwareImuArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -435,6 +458,11 @@ fn run_command(command: Command) -> ExitCode {
         Command::QmlRead(command) => qml::run_qml_read(&command),
         Command::ControlLoopProbe(command) => probes::run_control_loop_probe(command),
         Command::ControlLoopDeploy(command) => packages::run_control_loop_deploy(command),
+        Command::Device(command) => match command.command {
+            DeviceCommand::Config(config) => match config.command {
+                DeviceConfigCommand::Imu(args) => probes::run_firmware_imu(args),
+            },
+        },
         Command::Deploy(command) => packages::run_deploy(command),
         Command::PackageInstall(command) => packages::run_package_install(command),
         Command::Run(command) => packages::run_package_run(command),

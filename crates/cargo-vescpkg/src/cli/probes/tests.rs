@@ -1,6 +1,13 @@
 use crate::cli::{Command, parse_args};
 
 #[test]
+fn firmware_imu_outcome_distinguishes_live_acceptance_from_persistent_save() {
+    assert_eq!(super::firmware_imu_outcome(false, false), "read only");
+    assert_eq!(super::firmware_imu_outcome(true, false), "accepted in RAM");
+    assert_eq!(super::firmware_imu_outcome(true, true), "saved to EEPROM");
+}
+
+#[test]
 fn parse_args_maps_serial_port_and_usb_flags_and_rejects_ble_conflicts() {
     let Command::PackageInstall(install_port) = parse_args([
         "cargo-vescpkg",

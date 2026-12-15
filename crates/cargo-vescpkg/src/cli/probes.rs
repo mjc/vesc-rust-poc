@@ -79,6 +79,7 @@ pub(super) fn run_firmware_values(command: DeviceArgs) -> ExitCode {
 }
 
 pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
+    let updated = command.set_live.is_some();
     let settings = command
         .set_live
         .map(|values| package_transport::FirmwareImuSettings::new(values[0], values[1], values[2]));
@@ -91,8 +92,9 @@ pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
     };
     match deploy::run_firmware_imu_probe(target, settings, command.store) {
         Ok(settings) => {
+            let outcome = firmware_imu_outcome(updated, command.store);
             println!(
-                "firmware IMU: mahony-kp={} mahony-ki={} acceleration-confidence-decay={}",
+                "firmware IMU {outcome}: mahony-kp={} mahony-ki={} acceleration-confidence-decay={}",
                 settings.mahony_kp(),
                 settings.mahony_ki(),
                 settings.acceleration_confidence_decay(),
@@ -103,6 +105,16 @@ pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
             eprintln!("firmware IMU read failed: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+const fn firmware_imu_outcome(updated: bool, store: bool) -> &'static str {
+    if !updated {
+        "read only"
+    } else if store {
+        "saved to EEPROM"
+    } else {
+        "accepted in RAM"
     }
 }
 

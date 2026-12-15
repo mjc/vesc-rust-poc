@@ -423,6 +423,53 @@ fn parse_args_builds_a_read_only_firmware_imu_probe() {
 }
 
 #[test]
+fn parse_args_exposes_firmware_imu_under_device_config_and_keeps_legacy_name() {
+    let grouped = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "config",
+        "imu",
+        "--set-live",
+        "0.4",
+        "0.0",
+        "0.1",
+        "--store",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse grouped firmware IMU config");
+    let Command::Device(device) = grouped else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Config(config) = device.command;
+    let super::DeviceConfigCommand::Imu(args) = config.command;
+    assert_eq!(args.set_live, Some(vec![0.4, 0.0, 0.1]));
+    assert!(args.store);
+    assert_eq!(
+        args.device.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+
+    let legacy = parse_args([
+        "cargo-vescpkg",
+        "firmware-imu",
+        "--set-live",
+        "0.4",
+        "0.0",
+        "0.1",
+        "--store",
+    ])
+    .expect("parse legacy firmware IMU command");
+    let Command::FirmwareImu(legacy_args) = legacy else {
+        panic!("expected legacy firmware IMU command");
+    };
+    assert_eq!(legacy_args.set_live, Some(vec![0.4, 0.0, 0.1]));
+    assert!(legacy_args.store);
+}
+
+#[test]
 fn parse_args_builds_a_live_only_firmware_imu_update() {
     let command = parse_args([
         "cargo-vescpkg",
