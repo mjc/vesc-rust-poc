@@ -1,4 +1,5 @@
 use super::wire::{ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
+mod lcm;
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Current, Output, Pads, Panel, Session, Speed,
     StatefulCallbackContext, SystemInstant, TickDuration,
@@ -278,6 +279,29 @@ impl AppDataHandler for Panel {
         reply: &mut AppDataReply<'_>,
     ) {
         let fw = ctx.firmware();
+        let bytes = packet.as_bytes();
+        if let Some(request) = lcm::Request::parse(bytes) {
+            let response = ctx.with_state_mut(|session| lcm::handle_request(session, &request));
+            match response {
+                lcm::Response::Poll(snapshot) => match snapshot {
+                    Some(snapshot) => {
+                        let telemetry = lcm::Telemetry::sample(&fw.telemetry());
+                        let bytes = snapshot.encode(telemetry);
+                        let _ = reply.write(&bytes);
+                    }
+                    None => {
+                        let _ = reply.write(&[101, 24]);
+                    }
+                },
+                lcm::Response::DeviceInfo(info) => {
+                    let _ = reply.write(info.as_slice());
+                }
+                lcm::Response::LightInfo(bytes) => {
+                    let _ = reply.write(&bytes);
+                }
+            }
+            return;
+        }
         if let Some(bytes) = ctx.with_state_mut(|session| {
             session.packet(packet.as_bytes(), fw.clock().now(), &fw.motor())
         }) {

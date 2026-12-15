@@ -3,8 +3,6 @@ use crate::{Session, Worker, config_store, control::ControlState, feedback};
 use crate::{control::ArmedMode, leds, rt_plot};
 use vescpkg_rs::{Firmware, Ratio, Voltage, WriteOutcome};
 
-const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
-
 pub(crate) fn status_led_snapshot(
     control: ControlState,
     reading: Option<Reading>,
@@ -12,22 +10,19 @@ pub(crate) fn status_led_snapshot(
     fault: bool,
     battery_fraction: Ratio,
 ) -> leds::StatusLedSnapshot {
-    let pad_left = reading.is_some_and(|reading| reading.adc[0] >= PAD_ACTIVE);
-    let pad_right = reading.is_some_and(|reading| reading.adc[1] >= PAD_ACTIVE);
+    let footpads = reading.map_or(leds::FootpadState::None, |reading| {
+        leds::FootpadState::from_adc(reading.adc)
+    });
     let activity = match control {
-        ControlState::Disarmed { .. } => leds::LedActivity::Disarmed,
-        ControlState::Driving { mode, .. } | ControlState::Braking { mode, .. } => {
-            leds::LedActivity::Driving {
-                ride_mode: mode == ArmedMode::Ride,
-                warning: warning_active,
-                pad_left,
-                pad_right,
-            }
-        }
-        ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
-            pad_left,
-            pad_right,
+        ControlState::Disarmed { .. } => leds::LedActivity::Disarmed { footpads },
+        ControlState::Driving { mode, .. } => leds::LedActivity::Driving {
+            ride_mode: mode == ArmedMode::Ride,
+            warning: warning_active,
+            footpads,
         },
+        ControlState::Braking { .. } | ControlState::ArmedIdle { .. } => {
+            leds::LedActivity::ArmedIdle { footpads }
+        }
     };
     leds::StatusLedSnapshot {
         activity,
@@ -177,13 +172,16 @@ impl Worker {
             pushback_deg: diagnostics.pushback.as_degrees(),
         };
         let _ = self.plot.emit(fw.plot(), stamp, plot_sample);
-        let _ = self.leds.paint(status_led_snapshot(
-            control,
-            reading,
-            warning_active,
-            status.led_fault(),
-            self.battery_fraction,
-        ));
+        let _ = self.leds.paint(
+            status_led_snapshot(
+                control,
+                reading,
+                warning_active,
+                status.led_fault(),
+                self.battery_fraction,
+            ),
+            stamp,
+        );
         Some(())
     }
 }

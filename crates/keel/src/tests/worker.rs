@@ -83,8 +83,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
             activity: leds::LedActivity::Driving {
                 ride_mode: true,
                 warning: warning.is_some(),
-                pad_left: false,
-                pad_right: false,
+                footpads: leds::FootpadState::None,
             },
             fault: false,
             battery_fraction: Ratio::from_ratio_const(0.5),
@@ -575,7 +574,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
         vescpkg_rs::BatteryLevel::from_fraction(0.5),
     );
     fw.set_imu_ready(true);
-    fw.set_analog_voltages(2.0, 0.2);
+    fw.set_analog_voltages(2.1, 0.2);
     let package = fw.start_package::<Keel>().expect("start package");
     fw.set_clock_ticks(20);
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
@@ -600,8 +599,8 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
         })
         .unwrap();
     leds::encode_status_bar(snapshot, &mut pixels);
-    assert_eq!(pixels[0], [0, 192, 255]);
-    assert_eq!(pixels[5], [220, 0, 0]);
+    assert_eq!(pixels[0], [0, 38, 51]);
+    assert_eq!(pixels[5], [0, 0, 0]);
 
     let riding_snapshot = package
         .with_state_mut(|session| {
@@ -613,7 +612,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
                 },
             };
             let reading = session.reading_mut().unwrap();
-            reading.adc = [Voltage::from_volts(2.0), Voltage::from_volts(0.2)];
+            reading.adc = [Voltage::from_volts(2.1), Voltage::from_volts(0.2)];
             crate::services::status_led_snapshot(
                 session.control,
                 session.reading(),
@@ -624,8 +623,9 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
         })
         .unwrap();
     leds::encode_status_bar(riding_snapshot, &mut pixels);
-    assert_eq!(pixels[..5], [[0, 192, 255]; 5]);
-    assert_eq!(pixels[5..], [[42, 89, 65]; 5]);
+    assert_eq!(pixels[..4], [[0, 38, 51]; 4]);
+    assert_eq!(pixels[4], [0, 23, 31]);
+    assert_eq!(pixels[5..], [[0, 0, 0]; 5]);
     assert!(package.stop());
 }
 
@@ -804,4 +804,80 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
         .map(f32::to_bits),
         [0.0_f32; 5].map(f32::to_bits)
     );
+}
+
+#[test]
+fn idle_footpad_lcm_poll_reports_pressure_without_balancing() {
+    use vescpkg_rs::{
+        DutyCycle, ElectricalSpeed, InputCurrent, InputVoltage, QCurrent, Rpm, SignedRatio, Speed,
+        TotalMotorCurrent, VehicleSpeed, Voltage, test_support::FirmwareTest,
+    };
+
+    let fw = FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(0.0)),
+            VehicleSpeed::new(Speed::ZERO),
+            TotalMotorCurrent::new(Current::ZERO),
+            InputCurrent::new(Current::from_amps(-3.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        )
+        .with_battery_current_unfiltered(InputCurrent::new(Current::from_amps(-3.0)))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(57.9)))
+        .with_q_axis_current(QCurrent::new(Current::ZERO));
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+    package.with_state_mut(|session| {
+        session.control = ControlState::ArmedIdle {
+            mode: ArmedMode::Ride,
+            stage: IdleStage::Ready,
+        };
+    });
+
+    let cases = [
+        ([2.0, 2.0], 0x0b),
+        ([2.001, 2.0], 0x1b),
+        ([2.0, 2.001], 0x2b),
+        ([2.001, 2.001], 0x3b),
+    ];
+    for (tick, (adc, state)) in (20..24).zip(cases) {
+        fw.set_analog_voltages(adc[0], adc[1]);
+        fw.set_clock_ticks(tick);
+        package
+            .imu_read::<Sample>(pitch_rate_imu_sample())
+            .expect("valid idle reading");
+        package.with_state_mut(|session| {
+            session.control = ControlState::ArmedIdle {
+                mode: ArmedMode::Ride,
+                stage: IdleStage::Ready,
+            };
+        });
+
+        let reply = package
+            .dispatch_app_data(&[101, 24])
+            .expect("LCM poll callback");
+        assert_eq!(
+            reply.as_bytes().unwrap(),
+            [
+                0x65, 0x18, state, 0, 0, 0, 0, 0xff, 0xfd, 0x02, 0x43, 50, 50, 20,
+            ]
+        );
+        package.with_state(|session| {
+            assert!(matches!(
+                session.control,
+                ControlState::ArmedIdle {
+                    mode: ArmedMode::Ride,
+                    stage: IdleStage::Ready,
+                }
+            ));
+        });
+        assert_eq!(fw.current_command_count(), 0);
+    }
+
+    let status = package
+        .dispatch_app_data(b"KEEL\x02\x00")
+        .expect("existing KEEL status callback");
+    assert_eq!(status.as_bytes().unwrap().len(), 64);
+    assert_eq!(fw.current_command_count(), 0);
+    assert!(package.stop());
 }
