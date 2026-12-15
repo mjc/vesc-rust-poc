@@ -92,6 +92,13 @@ pub enum PackageInstallError {
     Io(String),
     /// The device rejected or failed a transport operation.
     Device(String),
+    /// A shared VESC client operation failed at a known lifecycle stage.
+    Client {
+        /// Stage reported by the shared host client.
+        stage: crate::package_transport::VescClientFailure,
+        /// Diagnostic detail from the failed operation.
+        detail: String,
+    },
     /// The package bytes failed structural validation before install.
     InvalidPackage(&'static str),
 }
@@ -101,6 +108,22 @@ impl fmt::Display for PackageInstallError {
         match self {
             Self::Io(reason) => write!(f, "io error: {reason}"),
             Self::Device(reason) => write!(f, "device error: {reason}"),
+            Self::Client { stage, detail } => write!(
+                f,
+                "device {}: {detail}",
+                match stage {
+                    crate::package_transport::VescClientFailure::Discovery => "discovery",
+                    crate::package_transport::VescClientFailure::Connect => "connect",
+                    crate::package_transport::VescClientFailure::MtuServiceSetup =>
+                        "BLE service setup",
+                    crate::package_transport::VescClientFailure::FirmwareHandshake =>
+                        "firmware handshake",
+                    crate::package_transport::VescClientFailure::Write => "write",
+                    crate::package_transport::VescClientFailure::ReplyTimeout => "reply timeout",
+                    crate::package_transport::VescClientFailure::ProtocolDecode => "reply decode",
+                    crate::package_transport::VescClientFailure::Disconnect => "disconnect",
+                }
+            ),
             Self::InvalidPackage(reason) => write!(f, "invalid VESC package: {reason}"),
         }
     }
@@ -590,6 +613,10 @@ fn step_error(step: impl AsRef<str>, error: PackageInstallError) -> PackageInsta
         PackageInstallError::Io(reason) => {
             PackageInstallError::Io(format!("{}: {reason}", step.as_ref()))
         }
+        PackageInstallError::Client { stage, detail } => PackageInstallError::Client {
+            stage,
+            detail: format!("{}: {detail}", step.as_ref()),
+        },
         PackageInstallError::InvalidPackage(reason) => PackageInstallError::InvalidPackage(reason),
     }
 }

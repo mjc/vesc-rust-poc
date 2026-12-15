@@ -128,6 +128,26 @@ fn parses_lisp_stats_reply_from_vesc_layout() {
 }
 
 #[test]
+fn package_transport_error_preserves_client_failure_stage() {
+    let mapped = super::map_client_error(vescpkg_client::VescClientError::new(
+        VescClientFailure::ReplyTimeout,
+        "timed out waiting for firmware reply",
+    ));
+
+    assert_eq!(
+        mapped,
+        super::PackageInstallError::Client {
+            stage: VescClientFailure::ReplyTimeout,
+            detail: "timed out waiting for firmware reply".to_owned(),
+        }
+    );
+    assert_eq!(
+        mapped.to_string(),
+        "device reply timeout: timed out waiting for firmware reply"
+    );
+}
+
+#[test]
 fn parses_firmware_imu_settings_from_app_config() {
     let mut response = vec![0; 1 + APP_CONFIG_IMU_AHRS_OFFSET_7_0 + 12];
     response[0] = COMM_GET_APPCONF;

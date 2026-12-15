@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use indicatif::ProgressBar;
 use vescpkg_client::{
-    FirmwareVersionInfo, VescClientError, VescSession, open_vesc_session_with_status,
+    FirmwareVersionInfo, VescClientError, VescClientFailure, VescSession,
+    open_vesc_session_with_status,
 };
 
 use super::{
@@ -553,7 +554,13 @@ impl BtlePackageInstallTransport {
         {
             RetryOutcome::Fatal(error)
         } else {
-            RetryOutcome::Retryable(error)
+            match error {
+                PackageInstallError::Client {
+                    stage: VescClientFailure::ReplyTimeout,
+                    ..
+                } => RetryOutcome::Retryable(error),
+                _ => RetryOutcome::Fatal(error),
+            }
         }
     }
 
@@ -821,7 +828,9 @@ fn is_device_rejection_error(error: &PackageInstallError) -> bool {
             message.contains("device rejected the package write")
                 || message.contains("device rejected the package erase")
         }
-        PackageInstallError::Io(_) | PackageInstallError::InvalidPackage(_) => false,
+        PackageInstallError::Io(_)
+        | PackageInstallError::Client { .. }
+        | PackageInstallError::InvalidPackage(_) => false,
     }
 }
 
@@ -864,6 +873,10 @@ fn format_upload_failure(
             PackageInstallError::Device(format!("{context}: {reason}"))
         }
         PackageInstallError::Io(reason) => PackageInstallError::Io(format!("{context}: {reason}")),
+        PackageInstallError::Client { stage, detail } => PackageInstallError::Client {
+            stage,
+            detail: format!("{context}: {detail}"),
+        },
         PackageInstallError::InvalidPackage(reason) => PackageInstallError::InvalidPackage(reason),
     }
 }
