@@ -543,6 +543,28 @@ impl VescSession {
             })
     }
 
+    /// Sends one raw VESC command and waits for a reply command without retrying.
+    ///
+    /// The caller owns the command payload and response interpretation. Any queued or partial
+    /// packet state is cleared before sending so an older reply cannot satisfy this exchange.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VescClientError`] when packet encoding, writing, waiting, or frame decoding
+    /// fails. After a write attempt, a failure does not prove that the firmware ignored the
+    /// command; callers should report the operation outcome as unknown and must not retry blindly.
+    pub fn raw_command_exchange(
+        &mut self,
+        command: u8,
+        payload: &[u8],
+        expected_reply_command: u8,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, VescClientError> {
+        self.clear_packet_state();
+        self.send_command_bytes(command, payload)?;
+        self.receive_command_packet(expected_reply_command, timeout)
+    }
+
     /// Queries and decodes firmware identity using `COMM_FW_VERSION`.
     ///
     /// # Errors

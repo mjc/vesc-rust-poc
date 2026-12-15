@@ -311,6 +311,11 @@ fn in_memory_serial_session_firmware_identity_confirm_and_app_data_round_trip() 
                         reply.extend_from_slice(&packet[1..]);
                         let _ = dev_to_host_tx.send(encode_packet(&reply).expect("encode"));
                     }
+                    Some(0xc8) => {
+                        let mut reply = vec![0xc9, 0xaa];
+                        reply.extend_from_slice(&packet[1..]);
+                        let _ = dev_to_host_tx.send(encode_packet(&reply).expect("encode"));
+                    }
                     other => panic!("unexpected packet command: {other:?}"),
                 }
             }
@@ -336,12 +341,44 @@ fn in_memory_serial_session_firmware_identity_confirm_and_app_data_round_trip() 
     let confirmed_fw = session.confirm_fw_version().expect("fw confirm");
     assert_eq!(confirmed_fw.version(), FirmwareVersion::new(7, 0));
     assert_eq!(
+        session
+            .raw_command_exchange(0xc8, &[1, 2], 0xc9, Duration::from_millis(100))
+            .expect("raw command exchange"),
+        vec![0xc9, 0xaa, 1, 2]
+    );
+    assert_eq!(
         session.app_data_exchange(&[1, 2]).expect("app data"),
         vec![0xde, 0xad, 1, 2]
     );
     session.disconnect().expect("close session");
 
     assert_eq!(device.join().expect("fake device"), 2);
+}
+
+#[test]
+fn raw_command_timeout_does_not_retry_the_request() {
+    let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
+    let (_dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
+
+    let device = thread::spawn(move || {
+        let mut decoder = PacketDecoder::default();
+        let mut requests = 0;
+        while let Ok(bytes) = host_to_dev_rx.recv() {
+            requests += decoder.push(&bytes).expect("host wire packet").len();
+        }
+        requests
+    });
+
+    let mut session = VescSession::from_stream(
+        Box::new(ChannelReader::new(dev_to_host_rx, Duration::from_millis(2))),
+        Box::new(ChannelWriter { tx: host_to_dev_tx }),
+    );
+    let error = session
+        .raw_command_exchange(0xc8, &[1], 0xc9, Duration::from_millis(5))
+        .expect_err("missing raw reply must time out");
+    assert_eq!(error.step(), VescClientFailure::ReplyTimeout);
+    session.disconnect().expect("close serial session");
+    assert_eq!(device.join().expect("fake device"), 1);
 }
 
 #[test]

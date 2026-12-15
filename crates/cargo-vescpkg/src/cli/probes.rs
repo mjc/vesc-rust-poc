@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use tempfile::NamedTempFile;
 
-use super::{CustomAppDataArgs, CustomConfigArgs, DeviceArgs, FirmwareImuArgs};
+use super::{CustomAppDataArgs, CustomConfigArgs, DeviceArgs, FirmwareImuArgs, RawMessageArgs};
 use crate::{deploy, loopback, package_transport};
 
 pub(super) fn run_custom_config(command: CustomConfigArgs) -> ExitCode {
@@ -48,6 +48,60 @@ pub(super) fn run_custom_config(command: CustomConfigArgs) -> ExitCode {
         Err(error) => {
             eprintln!("custom config failed: {error}");
             ExitCode::from(1)
+        }
+    }
+}
+
+pub(super) fn run_raw_message(command: RawMessageArgs) -> ExitCode {
+    const MAX_RAW_PACKET_LEN: usize = 512;
+    if command.payload.len() + 1 > MAX_RAW_PACKET_LEN {
+        eprintln!(
+            "raw message failed: command plus payload must fit the 512-byte VESC packet limit"
+        );
+        return ExitCode::FAILURE;
+    }
+    let target = match command.device.try_into_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("raw message failed before sending: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let reply_command = command.reply_command.unwrap_or(command.command);
+    match deploy::run_raw_message_probe(
+        target,
+        command.command,
+        &command.payload,
+        reply_command,
+        std::time::Duration::from_millis(u64::from(command.timeout_ms)),
+    ) {
+        Ok(reply) => {
+            let payload = reply.get(1..).unwrap_or_default();
+            let hex = payload
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            println!("raw message reply command={reply_command} payload={hex}");
+            ExitCode::SUCCESS
+        }
+        Err(error) if error.step() == package_transport::VescClientFailure::Disconnect => {
+            eprintln!("raw message reply received, but disconnect failed: {error}");
+            ExitCode::FAILURE
+        }
+        Err(error)
+            if matches!(
+                error.step(),
+                package_transport::VescClientFailure::Write
+                    | package_transport::VescClientFailure::ReplyTimeout
+                    | package_transport::VescClientFailure::ProtocolDecode
+            ) =>
+        {
+            eprintln!("raw message failed; device outcome is unknown: {error}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("raw message failed before request completion: {error}");
+            ExitCode::FAILURE
         }
     }
 }

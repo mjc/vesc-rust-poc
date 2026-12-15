@@ -143,6 +143,27 @@ pub fn run_custom_config_probe(
     }
 }
 
+/// Sends one explicit raw firmware command over a shared typed device session.
+///
+/// The command is never retried. After a write attempt, a failure may leave the device-side
+/// outcome unknown because arbitrary command semantics are not available to the host.
+pub fn run_raw_message_probe(
+    target: DeviceTarget,
+    command: u8,
+    payload: &[u8],
+    expected_reply_command: u8,
+    timeout: Duration,
+) -> Result<Vec<u8>, VescClientError> {
+    let mut session = open_vesc_session(target)?;
+    let result = session.raw_command_exchange(command, payload, expected_reply_command, timeout);
+    let disconnect = session.disconnect();
+    match (result, disconnect) {
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+        (Ok(reply), Ok(())) => Ok(reply),
+    }
+}
+
 /// Opens a shared BLE or USB session and reads firmware identity.
 ///
 /// # Errors

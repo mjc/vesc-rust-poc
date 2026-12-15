@@ -383,7 +383,9 @@ fn parse_args_groups_package_app_data_and_keeps_flat_compatibility_command() {
     let super::DeviceCommand::Message(message) = device.command else {
         panic!("expected device message command");
     };
-    let super::DeviceMessageCommand::AppData(args) = message.command;
+    let super::DeviceMessageCommand::AppData(args) = message.command else {
+        panic!("expected app-data message command");
+    };
     assert_eq!(args.payload, [101, 0, 2]);
     let grouped_target = args.device.try_into_target();
     assert_eq!(
@@ -633,6 +635,55 @@ fn parse_args_groups_firmware_identity_values_and_lisp_stats() {
         Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
             "VESC BLE UART".to_owned()
         )))
+    );
+}
+
+#[test]
+fn parse_args_builds_explicit_raw_message_exchange() {
+    let command = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "message",
+        "raw",
+        "--command",
+        "201",
+        "--payload",
+        "1,2,255",
+        "--reply-command",
+        "202",
+        "--timeout-ms",
+        "750",
+        "--usb",
+    ])
+    .expect("parse raw message exchange");
+    let Command::Device(device) = command else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Message(message) = device.command else {
+        panic!("expected device message command");
+    };
+    let super::DeviceMessageCommand::Raw(args) = message.command else {
+        panic!("expected raw message command");
+    };
+    assert_eq!(args.command, 201);
+    assert_eq!(args.payload, [1, 2, 255]);
+    assert_eq!(args.reply_command, Some(202));
+    assert_eq!(args.timeout_ms, 750);
+    assert_eq!(args.device.try_into_target(), Ok(super::DeviceTarget::Usb));
+
+    assert!(
+        parse_args([
+            "cargo-vescpkg",
+            "device",
+            "message",
+            "raw",
+            "--command",
+            "1",
+            "--timeout-ms",
+            "0",
+            "--usb",
+        ])
+        .is_err()
     );
 }
 

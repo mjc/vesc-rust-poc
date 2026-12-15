@@ -165,6 +165,26 @@ struct DeviceMessageArgs {
 enum DeviceMessageCommand {
     /// Send package-defined payload bytes to the installed package app-data handler.
     AppData(CustomAppDataArgs),
+    /// Send one raw VESC command and wait for a matching reply; command effects are firmware-defined.
+    Raw(RawMessageArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct RawMessageArgs {
+    /// Raw VESC command byte.
+    #[arg(long)]
+    command: u8,
+    /// Raw command payload bytes as decimal values, comma separated (maximum 511 bytes).
+    #[arg(long, value_delimiter = ',', num_args = 1.., value_parser = clap::value_parser!(u8))]
+    payload: Vec<u8>,
+    /// Expected reply command byte; defaults to --command.
+    #[arg(long)]
+    reply_command: Option<u8>,
+    /// Reply wait timeout in milliseconds (1–60000). Requests are never retried.
+    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u16).range(1..=60000))]
+    timeout_ms: u16,
+    #[command(flatten)]
+    device: DeviceArgs,
 }
 
 #[derive(Debug, Clone, PartialEq, Args)]
@@ -540,6 +560,7 @@ fn run_command(command: Command) -> ExitCode {
             },
             DeviceCommand::Message(message) => match message.command {
                 DeviceMessageCommand::AppData(args) => probes::run_custom_app_data(args),
+                DeviceMessageCommand::Raw(args) => probes::run_raw_message(args),
             },
             DeviceCommand::Qml(qml) => match qml.command {
                 DeviceQmlCommand::Read(args) => qml::run_qml_read(&args),

@@ -60,6 +60,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
 | `device message app-data` | package-specific | Send package-defined decimal bytes to the installed package app-data handler; payload meaning and side effects depend on that package |
+| `device message raw` | raw firmware protocol | Send one explicit VESC command with decimal payload bytes and wait for a selected reply command; effects depend on firmware and are never retried |
 | `custom-app-data` | compatibility alias | Same installed-package app-data exchange as `device message app-data` |
 | `custom-config` | compatibility alias | Same raw custom-config read as `device config custom read`, retaining its existing flags |
 | `firmware-values` | compatibility alias | Same odometer and uptime read as `device firmware values`, retaining its existing flags |
@@ -269,6 +270,23 @@ failure. Use a documented readback, such as custom config, info, realtime, or
 the package UI. See the
 [Float Out Boy protocol](float-out-boy-protocol.md) for its response contract.
 
+## Raw firmware message
+
+`device message raw` sends one VESC command byte and optional decimal payload
+bytes, then waits for the matching reply command. Use `--reply-command` when the
+firmware replies under a different command ID; otherwise the request command is
+used. The payload can contain at most 511 bytes so the command and payload fit
+the 512-byte firmware packet limit.
+
+```console
+cargo run -p cargo-vescpkg -- device message raw --command 36 --payload 1,2,3 --timeout-ms 2000 --device "Floatwheel PintV"
+```
+
+The command clears queued and partial packet state before sending and never
+retries. A write failure or reply timeout can leave the device-side result
+unknown; inspect the firmware or package contract before using a command that
+may mutate state. The reply payload is printed in hex.
+
 ## Firmware IMU changes
 
 Read current values by omitting mutation flags. Update the running firmware
@@ -301,6 +319,12 @@ store response and live readback do not independently prove that values were
 durably committed to EEPROM or flash. Reads without `--set-live` report
 `read only`. If an update exchange or its readback fails, the command reports
 that the device state may have changed and exits unsuccessfully.
+
+The firmware IMU operation uses known field offsets for firmware 6.06 and 7.0.
+The repository does not contain a versioned schema for importing and restoring
+the complete firmware application configuration, so the CLI does not expose a
+generic app-config import/export command. `device config custom read` exports
+the separate indexed custom-config payload.
 
 ## Install, deploy, and erase
 
