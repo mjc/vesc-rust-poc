@@ -1,52 +1,29 @@
 //! A moving dismount can request a bounded rundown. A protection trip
 //! never enters this state, and a released brake cannot restart itself.
 use crate::{
-    ArmedMode, ControlState, Current, Output, Pads, Protection, Ratio, Reading, Session, Speed,
+    ArmedMode, ControlState, Current, Output, Pads, Protection, Reading, Session, Speed,
     SystemInstant, TickDuration, control::IdleStage, settings::KeelSettings, timing,
 };
-use keel_core::lifecycle::{DutyCutoff, RollingLimit, Stop};
+use keel_core::lifecycle::{BrakeMargin, RollingLimit, Stop};
 
-// PintV Refloat idle brake magnitude. Require authority for the entire
-// request, with no parking hold or extension of the total deadline.
+// PintV Refloat idle brake magnitude.
 const BRAKE: Current = Current::from_amps(6.);
-const MAX_RUNDOWN: TickDuration = TickDuration::from_ticks(10_000);
+pub(super) const MOVING_ERPM: vescpkg_rs::Rpm = vescpkg_rs::Rpm::from_revolutions_per_minute(10.);
+const PARKING_ERPM: vescpkg_rs::Rpm = vescpkg_rs::Rpm::from_revolutions_per_minute(50.);
+const PARKING_RELEASE_ERPM: vescpkg_rs::Rpm = vescpkg_rs::Rpm::from_revolutions_per_minute(2_000.);
+const PARKING_TIMEOUT: TickDuration = TickDuration::from_ticks(10_000);
+const MAX_HANDTEST_RUNDOWN: TickDuration = TickDuration::from_ticks(10_000);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RundownMode {
+    Handtest,
+    RideMoving,
+    RideParking,
+}
 
 pub(super) struct AuthorizedBrake(Current);
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct PendingDismount {
-    clear_since: SystemInstant,
-    last_seen: SystemInstant,
-    forward: bool,
-}
-
-impl PendingDismount {
-    pub(super) const fn new(
-        _cutoff: DutyCutoff,
-        clear_since: SystemInstant,
-        last_seen: SystemInstant,
-        forward: bool,
-    ) -> Self {
-        Self {
-            clear_since,
-            last_seen,
-            forward,
-        }
-    }
-
-    pub(super) const fn clear_since(self) -> SystemInstant {
-        self.clear_since
-    }
-    pub(super) const fn last_seen(self) -> SystemInstant {
-        self.last_seen
-    }
-    pub(super) const fn forward(self) -> bool {
-        self.forward
-    }
-    pub(super) const fn refreshed(self, last_seen: SystemInstant) -> Self {
-        Self { last_seen, ..self }
-    }
-}
+pub(super) struct AuthorizedParkingDuty;
 
 impl AuthorizedBrake {
     pub(super) const fn current(self) -> vescpkg_rs::BrakeCurrent {
@@ -59,6 +36,8 @@ pub(super) struct Rundown {
     started: SystemInstant,
     pub(super) refreshed: SystemInstant,
     forward: bool,
+    last_motion: SystemInstant,
+    mode: RundownMode,
 }
 
 impl Rundown {
@@ -69,16 +48,34 @@ impl Rundown {
         time: SystemInstant,
     ) -> Result<AuthorizedBrake, Stop> {
         let frame = &reading.frame;
+        if time.wrapping_duration_since(frame.acquired) > TickDuration::from_ticks(15) {
+            return Err(Stop::Timing);
+        }
+        if self.mode == RundownMode::Handtest
+            && frame.acquired.wrapping_duration_since(self.started) >= MAX_HANDTEST_RUNDOWN
+        {
+            return Err(Stop::Contact);
+        }
+        if !reading.erpm.as_revolutions_per_minute().is_finite() {
+            return Err(Stop::Sensor);
+        }
         if !keel_core::lifecycle::Rolling::within_attitude_limits(frame.sample.pitch, frame.roll) {
             return Err(Stop::Attitude);
         }
         let speed = frame.sample.speed;
-        if frame.pads != Pads::Released
-            || time.wrapping_duration_since(self.started) >= MAX_RUNDOWN
-            || !speed.as_meters_per_second().is_finite()
-            || speed.abs() < settings.board().heel_lift_speed()
-            || (speed > Speed::ZERO) != self.forward
-        {
+        if frame.pads != Pads::Released || !speed.as_meters_per_second().is_finite() {
+            return Err(Stop::Contact);
+        }
+        let wrong_direction =
+            (speed > Speed::ZERO && !self.forward) || (speed < Speed::ZERO && self.forward);
+        let heel_speed = settings.board().heel_lift_speed();
+        let invalid_speed = match self.mode {
+            RundownMode::Handtest => speed.abs() < heel_speed || wrong_direction,
+            RundownMode::RideMoving | RundownMode::RideParking => {
+                speed.abs() >= heel_speed && wrong_direction
+            }
+        };
+        if invalid_speed {
             return Err(Stop::Contact);
         }
         // The rolling envelope includes motor and supply limits. The
@@ -94,13 +91,19 @@ impl Rundown {
         } else {
             bounds.high_current()
         };
-        if !bounds.bidirectional()
-            || available < BRAKE
-            || reading.margin != Ratio::FULL
-            || settings.brake_current() < BRAKE
-            || settings.charge_current() <= Current::ZERO
-            || reading.firmware_fault.active_and_wire_code().0
-        {
+        if let BrakeMargin::Inhibited(reason) = reading.brake_margin {
+            return Err(Stop::Limit(reason));
+        }
+        if reading.firmware_fault.active_and_wire_code().0 {
+            return Err(Stop::Limit(RollingLimit::Firmware));
+        }
+        if !bounds.bidirectional() {
+            return Err(Stop::Limit(RollingLimit::Bounds));
+        }
+        if settings.charge_current() <= Current::ZERO {
+            return Err(Stop::Limit(RollingLimit::Supply));
+        }
+        if available < BRAKE || settings.brake_current() < BRAKE {
             return Err(Stop::Limit(RollingLimit::BrakeAuthority));
         }
         Ok(AuthorizedBrake(BRAKE))
@@ -108,97 +111,6 @@ impl Rundown {
 }
 
 impl Session {
-    pub(super) fn check_pending_reading(
-        &self,
-        reading: &Reading,
-        time: SystemInstant,
-        forward: bool,
-    ) -> Result<Option<DutyCutoff>, Stop> {
-        if time.wrapping_duration_since(reading.frame.acquired) > TickDuration::from_ticks(15) {
-            return Err(Stop::Timing);
-        }
-        if self.late_timing_faults != 0 || self.transient_timing_faults != 0 {
-            return Err(Stop::Timing);
-        }
-        if self.bms_brake_inhibited || self.bms_sample.is_some() {
-            return Err(Stop::Limit(RollingLimit::Bms));
-        }
-        if reading.frame.pads != Pads::Released {
-            return Err(Stop::Contact);
-        }
-        let cutoff = match reading.frame.protection {
-            Protection::Available(_) => {
-                if let Some(reason) = reading.reject(crate::Motion::Driving) {
-                    return Err(reason);
-                }
-                None
-            }
-            Protection::Blocked(RollingLimit::Duty(cutoff)) => {
-                match reading.reject(crate::Motion::Driving) {
-                    Some(Stop::Limit(RollingLimit::Duty(_))) => {}
-                    Some(reason) => return Err(reason),
-                    None => return Err(Stop::Limit(RollingLimit::Bounds)),
-                }
-                Some(cutoff)
-            }
-            Protection::Blocked(reason) => return Err(Stop::Limit(reason)),
-            Protection::Unloaded => return Err(Stop::Limit(RollingLimit::Unloaded)),
-        };
-        if !keel_core::lifecycle::Rolling::within_attitude_limits(
-            reading.frame.sample.pitch,
-            reading.frame.roll,
-        ) {
-            return Err(Stop::Attitude);
-        }
-        let speed = reading.wheel_speed();
-        if !speed.as_meters_per_second().is_finite()
-            || speed.abs() < self.settings.board().heel_lift_speed()
-            || (speed > Speed::ZERO) != forward
-        {
-            return Err(Stop::Contact);
-        }
-        Ok(cutoff)
-    }
-
-    pub(super) fn continue_pending_dismount(
-        &mut self,
-        pending: PendingDismount,
-        time: SystemInstant,
-        motor: &impl Output,
-    ) {
-        let Some(reading) = self.reading() else {
-            return self.lifecycle_stop(Stop::Timing, motor);
-        };
-        let cutoff = match self.check_pending_reading(&reading, time, pending.forward()) {
-            Ok(cutoff) => cutoff,
-            Err(reason) => return self.lifecycle_stop(reason, motor),
-        };
-        let pending = pending.refreshed(reading.frame.acquired);
-        self.control = ControlState::Coasting { pending };
-        if reading
-            .frame
-            .acquired
-            .wrapping_duration_since(pending.clear_since())
-            < keel_core::lifecycle::Rolling::CONTACT_LOSS_HOLD
-        {
-            return;
-        }
-        if let Some(cutoff) = cutoff {
-            // Deadline is consumed by this first qualifying acquisition.
-            return self.lifecycle_stop(Stop::Limit(RollingLimit::Duty(cutoff)), motor);
-        }
-        let brake = Rundown {
-            started: reading.frame.acquired,
-            refreshed: time,
-            forward: pending.forward(),
-        };
-        let authorized = match brake.authorize(&reading, &self.settings, time) {
-            Ok(authorized) => authorized,
-            Err(reason) => return self.lifecycle_stop(reason, motor),
-        };
-        self.issue_brake(ArmedMode::Ride, brake, authorized, motor);
-    }
-
     pub(super) fn start_rundown(
         &mut self,
         mode: ArmedMode,
@@ -206,22 +118,44 @@ impl Session {
         motor: &impl Output,
     ) {
         let Some(reading) = self.reading() else {
-            return;
+            return self.lifecycle_stop(Stop::Timing, motor);
         };
+        if time.wrapping_duration_since(reading.frame.acquired) > TickDuration::from_ticks(15) {
+            self.timing.stop = timing::Cause::Late;
+            return self.lifecycle_stop(Stop::Timing, motor);
+        }
         let brake = Rundown {
             started: reading.frame.acquired,
             refreshed: time,
             forward: reading.wheel_speed() > Speed::ZERO,
+            last_motion: self.last_motion.unwrap_or(reading.frame.acquired),
+            mode: match mode {
+                ArmedMode::Handtest => RundownMode::Handtest,
+                ArmedMode::Ride if reading.erpm.abs() < PARKING_ERPM => RundownMode::RideParking,
+                ArmedMode::Ride => RundownMode::RideMoving,
+            },
         };
+        let brake = if mode == ArmedMode::Ride && reading.erpm.abs() > MOVING_ERPM {
+            Rundown {
+                last_motion: reading.frame.acquired,
+                ..brake
+            }
+        } else {
+            brake
+        };
+        self.last_motion = Some(brake.last_motion);
+        self.trace
+            .freeze(Some(IdleStage::Stopped(Stop::Contact).code()));
         // A BMS update that raced the solve has not been evaluated yet.
         if self.bms_brake_inhibited || self.bms_sample.is_some() {
-            self.last_limit = Some(RollingLimit::Bms);
-            return;
+            return self.brake_limit_veto(RollingLimit::Bms, mode, motor);
         }
         match brake.authorize(&reading, &self.settings, time) {
-            Ok(authorized) => self.issue_brake(mode, brake, authorized, motor),
-            Err(Stop::Limit(limit)) => self.last_limit = Some(limit),
-            Err(_) => {}
+            Ok(authorized) => {
+                self.apply_brake_output(mode, brake, authorized, &reading, time, motor);
+            }
+            Err(Stop::Limit(limit)) => self.brake_limit_veto(limit, mode, motor),
+            Err(reason) => self.lifecycle_stop(reason, motor),
         }
     }
 
@@ -238,21 +172,94 @@ impl Session {
             return self.lifecycle_stop(Stop::Timing, motor);
         }
         if self.bms_brake_inhibited || self.bms_sample.is_some() {
-            return self.lifecycle_stop(Stop::Limit(RollingLimit::Bms), motor);
+            return self.brake_limit_veto(RollingLimit::Bms, mode, motor);
         }
         let authorized = match brake.authorize(reading, &self.settings, time) {
             Ok(authorized) => authorized,
             Err(reason) => return self.lifecycle_stop(reason, motor),
         };
-        self.issue_brake(
+        self.apply_brake_output(mode, brake, authorized, reading, time, motor);
+    }
+
+    fn apply_brake_output(
+        &mut self,
+        mode: ArmedMode,
+        brake: Rundown,
+        authorized: AuthorizedBrake,
+        reading: &Reading,
+        time: SystemInstant,
+        motor: &impl Output,
+    ) {
+        let erpm = reading.erpm.abs();
+        let mut refreshed = Rundown {
+            refreshed: time,
+            ..brake
+        };
+        if refreshed.mode != RundownMode::Handtest && erpm > MOVING_ERPM {
+            refreshed.last_motion = reading.frame.acquired;
+        }
+        self.last_motion = Some(refreshed.last_motion);
+        if refreshed.mode == RundownMode::RideMoving && erpm < PARKING_ERPM {
+            refreshed.mode = RundownMode::RideParking;
+        }
+        if refreshed.mode != RundownMode::Handtest
+            && reading
+                .frame
+                .acquired
+                .wrapping_duration_since(refreshed.last_motion)
+                > PARKING_TIMEOUT
+        {
+            return self.finish_rundown(mode, motor);
+        }
+        if refreshed.mode == RundownMode::RideParking && erpm < PARKING_RELEASE_ERPM {
+            if motor.park_zero_duty(AuthorizedParkingDuty).is_err() {
+                motor.release();
+                return self.reset_active_state(ControlState::ArmedIdle {
+                    mode,
+                    stage: IdleStage::OutputFailed,
+                });
+            }
+            self.control = ControlState::Braking {
+                mode,
+                brake: refreshed,
+            };
+            return;
+        }
+        self.issue_brake(mode, refreshed, authorized, motor);
+    }
+
+    fn finish_rundown(&mut self, mode: ArmedMode, motor: &impl Output) {
+        if motor
+            .apply(crate::control::AuthorizedCurrent::zero())
+            .is_ok()
+        {
+            self.reset_active_state(ControlState::ArmedIdle {
+                mode,
+                stage: IdleStage::Stopped(Stop::Contact),
+            });
+        } else {
+            motor.release();
+            self.reset_active_state(ControlState::ArmedIdle {
+                mode,
+                stage: IdleStage::OutputFailed,
+            });
+        }
+    }
+
+    fn brake_limit_veto(&mut self, limit: RollingLimit, mode: ArmedMode, motor: &impl Output) {
+        self.last_limit = Some(limit);
+        if matches!(
+            self.control,
+            ControlState::Driving { .. } | ControlState::Braking { .. }
+        ) {
+            motor.release();
+        }
+        self.trace
+            .freeze(Some(IdleStage::Stopped(Stop::Contact).code()));
+        self.reset_active_state(ControlState::ArmedIdle {
             mode,
-            Rundown {
-                refreshed: time,
-                ..brake
-            },
-            authorized,
-            motor,
-        );
+            stage: IdleStage::Stopped(Stop::Contact),
+        });
     }
 
     fn issue_brake(

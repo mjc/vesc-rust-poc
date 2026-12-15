@@ -5,21 +5,21 @@ fn rolling(speed: f32) -> Rig {
     rig.arm_ride();
     rig.run(60, Pads::Released);
     rig.run(90, Pads::Both);
-    rig.input.sample.speed = Speed::from_meters_per_second(speed);
+    rig.set_speed(speed);
     rig.run(1, Pads::Both);
     assert!(rig.session.is_driving());
     rig
 }
 
 #[test]
-fn rolling_dismount_releases_drive_then_brakes_in_either_direction() {
+fn rolling_dismount_switches_directly_to_braking_in_either_direction() {
     for speed in [-11.346, 3.] {
         let mut rig = rolling(speed);
         rig.run(125, Pads::Released);
         assert!(rig.session.is_driving());
         assert_eq!(rig.motor.brakes.get(), 0);
         rig.run(1, Pads::Released);
-        assert_eq!(rig.motor.releases.get(), 1);
+        assert_eq!(rig.motor.releases.get(), 0);
         assert_eq!(rig.motor.brakes.get(), 1);
         assert_eq!(rig.motor.brake_amps.get().to_bits(), 6_f32.to_bits());
         assert!(!rig.session.can_edit_or_read_trace());
@@ -28,7 +28,7 @@ fn rolling_dismount_releases_drive_then_brakes_in_either_direction() {
         assert_eq!(rig.motor.brakes.get(), 6);
         rig.run(150, Pads::Both);
         assert_eq!(rig.motor.brakes.get(), 6);
-        assert_eq!(rig.motor.releases.get(), 2);
+        assert_eq!(rig.motor.releases.get(), 1);
         assert_eq!(rig.motor.calls.get(), drive_calls);
     }
 }
@@ -90,7 +90,7 @@ fn pintv_limits_trip_preempts_dismount_and_never_restarts_output() {
         (699, -11.346),
     ] {
         assert!(rig.session.is_driving());
-        rig.input.sample.speed = Speed::from_meters_per_second(speed);
+        rig.set_speed(speed);
         rig.input.acquired = start
             .wrapping_add(TickDuration::from_ticks(tick))
             .wrapping_sub(TickDuration::from_ticks(20));
@@ -122,7 +122,7 @@ fn pintv_limits_trip_preempts_dismount_and_never_restarts_output() {
 }
 
 #[test]
-fn dropout_recovers_without_braking_and_stationary_or_uncertain_stops_coast() {
+fn dropout_recovers_without_braking_and_stationary_or_uncertain_stops_remain_released() {
     let mut rig = rolling(2.);
     rig.run(100, Pads::Released);
     rig.run(90, Pads::Both);
@@ -136,7 +136,12 @@ fn dropout_recovers_without_braking_and_stationary_or_uncertain_stops_coast() {
     ] {
         let mut rig = rolling(speed);
         rig.run(126, pads);
-        assert_eq!(rig.motor.releases.get(), 1);
+        if speed == 0. {
+            assert_eq!(rig.motor.releases.get(), 0);
+            assert!(rig.motor.duty_commands.get() > 0);
+        } else {
+            assert_eq!(rig.motor.releases.get(), 1);
+        }
         assert_eq!(rig.motor.brakes.get(), 0);
     }
 }
@@ -153,19 +158,19 @@ fn insufficient_regeneration_authority_in_either_direction_prevents_or_ends_brak
             rig.input.protection = Protection::Available(bounds);
             rig.run(1, Pads::Released);
             assert_eq!(rig.motor.brakes.get(), u32::from(!before));
-            assert_eq!(rig.motor.releases.get(), if before { 1 } else { 2 });
+            assert_eq!(rig.motor.releases.get(), 1);
         }
     }
 }
 
 #[test]
 fn rundown_revocation_is_final_until_a_fresh_mount() {
-    for case in 0..9 {
+    for case in 1..10 {
         let mut rig = braking();
         let mut pads = Pads::Released;
         match case {
-            0 => rig.input.sample.speed = Speed::ZERO,
-            1 => rig.input.sample.speed = Speed::from_meters_per_second(-3.),
+            0 => rig.set_speed(0.),
+            1 => rig.set_speed(-3.),
             2 => rig.input.protection = Protection::Unloaded,
             3 => {
                 rig.input.protection =
@@ -177,11 +182,13 @@ fn rundown_revocation_is_final_until_a_fresh_mount() {
             7 => rig.session.record_bms_sample(
                 vescpkg_rs::BmsSample::try_from_telemetry(3.8, 4.35, 20, 25, 25, 0.).unwrap(),
             ),
+            8 => rig.brake_margin = BrakeMargin::Inhibited(RollingLimit::UnderVoltage),
             _ => rig.session.stop(&rig.motor),
         }
         rig.run(1, pads);
-        assert_eq!(rig.motor.releases.get(), 2, "case {case}");
-        rig.input.sample.speed = Speed::from_meters_per_second(3.);
+        assert_eq!(rig.motor.releases.get(), 1, "case {case}");
+        rig.set_speed(3.);
+        rig.brake_margin = BrakeMargin::Full;
         rig.input.roll = Angle::ZERO;
         rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
         rig.run(150, Pads::Released);
@@ -190,7 +197,7 @@ fn rundown_revocation_is_final_until_a_fresh_mount() {
 }
 
 #[test]
-fn brake_watchdog_and_absolute_deadline_both_release() {
+fn moving_brake_refreshes_past_one_second_and_near_rest_parks_until_standstill_timeout() {
     let mut rig = braking();
     rig.session.watchdog_at(
         rig.input
@@ -198,14 +205,31 @@ fn brake_watchdog_and_absolute_deadline_both_release() {
             .wrapping_add(TickDuration::from_ticks(35)),
         &rig.motor,
     );
-    assert_eq!(rig.motor.releases.get(), 2);
+    assert_eq!(rig.motor.releases.get(), 1);
     assert_eq!(rig.session.control.stage(), 5);
+
     let mut rig = braking();
-    rig.run(499, Pads::Released);
-    assert_eq!(rig.motor.brakes.get(), 500);
-    rig.run(2, Pads::Released);
-    assert_eq!(rig.motor.releases.get(), 2);
-    assert_eq!(rig.motor.brakes.get(), 500);
+    rig.run(600, Pads::Released);
+    assert_eq!(rig.motor.brakes.get(), 601);
+    assert_eq!(rig.session.control.stage(), 13);
+    assert_eq!(rig.motor.releases.get(), 0);
+
+    rig.erpm = Rpm::from_revolutions_per_minute(50.);
+    rig.run(1, Pads::Released);
+    assert_eq!(rig.motor.duty_commands.get(), 0);
+    rig.erpm = Rpm::from_revolutions_per_minute(49.);
+    rig.run(1, Pads::Released);
+    assert_eq!(rig.motor.duty_commands.get(), 1);
+    rig.erpm = Rpm::from_revolutions_per_minute(1.);
+    let current_calls = rig.motor.calls.get();
+    rig.run(500, Pads::Released);
+    assert_eq!(rig.motor.duty_commands.get(), 501);
+    assert_eq!(rig.motor.calls.get(), current_calls);
+    assert_eq!(rig.motor.releases.get(), 0);
+    rig.run(1, Pads::Released);
+    assert_eq!(rig.session.control.stage(), 8);
+    assert_eq!(rig.motor.calls.get(), current_calls + 1);
+    assert_eq!(rig.motor.last.get(), Some(0.));
 }
 
 #[test]
@@ -215,7 +239,7 @@ fn failed_brake_command_releases_and_cannot_retry() {
     rig.motor.fail.set(true);
     rig.run(1, Pads::Released);
     assert_eq!(rig.session.control.stage(), 11);
-    assert_eq!(rig.motor.releases.get(), 2);
+    assert_eq!(rig.motor.releases.get(), 1);
     rig.motor.fail.set(false);
     rig.run(200, Pads::Released);
     assert_eq!(rig.motor.brakes.get(), 1);

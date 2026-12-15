@@ -3,7 +3,7 @@
 
 use vescpkg_rs_units::{Current, Power, Ratio, Resistance, Speed, Temperature, Voltage};
 
-use super::{Bounds, Protection};
+use super::{Bounds, BrakeMargin, Protection};
 use crate::ride::BoardParams;
 
 const MAX_PHASE_CURRENT: Current = Current::from_amps(60.0);
@@ -19,6 +19,7 @@ const THERMAL_FADE_MARGIN: Temperature = Temperature::from_degrees_celsius(2.0);
 const THERMAL_FADE_SPAN: Temperature = Temperature::from_degrees_celsius(5.0);
 const COPPER_LOSS_FACTOR: f32 = 1.5;
 const BISECT_STEPS: usize = 14;
+const ROLLING_LIMIT_NAMES: &[u8] = b"invalid|firmware|output_disabled|calibration|imu_initializing|traction|under_voltage|over_voltage|motor_temp|fet_temp|supply|bounds|requested_current|handtest_current|brake_authority|bms|unloaded|duty|";
 
 /// Measured interlocks. Never infer traction from speed alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -296,45 +297,35 @@ pub enum RollingLimit {
     Bms,
     /// Electrically safe, low normal acceleration while unloaded.
     Unloaded,
-    /// Duty cutoff with all other interlocks satisfied.
-    Duty(DutyCutoff),
+    /// Duty cutoff in strict non-Ride operation.
+    Duty,
 }
-
-/// Proof that every non-duty rolling interlock passed before the duty cutoff.
-///
-/// Callers can inspect the proof but cannot mint one:
-///
-/// ```compile_fail
-/// use keel_core::lifecycle::DutyCutoff;
-/// let _proof = DutyCutoff(());
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DutyCutoff(());
 
 impl RollingLimit {
     /// Short stable label for terminal status reporting.
     #[must_use]
-    pub const fn name(self) -> &'static [u8] {
-        match self {
-            Self::Invalid => b"invalid",
-            Self::Firmware => b"firmware",
-            Self::OutputDisabled => b"output_disabled",
-            Self::Calibration => b"calibration",
-            Self::ImuInitializing => b"imu_initializing",
-            Self::Traction => b"traction",
-            Self::UnderVoltage => b"under_voltage",
-            Self::OverVoltage => b"over_voltage",
-            Self::MotorTemperature => b"motor_temp",
-            Self::FetTemperature => b"fet_temp",
-            Self::Supply => b"supply",
-            Self::Bounds => b"bounds",
-            Self::RequestedCurrent => b"requested_current",
-            Self::HandtestCurrent => b"handtest_current",
-            Self::BrakeAuthority => b"brake_authority",
-            Self::Bms => b"bms",
-            Self::Unloaded => b"unloaded",
-            Self::Duty(_) => b"duty",
-        }
+    pub fn name(self) -> &'static [u8] {
+        let (start, end) = match self {
+            Self::Invalid => (0, 7),
+            Self::Firmware => (8, 16),
+            Self::OutputDisabled => (17, 32),
+            Self::Calibration => (33, 44),
+            Self::ImuInitializing => (45, 61),
+            Self::Traction => (62, 70),
+            Self::UnderVoltage => (71, 84),
+            Self::OverVoltage => (85, 97),
+            Self::MotorTemperature => (98, 108),
+            Self::FetTemperature => (109, 117),
+            Self::Supply => (118, 124),
+            Self::Bounds => (125, 131),
+            Self::RequestedCurrent => (132, 149),
+            Self::HandtestCurrent => (150, 166),
+            Self::BrakeAuthority => (167, 182),
+            Self::Bms => (183, 186),
+            Self::Unloaded => (187, 195),
+            Self::Duty => (196, 200),
+        };
+        ROLLING_LIMIT_NAMES.get(start..end).unwrap_or(&[])
     }
 }
 
@@ -387,24 +378,40 @@ impl PhaseChecked<'_> {
 }
 
 impl SupplyChecked {
-    fn finish(self) -> Result<(Bounds, Ratio), RollingLimit> {
-        let abs_duty = check_duty_within_limit(self.duty, self.envelope.max_abs_duty)
-            .ok_or(RollingLimit::Duty(DutyCutoff(())))?;
+    fn finish(self, strict_duty: bool) -> Result<(Bounds, Ratio, BrakeMargin), RollingLimit> {
+        let voltage_margin = voltage_margin(
+            self.volts,
+            self.envelope.min_voltage,
+            self.envelope.max_voltage,
+        );
+        let thermal_margin = thermal_margin(
+            self.motor_temp,
+            self.envelope.max_motor_temp,
+            self.fet_temp,
+            self.envelope.max_fet_temp,
+        );
+        let brake_margin = brake_margin(
+            self.volts,
+            self.motor_temp,
+            self.fet_temp,
+            self.envelope,
+            voltage_margin,
+            thermal_margin,
+        );
+        let abs_duty = if strict_duty {
+            check_duty_within_limit(self.duty, self.envelope.max_abs_duty)
+                .ok_or(RollingLimit::Duty)?
+        } else if self.duty.abs() <= 1.0 {
+            self.duty.abs()
+        } else {
+            return Err(RollingLimit::Invalid);
+        };
         let margin = Ratio::clamped(
             duty_margin(abs_duty, self.warn_duty)
-                .min(voltage_margin(
-                    self.volts,
-                    self.envelope.min_voltage,
-                    self.envelope.max_voltage,
-                ))
-                .min(thermal_margin(
-                    self.motor_temp,
-                    self.envelope.max_motor_temp,
-                    self.fet_temp,
-                    self.envelope.max_fet_temp,
-                )),
+                .min(voltage_margin)
+                .min(thermal_margin),
         );
-        Ok((self.bounds, margin))
+        Ok((self.bounds, margin, brake_margin))
     }
 }
 
@@ -458,6 +465,35 @@ fn thermal_margin(
 ) -> f32 {
     let headroom = (max_motor_temp - motor_temp).min(max_fet_temp - fet_temp);
     (headroom - THERMAL_FADE_MARGIN) / THERMAL_FADE_SPAN
+}
+
+fn brake_margin(
+    volts: Voltage,
+    motor_temp: Temperature,
+    fet_temp: Temperature,
+    envelope: Envelope,
+    voltage: f32,
+    thermal: f32,
+) -> BrakeMargin {
+    if voltage < 1.0 {
+        let below = volts - envelope.min_voltage;
+        let above = envelope.max_voltage - volts;
+        return BrakeMargin::Inhibited(if below <= above {
+            RollingLimit::UnderVoltage
+        } else {
+            RollingLimit::OverVoltage
+        });
+    }
+    if thermal < 1.0 {
+        let motor_headroom = envelope.max_motor_temp - motor_temp;
+        let fet_headroom = envelope.max_fet_temp - fet_temp;
+        return BrakeMargin::Inhibited(if motor_headroom <= fet_headroom {
+            RollingLimit::MotorTemperature
+        } else {
+            RollingLimit::FetTemperature
+        });
+    }
+    BrakeMargin::Full
 }
 
 impl TryFrom<RawEnvelope> for Envelope {
@@ -871,12 +907,71 @@ impl Envelope {
         wheel: Speed,
         params: BoardParams,
     ) -> Result<(Bounds, Ratio), RollingLimit> {
+        self.assess_rolling_with_brake_margin(e, supply, wheel, params)
+            .map(|(bounds, margin, _)| (bounds, margin))
+    }
+
+    /// Compute rolling authority and the independent voltage and thermal brake margin.
+    ///
+    /// # Errors
+    /// Returns the first hard electrical, traction, or supply interlock.
+    pub fn assess_rolling_with_brake_margin(
+        self,
+        e: Electrical,
+        supply: Supply,
+        wheel: Speed,
+        params: BoardParams,
+    ) -> Result<(Bounds, Ratio, BrakeMargin), RollingLimit> {
         let warn_duty = if self.max_abs_duty > DEFAULT_WARN_DUTY {
             DEFAULT_WARN_DUTY
         } else {
             (self.max_abs_duty - WARN_DUTY_HEADROOM).max(MIN_WARN_DUTY)
         };
-        self.rolling_authority(e, supply, wheel, params, warn_duty)
+        self.rolling_authority(e, supply, wheel, params, warn_duty, true)
+    }
+
+    /// Compute Ride authority: duty warning fades assistance but does not revoke
+    /// valid feedback current at the configured duty ceiling.
+    ///
+    /// # Errors
+    /// Returns the first hard electrical, traction, or supply interlock. Invalid
+    /// duty telemetry outside `-1..=1` returns [`RollingLimit::Invalid`].
+    pub fn assess_rolling_for_ride(
+        self,
+        e: Electrical,
+        supply: Supply,
+        wheel: Speed,
+        params: BoardParams,
+    ) -> Result<(Bounds, Ratio, BrakeMargin), RollingLimit> {
+        let warn_duty = if self.max_abs_duty > DEFAULT_WARN_DUTY {
+            DEFAULT_WARN_DUTY
+        } else {
+            (self.max_abs_duty - WARN_DUTY_HEADROOM).max(MIN_WARN_DUTY)
+        };
+        self.rolling_authority(e, supply, wheel, params, warn_duty, false)
+    }
+
+    /// Compute Ride authority with an explicit duty warning threshold.
+    /// Duty fades assistance but does not hard-stop valid duty readings.
+    #[must_use]
+    pub fn rolling_with_warn_for_ride(
+        self,
+        e: Electrical,
+        supply: Supply,
+        wheel: Speed,
+        params: BoardParams,
+        warn_abs_duty: f32,
+    ) -> (Protection, Ratio, BrakeMargin) {
+        match self.rolling_authority(e, supply, wheel, params, warn_abs_duty, false) {
+            Ok((bounds, margin, brake_margin)) => {
+                (Protection::Available(bounds), margin, brake_margin)
+            }
+            Err(reason) => (
+                Protection::Blocked(reason),
+                Ratio::ZERO,
+                BrakeMargin::Inhibited(reason),
+            ),
+        }
     }
 
     /// Compute rolling authority with an explicit duty warning threshold.
@@ -889,8 +984,8 @@ impl Envelope {
         params: BoardParams,
         warn_abs_duty: f32,
     ) -> (Protection, Ratio) {
-        match self.rolling_authority(e, supply, wheel, params, warn_abs_duty) {
-            Ok((bounds, margin)) => (Protection::Available(bounds), margin),
+        match self.rolling_authority(e, supply, wheel, params, warn_abs_duty, true) {
+            Ok((bounds, margin, _)) => (Protection::Available(bounds), margin),
             Err(reason) => (Protection::Blocked(reason), Ratio::ZERO),
         }
     }
@@ -902,7 +997,8 @@ impl Envelope {
         wheel: Speed,
         params: BoardParams,
         warn_abs_duty: f32,
-    ) -> Result<(Bounds, Ratio), RollingLimit> {
+        strict_duty: bool,
+    ) -> Result<(Bounds, Ratio, BrakeMargin), RollingLimit> {
         let warn_duty =
             parse_warn_abs_duty(warn_abs_duty, self.max_abs_duty).ok_or(RollingLimit::Invalid)?;
         let checked = PhaseChecked {
@@ -911,6 +1007,8 @@ impl Envelope {
             electrical: &e,
             wheel,
         };
-        checked.check_supply(supply, params, warn_duty)?.finish()
+        checked
+            .check_supply(supply, params, warn_duty)?
+            .finish(strict_duty)
     }
 }

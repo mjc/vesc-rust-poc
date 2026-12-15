@@ -54,9 +54,6 @@ pub(super) enum ControlState {
         mode: ArmedMode,
         brake: crate::braking::Rundown,
     },
-    Coasting {
-        pending: crate::braking::PendingDismount,
-    },
 }
 
 impl Default for ControlState {
@@ -79,17 +76,13 @@ impl ControlState {
             Self::ArmedIdle { mode, .. }
             | Self::Driving { mode, .. }
             | Self::Braking { mode, .. } => Some(mode),
-            Self::Coasting { .. } => Some(ArmedMode::Ride),
         }
     }
 
     pub(super) const fn command(self) -> Option<Command> {
         match self {
             Self::Driving { command, .. } => Some(command),
-            Self::ArmedIdle { .. }
-            | Self::Braking { .. }
-            | Self::Coasting { .. }
-            | Self::Disarmed { .. } => None,
+            Self::ArmedIdle { .. } | Self::Braking { .. } | Self::Disarmed { .. } => None,
         }
     }
 
@@ -104,7 +97,6 @@ impl ControlState {
             Self::ArmedIdle { stage, .. } => stage.code(),
             Self::Driving { .. } => 4,
             Self::Braking { .. } => 13,
-            Self::Coasting { .. } => 7,
         }
     }
 
@@ -115,8 +107,7 @@ impl ControlState {
                 ..
             }
             | Self::Driving { .. }
-            | Self::Braking { .. }
-            | Self::Coasting { .. } => PanelAccess::Busy,
+            | Self::Braking { .. } => PanelAccess::Busy,
             Self::Disarmed { .. } | Self::ArmedIdle { .. } => PanelAccess::Available,
         }
     }
@@ -213,6 +204,10 @@ impl ActiveJob<'_> {
 pub(super) struct AuthorizedCurrent(Current);
 
 impl AuthorizedCurrent {
+    pub(super) const fn zero() -> Self {
+        Self(Current::ZERO)
+    }
+
     pub(super) const fn current(&self) -> Current {
         self.0
     }

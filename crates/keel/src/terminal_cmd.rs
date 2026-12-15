@@ -50,6 +50,7 @@ struct Status {
     max_work: VescSeconds,
     max_callback: VescSeconds,
     last_limit: Option<keel_core::lifecycle::RollingLimit>,
+    assist_limit: Option<keel_core::lifecycle::RollingLimit>,
 }
 
 #[derive(Clone, Copy)]
@@ -89,6 +90,7 @@ impl StatefulTerminalHandler for KeelTerminal {
                     max_work: s.max_work,
                     max_callback: s.timing.max_callback,
                     last_limit: s.last_limit,
+                    assist_limit: s.reading().and_then(|reading| reading.assistance_limit()),
                 });
                 let fw = ctx.firmware();
                 let telemetry = fw.telemetry();
@@ -187,7 +189,7 @@ fn format_status_line<const N: usize>(
     log.write_bytes(b" active_fault_code=");
     log.write_u8_decimal(s.active_fault_code);
     // Reserve space for the counters even with a long firmware fault name.
-    if let Some(description) = fault_desc.filter(|name| name.len() <= 24) {
+    if let Some(description) = fault_desc.filter(|name| name.len() <= 14) {
         log.write_bytes(b"(");
         log.write_bytes(description.as_bytes());
         log.write_bytes(b")");
@@ -227,6 +229,12 @@ fn format_status_line<const N: usize>(
     ));
     log.write_bytes(b" last_limit=");
     if let Some(limit) = s.last_limit {
+        log.write_bytes(limit.name());
+    } else {
+        log.write_bytes(b"none");
+    }
+    log.write_bytes(b" assist_limit=");
+    if let Some(limit) = s.assist_limit {
         log.write_bytes(limit.name());
     } else {
         log.write_bytes(b"none");

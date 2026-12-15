@@ -1214,6 +1214,6 @@ fn duty_is_reported_only_after_fault_traction_and_voltage_vetoes() {
             volts: Voltage::from_volts(58.),
             ..base
         }),
-        Err(RollingLimit::Duty(_))
+        Err(RollingLimit::Duty)
     ));
 }

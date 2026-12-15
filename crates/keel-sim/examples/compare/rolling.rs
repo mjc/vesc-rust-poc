@@ -130,6 +130,7 @@ impl SimConfig {
 enum Finish {
     HeelLift,
     Cruise,
+    ContactAt(f64),
 }
 
 const POUND: f64 = 0.453_592_37;
@@ -648,6 +649,64 @@ fn climb_into_duty_pushback_retains_equilibrium_and_lifts_nose() {
     }
 }
 
+#[test]
+fn loaded_climb_keeps_ride_current_at_the_configured_duty_ceiling() {
+    for sign in [-1., 1.] {
+        let config = SimConfig::default_for(Road::Climb.plant(sign), 0.23, 0.22);
+        let mut at_ceiling = false;
+        let result = run_configured::<2, 3>(
+            Trial::Ride,
+            &mut Controller::Keel,
+            sign,
+            Road::Climb,
+            config,
+            |t| default_goal(Road::Climb, sign, t),
+            |row| {
+                at_ceiling |= row.duty >= 0.23 && row.request.abs() > 1.0 && row.iq.abs() > 1.0;
+            },
+        );
+        assert_eq!(result, Ok(Finish::Cruise), "sign={sign}");
+        assert!(
+            at_ceiling,
+            "Ride current stopped at the duty ceiling, sign={sign}"
+        );
+    }
+}
+
+#[test]
+fn both_pads_clear_while_moving_stops_after_the_shared_250ms_contact_hold() {
+    let config = SimConfig::default_for(Road::Flat.plant(1.0), 0.95, 0.80);
+    for mut controller in [
+        Controller::Keel,
+        Controller::TrailFeel(TrailFeel::default()),
+    ] {
+        let result = run_configured_with_pads::<0, 3>(
+            Trial::Ride,
+            &mut controller,
+            Road::Flat,
+            config,
+            |t| default_goal(Road::Flat, 1.0, t),
+            |tick, t, _| {
+                if tick < 80 {
+                    Pads::Released
+                } else if t < 2.0 {
+                    Pads::Both
+                } else {
+                    Pads::Released
+                }
+            },
+            |_| {},
+        );
+        let Ok(Finish::ContactAt(stopped_at)) = result else {
+            panic!("moving two-pad dismount did not stop on contact: {result:?}");
+        };
+        assert!(
+            (stopped_at - 2.25).abs() <= 0.002,
+            "stop time {stopped_at}s"
+        );
+    }
+}
+
 #[derive(Clone)]
 struct Row {
     tick: u32,
@@ -663,6 +722,8 @@ struct Row {
     integral: f64,
     #[cfg(test)]
     margin: f32,
+    #[cfg(test)]
+    duty: f32,
     #[cfg(test)]
     pushback_deg: f64,
 }
@@ -791,16 +852,22 @@ fn capture(
         motor_torque * rotor_rate + 1.5 * f64::from(config.supply.resistance_ohm()) * iq * iq;
     let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
     let gyro = imu.gyro().as_radians_per_second();
+    let estimated_duty = ((KT * rotor_rate + 0.06 * iq) / volts) as f32;
+    let duty = if estimated_duty.is_finite() {
+        estimated_duty.clamp(-1.0, 1.0)
+    } else {
+        estimated_duty
+    };
     let electrical = Electrical::parse(RawElectrical {
         volts: vesc_units::Voltage::from_volts(volts as f32),
-        duty: ((KT * rotor_rate + 0.06 * iq) / volts) as f32,
+        duty,
         motor_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         fet_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         traction: true,
         firmware_fault: false,
     })
     .expect("finite rolling fixture telemetry");
-    let (protection, margin) = config.limits.rolling_with_warn(
+    let (protection, margin, _brake_margin) = config.limits.rolling_with_warn_for_ride(
         electrical,
         config.supply,
         wheel,
@@ -1032,6 +1099,18 @@ fn run_configured<const S: usize, const M: usize>(
     road: Road,
     config: SimConfig,
     goal: impl Fn(f64) -> f64,
+    emit: impl FnMut(Row),
+) -> Result<Finish, String> {
+    run_configured_with_pads::<S, M>(trial, controller, road, config, goal, rolling_pads, emit)
+}
+
+fn run_configured_with_pads<const S: usize, const M: usize>(
+    trial: Trial,
+    controller: &mut Controller,
+    road: Road,
+    config: SimConfig,
+    goal: impl Fn(f64) -> f64,
+    mut pads_at: impl FnMut(u32, f64, bool) -> Pads,
     mut emit: impl FnMut(Row),
 ) -> Result<Finish, String> {
     let plant = config.plant;
@@ -1068,7 +1147,7 @@ fn run_configured<const S: usize, const M: usize>(
             .try_with_ankle(Torque::from_newton_meters(ankle_nm))
             .expect("finite rolling ankle torque");
         lifting |= !cruise && t > 11.5 && body.speed().abs().as_meters_per_second() < 0.1;
-        let pads = rolling_pads(tick, t, lifting);
+        let pads = pads_at(tick, t, lifting);
         let instant = capture(plant, state, loads, tick, pads, config);
         let Some(arrived) = sensors.sample(tick, Some(instant)) else {
             continue;
@@ -1076,17 +1155,7 @@ fn run_configured<const S: usize, const M: usize>(
         let (frame, margin, electrical) = arrived.value;
         // Withhold the vertical channel only from the controller. Keep the
         // physical road, telemetry and wheel-momentum correction intact.
-        let mut input = if let Controller::WithoutVertical = controller {
-            Frame {
-                vertical: vesc_units::Acceleration::ZERO,
-                ..frame
-            }
-        } else {
-            frame
-        };
-        if S > 2 {
-            input.acquired = SystemInstant::from_ticks(tick.saturating_sub(2) * 20);
-        }
+        let input = controller_input::<S>(controller, frame, tick);
         let (request, modifiers) =
             match session.tick(input, SystemInstant::from_ticks(tick * 20), margin) {
                 // The same contact lifecycle and instantaneous actuator limits apply
@@ -1100,6 +1169,9 @@ fn run_configured<const S: usize, const M: usize>(
                     a,
                 ),
                 Decision::Stopped(Stop::Contact) if lifting => return Ok(Finish::HeelLift),
+                Decision::Stopped(Stop::Contact) if frame.pads == Pads::Released => {
+                    return Ok(Finish::ContactAt(t));
+                }
                 other if t < 0.4 && !decision_stopped(other) => (0., [0.; 3]),
                 other => return Err(format!("{other:?} at {t}s {state:?}")),
             };
@@ -1122,6 +1194,8 @@ fn run_configured<const S: usize, const M: usize>(
             #[cfg(test)]
             margin: margin.as_ratio(),
             #[cfg(test)]
+            duty: electrical.duty().abs(),
+            #[cfg(test)]
             pushback_deg: f64::from(session.pushback_deg()),
         });
         if let Err(reason) = plant
@@ -1138,6 +1212,21 @@ fn run_configured<const S: usize, const M: usize>(
     } else {
         Err(format!("no dismount: {state:?}"))
     }
+}
+
+fn controller_input<const S: usize>(controller: &Controller, frame: Frame, tick: u32) -> Frame {
+    let mut input = if let Controller::WithoutVertical = controller {
+        Frame {
+            vertical: vesc_units::Acceleration::ZERO,
+            ..frame
+        }
+    } else {
+        frame
+    };
+    if S > 2 {
+        input.acquired = SystemInstant::from_ticks(tick.saturating_sub(2) * 20);
+    }
+    input
 }
 
 struct Oracle {

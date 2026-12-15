@@ -31,6 +31,15 @@ pub enum Protection {
     Blocked(RollingLimit),
 }
 
+/// Whether voltage and thermal conditions permit a full moving brake request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrakeMargin {
+    /// Voltage and both thermal margins retain full headroom.
+    Full,
+    /// The named voltage or thermal condition has reduced headroom.
+    Inhibited(RollingLimit),
+}
+
 /// A single paired sensor acquisition, on a wrapping 10 kHz system tick clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -480,8 +489,8 @@ pub use rolling::Rolling;
 
 mod protection;
 pub use protection::{
-    DutyCutoff, Electrical, ElectricalError, Envelope, EnvelopeError, RawElectrical, RawEnvelope,
-    RawSupply, RollingLimit, Supply, SupplyError,
+    Electrical, ElectricalError, Envelope, EnvelopeError, RawElectrical, RawEnvelope, RawSupply,
+    RollingLimit, Supply, SupplyError,
 };
 
 impl<C: Default> Fixture<C> {

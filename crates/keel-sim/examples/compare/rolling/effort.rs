@@ -172,6 +172,7 @@ pub(super) fn effort_report(binary: Option<&str>) {
                         let status = match &trace.outcome {
                             Ok(Finish::HeelLift) => "heel_lift",
                             Ok(Finish::Cruise) => "cruise",
+                            Ok(Finish::ContactAt(_)) => "contact",
                             Err(reason) => reason.split_whitespace().next().unwrap_or("exit"),
                         };
                         let error = trace.error_pct(sign, start >= 3500);
@@ -242,6 +243,8 @@ mod tests {
             integral: 0.,
             #[cfg(test)]
             margin: 1.,
+            #[cfg(test)]
+            duty: 0.,
             #[cfg(test)]
             pushback_deg: 0.,
         }

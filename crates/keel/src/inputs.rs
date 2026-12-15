@@ -4,8 +4,8 @@ use super::{
 };
 use keel_core::balance::Bounds;
 use keel_core::lifecycle::{
-    Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, RollingLimit, Stop,
-    Supply,
+    BrakeMargin, Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply,
+    RollingLimit, Stop, Supply,
 };
 use vescpkg_rs::{
     Acceleration, AdcVoltage, AnalogPin, Angle, AngularVelocity, AttitudeEstimate, AttitudeStep,
@@ -102,7 +102,11 @@ struct InertialSample {
 }
 
 enum ElectricalAssessment {
-    Available { bounds: Bounds, margin: Ratio },
+    Available {
+        bounds: Bounds,
+        margin: Ratio,
+        brake_margin: BrakeMargin,
+    },
     UnloadedSafe,
     Blocked(RollingLimit),
 }
@@ -155,13 +159,23 @@ impl Assessment {
         }
     }
 
-    const fn into_frame_fields(self) -> (Protection, Ratio) {
+    const fn into_frame_fields(self) -> (Protection, Ratio, BrakeMargin) {
         match self.electrical {
-            ElectricalAssessment::Available { bounds, margin } => {
-                (Protection::Available(bounds), margin)
-            }
-            ElectricalAssessment::UnloadedSafe => (Protection::Unloaded, Ratio::ZERO),
-            ElectricalAssessment::Blocked(reason) => (Protection::Blocked(reason), Ratio::ZERO),
+            ElectricalAssessment::Available {
+                bounds,
+                margin,
+                brake_margin,
+            } => (Protection::Available(bounds), margin, brake_margin),
+            ElectricalAssessment::UnloadedSafe => (
+                Protection::Unloaded,
+                Ratio::ZERO,
+                BrakeMargin::Inhibited(RollingLimit::Unloaded),
+            ),
+            ElectricalAssessment::Blocked(reason) => (
+                Protection::Blocked(reason),
+                Ratio::ZERO,
+                BrakeMargin::Inhibited(reason),
+            ),
         }
     }
 }
@@ -238,8 +252,22 @@ impl InertialSample {
                 resistance: settings.resistance(),
             }) {
                 Ok(supply) => {
-                    match limits.assess_rolling(electrical, supply, speed, settings.board()) {
-                        Ok((bounds, margin)) => ElectricalAssessment::Available { bounds, margin },
+                    let assessment = if mode == Some(super::ArmedMode::Ride) {
+                        limits.assess_rolling_for_ride(electrical, supply, speed, settings.board())
+                    } else {
+                        limits.assess_rolling_with_brake_margin(
+                            electrical,
+                            supply,
+                            speed,
+                            settings.board(),
+                        )
+                    };
+                    match assessment {
+                        Ok((bounds, margin, brake_margin)) => ElectricalAssessment::Available {
+                            bounds,
+                            margin,
+                            brake_margin,
+                        },
                         Err(reason) => ElectricalAssessment::Blocked(reason),
                     }
                 }
@@ -254,6 +282,18 @@ impl InertialSample {
 }
 
 impl Reading {
+    /// Cause limiting terrain assistance, when assistance is below full.
+    pub(super) fn assistance_limit(&self) -> Option<RollingLimit> {
+        if self.margin == Ratio::FULL {
+            None
+        } else {
+            Some(match self.brake_margin {
+                BrakeMargin::Full => RollingLimit::Duty,
+                BrakeMargin::Inhibited(reason) => reason,
+            })
+        }
+    }
+
     pub(super) fn bus_voltage(&self) -> Voltage {
         self.volts
     }
@@ -407,7 +447,7 @@ impl CapturedReading {
             )
         };
         let attitude = assessment.attitude;
-        let (protection, margin) = assessment.into_frame_fields();
+        let (protection, margin, brake_margin) = assessment.into_frame_fields();
         let sample = Observation {
             pitch: Angle::from_radians(attitude.pitch_rad),
             rate: AngularVelocity::from_radians_per_second(attitude.pitch_rate_rad_s),
@@ -429,6 +469,7 @@ impl CapturedReading {
             volts: self.volts,
             erpm: self.erpm,
             margin,
+            brake_margin,
             duty: self.duty,
             motor_temp: self.motor_temp,
             fet_temp: self.fet_temp,

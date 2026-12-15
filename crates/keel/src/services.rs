@@ -20,10 +20,6 @@ pub(crate) fn status_led_snapshot(
                 warning: warning_active,
             }
         }
-        ControlState::Coasting { .. } => leds::LedActivity::ArmedIdle {
-            pad_left: reading.is_some_and(|reading| reading.adc[0] >= PAD_ACTIVE),
-            pad_right: reading.is_some_and(|reading| reading.adc[1] >= PAD_ACTIVE),
-        },
         ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
             pad_left: reading.is_some_and(|reading| reading.adc[0] >= PAD_ACTIVE),
             pad_right: reading.is_some_and(|reading| reading.adc[1] >= PAD_ACTIVE),
@@ -77,9 +73,7 @@ impl Worker {
                     max_voltage: state.settings.max_voltage(),
                 }))
             }
-            ControlState::Braking { .. } | ControlState::Coasting { .. } => {
-                ServiceWork::Driving(None)
-            }
+            ControlState::Braking { .. } => ServiceWork::Driving(None),
             ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. } => {
                 ServiceWork::Idle(state.begin_config_save())
             }

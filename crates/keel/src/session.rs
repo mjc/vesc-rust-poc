@@ -7,7 +7,7 @@ use crate::{
     Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemInstant, Temperature, TickDuration,
     VescSeconds, Voltage, config_store, sample_handoff::SampleHandoff, settings, timing, trace,
 };
-use keel_core::lifecycle::{Decision, Frame, Protection, RollingLimit, Stop};
+use keel_core::lifecycle::{BrakeMargin, Decision, Frame, Protection, RollingLimit, Stop};
 use vescpkg_rs::MotorCurrent;
 #[cfg(test)]
 use vescpkg_rs::PackageStartError;
@@ -20,6 +20,7 @@ pub(crate) struct Reading {
     pub(crate) volts: Voltage,
     pub(crate) erpm: Rpm,
     pub(crate) margin: Ratio,
+    pub(crate) brake_margin: BrakeMargin,
     pub(crate) duty: SignedRatio,
     pub(crate) motor_temp: Temperature,
     pub(crate) fet_temp: Temperature,
@@ -56,7 +57,7 @@ pub struct Session {
     pub(crate) bms_sample: Option<vescpkg_rs::BmsSample>,
     pub(crate) bms_brake_inhibited: bool,
     pub(crate) last_limit: Option<RollingLimit>,
-    pub(crate) clear_since: Option<SystemInstant>,
+    pub(crate) last_motion: Option<SystemInstant>,
     pub(crate) imu_signal: Option<vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>>,
 }
 
@@ -90,6 +91,10 @@ pub(crate) struct Diagnostics {
 pub(crate) trait Output {
     fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed>;
     fn brake(&self, current: crate::braking::AuthorizedBrake) -> Result<(), OutputFailed>;
+    fn park_zero_duty(
+        &self,
+        duty: crate::braking::AuthorizedParkingDuty,
+    ) -> Result<(), OutputFailed>;
     fn release(&self);
 }
 
@@ -103,6 +108,14 @@ impl Output for vescpkg_rs::FirmwareMotorOutput {
     fn brake(&self, current: crate::braking::AuthorizedBrake) -> Result<(), OutputFailed> {
         self.set_brake_current(current.current())
             .map_err(|_| OutputFailed)?;
+        self.reset_timeout();
+        Ok(())
+    }
+    fn park_zero_duty(
+        &self,
+        _duty: crate::braking::AuthorizedParkingDuty,
+    ) -> Result<(), OutputFailed> {
+        self.set_duty_cycle(vescpkg_rs::DutyCycle::new(vescpkg_rs::SignedRatio::ZERO));
         self.reset_timeout();
         Ok(())
     }
@@ -159,9 +172,7 @@ impl Session {
         next: settings::KeelSettings,
     ) -> Result<(), settings::ConfigApplyError> {
         match &mut self.control {
-            ControlState::Driving { .. }
-            | ControlState::Braking { .. }
-            | ControlState::Coasting { .. } => {
+            ControlState::Driving { .. } | ControlState::Braking { .. } => {
                 return Err(settings::ConfigApplyError::Driving);
             }
             ControlState::Disarmed { challenge } => *challenge = None,
@@ -303,7 +314,7 @@ impl Session {
             bms_sample: None,
             bms_brake_inhibited: false,
             last_limit: None,
-            clear_since: None,
+            last_motion: None,
             imu_signal: None,
         })
     }
@@ -339,14 +350,11 @@ impl Session {
         if let Stop::Limit(limit) = reason
             && matches!(
                 self.control,
-                ControlState::Driving { .. }
-                    | ControlState::Braking { .. }
-                    | ControlState::Coasting { .. }
+                ControlState::Driving { .. } | ControlState::Braking { .. }
             )
         {
             self.last_limit = Some(limit);
         }
-        self.clear_since = None;
         let stage = IdleStage::Stopped(reason);
         let mode = match self.control {
             ControlState::Disarmed { .. } => return,
@@ -355,7 +363,6 @@ impl Session {
                 motor.release();
                 mode
             }
-            ControlState::Coasting { .. } => ArmedMode::Ride,
         };
         self.trace.freeze(Some(match reason {
             Stop::Limit(limit) => crate::trace::limit_code(limit),
@@ -376,7 +383,7 @@ impl Session {
         ) {
             self.last_limit = None;
         }
-        self.clear_since = None;
+        self.last_motion = None;
         self.transient_timing_faults = 0;
         self.late_timing_faults = 0;
         self.diagnostics.equilibrium = Current::ZERO;
@@ -388,9 +395,7 @@ impl Session {
 
     pub(crate) fn stop(&mut self, motor: &impl Output) {
         match self.control {
-            ControlState::Driving { .. }
-            | ControlState::Braking { .. }
-            | ControlState::Coasting { .. } => {
+            ControlState::Driving { .. } | ControlState::Braking { .. } => {
                 motor.release();
                 self.trace.freeze(Some(0));
             }
@@ -416,9 +421,6 @@ impl Session {
             }
             ControlState::Braking { brake, .. } => {
                 (TickDuration::from_ticks(30), Some(brake.refreshed))
-            }
-            ControlState::Coasting { pending } => {
-                (TickDuration::from_ticks(30), Some(pending.last_seen()))
             }
         };
         self.timing.stop = if reading
@@ -452,16 +454,23 @@ impl Session {
         let recording = !self.trace.frozen();
         let previous = self.control.command().map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
+        if matches!(
+            self.control,
+            ControlState::Driving {
+                mode: ArmedMode::Ride,
+                ..
+            } | ControlState::Braking {
+                mode: ArmedMode::Ride,
+                ..
+            }
+        ) && reading.erpm.abs() > crate::braking::MOVING_ERPM
+        {
+            self.last_motion = Some(reading.frame.acquired);
+        }
         if let Some(last) = self.reading() {
             self.timing.acquire(last.frame.acquired, &reading.frame);
         }
         self.sample_handoff.publish(reading);
-        let was_driving = matches!(self.control, ControlState::Driving { .. });
-        if was_driving && reading.frame.pads == crate::Pads::Released {
-            self.clear_since.get_or_insert(reading.frame.acquired);
-        } else if was_driving {
-            self.clear_since = None;
-        }
         let rejection = match self.control {
             ControlState::Disarmed { .. } => None,
             ControlState::ArmedIdle { .. } => reading.reject(Motion::Idle),
@@ -469,47 +478,9 @@ impl Session {
             ControlState::Braking { brake, .. } => reading
                 .reject(Motion::Idle)
                 .or_else(|| brake.authorize(&reading, &self.settings, time).err()),
-            ControlState::Coasting { pending } => self
-                .check_pending_reading(&reading, time, pending.forward())
-                .map(|_| ())
-                .err(),
         };
-        match (self.control, rejection, self.clear_since) {
-            (
-                ControlState::Driving {
-                    mode: ArmedMode::Ride,
-                    ..
-                },
-                Some(Stop::Limit(RollingLimit::Duty(cutoff))),
-                Some(clear_since),
-            ) => {
-                // Check before lifecycle_stop resets timing state. The stop
-                // performs the release, trace freeze and generation change
-                // exactly once; pending control only follows a valid check.
-                let eligible = reading.frame.acquired.wrapping_duration_since(clear_since)
-                    < keel_core::lifecycle::Rolling::CONTACT_LOSS_HOLD
-                    && matches!(
-                        self.check_pending_reading(
-                            &reading,
-                            time,
-                            reading.wheel_speed() > Speed::ZERO,
-                        ),
-                        Ok(Some(_))
-                    );
-                self.lifecycle_stop(Stop::Limit(RollingLimit::Duty(cutoff)), motor);
-                if eligible {
-                    self.control = ControlState::Coasting {
-                        pending: crate::braking::PendingDismount::new(
-                            cutoff,
-                            clear_since,
-                            reading.frame.acquired,
-                            reading.wheel_speed() > Speed::ZERO,
-                        ),
-                    };
-                }
-            }
-            (_, Some(reason), _) => self.lifecycle_stop(reason, motor),
-            _ => {}
+        if let Some(reason) = rejection {
+            self.lifecycle_stop(reason, motor);
         }
         if recording {
             self.trace.record(reading, previous);
@@ -554,14 +525,13 @@ impl Session {
                 let clean = self.late_timing_faults == 0 && self.transient_timing_faults == 0;
                 self.late_timing_faults = 0;
                 self.diagnostics = diagnostics;
-                self.apply_decision(&active, result, time, motor);
-                // Only a current, confirmed dismount can follow the release
-                // with a brake. A late stop or callback rejection only releases.
                 if clean
                     && active.motion == Motion::Driving
                     && result == Decision::Stopped(Stop::Contact)
                 {
                     self.start_rundown(active.mode, time, motor);
+                } else {
+                    self.apply_decision(&active, result, time, motor);
                 }
             }
             Completion::TransientlyLateUnloaded => {

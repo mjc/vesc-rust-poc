@@ -22,13 +22,14 @@ fn formats_status_fields() {
             max_work: VescSeconds::from_seconds(0.0012),
             max_callback: VescSeconds::from_seconds(0.0007),
             last_limit: Some(keel_core::lifecycle::RollingLimit::Firmware),
+            assist_limit: Some(keel_core::lifecycle::RollingLimit::Duty),
         },
         None,
         None,
     );
     assert_eq!(
         log.as_bytes(),
-        b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 saved_revision=0 max_work_us=1200 max_callback_us=700 last_limit=firmware"
+        b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 saved_revision=0 max_work_us=1200 max_callback_us=700 last_limit=firmware assist_limit=duty"
     );
 }
 
@@ -52,6 +53,7 @@ fn formats_named_fault_and_abi_revision() {
             max_work: VescSeconds::ZERO,
             max_callback: VescSeconds::ZERO,
             last_limit: None,
+            assist_limit: None,
         },
         Some("OVER_VOLTAGE"),
         Some(123),
@@ -197,6 +199,7 @@ fn formats_all_persistence_states_including_failed_and_unknown_saved_revision() 
                 max_work: VescSeconds::ZERO,
                 max_callback: VescSeconds::ZERO,
                 last_limit: None,
+                assist_limit: None,
             },
             None,
             None,

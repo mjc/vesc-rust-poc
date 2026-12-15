@@ -64,9 +64,13 @@ impl<'a> Replay<'a> {
     }
 
     fn sample_pads(&self, left: f32, right: f32) {
+        self.sample_pads_with_imu(left, right, pitch_rate_imu_sample());
+    }
+
+    fn sample_pads_with_imu(&self, left: f32, right: f32, sample: vescpkg_rs::ImuReadSample) {
         self.fw.advance_us(2_000);
         self.fw.set_analog_voltages(left, right);
-        assert!(self.package.dispatch_imu_read(pitch_rate_imu_sample()));
+        assert!(self.package.dispatch_imu_read(sample));
     }
 
     fn step(&mut self) -> Event {
@@ -83,6 +87,20 @@ impl<'a> Replay<'a> {
 
     fn mount(&mut self) -> Vec<Event> {
         let events = self.play_mount();
+        assert_eq!(self.package.with_state(Session::is_driving), Some(true));
+        events
+    }
+
+    fn mount_with_imu(&mut self, sample: vescpkg_rs::ImuReadSample) -> Vec<Event> {
+        let events = (0..160)
+            .map(|i| {
+                self.fw.advance_us(2_000);
+                let pad = if i >= 60 { 2.4 } else { 0.0 };
+                self.fw.set_analog_voltages(pad, pad);
+                assert!(self.package.dispatch_imu_read(sample));
+                self.step()
+            })
+            .collect();
         assert_eq!(self.package.with_state(Session::is_driving), Some(true));
         events
     }
@@ -454,7 +472,7 @@ fn firmware_brake_refreshes_timeout_and_voltage_trip_releases_before_worker() {
         let event = replay.step();
         assert_eq!(event.stage, 13);
         assert_eq!(event.current_count, commands);
-        assert_eq!(event.releases, 1);
+        assert_eq!(event.releases, 0);
         assert_eq!(fw.brake_current_command_count(), count);
         assert_eq!(
             fw.commanded_brake_current().current(),
@@ -468,425 +486,299 @@ fn firmware_brake_refreshes_timeout_and_voltage_trip_releases_before_worker() {
         MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
     );
     replay.sample(false);
-    assert_eq!(fw.motor_release_count(), 2);
+    assert_eq!(fw.motor_release_count(), 1);
     assert_eq!(replay.step().stage, 7);
     assert_eq!(fw.brake_current_command_count(), 3);
     assert_eq!(fw.current_command_count(), commands);
 }
 
-fn pintv_motion(fw: &FirmwareTest, duty: f32) {
+fn pintv_motion_at(fw: &FirmwareTest, speed: f32, duty: f32) {
     use vescpkg_rs::{DutyCycle, ElectricalSpeed, InputCurrent, TotalMotorCurrent, VehicleSpeed};
+    let board = keel_core::ride::BoardParams::pint();
+    let rpm =
+        speed * f32::from(board.pole_pairs()) * 60. / (core::f32::consts::TAU * board.radius_m());
     fw.set_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-10_033.)),
-        VehicleSpeed::new(Speed::from_meters_per_second(-9.28)),
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(rpm)),
+        VehicleSpeed::new(Speed::from_meters_per_second(speed)),
         TotalMotorCurrent::new(Current::ZERO),
         InputCurrent::new(Current::ZERO),
         DutyCycle::new(SignedRatio::clamped(duty)),
     );
 }
 
-fn pintv_positive_motion(fw: &FirmwareTest, duty: f32) {
-    use vescpkg_rs::{DutyCycle, ElectricalSpeed, InputCurrent, TotalMotorCurrent, VehicleSpeed};
-    fw.set_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(10_033.)),
-        VehicleSpeed::new(Speed::from_meters_per_second(9.28)),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::clamped(duty)),
-    );
-}
-
-fn pintv_slow_motion(fw: &FirmwareTest, duty: f32) {
-    use vescpkg_rs::{DutyCycle, ElectricalSpeed, InputCurrent, TotalMotorCurrent, VehicleSpeed};
-    fw.set_runtime_motor(
-        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-100.)),
-        VehicleSpeed::new(Speed::from_meters_per_second(-0.1)),
-        TotalMotorCurrent::new(Current::ZERO),
-        InputCurrent::new(Current::ZERO),
-        DutyCycle::new(SignedRatio::clamped(duty)),
-    );
-}
-
-fn assert_status_contains(fw: &FirmwareTest, package: &TestPackage<Keel>, expected: &str) {
-    assert!(package.dispatch_terminal(&[c"status"]));
-    let mut buffer = [0; 256];
-    let len = fw.copy_last_log(&mut buffer);
-    let status = core::str::from_utf8(&buffer[..len]).unwrap();
-    assert!(status.contains(expected), "{status}");
-}
-
-fn trace_stop_reason(package: &TestPackage<Keel>) -> u8 {
-    let reply = package
-        .dispatch_app_data(b"KEEL\x02\x06")
-        .expect("trace summary reply");
-    let bytes = reply.as_bytes().expect("trace summary packet");
-    keel_protocol::TraceSummaryReply::decode(bytes)
-        .expect("valid trace summary")
-        .stop
-}
-
-fn assert_duty_coasting(fw: &FirmwareTest, package: &TestPackage<Keel>) {
-    assert_status_contains(fw, package, "stage=7");
-    assert_status_contains(fw, package, "last_limit=duty");
-    assert_eq!(
-        package.with_state(|session| matches!(session.control, ControlState::Coasting { .. })),
-        Some(true)
-    );
-}
-
 #[test]
-fn pintv_duty_cut_releases_drive_and_preserves_the_original_dismount_deadline() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_motion(&fw, -0.45);
-    for _ in 0..12 {
-        replay.sample(false);
-        assert_eq!(replay.step().stage, 4);
-    }
-    // The capture has 24 ms from the last falling edge to Limits.
-    // Duty is an injected cause because the recording lacks this field.
-    let commands = fw.current_command_count();
-    pintv_motion(&fw, -0.98);
-    replay.sample(false);
-    assert_eq!(fw.motor_release_count(), 1);
-    assert_eq!(replay.step().stage, 7);
-    assert_duty_coasting(&fw, &package);
-    pintv_motion(&fw, -0.45);
-    for _ in 13..125 {
-        replay.sample(false);
-        replay.step();
-        assert_eq!(fw.current_command_count(), commands);
-        assert_eq!(fw.brake_current_command_count(), 0);
-    }
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 13);
-    assert_eq!(fw.brake_current_command_count(), 1);
-    assert_eq!(
-        fw.commanded_brake_current().current(),
-        Current::from_amps(6.)
-    );
-    assert_eq!(fw.current_command_count(), commands);
-}
+fn high_duty_ride_brakes_directly_after_final_clear_pad_delay_in_both_directions() {
+    for (speed, duty) in [(-3., -0.98), (3., 0.98)] {
+        let fw = firmware();
+        let package = fw.start_package::<Keel>().unwrap();
+        let mut replay = Replay::start(&fw, &package, Plot::Off);
+        replay.mount();
+        pintv_motion_at(&fw, speed, duty);
 
-#[test]
-fn duty_still_blocking_at_dismount_deadline_does_not_brake_when_it_later_clears() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_motion(&fw, -0.45);
-    for _ in 0..12 {
+        // Approximate the final 9.7 ms one-zone pulse from the recording.
+        for _ in 0..23 {
+            replay.sample(false);
+            assert_eq!(replay.step().stage, 4);
+            assert_eq!(fw.motor_release_count(), 0);
+            assert_eq!(fw.brake_current_command_count(), 0);
+        }
+        for _ in 0..5 {
+            replay.sample_pads(2.4, 0.0);
+            assert_eq!(replay.step().stage, 4);
+            assert_eq!(fw.motor_release_count(), 0);
+            assert_eq!(fw.brake_current_command_count(), 0);
+        }
+        for _ in 0..125 {
+            replay.sample(false);
+            assert_eq!(replay.step().stage, 4);
+            assert_eq!(fw.motor_release_count(), 0);
+            assert_eq!(fw.brake_current_command_count(), 0);
+        }
+        let drive_commands = fw.current_command_count();
         replay.sample(false);
-        replay.step();
-    }
-    let commands = fw.current_command_count();
-    pintv_motion(&fw, -0.98);
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 7);
-    assert_eq!(fw.motor_release_count(), 1);
-    assert_duty_coasting(&fw, &package);
-
-    // Keep the sole rolling limit active through and beyond the deadline.
-    for _ in 0..130 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.stage, 7);
-        assert_eq!(event.current_count, commands);
-        assert_eq!(fw.brake_current_command_count(), 0);
-    }
-
-    pintv_motion(&fw, -0.45);
-    for _ in 0..40 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.current_count, commands);
-        assert_eq!(event.releases, 1);
-        assert_eq!(fw.brake_current_command_count(), 0);
-    }
-    assert_eq!(
-        trace_stop_reason(&package),
-        keel_protocol::StopReason::Duty.id()
-    );
-}
-
-#[test]
-fn positive_direction_duty_cut_coasts_without_delayed_braking() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_positive_motion(&fw, 0.45);
-    for _ in 0..12 {
-        replay.sample(false);
-        replay.step();
-    }
-    let commands = fw.current_command_count();
-    pintv_positive_motion(&fw, 0.98);
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 7);
-    assert_duty_coasting(&fw, &package);
-    for _ in 0..150 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.stage, 7);
-        assert_eq!(event.current_count, commands);
-        assert_eq!(fw.brake_current_command_count(), 0);
-    }
-    pintv_positive_motion(&fw, 0.45);
-    for _ in 0..40 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.current_count, commands);
-        assert_eq!(event.releases, 1);
-        assert_eq!(fw.brake_current_command_count(), 0);
+        let brake = replay.step();
+        assert_eq!(brake.stage, 13);
+        assert_eq!(brake.current_count, drive_commands);
+        assert_eq!(brake.releases, 0);
+        assert_eq!(fw.brake_current_command_count(), 1);
+        assert_eq!(
+            fw.commanded_brake_current().current(),
+            Current::from_amps(6.)
+        );
     }
 }
 
 #[test]
-fn duty_cut_at_the_dismount_deadline_releases_once_without_later_braking() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_motion(&fw, -0.45);
-    for _ in 0..125 {
-        replay.sample(false);
-        assert_eq!(replay.step().stage, 4);
-    }
-    let commands = fw.current_command_count();
-    pintv_motion(&fw, -0.98);
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 7);
-    assert_eq!(fw.motor_release_count(), 1);
-    assert_status_contains(&fw, &package, "stage=7");
-    assert_status_contains(&fw, &package, "last_limit=duty");
-    let trace_reply = package
-        .dispatch_app_data(b"KEEL\x02\x06")
-        .expect("trace request is accepted");
-    assert!(trace_reply.as_bytes().is_some());
-    pintv_motion(&fw, -0.45);
-    for _ in 0..150 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.current_count, commands);
-        assert_eq!(event.releases, 1);
-        assert_eq!(fw.brake_current_command_count(), 0);
+fn duty_fade_at_75_and_85_percent_keeps_full_moving_brake_authority() {
+    for speed in [-3., 3.] {
+        for magnitude in [0.75_f32, 0.85] {
+            let fw = firmware();
+            let package = fw.start_package::<Keel>().unwrap();
+            let mut replay = Replay::start(&fw, &package, Plot::Off);
+            replay.mount();
+            pintv_motion_at(&fw, speed, magnitude.copysign(speed));
+            for _ in 0..125 {
+                replay.sample(false);
+                assert_eq!(replay.step().stage, 4);
+                assert_eq!(fw.motor_release_count(), 0);
+                assert_eq!(fw.brake_current_command_count(), 0);
+            }
+            let drive_commands = fw.current_command_count();
+            replay.sample(false);
+            let brake = replay.step();
+            assert_eq!(brake.stage, 13);
+            assert_eq!(brake.current_count, drive_commands);
+            assert_eq!(brake.releases, 0);
+            assert_eq!(fw.brake_current_command_count(), 1);
+            assert_eq!(
+                fw.commanded_brake_current().current(),
+                Current::from_amps(6.)
+            );
+        }
     }
 }
 
 #[test]
-fn low_speed_duty_cut_releases_once_and_never_brakes_after_speed_recovers() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_slow_motion(&fw, -0.45);
-    for _ in 0..125 {
-        replay.sample(false);
-        replay.step();
-    }
-    let commands = fw.current_command_count();
-    pintv_slow_motion(&fw, -0.98);
-    replay.sample(false);
-    let cut = replay.step();
-    assert_eq!(cut.stage, 7);
-    assert_eq!(cut.releases, 1);
-    let trace_reply = package
-        .dispatch_app_data(b"KEEL\x02\x06")
-        .expect("trace request is accepted");
-    assert!(trace_reply.as_bytes().is_some());
-    pintv_motion(&fw, -0.45);
-    for _ in 0..150 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.current_count, commands);
-        assert_eq!(event.releases, 1);
-        assert_eq!(fw.brake_current_command_count(), 0);
-    }
-}
-
-#[test]
-fn voltage_after_duty_cut_cancels_braking_and_recovery_does_not_restart_output() {
+fn reduced_voltage_or_thermal_margin_vetoes_braking_without_a_retry() {
     use vescpkg_rs::{MosfetTemperature, MotorTemperature, Temperature};
 
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_motion(&fw, -0.45);
-    for _ in 0..12 {
+    for (volts, fet, motor) in [(46.5, 25., 25.), (59.8, 74., 25.)] {
+        let fw = firmware();
+        let package = fw.start_package::<Keel>().unwrap();
+        let mut replay = Replay::start(&fw, &package, Plot::Off);
+        replay.mount();
+        pintv_motion_at(&fw, -3., -0.85);
+        fw.set_input_voltage_and_temperatures(
+            InputVoltage::new(Voltage::from_volts(volts)),
+            MosfetTemperature::new(Temperature::from_degrees_celsius(fet)),
+            MotorTemperature::new(Temperature::from_degrees_celsius(motor)),
+        );
+        for _ in 0..125 {
+            replay.sample(false);
+            assert_eq!(replay.step().stage, 4);
+        }
+        assert_eq!(
+            package.with_state(|session| {
+                let reading = session.reading().unwrap();
+                reading.frame.pads == Pads::Released
+                    && matches!(reading.frame.protection, Protection::Available(_))
+                    && matches!(reading.brake_margin, BrakeMargin::Inhibited(_))
+            }),
+            Some(true)
+        );
+        let commands = fw.current_command_count();
         replay.sample(false);
-        replay.step();
-    }
-    let commands = fw.current_command_count();
-    pintv_motion(&fw, -0.98);
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 7);
-    assert_eq!(fw.motor_release_count(), 1);
-    assert_duty_coasting(&fw, &package);
-
-    fw.set_input_voltage_and_temperatures(
-        InputVoltage::new(Voltage::from_volts(44.)),
-        MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
-        MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
-    );
-    replay.sample(false);
-    let veto = replay.step();
-    assert_eq!(veto.current_count, commands);
-    assert_eq!(veto.releases, 1);
-    assert_eq!(fw.brake_current_command_count(), 0);
-    assert_status_contains(&fw, &package, "last_limit=under_voltage");
-    assert_eq!(
-        trace_stop_reason(&package),
-        keel_protocol::StopReason::Duty.id()
-    );
-
-    fw.set_input_voltage_and_temperatures(
-        InputVoltage::new(Voltage::from_volts(59.8)),
-        MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
-        MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
-    );
-    pintv_motion(&fw, -0.45);
-    for _ in 0..140 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.current_count, commands);
+        let stopped = replay.step();
+        assert_ne!(stopped.stage, 13);
+        assert_eq!(stopped.current_count, commands);
+        assert_eq!(fw.motor_release_count(), 1);
         assert_eq!(fw.brake_current_command_count(), 0);
-    }
-    assert_eq!(fw.motor_release_count(), 1);
-}
 
-#[test]
-fn simultaneous_duty_and_low_voltage_stop_keeps_the_specific_voltage_cause() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_motion(&fw, -0.45);
-    for _ in 0..12 {
-        replay.sample(false);
-        replay.step();
-    }
-    let commands = fw.current_command_count();
-    pintv_motion(&fw, -0.98);
-    fw.set_input_voltage_and_temperatures(
-        InputVoltage::new(Voltage::from_volts(44.)),
-        vescpkg_rs::MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
-        vescpkg_rs::MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
-    );
-    replay.sample(false);
-    let stopped = replay.step();
-    assert_eq!(stopped.stage, 7);
-    assert_eq!(stopped.current_count, commands);
-    assert_eq!(stopped.releases, 1);
-    assert_eq!(fw.brake_current_command_count(), 0);
-    assert_status_contains(&fw, &package, "last_limit=under_voltage");
-    assert_eq!(
-        trace_stop_reason(&package),
-        keel_protocol::StopReason::UnderVoltage.id()
-    );
-}
-
-#[test]
-fn brief_pad_pulse_starts_a_fresh_clear_pads_braking_interval() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_motion(&fw, -0.45);
-    for _ in 0..8 {
-        replay.sample(false);
-        replay.step();
-    }
-    replay.sample_pads(2.4, 0.0);
-    let recontact = replay.step();
-    assert_eq!(recontact.current_count, fw.current_command_count());
-    for _ in 0..11 {
-        replay.sample(false);
-        assert_eq!(replay.step().stage, 4);
-    }
-    let commands = fw.current_command_count();
-    pintv_motion(&fw, -0.98);
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 7);
-    assert_duty_coasting(&fw, &package);
-    pintv_motion(&fw, -0.45);
-    for _ in 12..125 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.current_count, commands);
-        assert_eq!(fw.brake_current_command_count(), 0);
-    }
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 13);
-    assert_eq!(fw.brake_current_command_count(), 1);
-    assert_eq!(
-        fw.commanded_brake_current().current(),
-        Current::from_amps(6.)
-    );
-}
-
-#[test]
-fn stale_coasting_worker_cancels_pending_braking_after_later_healthy_samples() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_motion(&fw, -0.45);
-    for _ in 0..12 {
-        replay.sample(false);
-        replay.step();
-    }
-    let commands = fw.current_command_count();
-    pintv_motion(&fw, -0.98);
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 7);
-    assert_duty_coasting(&fw, &package);
-
-    fw.fail_semaphore_timeout();
-    fw.advance_us(10_100);
-    let stale = replay.step();
-    assert_eq!(stale.stage, 5);
-    assert_eq!(stale.current_count, commands);
-    assert_eq!(fw.brake_current_command_count(), 0);
-    pintv_motion(&fw, -0.45);
-    for _ in 0..150 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.current_count, commands);
-        assert_eq!(fw.brake_current_command_count(), 0);
+        fw.set_input_voltage_and_temperatures(
+            InputVoltage::new(Voltage::from_volts(59.8)),
+            MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
+            MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
+        );
+        pintv_motion_at(&fw, -3., -0.45);
+        for _ in 0..150 {
+            replay.sample(false);
+            let event = replay.step();
+            assert_eq!(event.current_count, commands);
+            assert_eq!(event.releases, 1);
+            assert_eq!(fw.brake_current_command_count(), 0);
+        }
     }
 }
 
 #[test]
-fn reverse_direction_during_coasting_cancels_braking_after_direction_recovers() {
-    let fw = firmware();
-    let package = fw.start_package::<Keel>().unwrap();
-    let mut replay = Replay::start(&fw, &package, Plot::Off);
-    replay.mount();
-    pintv_motion(&fw, -0.45);
-    for _ in 0..12 {
-        replay.sample(false);
-        replay.step();
-    }
-    let commands = fw.current_command_count();
-    pintv_motion(&fw, -0.98);
-    replay.sample(false);
-    assert_eq!(replay.step().stage, 7);
-    assert_duty_coasting(&fw, &package);
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+fn simulated_free_spin_braking_slows_the_wheel_without_a_release_gap() {
+    use keel_sim::units::{Current as SimCurrent, Seconds};
+    use keel_sim::{CurrentAuthority, Drive, FiniteCurrent, MotorLag, TimeStep};
+    use vescpkg_rs::{ElectricalSpeed, InputCurrent, TotalMotorCurrent, VehicleSpeed};
 
-    pintv_positive_motion(&fw, 0.45);
-    replay.sample(false);
-    let reversed = replay.step();
-    assert_eq!(reversed.current_count, commands);
-    assert_eq!(fw.brake_current_command_count(), 0);
-    pintv_motion(&fw, -0.45);
-    for _ in 0..150 {
-        replay.sample(false);
-        let event = replay.step();
-        assert_eq!(event.current_count, commands);
-        assert_eq!(fw.brake_current_command_count(), 0);
+    let mut prior_handoff_erpm: Option<f64> = None;
+    for direction in [-1.0_f64, 1.0] {
+        let fw = firmware();
+        let package = fw.start_package::<Keel>().unwrap();
+        let mut replay = Replay::start(&fw, &package, Plot::Off);
+        let pitch = Angle::from_degrees(-3. * direction as f32);
+        let half_pitch = 0.5 * pitch.as_radians();
+        fw.set_imu_orientation(vescpkg_rs::ImuOrientation::from_quaternion(
+            vescpkg_rs::ImuQuaternion::from_components(
+                vescpkg_rs::ImuQuaternionW::new(half_pitch.cos()),
+                vescpkg_rs::ImuQuaternionX::new(0.0),
+                vescpkg_rs::ImuQuaternionY::new(half_pitch.sin()),
+                vescpkg_rs::ImuQuaternionZ::new(0.0),
+            ),
+        ));
+        let static_imu = static_tilt_imu_sample(pitch);
+        replay.mount_with_imu(static_imu);
+
+        let board = keel_core::ride::BoardParams::pint();
+        let radius = f64::from(board.radius_m());
+        let pole_pairs = f64::from(board.pole_pairs());
+        let wheel_inertia = f64::from(board.wheel_inertia_kg_m2());
+        let torque_per_amp = f64::from(board.kt_nm_per_a());
+        let dt = TimeStep::try_new(Seconds::from_seconds(0.002)).unwrap();
+        let lag = MotorLag::try_new(Seconds::from_seconds(0.04)).unwrap();
+        let mut drive = Drive::<0>::default();
+        let mut speed = direction * 0.25;
+        let mut iq = 0.0_f64;
+
+        let publish = |speed: f64, iq: f64| {
+            let rpm = speed * pole_pairs * 60. / (core::f64::consts::TAU * radius);
+            let motor_voltage = torque_per_amp * speed / radius + iq * 0.05;
+            fw.set_runtime_motor(
+                ElectricalSpeed::new(Rpm::from_revolutions_per_minute(rpm as f32)),
+                VehicleSpeed::new(Speed::from_meters_per_second(speed as f32)),
+                TotalMotorCurrent::new(Current::from_amps(iq as f32)),
+                InputCurrent::new(Current::from_amps(iq as f32)),
+                DutyCycle::new(SignedRatio::clamped((motor_voltage / 58.) as f32)),
+            );
+        };
+        let advance = |drive: &mut Drive<0>, speed: &mut f64, iq: &mut f64, request: f64| {
+            let omega = *speed / radius;
+            let back_emf = (torque_per_amp * omega).abs();
+            let current_limit = if request * *speed < 0. {
+                55.
+            } else {
+                ((58. - back_emf) / 0.05).clamp(0., 55.)
+            };
+            let authority =
+                CurrentAuthority::symmetric(SimCurrent::from_amps(current_limit)).unwrap();
+            let requested = FiniteCurrent::try_new(SimCurrent::from_amps(request)).unwrap();
+            let delivered = drive.advance(requested, authority, dt, lag);
+            let acceleration = delivered.mean().as_amps() * torque_per_amp * radius / wheel_inertia;
+            *speed += acceleration * 0.002;
+            *iq = delivered.end().as_amps();
+        };
+
+        publish(speed, iq);
+        for _ in 0..125 {
+            replay.sample_pads_with_imu(0.0, 0.0, static_imu);
+            assert_eq!(replay.step().stage, 4);
+            assert_eq!(fw.motor_release_count(), 0);
+            advance(
+                &mut drive,
+                &mut speed,
+                &mut iq,
+                f64::from(fw.commanded_current().current().as_amps()),
+            );
+            publish(speed, iq);
+        }
+        replay.sample_pads_with_imu(0.0, 0.0, static_imu);
+        let handoff = replay.step();
+        assert_eq!(handoff.stage, 13);
+        assert!(fw.brake_current_command_count() > 0);
+        assert_eq!(fw.motor_release_count(), 0);
+
+        let handoff_speed = speed.abs();
+        assert!(
+            handoff_speed > 0.01,
+            "wheel was not moving at handoff: {speed}"
+        );
+        let handoff_erpm = speed * pole_pairs * 60. / (core::f64::consts::TAU * radius);
+        assert!(handoff_erpm * direction > 0.);
+        if let Some(prior) = prior_handoff_erpm {
+            assert!(handoff_erpm * prior < 0.);
+        }
+        prior_handoff_erpm = Some(handoff_erpm);
+        let handoff_duty = (torque_per_amp * speed / radius + iq * 0.05) / 58.;
+        let mut duty_count = fw.duty_command_count();
+        let mut reached_idle_parking = false;
+        let mut parking_after_steps = 0;
+        for step in 0..20_000 {
+            replay.sample_pads_with_imu(0.0, 0.0, static_imu);
+            let prior_brake_count = fw.brake_current_command_count();
+            let event = replay.step();
+            assert_eq!(event.releases, 0);
+            let speed_before = speed.abs();
+            let previous_duty_count = duty_count;
+            duty_count = fw.duty_command_count();
+            let braking = duty_count == previous_duty_count;
+            if braking {
+                assert_eq!(fw.brake_current_command_count(), prior_brake_count + 1);
+                let signed_brake =
+                    -speed.signum() * f64::from(fw.commanded_brake_current().current().as_amps());
+                advance(&mut drive, &mut speed, &mut iq, signed_brake);
+            } else {
+                reached_idle_parking = true;
+                parking_after_steps = step;
+                assert!(
+                    speed.abs() < 0.05,
+                    "parking duty began above 50 ERPM: {speed}"
+                );
+                break;
+            }
+            publish(speed, iq);
+            if braking {
+                assert!(speed.abs() <= speed_before + 0.05);
+            }
+        }
+        assert!(
+            reached_idle_parking,
+            "firmware mock never received idle parking duty"
+        );
+        assert!(
+            speed.abs() < handoff_speed,
+            "braking did not reduce wheel speed"
+        );
+        std::println!(
+            "direction={direction:+} handoff_erpm={handoff_erpm:+.1} handoff_duty={handoff_duty:+.3} parking_after_ms={:.1}",
+            f64::from(parking_after_steps) * 2.0,
+        );
+        assert_eq!(fw.motor_release_count(), 0);
+
+        for _ in 0..501 {
+            publish(0., 0.);
+            replay.sample(false);
+            let event = replay.step();
+            assert_eq!(event.releases, 0);
+        }
+        assert_eq!(
+            package.with_state(|session| session.control.stage()),
+            Some(8)
+        );
     }
 }

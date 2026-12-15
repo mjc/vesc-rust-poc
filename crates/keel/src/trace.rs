@@ -80,7 +80,7 @@ pub(crate) const fn limit_code(reason: RollingLimit) -> u8 {
         RollingLimit::MotorTemperature => keel_protocol::StopReason::MotorTemperature.id(),
         RollingLimit::FetTemperature => keel_protocol::StopReason::FetTemperature.id(),
         RollingLimit::Supply => keel_protocol::StopReason::Supply.id(),
-        RollingLimit::Duty(_) => keel_protocol::StopReason::Duty.id(),
+        RollingLimit::Duty => keel_protocol::StopReason::Duty.id(),
         RollingLimit::Unloaded => keel_protocol::StopReason::Unloaded.id(),
         RollingLimit::Bounds => keel_protocol::StopReason::Bounds.id(),
         RollingLimit::RequestedCurrent => keel_protocol::StopReason::RequestedCurrent.id(),
@@ -338,6 +338,128 @@ mod limit_code_tests {
             (RollingLimit::Bms, keel_protocol::StopReason::Bms),
         ] {
             assert_eq!(limit_code(limit), expected.id());
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the complete protocol-to-label mapping in one focused assertion"
+    )]
+    fn rolling_limit_labels_match_protocol_stop_reason_names() {
+        for (limit, reason, label, protocol_name) in [
+            (
+                RollingLimit::Invalid,
+                keel_protocol::StopReason::Invalid,
+                b"invalid".as_slice(),
+                "invalid",
+            ),
+            (
+                RollingLimit::Firmware,
+                keel_protocol::StopReason::Firmware,
+                b"firmware".as_slice(),
+                "firmware",
+            ),
+            (
+                RollingLimit::OutputDisabled,
+                keel_protocol::StopReason::OutputDisabled,
+                b"output_disabled".as_slice(),
+                "output_disabled",
+            ),
+            (
+                RollingLimit::Calibration,
+                keel_protocol::StopReason::Calibration,
+                b"calibration".as_slice(),
+                "calibration",
+            ),
+            (
+                RollingLimit::ImuInitializing,
+                keel_protocol::StopReason::ImuInitializing,
+                b"imu_initializing".as_slice(),
+                "imu_initializing",
+            ),
+            (
+                RollingLimit::Traction,
+                keel_protocol::StopReason::Traction,
+                b"traction".as_slice(),
+                "traction",
+            ),
+            (
+                RollingLimit::UnderVoltage,
+                keel_protocol::StopReason::UnderVoltage,
+                b"under_voltage".as_slice(),
+                "under_voltage",
+            ),
+            (
+                RollingLimit::OverVoltage,
+                keel_protocol::StopReason::OverVoltage,
+                b"over_voltage".as_slice(),
+                "over_voltage",
+            ),
+            (
+                RollingLimit::MotorTemperature,
+                keel_protocol::StopReason::MotorTemperature,
+                b"motor_temp".as_slice(),
+                "motor_temperature",
+            ),
+            (
+                RollingLimit::FetTemperature,
+                keel_protocol::StopReason::FetTemperature,
+                b"fet_temp".as_slice(),
+                "fet_temperature",
+            ),
+            (
+                RollingLimit::Supply,
+                keel_protocol::StopReason::Supply,
+                b"supply".as_slice(),
+                "supply",
+            ),
+            (
+                RollingLimit::Bounds,
+                keel_protocol::StopReason::Bounds,
+                b"bounds".as_slice(),
+                "bounds",
+            ),
+            (
+                RollingLimit::RequestedCurrent,
+                keel_protocol::StopReason::RequestedCurrent,
+                b"requested_current".as_slice(),
+                "requested_current",
+            ),
+            (
+                RollingLimit::HandtestCurrent,
+                keel_protocol::StopReason::HandtestCurrent,
+                b"handtest_current".as_slice(),
+                "handtest_current",
+            ),
+            (
+                RollingLimit::BrakeAuthority,
+                keel_protocol::StopReason::BrakeAuthority,
+                b"brake_authority".as_slice(),
+                "brake_authority",
+            ),
+            (
+                RollingLimit::Bms,
+                keel_protocol::StopReason::Bms,
+                b"bms".as_slice(),
+                "bms",
+            ),
+            (
+                RollingLimit::Unloaded,
+                keel_protocol::StopReason::Unloaded,
+                b"unloaded".as_slice(),
+                "unloaded",
+            ),
+            (
+                RollingLimit::Duty,
+                keel_protocol::StopReason::Duty,
+                b"duty".as_slice(),
+                "duty",
+            ),
+        ] {
+            assert_eq!(limit.name(), label);
+            assert_eq!(reason.as_str(), protocol_name);
+            assert_eq!(limit_code(limit), reason.id());
         }
     }
 }
