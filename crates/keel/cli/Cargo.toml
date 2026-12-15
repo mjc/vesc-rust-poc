@@ -18,5 +18,5 @@ vescpkg-client = { path = "../../vescpkg-client", features = ["cli"] }
 vescpkg-rs-units = { path = "../../vescpkg-rs-units" }
 
 [dev-dependencies]
-cargo-vescpkg = { path = "../../cargo-vescpkg", default-features = false }
+cargo-vescpkg = { path = "../../cargo-vescpkg", features = ["cli"] }
 tempfile = "3"

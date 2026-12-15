@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+pub use crate::digest::sha256_hex;
 use crate::package_wire::{PackageField, WireError, parse_vescpkg};
 
 /// Rendering mode for an embedded QML App UI.

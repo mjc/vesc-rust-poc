@@ -563,7 +563,12 @@ pub(crate) fn qml_compress(
         .map_err(|error| PackageInstallError::Io(error.to_string()))
 }
 
-pub(crate) fn qml_uncompress(data: &[u8]) -> Result<String, PackageInstallError> {
+/// Decode a length-prefixed, compressed QML readback, including the VESC imports.
+///
+/// # Errors
+///
+/// Returns an error for invalid framing, oversized output, corrupt data or invalid UTF-8.
+pub fn qml_uncompress(data: &[u8]) -> Result<String, PackageInstallError> {
     let Some((prefix, compressed)) = data.split_first_chunk::<4>() else {
         return Err(PackageInstallError::Device(
             "QML payload is shorter than the 4-byte qCompress length prefix".to_owned(),

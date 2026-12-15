@@ -36,3 +36,13 @@ VESCPKG_REPORT_STACK=1 cargo run --locked -p cargo-vescpkg -- size-report -p kee
 ```
 
 Set `KEEL_PRINT_REPLAY=1` for the ordered event trace. Stack estimates cover package call chains visible in the ARM disassembly. Indirect firmware calls can consume additional stack.
+
+## Check package replacement on the host
+
+Run `cargo test --locked -p vescpkg-keel --test replacement -- --nocapture` from the workspace root. It builds both release archives, prints their SHA-256 digests and uses simulated flash. It compares the uploaded Lisp and native payload, QML source and fullscreen flag after each complete install. It also interrupts each upload halfway and restores the original Float Out Boy archive. The identity and digest checks belong to this test fixture.
+
+Run `cargo test --locked -p keel --lib interrupted_keel_saves` to exercise each possible write interruption in the 64-byte Keel settings record. Keel uses custom EEPROM words 112–127. The current Float Out Boy image occupies words 0–79. If a save fails after Keel has cleared the signature, Keel falls back to firmware calibration on restart. Retrying a save requires the intended settings.
+
+Reinstalling an archive replaces the package code and UI. It cannot restore a changed firmware configuration or another package's saved settings. Those require independent backups and recovery. Keep the original archives and their digests. An interrupted transfer can leave mismatched code and UI.
+
+The host tests never connect to a board. Physical qualification requires separate authorization and a stationary check of controller identity, package and UI, settings readback and fault state before any ride evaluation. Use a setup that prevents motor output for diagnostics. The normal Keel release can drive the motor.
