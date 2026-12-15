@@ -143,6 +143,38 @@ fn parses_deny_panic_package_metadata() {
 }
 
 #[test]
+fn package_audit_policy_is_shared_between_build_and_cli_overrides() {
+    let package = PackageMetadata {
+        id: "fixture".to_owned(),
+        name: "fixture".to_owned(),
+        target_name: "fixture".to_owned(),
+        version: "0.1.0".to_owned(),
+        display_name: "Fixture".to_owned(),
+        payload_kind: PayloadKind::Binary,
+        qml_fullscreen: false,
+        audit_builtins: true,
+        deny_panic: false,
+    };
+
+    assert_eq!(
+        package.audit_options(None, false),
+        crate::elf_audit::AuditOptions {
+            audit_builtins: true,
+            strict_writable_and_got: true,
+            deny_panic: false,
+        }
+    );
+    assert_eq!(
+        package.audit_options(Some(false), true),
+        crate::elf_audit::AuditOptions {
+            audit_builtins: false,
+            strict_writable_and_got: true,
+            deny_panic: true,
+        }
+    );
+}
+
+#[test]
 fn selects_a_staticlib_package_from_cargo_metadata() {
     let metadata = json!({
         "packages": [{

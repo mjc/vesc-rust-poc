@@ -67,6 +67,20 @@ struct PackageMetadata {
     deny_panic: bool,
 }
 
+impl PackageMetadata {
+    fn audit_options(
+        &self,
+        audit_builtins_override: Option<bool>,
+        deny_panic_override: bool,
+    ) -> crate::elf_audit::AuditOptions {
+        crate::elf_audit::AuditOptions {
+            audit_builtins: audit_builtins_override.unwrap_or(self.audit_builtins),
+            strict_writable_and_got: self.audit_builtins,
+            deny_panic: deny_panic_override || self.deny_panic,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct VescPackageMetadata {
     name: Option<String>,
@@ -135,14 +149,7 @@ pub(crate) fn build_package_artifacts_with_metadata_and_dirs(
         &package,
         dirs.nested_cargo_target_dir.as_deref(),
     )?;
-    crate::elf_audit::audit_elf_path(
-        &artifacts.elf,
-        crate::elf_audit::AuditOptions {
-            audit_builtins: package.audit_builtins,
-            strict_writable_and_got: package.audit_builtins,
-            deny_panic: package.deny_panic,
-        },
-    )?;
+    crate::elf_audit::audit_elf_path(&artifacts.elf, package.audit_options(None, false))?;
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
     let target_root = match &dirs.artifact_target_dir {
@@ -681,15 +688,7 @@ pub(crate) fn audit_built_package_elf(
         &package.name,
         &options,
     );
-    let check_builtins = audit_builtins.unwrap_or(package.audit_builtins);
-    crate::elf_audit::audit_elf_path(
-        &elf_path,
-        crate::elf_audit::AuditOptions {
-            audit_builtins: check_builtins,
-            strict_writable_and_got: package.audit_builtins,
-            deny_panic: deny_panic || package.deny_panic,
-        },
-    )?;
+    crate::elf_audit::audit_elf_path(&elf_path, package.audit_options(audit_builtins, deny_panic))?;
     Ok(elf_path)
 }
 
