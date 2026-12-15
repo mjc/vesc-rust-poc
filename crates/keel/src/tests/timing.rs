@@ -448,6 +448,47 @@ fn publish_and_take_step(rig: &mut Rig, protection: Protection) -> (Job, SystemI
 }
 
 #[test]
+fn late_contact_stop_releases_output_before_the_next_sample() {
+    for mode in [ArmedMode::Handtest, ArmedMode::Ride] {
+        let mut rig = Rig::default();
+        match mode {
+            ArmedMode::Handtest => rig.arm(),
+            ArmedMode::Ride => rig.arm_ride(),
+        }
+        rig.run(60, Pads::Released);
+        rig.run(90, Pads::Both);
+        rig.run(125, Pads::Released);
+        assert!(rig.session.is_driving());
+        assert!(rig.session.control.issued().abs() > Current::ZERO);
+        let calls = rig.motor.calls.get();
+        let protection = rig.input.protection;
+        let (job, now) = publish_and_take_step(&mut rig, protection);
+        let decision = rig.worker.solve(&job, now);
+        assert_eq!(decision, Decision::Stopped(Stop::Contact));
+        rig.session.finish(
+            &job,
+            decision,
+            now.wrapping_add(TickDuration::from_ticks(16)),
+            VescSeconds::from_seconds(0.0016),
+            Diagnostics::default(),
+            &rig.motor,
+        );
+        assert_eq!(rig.motor.releases.get(), 1, "{mode:?}");
+        assert_eq!(
+            rig.session.control.stage(),
+            IdleStage::Stopped(Stop::Contact).code()
+        );
+        rig.run(160, Pads::Both);
+        assert!(!rig.session.is_driving());
+        assert_eq!(rig.motor.calls.get(), calls);
+        assert_eq!(rig.motor.releases.get(), 1);
+        rig.run(60, Pads::Released);
+        rig.run(90, Pads::Both);
+        assert!(rig.session.is_driving());
+    }
+}
+
+#[test]
 fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     let mut rig = Rig::engaged();
     assert!(rig.session.control.issued().abs() > Current::ZERO);

@@ -341,36 +341,32 @@ impl Rolling {
     /// controller history. A new engagement needs fresh evidence of release.
     /// Margin runs from one in ordinary riding to zero at a warning limit.
     pub fn tick(&mut self, f: Frame, now: SystemInstant, margin: Ratio) -> Decision {
-        match f.protection {
+        let result = match f.protection {
             Protection::Unloaded => self.advance_unloaded(f, now),
-            Protection::Available(_) | Protection::Blocked => match self.advance(f, now, margin) {
-                Ok(result) => result,
-                Err(reason) => {
-                    let cleared = self.session.controller.cleared();
-                    *self = Self::with_ride(cleared);
-                    Decision::Stopped(reason)
-                }
-            },
+            Protection::Available(_) | Protection::Blocked => self.advance(f, now, margin),
+        };
+        match result {
+            Ok(decision) => decision,
+            Err(reason) => {
+                *self = Self::with_ride(self.session.controller.cleared());
+                Decision::Stopped(reason)
+            }
         }
     }
 
-    fn advance_unloaded(&mut self, f: Frame, now: SystemInstant) -> Decision {
+    fn advance_unloaded(&mut self, f: Frame, now: SystemInstant) -> Result<Decision, Stop> {
         match self.session.phase {
             Phase::Engaged => {}
             Phase::Locked | Phase::Releasing(_) | Phase::Ready | Phase::Settling(_) => {
-                return Decision::Stopped(Stop::Limits);
+                return Err(Stop::Limits);
             }
         }
-        if let Err(reason) = self.validate_timing(f.acquired, f.sample.dt, now) {
-            *self = Self::with_ride(self.session.controller.cleared());
-            return Decision::Stopped(reason);
-        }
+        self.validate_timing(f.acquired, f.sample.dt, now)?;
         let since = *self.unloaded_since.get_or_insert(now);
         if now.wrapping_duration_since(since) >= timing::UNLOADED_HOLD {
-            *self = Self::with_ride(self.session.controller.cleared());
-            return Decision::Stopped(Stop::Limits);
+            return Err(Stop::Limits);
         }
-        Decision::Request(Current::ZERO)
+        Ok(Decision::Request(Current::ZERO))
     }
 
     /// Independent watchdog for a completely silent acquisition stream.

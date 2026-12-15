@@ -463,7 +463,14 @@ impl Session {
                 self.diagnostics = diagnostics;
                 self.apply_decision(&active, result, time, motor);
             }
-            Completion::TransientlyLateHold => {}
+            // A late proposal may be held back, but a decision that revokes
+            // output must still release the previous command.
+            Completion::TransientlyLateHold => match result {
+                Decision::Request(_) => {}
+                Decision::Waiting | Decision::Ready | Decision::Settling | Decision::Stopped(_) => {
+                    self.apply_decision(&active, result, time, motor);
+                }
+            },
             Completion::Superseded => {
                 self.timing.stop = timing::Cause::Superseded;
                 self.lifecycle_stop(Stop::Timing, motor);

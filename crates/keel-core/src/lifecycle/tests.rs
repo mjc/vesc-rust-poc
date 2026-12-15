@@ -944,6 +944,39 @@ fn rolling_tolerates_two_timing_glitches_but_stops_on_third_or_long_gap() {
 }
 
 #[test]
+fn unload_during_settling_requires_fresh_pad_release() {
+    let mut runtime = Rolling::default();
+    let mut f = frame();
+    let mut tick = |f: &mut Frame| {
+        f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(20));
+        runtime.tick(*f, f.acquired, Ratio::FULL)
+    };
+    for _ in 0..55 {
+        tick(&mut f);
+    }
+    f.pads = Pads::Both;
+    for _ in 0..75 {
+        assert_eq!(tick(&mut f), Decision::Settling);
+    }
+    let available = f.protection;
+    f.protection = Protection::Unloaded;
+    assert_eq!(tick(&mut f), Decision::Stopped(Stop::Limits));
+    f.protection = available;
+    for _ in 0..160 {
+        assert_eq!(tick(&mut f), Decision::Waiting);
+    }
+    f.pads = Pads::Released;
+    for _ in 0..55 {
+        tick(&mut f);
+    }
+    f.pads = Pads::Both;
+    for _ in 0..75 {
+        assert_eq!(tick(&mut f), Decision::Settling);
+    }
+    assert!(matches!(tick(&mut f), Decision::Request(_)));
+}
+
+#[test]
 fn rolling_unloaded_grace_period_does_not_disarm_until_150_ms() {
     let (mut runtime, mut f) = rolling_engaged();
     f.sample.dt = VescSeconds::from_seconds(0.001);
