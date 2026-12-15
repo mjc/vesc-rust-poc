@@ -138,7 +138,7 @@ impl FirmwareVersionInfo {
         self.version
     }
 
-    /// Returns the firmware UUID bytes.
+    /// Returns the controller UUID bytes reported by firmware.
     #[must_use]
     pub fn uuid(&self) -> &[u8] {
         &self.uuid

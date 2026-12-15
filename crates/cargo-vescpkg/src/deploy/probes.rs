@@ -152,7 +152,7 @@ pub fn run_firmware_identity_probe(
     target: DeviceTarget,
 ) -> Result<FirmwareVersionInfo, VescClientError> {
     let mut session = open_vesc_session(target)?;
-    let result = session.firmware_version();
+    let result = session.confirm_fw_version();
     let disconnect = session.disconnect();
     match (result, disconnect) {
         (Err(error), _) => Err(error),

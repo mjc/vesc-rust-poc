@@ -65,7 +65,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `firmware-values` | compatibility alias | Same odometer and uptime read as `device firmware values`, retaining its existing flags |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
 | `device` | device operations | Group generic firmware, config, message, and QML operations; `device firmware` reads identity, setup values, and Lisp stats, with config, package-message, and QML commands in their own namespaces |
-| `device firmware identity` | read-only | Read the connected controller's hardware name, firmware version, and reported UUID |
+| `device firmware identity` | read-only | Read the connected controller's hardware name, firmware version, and controller UUID |
 | `device firmware values` | read-only | Read odometer and uptime from selective firmware setup values |
 | `device firmware lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
 | `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or request storage of the firmware app config |

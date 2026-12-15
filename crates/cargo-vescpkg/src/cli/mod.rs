@@ -123,7 +123,7 @@ struct DeviceFirmwareArgs {
 
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceFirmwareCommand {
-    /// Read hardware name, firmware version, and the reported firmware UUID.
+    /// Read hardware name, firmware version, and the reported controller UUID.
     Identity(DeviceArgs),
     /// Read odometer and uptime from firmware setup values.
     Values(DeviceArgs),

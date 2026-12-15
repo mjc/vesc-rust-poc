@@ -637,6 +637,26 @@ fn parse_args_groups_firmware_identity_values_and_lisp_stats() {
 }
 
 #[test]
+fn firmware_identity_help_names_the_controller_uuid() {
+    let mut cli = <super::Cli as clap::CommandFactory>::command();
+    cli.build();
+    let help = cli
+        .find_subcommand_mut("device")
+        .expect("device command")
+        .find_subcommand_mut("firmware")
+        .expect("firmware command")
+        .find_subcommand_mut("identity")
+        .expect("identity command")
+        .render_help()
+        .to_string();
+    let reference = include_str!("../../../../docs/cargo-vescpkg-command.md");
+
+    assert!(help.contains("controller UUID"), "{help}");
+    assert!(!help.contains("firmware UUID"), "{help}");
+    assert!(reference.contains("and controller UUID"));
+}
+
+#[test]
 fn parse_args_builds_a_read_only_firmware_imu_probe() {
     let command = parse_args(["cargo-vescpkg", "firmware-imu", "--device", "VESC BLE UART"])
         .expect("parse firmware IMU probe");

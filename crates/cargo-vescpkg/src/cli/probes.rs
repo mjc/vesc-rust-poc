@@ -111,7 +111,7 @@ pub(super) fn run_firmware_identity(command: DeviceArgs) -> ExitCode {
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>();
             println!(
-                "firmware identity: {hardware_name} {}.{} uuid={uuid}",
+                "firmware identity: {hardware_name} {}.{} controller_uuid={uuid}",
                 info.major(),
                 info.minor()
             );
