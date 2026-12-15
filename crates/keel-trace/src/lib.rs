@@ -171,88 +171,7 @@ pub fn read_trace_csv(input: &str) -> Result<TraceSnapshot, TraceCsvError> {
         let columns = header
             .as_deref()
             .ok_or_else(|| TraceCsvError::new("Keel trace CSV is missing its header"))?;
-        let values = line.split(',').map(str::trim).collect::<Vec<_>>();
-        if values.len() != columns.len() {
-            return Err(TraceCsvError::new(format!(
-                "line {}: expected {} columns, found {}",
-                line_index + 1,
-                columns.len(),
-                values.len()
-            )));
-        }
-
-        let value = |name: &str| -> Option<&str> {
-            columns
-                .iter()
-                .position(|column| *column == name)
-                .and_then(|index| values.get(index).copied())
-        };
-        let number = |name: &str| -> Result<f32, TraceCsvError> {
-            let raw = value(name).ok_or_else(|| TraceCsvError::new(format!("missing {name}")))?;
-            let parsed = raw.parse::<f32>().map_err(|_| {
-                TraceCsvError::new(format!("line {}: invalid {name} `{raw}`", line_index + 1))
-            })?;
-            if !parsed.is_finite() {
-                return Err(TraceCsvError::new(format!(
-                    "line {}: {name} must be finite",
-                    line_index + 1
-                )));
-            }
-            Ok(parsed)
-        };
-        let optional_number = |name: &str| -> Result<Option<f32>, TraceCsvError> {
-            value(name)
-                .filter(|raw| !raw.is_empty())
-                .map(|raw| {
-                    let parsed = raw.parse::<f32>().map_err(|_| {
-                        TraceCsvError::new(format!(
-                            "line {}: invalid {name} `{raw}`",
-                            line_index + 1
-                        ))
-                    })?;
-                    if parsed.is_finite() {
-                        Ok(parsed)
-                    } else {
-                        Err(TraceCsvError::new(format!(
-                            "line {}: {name} must be finite",
-                            line_index + 1
-                        )))
-                    }
-                })
-                .transpose()
-        };
-
-        let time_ticks = parse_u32(
-            value("time_ticks")
-                .ok_or_else(|| TraceCsvError::new("missing required time_ticks column"))?,
-            "time_ticks",
-            line_index + 1,
-        )?;
-        let cmd_age_ticks = value("cmd_age_ticks")
-            .filter(|raw| !raw.is_empty())
-            .map(|raw| {
-                raw.parse::<u16>().map_err(|_| {
-                    TraceCsvError::new(format!(
-                        "line {}: invalid cmd_age_ticks `{raw}`",
-                        line_index + 1
-                    ))
-                })
-            })
-            .transpose()?
-            .filter(|age| *age != u16::MAX);
-        rows.push(DecodedTraceRow {
-            time_ticks,
-            dt_s: optional_number("dt_s")?,
-            cmd_age_ticks,
-            pitch_rad: number("pitch_rad")?,
-            rate_rad_s: number("rate_rad_s")?,
-            speed_mps: number("speed_mps")?,
-            erpm: number("erpm")?,
-            iq_a: number("iq_a")?,
-            cmd_a: number("cmd_a")?,
-            adc0_v: optional_number("adc0_v")?,
-            adc1_v: optional_number("adc1_v")?,
-        });
+        rows.push(parse_csv_row(line, line_index + 1, columns)?);
     }
 
     if header.is_none() {
@@ -273,6 +192,86 @@ pub fn read_trace_csv(input: &str) -> Result<TraceSnapshot, TraceCsvError> {
         stopped,
         stop_reason,
         rows,
+    })
+}
+
+fn parse_csv_row(
+    line: &str,
+    line_number: usize,
+    columns: &[&str],
+) -> Result<DecodedTraceRow, TraceCsvError> {
+    let values = line.split(',').map(str::trim).collect::<Vec<_>>();
+    if values.len() != columns.len() {
+        return Err(TraceCsvError::new(format!(
+            "line {line_number}: expected {} columns, found {}",
+            columns.len(),
+            values.len()
+        )));
+    }
+
+    let value = |name: &str| -> Option<&str> {
+        columns
+            .iter()
+            .position(|column| *column == name)
+            .and_then(|index| values.get(index).copied())
+    };
+    let number = |name: &str| -> Result<f32, TraceCsvError> {
+        let raw = value(name).ok_or_else(|| TraceCsvError::new(format!("missing {name}")))?;
+        let parsed = raw.parse::<f32>().map_err(|_| {
+            TraceCsvError::new(format!("line {line_number}: invalid {name} `{raw}`"))
+        })?;
+        if !parsed.is_finite() {
+            return Err(TraceCsvError::new(format!(
+                "line {line_number}: {name} must be finite"
+            )));
+        }
+        Ok(parsed)
+    };
+    let optional_number = |name: &str| -> Result<Option<f32>, TraceCsvError> {
+        value(name)
+            .filter(|raw| !raw.is_empty())
+            .map(|raw| {
+                let parsed = raw.parse::<f32>().map_err(|_| {
+                    TraceCsvError::new(format!("line {line_number}: invalid {name} `{raw}`"))
+                })?;
+                if parsed.is_finite() {
+                    Ok(parsed)
+                } else {
+                    Err(TraceCsvError::new(format!(
+                        "line {line_number}: {name} must be finite"
+                    )))
+                }
+            })
+            .transpose()
+    };
+
+    let time_ticks = parse_u32(
+        value("time_ticks")
+            .ok_or_else(|| TraceCsvError::new("missing required time_ticks column"))?,
+        "time_ticks",
+        line_number,
+    )?;
+    let cmd_age_ticks = value("cmd_age_ticks")
+        .filter(|raw| !raw.is_empty())
+        .map(|raw| {
+            raw.parse::<u16>().map_err(|_| {
+                TraceCsvError::new(format!("line {line_number}: invalid cmd_age_ticks `{raw}`"))
+            })
+        })
+        .transpose()?
+        .filter(|age| *age != u16::MAX);
+    Ok(DecodedTraceRow {
+        time_ticks,
+        dt_s: optional_number("dt_s")?,
+        cmd_age_ticks,
+        pitch_rad: number("pitch_rad")?,
+        rate_rad_s: number("rate_rad_s")?,
+        speed_mps: number("speed_mps")?,
+        erpm: number("erpm")?,
+        iq_a: number("iq_a")?,
+        cmd_a: number("cmd_a")?,
+        adc0_v: optional_number("adc0_v")?,
+        adc1_v: optional_number("adc1_v")?,
     })
 }
 
