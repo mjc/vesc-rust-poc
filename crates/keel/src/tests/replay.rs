@@ -421,3 +421,50 @@ fn measure_host_handler_work() {
     drop(replay);
     assert!(package.stop());
 }
+
+#[test]
+fn firmware_brake_refreshes_timeout_and_voltage_trip_releases_before_worker() {
+    use vescpkg_rs::{
+        DutyCycle, ElectricalSpeed, InputCurrent, MosfetTemperature, MotorTemperature,
+        TotalMotorCurrent, VehicleSpeed,
+    };
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    fw.set_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-12_265.)),
+        VehicleSpeed::new(Speed::from_meters_per_second(-11.346)),
+        TotalMotorCurrent::new(Current::ZERO),
+        InputCurrent::new(Current::ZERO),
+        DutyCycle::new(SignedRatio::clamped(-0.45)),
+    );
+    for _ in 0..125 {
+        replay.sample(false);
+        assert_eq!(replay.step().stage, 4);
+    }
+    let commands = fw.current_command_count();
+    for count in 1..=3 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.stage, 13);
+        assert_eq!(event.current_count, commands);
+        assert_eq!(event.releases, 1);
+        assert_eq!(fw.brake_current_command_count(), count);
+        assert_eq!(
+            fw.commanded_brake_current().current(),
+            Current::from_amps(6.)
+        );
+        assert_eq!(fw.reset_timeout_count(), commands + count);
+    }
+    fw.set_input_voltage_and_temperatures(
+        InputVoltage::new(Voltage::from_volts(70.)),
+        MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
+        MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
+    );
+    replay.sample(false);
+    assert_eq!(fw.motor_release_count(), 2);
+    assert_eq!(replay.step().stage, 7);
+    assert_eq!(fw.brake_current_command_count(), 3);
+    assert_eq!(fw.current_command_count(), commands);
+}

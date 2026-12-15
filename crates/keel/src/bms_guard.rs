@@ -90,6 +90,14 @@ pub(crate) struct BmsStatus {
 }
 
 impl BmsStatus {
+    pub(crate) const fn inhibits_braking(self) -> bool {
+        match self.availability {
+            BmsAvailability::Disabled => false,
+            BmsAvailability::Fresh(alerts) => !alerts.is_empty(),
+            BmsAvailability::Grace | BmsAvailability::TimedOut => true,
+        }
+    }
+
     pub(crate) const fn warning_flags(self) -> super::feedback::BmsWarningFlags {
         match self.availability {
             BmsAvailability::Fresh(alerts) => super::feedback::BmsWarningFlags {

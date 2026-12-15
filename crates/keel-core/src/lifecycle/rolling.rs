@@ -524,12 +524,16 @@ impl Rolling {
         Ok(UnengagedReady::Ready)
     }
 
+    /// Attitude envelope for both balancing and post-dismount braking.
+    #[must_use]
+    pub fn within_attitude_limits(pitch: Angle, roll: Angle) -> bool {
+        pitch.as_radians().abs() <= attitude::MAX_PITCH_RAD && roll.abs() <= attitude::MAX_ROLL
+    }
+
     fn advance_engaged(&mut self, frame: ValidatedRollingFrame) -> Result<Decision, Stop> {
         let s = frame.sample;
         let params = self.params();
-        if s.pitch.as_radians().abs() > attitude::MAX_PITCH_RAD
-            || frame.roll.abs() > attitude::MAX_ROLL
-        {
+        if !Self::within_attitude_limits(s.pitch, frame.roll) {
             return Err(Stop::Attitude);
         }
         let rotor_speed = Speed::from_meters_per_second(

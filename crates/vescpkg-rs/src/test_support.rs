@@ -1281,7 +1281,7 @@ impl FirmwareTest {
         input_current: crate::InputCurrent,
         duty_cycle: crate::DutyCycle,
     ) -> Self {
-        crate::test_ffi::set_runtime_motor(
+        self.set_runtime_motor(
             electrical_speed,
             vehicle_speed,
             motor_current,
@@ -1289,6 +1289,24 @@ impl FirmwareTest {
             duty_cycle,
         );
         self
+    }
+
+    /// Change the simulated motor telemetry between registered callback invocations.
+    pub fn set_runtime_motor(
+        &self,
+        electrical_speed: crate::ElectricalSpeed,
+        vehicle_speed: crate::VehicleSpeed,
+        motor_current: crate::TotalMotorCurrent,
+        input_current: crate::InputCurrent,
+        duty_cycle: crate::DutyCycle,
+    ) {
+        crate::test_ffi::set_runtime_motor(
+            electrical_speed,
+            vehicle_speed,
+            motor_current,
+            input_current,
+            duty_cycle,
+        );
     }
 
     #[must_use]

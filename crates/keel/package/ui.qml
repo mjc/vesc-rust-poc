@@ -33,7 +33,7 @@ Rectangle {
         values[0] <= 0.6 && values[1] <= 0.6 && Math.abs(values[3]) <= 70
     readonly property var states: ["Disarmed","Waiting for level and clear pads","Ready for both pads",
         "Checking contact","Balancing","Timing fault","Check sensors","Electrical or motion limit",
-        "Footpad released","Tilt limit","Speed limit","Output fault","Session ended"]
+        "Footpad released","Tilt limit","Speed limit","Output fault","Session ended","Braking after dismount"]
     color: "#0b1d23"
 
     function clear() {
@@ -236,7 +236,8 @@ Rectangle {
                         Text { text: modelData; color: root.ink; font.pixelSize: 16; Layout.fillWidth: true }
                         Text {
                             objectName: modelData.toLowerCase()
-                            text: root.live ? root.values[index].toFixed(index === 4 ? 0 : 2) +
+                            text: root.live && index === 6 && root.stage === 13 ? "Brake 6 A" :
+                                root.live ? root.values[index].toFixed(index === 4 ? 0 : 2) +
                                 [" V"," V","°","°"," ERPM"," A"," A"," V"][index] : "—"
                             color: index < 2 && root.live && root.values[index] >= 1.5 ? root.mint : root.ink
                             font.pixelSize: 16; font.bold: true

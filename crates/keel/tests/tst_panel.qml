@@ -65,6 +65,14 @@ TestCase {
         return data.buffer
     }
 
+    function test_braking_is_distinct_from_signed_drive() {
+        respond(2,13,321)
+        compare(panel.stage,13)
+        compare(findChild(panel,"command").text,"Brake 6 A")
+        respond(2,8,341)
+        compare(findChild(panel,"command").text,"0.00 A")
+    }
+
     function test_paired_angles_and_age() {
         var reply = respond(0,0,321)
         compare(findChild(panel,"pitch").text,"0.50°")

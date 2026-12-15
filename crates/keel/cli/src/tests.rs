@@ -366,6 +366,15 @@ fn decoders_reject_malformed_lengths_nonfinite_values_invalid_bytes_and_wrong_op
     assert!(decode_status(&sample_status_reply(true, 3, 0, 10)).is_err());
     assert!(decode_status(&sample_status_reply(true, 0, 13, 10)).is_err());
 
+    assert!(decode_status(&sample_status_reply(true, 2, 13, 10)).is_ok());
+    assert!(decode_status(&sample_status_reply(true, 2, 14, 10)).is_err());
+    let mut braking = sample_diagnostics_reply();
+    braking[6] = 2;
+    braking[7] = 13;
+    assert!(decode_diagnostics(&braking).is_ok());
+    braking[7] = 14;
+    assert!(decode_diagnostics(&braking).is_err());
+
     let mut bad_diag = sample_diagnostics_reply();
     bad_diag[48] = 1; // reserved byte
     assert!(decode_diagnostics(&bad_diag).is_err());

@@ -14,10 +14,12 @@ pub(crate) fn status_led_snapshot(
 ) -> leds::StatusLedSnapshot {
     let activity = match control {
         ControlState::Disarmed { .. } => leds::LedActivity::Disarmed,
-        ControlState::Driving { mode, .. } => leds::LedActivity::Driving {
-            ride_mode: mode == ArmedMode::Ride,
-            warning: warning_active,
-        },
+        ControlState::Driving { mode, .. } | ControlState::Braking { mode, .. } => {
+            leds::LedActivity::Driving {
+                ride_mode: mode == ArmedMode::Ride,
+                warning: warning_active,
+            }
+        }
         ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
             pad_left: reading.is_some_and(|reading| reading.adc[0] >= PAD_ACTIVE),
             pad_right: reading.is_some_and(|reading| reading.adc[1] >= PAD_ACTIVE),
@@ -71,6 +73,7 @@ impl Worker {
                     max_voltage: state.settings.max_voltage(),
                 }))
             }
+            ControlState::Braking { .. } => ServiceWork::Driving(None),
             ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. } => {
                 ServiceWork::Idle(state.begin_config_save())
             }
@@ -92,6 +95,7 @@ impl Worker {
                     self.shutdown_guard = fw.inputs().inhibit_shutdown().ok();
                 }
                 let Some(snapshot) = snapshot else {
+                    self.haptic.silence(fw.audio());
                     return Some(false);
                 };
                 let stamp = fw.clock().now();

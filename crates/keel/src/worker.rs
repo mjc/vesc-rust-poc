@@ -83,11 +83,31 @@ impl Worker {
             (1..=2, ControlState::Driving { .. }) => state
                 .transient_timing_faults
                 .saturating_add(u8::try_from(skipped).unwrap_or(u8::MAX)),
-            (_, ControlState::ArmedIdle { .. } | ControlState::Driving { .. }) => 3,
+            (
+                _,
+                ControlState::ArmedIdle { .. }
+                | ControlState::Driving { .. }
+                | ControlState::Braking { .. },
+            ) => 3,
         };
         if state.transient_timing_faults > 2 {
             state.timing.stop = timing::Cause::Skipped;
             state.lifecycle_stop(Stop::Timing, motor);
+            return None;
+        }
+        if reading.frame.pads == crate::Pads::Released
+            && matches!(
+                state.control,
+                ControlState::Driving { .. } | ControlState::Braking { .. }
+            )
+        {
+            if let Some(sample) = state.bms_sample.take() {
+                self.bms.record_sample(sample, time);
+            }
+            state.bms_brake_inhibited = self.bms.refresh(time).inhibits_braking();
+        }
+        if let ControlState::Braking { mode, brake } = state.control {
+            state.refresh_rundown(mode, brake, &reading, time, motor);
             return None;
         }
         Some(Job {
@@ -178,7 +198,11 @@ impl Worker {
                 );
             }
             session.record_worker_metrics(observed_hz, active_fault, events);
-            session.control.command().map(|_| fw.motor())
+            matches!(
+                session.control,
+                ControlState::Driving { .. } | ControlState::Braking { .. }
+            )
+            .then(|| fw.motor())
         })?;
         Some(())
     }

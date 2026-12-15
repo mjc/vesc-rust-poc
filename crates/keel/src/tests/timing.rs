@@ -457,6 +457,7 @@ fn late_contact_stop_releases_output_before_the_next_sample() {
         }
         rig.run(60, Pads::Released);
         rig.run(90, Pads::Both);
+        rig.input.sample.speed = Speed::from_meters_per_second(3.);
         rig.run(125, Pads::Released);
         assert!(rig.session.is_driving());
         assert!(rig.session.control.issued().abs() > Current::ZERO);
@@ -482,6 +483,8 @@ fn late_contact_stop_releases_output_before_the_next_sample() {
         assert!(!rig.session.is_driving());
         assert_eq!(rig.motor.calls.get(), calls);
         assert_eq!(rig.motor.releases.get(), 1);
+        assert_eq!(rig.motor.brakes.get(), 0);
+        rig.input.sample.speed = Speed::ZERO;
         rig.run(60, Pads::Released);
         rig.run(90, Pads::Both);
         assert!(rig.session.is_driving());

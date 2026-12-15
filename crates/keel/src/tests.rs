@@ -28,6 +28,8 @@ struct Recorder {
     peak: Cell<f32>,
     last: Cell<Option<f32>>,
     releases: Cell<u32>,
+    brakes: Cell<u32>,
+    brake_amps: Cell<f32>,
     fail: Cell<bool>,
 }
 impl Output for Recorder {
@@ -39,6 +41,15 @@ impl Output for Recorder {
             Err(OutputFailed)
         } else {
             self.last.set(Some(amps));
+            Ok(())
+        }
+    }
+    fn brake(&self, current: crate::braking::AuthorizedBrake) -> Result<(), OutputFailed> {
+        self.brakes.set(self.brakes.get() + 1);
+        self.brake_amps.set(current.current().current().as_amps());
+        if self.fail.get() {
+            Err(OutputFailed)
+        } else {
             Ok(())
         }
     }
@@ -121,6 +132,9 @@ impl Rig {
                 &self.motor,
             );
             let Some(job) = self.worker.take(&mut self.session, time, &self.motor) else {
+                if matches!(self.session.control, ControlState::Braking { .. }) {
+                    continue;
+                }
                 // A callback stop invalidates the frame before the worker sees it.
                 assert_ne!(
                     self.session.reading().unwrap().config_generation,
@@ -191,6 +205,7 @@ fn imu_sample_at_pitch_rate(degrees_per_second: f32) -> vescpkg_rs::ImuReadSampl
     )
 }
 
+mod braking;
 mod config;
 mod fault_replay;
 mod handtest;

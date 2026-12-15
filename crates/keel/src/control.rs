@@ -39,9 +39,21 @@ pub(super) enum IdleStage {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ControlState {
-    Disarmed { challenge: Option<SystemInstant> },
-    ArmedIdle { mode: ArmedMode, stage: IdleStage },
-    Driving { mode: ArmedMode, command: Command },
+    Disarmed {
+        challenge: Option<SystemInstant>,
+    },
+    ArmedIdle {
+        mode: ArmedMode,
+        stage: IdleStage,
+    },
+    Driving {
+        mode: ArmedMode,
+        command: Command,
+    },
+    Braking {
+        mode: ArmedMode,
+        brake: crate::braking::Rundown,
+    },
 }
 
 impl Default for ControlState {
@@ -61,14 +73,16 @@ impl ControlState {
     pub(super) const fn mode(self) -> Option<ArmedMode> {
         match self {
             Self::Disarmed { .. } => None,
-            Self::ArmedIdle { mode, .. } | Self::Driving { mode, .. } => Some(mode),
+            Self::ArmedIdle { mode, .. }
+            | Self::Driving { mode, .. }
+            | Self::Braking { mode, .. } => Some(mode),
         }
     }
 
     pub(super) const fn command(self) -> Option<Command> {
         match self {
             Self::Driving { command, .. } => Some(command),
-            Self::ArmedIdle { .. } | Self::Disarmed { .. } => None,
+            Self::ArmedIdle { .. } | Self::Braking { .. } | Self::Disarmed { .. } => None,
         }
     }
 
@@ -82,6 +96,7 @@ impl ControlState {
             Self::Disarmed { .. } => 0,
             Self::ArmedIdle { stage, .. } => stage.code(),
             Self::Driving { .. } => 4,
+            Self::Braking { .. } => 13,
         }
     }
 
@@ -91,7 +106,8 @@ impl ControlState {
                 stage: IdleStage::Settling,
                 ..
             }
-            | Self::Driving { .. } => PanelAccess::Busy,
+            | Self::Driving { .. }
+            | Self::Braking { .. } => PanelAccess::Busy,
             Self::Disarmed { .. } | Self::ArmedIdle { .. } => PanelAccess::Available,
         }
     }

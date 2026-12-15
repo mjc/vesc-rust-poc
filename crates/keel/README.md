@@ -2,7 +2,11 @@
 
 Keel is a VESC direct-drive balance package. The release build produces `Keel-0.1.0.vescpkg` for installation on a compatible VESC.
 
-Keel starts armed in Ride mode on every load. It waits for clear pads and a stable mount before commanding the motor. A dismount releases output but leaves Ride armed. Closing the panel does not disarm the board.
+Keel starts armed in Ride mode on every load. It waits for clear pads and a stable mount before commanding the motor. A dismount ends balance control and leaves Ride armed. Closing the panel does not disarm the board.
+
+When both pads are clear after the contact delay and the wheel is still moving above the heel-lift threshold, Keel can request 6 A of braking for up to one second. This requires a fresh sample, full voltage, duty and temperature margin, and enough braking and regeneration authority. A protection trip releases the motor. Brake requests end on pad contact, low speed, reversal, lost authority or stale data. There is no parking hold.
+
+During braking, status stage 13 identifies the brake request. The signed drive command is zero. The frozen trace records the stop that ended balancing and the command in force at acquisition. It cannot show how quickly the wheel slowed afterward.
 
 ## Build and checks
 
