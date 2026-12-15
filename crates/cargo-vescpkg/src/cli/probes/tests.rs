@@ -27,6 +27,37 @@ fn custom_config_export_propagates_missing_parent_error() {
 }
 
 #[test]
+fn custom_config_export_persist_failure_preserves_directory_and_cleans_temp_file() {
+    let parent = tempfile::tempdir().expect("temporary export parent");
+    let destination = parent.path().join("destination");
+    std::fs::create_dir(&destination).expect("create destination directory");
+    let sentinel = destination.join("sentinel.txt");
+    let original = b"keep this file";
+    std::fs::write(&sentinel, original).expect("seed destination sentinel");
+
+    let error = super::write_custom_config_export(&destination, &[0xaa, 0xbb])
+        .expect_err("persisting a file over a non-empty directory must fail");
+
+    assert!(
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::IsADirectory | std::io::ErrorKind::AlreadyExists
+        ),
+        "unexpected persist error: {error}"
+    );
+    assert_eq!(
+        std::fs::read(&sentinel).expect("read destination sentinel"),
+        original
+    );
+    let parent_entries: Vec<_> = std::fs::read_dir(parent.path())
+        .expect("list export parent")
+        .map(|entry| entry.expect("parent entry").file_name())
+        .collect();
+    assert_eq!(parent_entries, [std::ffi::OsString::from("destination")]);
+}
+
+#[cfg(unix)]
+#[test]
 fn custom_config_export_replaces_a_symlink_without_changing_its_target() {
     let directory = tempfile::tempdir().expect("temporary export directory");
     let target = directory.path().join("target.bin");
