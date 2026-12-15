@@ -604,10 +604,11 @@ pub use imu::{
     ImuReadCallbackLease, ImuReadHandler, ImuReadiness, ReadyFirmwareImu,
     register_imu_read_callback,
 };
-pub use init::{PackageStart, PackageStartError, StatefulPackageStart, VescPackage};
+pub use init::{PackageStart, PackageStartError, ServiceStatus, StatefulPackageStart, VescPackage};
 pub use motor::{
     DirectionalCurrentLimits, FirmwareMotorOutput, FirmwareMotorTelemetry, MotorCommandError,
-    MotorOutput, MotorReleaseOutcome, MotorTelemetry, current_limit_saturation,
+    MotorCommandSession, MotorOutput, MotorReleaseOutcome, MotorSessionError, MotorTelemetry,
+    current_limit_saturation,
 };
 pub use nvm::{Nvm, NvmCapacity, NvmEffects, NvmError, NvmOffset};
 #[cfg(feature = "alloc")]
@@ -694,12 +695,13 @@ pub mod prelude {
         FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs, FromLispValue,
         GraphHandle, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
         HapticStrengthCurve, HapticStrengthCurveError, Imu, InitializedPlot, InputsEffects,
-        IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue, MotorOutput, MotorTelemetry,
+        IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue, MotorCommandError,
+        MotorCommandSession, MotorOutput, MotorReleaseOutcome, MotorSessionError, MotorTelemetry,
         NvmEffects, PackageStart, PackageStartError, PackageStopDisposition, PacketWriter,
         PersistedLoadOutcome, PersistedValue, Plot, PlotError, ReadToken, RecordingWindow,
         RecordingWindowError, SampleRateTracker, SampleRateTrackingPolicy,
-        SampleRateTrackingPolicyError, SelectedGraph, SemaphoreWaitOutcome, SettingsMut,
-        SpawnThreadSpec, StaleReadToken, StaleWriteToken, StatefulCallbackContext,
+        SampleRateTrackingPolicyError, SelectedGraph, SemaphoreWaitOutcome, ServiceStatus,
+        SettingsMut, SpawnThreadSpec, StaleReadToken, StaleWriteToken, StatefulCallbackContext,
         StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart,
         StatefulTerminalHandler, StatefulTerminalRegistration, StatefulThread,
         StatelessFirmwareThread, StatelessThread, StatelessThreadContext, ThreadContext,
@@ -849,6 +851,10 @@ mod tests {
         let _: Option<CustomConfigScaledField<Angle>> = None;
         let _: Option<ConfigBytes<'_, 1>> = None;
         let _: Option<ConfigXml<'_>> = None;
+        let _: Option<MotorCommandSession> = None;
+        let _: Option<MotorSessionError> = None;
+        let _: Option<MotorReleaseOutcome> = None;
+        let _: Option<ServiceStatus<(), ()>> = None;
 
         assert_eq!(switch, BrakeSwitch::Released);
     }

@@ -15,8 +15,9 @@ pub(super) fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let compression = command.build.compression;
-    let package_path = match build_package(command.build) {
+    let plan = PackageBuildPlan::from_build_args(command.build);
+    let compression = plan.compression();
+    let package_path = match build_package(&plan) {
         Ok(package_path) => package_path,
         Err(error) => {
             eprintln!("control-loop-deploy build failed: {error}");
@@ -53,7 +54,8 @@ pub(super) fn run_control_loop_deploy(command: DeployArgs) -> ExitCode {
 }
 
 pub(super) fn run_deploy(command: DeployArgs) -> ExitCode {
-    let compression = command.build.compression;
+    let plan = PackageBuildPlan::from_build_args(command.build);
+    let compression = plan.compression();
     let device_target = match command.device.try_into_loopback_target() {
         Ok(target) => target,
         Err(error) => {
@@ -61,7 +63,7 @@ pub(super) fn run_deploy(command: DeployArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match build_package(command.build) {
+    match build_package(&plan) {
         Ok(package_path) => run_package_install_with_target(
             package_path,
             device_target,
@@ -77,7 +79,8 @@ pub(super) fn run_deploy(command: DeployArgs) -> ExitCode {
 }
 
 pub(super) fn run_build(args: BuildArgs) -> ExitCode {
-    match build_package(args) {
+    let plan = PackageBuildPlan::from_build_args(args);
+    match build_package(&plan) {
         Ok(path) => {
             println!("{}", path.display());
             ExitCode::SUCCESS
@@ -181,15 +184,15 @@ pub(super) fn run_size_report(args: SizeReportArgs) -> ExitCode {
                         return ExitCode::from(1);
                     }
                 };
-                let options = build::BuildOptions {
+                let plan = PackageBuildPlan::from_selection(
                     package,
                     manifest_path,
                     target,
                     profile,
                     features,
                     compression,
-                };
-                let paths = match build::resolve_package_artifacts(&root, &options, should_build) {
+                );
+                let paths = match plan.resolve_artifacts(&root, should_build) {
                     Ok(paths) => paths,
                     Err(error) => {
                         eprintln!("size-report failed: {error}");
@@ -243,20 +246,68 @@ pub(super) fn run_size_report(args: SizeReportArgs) -> ExitCode {
     }
 }
 
-fn build_package(args: BuildArgs) -> Result<PathBuf, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PackageBuildPlan {
+    options: build::BuildOptions,
+}
+
+impl PackageBuildPlan {
+    fn from_build_args(args: BuildArgs) -> Self {
+        Self::from_selection(
+            args.package,
+            args.manifest_path,
+            args.target,
+            args.profile,
+            args.features,
+            args.compression,
+        )
+    }
+
+    fn from_selection(
+        package: String,
+        manifest_path: Option<PathBuf>,
+        target: String,
+        profile: String,
+        features: Option<String>,
+        compression: crate::package_format::PackageCompression,
+    ) -> Self {
+        Self {
+            options: build::BuildOptions {
+                package,
+                manifest_path,
+                target,
+                profile,
+                features,
+                compression,
+            },
+        }
+    }
+
+    fn compression(&self) -> crate::package_format::PackageCompression {
+        self.options.compression
+    }
+
+    fn build(&self, root: &std::path::Path) -> Result<PathBuf, String> {
+        build::build_package(root, &self.options).map_err(|error| error.to_string())
+    }
+
+    fn resolve_artifacts(
+        &self,
+        root: &std::path::Path,
+        build_first: bool,
+    ) -> Result<build::PackageArtifactPaths, build::BuildError> {
+        build::resolve_package_artifacts(root, &self.options, build_first)
+    }
+}
+
+fn build_package(plan: &PackageBuildPlan) -> Result<PathBuf, String> {
     let root = std::env::current_dir()
         .map_err(|error| format!("failed to resolve current directory: {error}"))?;
-
-    let options = build::BuildOptions {
-        package: args.package,
-        manifest_path: args.manifest_path,
-        target: args.target,
-        profile: args.profile,
-        features: args.features,
-        compression: args.compression,
-    };
-    build::build_package(&root, &options).map_err(|error| error.to_string())
+    plan.build(&root)
 }
+
+#[cfg(test)]
+mod tests;
 
 pub(super) fn run_package_pack(command: &PackagePackArgs) -> ExitCode {
     match package_format::pack_vesc_package_from_descriptor_with_options(

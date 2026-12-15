@@ -18,13 +18,16 @@ Every device command accepts the same selectors:
   UART service or one of the loopback compatibility names;
 - `--device <name>`: require a case-insensitive BLE local-name match;
 - `--address <address>`: require a case-insensitive address match;
+- `--device <name> --address <address>`: require both the case-insensitive
+  BLE local-name and address to match;
 - `--usb`: auto-detect an attached USB VESC serial port;
 - `--port <path>`: open the specified serial device path directly (for example
   `/dev/cu.usbmodem303` or `/dev/ttyACM0`).
 
-`--address` wins when paired with `--device`. `--usb` and `--port` conflict
-with each other and with `--device` and `--address`. Prefer an explicit
-selector whenever more than one controller is nearby.
+`--device` and `--address` can be combined to disambiguate devices that share a
+name. `--usb` and `--port` conflict with each other and with either BLE
+selector. Prefer an explicit selector whenever more than one controller is
+nearby.
 
 ## Command inventory
 
@@ -43,6 +46,8 @@ This table is checked against the live Clap subcommand list by a unit test.
 
 | Command | Classification | What it does |
 | --- | --- | --- |
+| `extensions` | read-only host diagnostics | List `vescpkg-*` companions found on `PATH`, including the active executable, shadowed copies, and non-executable files; use `--json` for structured output |
+| `scan` | read-only | Discover nearby VESC BLE and USB serial devices; defaults to a 3-second scan and supports human, JSON, and JSONL output. `--probe-firmware` opts into connecting to every discovered device to query firmware identity |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
@@ -50,19 +55,10 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
 | `custom-app-data` | package-specific | Send decimal payload bytes to the installed package and wait for app-data |
-| `keel-status` | read-only, package-specific | Read Keel status and diagnostics, including named equilibrium and preview currents, from the installed Keel Balance package |
-| `keel-config` | package-specific | Read or update Keel Balance configuration; persist it as a signature-committed `KL02` EEPROM image when stationary, and auto-calibrate an uninitialized image from VESC motor settings (with no Float Out Boy import) |
-| `keel-trace` | package-specific | Export retained Keel Balance trace samples to CSV, using optional CCM data-recorder backing, and optionally resume the trace afterward |
 | `custom-config` | read-only | Fetch custom-config index 0 as raw bytes |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
 | `firmware-imu` | read-only or firmware-config-mutating | Read IMU gains, update them live, or update and store them |
-| `fob-log` | read-only, package-specific | Capture bounded Float Out Boy command 31 responses to stdout or a host CSV file |
-| `fob-trail-config` | read-only or package-config-mutating | Read or update Trail Feel companion config (`SetTrailConfig` saves to EEPROM when stopped) |
-| `fob-trail-log` | read-only, package-specific | Poll `TrailSessionInfo` and bounded `TrailTelemetry` frames into a decoded host CSV file |
-| `fob-trail-dump` | package-specific | Arm `TrailTuning` (Profile `1`, `--arm`, with optional `--decimation` and `--start`) CCM recorder, or download retained `TrailTuning` samples to CSV |
-| `fob-contact-log` | read-only, package-specific | Poll `TrailSessionInfo` and command `48` `TrailContactTelemetry` frames into CSV with an episode summary (works without CCM); streams and flushes each row incrementally, and can be scored offline with `cargo xtask fob-contact-score` |
-| `fob-contact-dump` | package-specific | Select `TrailContactInput` (Profile `2`) with optional trigger flags/holdoff, or download 54-byte CCM samples to `.ccm` or CSV (requires firmware CCM bit `31`) |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
 | `qml-read` | read-only | Read `COMM_FW_VERSION` QML/`hwConfCrc` metadata and `COMM_GET_QML_UI_APP`, verify `qUncompress`, and optionally dump (`-o`) or compare (`--vescpkg`) |
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |
@@ -70,6 +66,22 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `package-install` | package-mutating | Decode, validate, and install an existing `.vescpkg` file |
 | `erase-package` | package-mutating | Stop and erase installed package data |
 | `deploy` | package-mutating | Build the selected Cargo package and install the resulting artifact |
+
+`extensions` lists companion executables named `vescpkg-<namespace>` on
+`PATH`; pass `--json` for machine-readable output. An unknown single-word
+namespace runs the matching executable with the remaining arguments. For
+example, `cargo vescpkg sample --help` runs `vescpkg-sample --help`.
+
+For compatibility with older command names, an unknown `<namespace>-<subcmd>`
+command runs `vescpkg-<namespace> <subcmd> ...`. For example,
+`cargo vescpkg sample-deploy --device board` runs
+`vescpkg-sample deploy --device board`. If the companion is missing, the error
+names the executable and explains that it must be installed or added to `PATH`.
+
+Use `cargo vescpkg --local <namespace> <args...>` (also accepted after the
+`vescpkg` shim) to build and run the workspace binary target named
+`vescpkg-<namespace>`. `--local` requires a namespace and dispatches only to a
+matching target in the current Cargo workspace.
 
 ## Host-only build
 
@@ -131,6 +143,16 @@ separate from the descriptor and every asset used to build the archive.
 These commands require a reachable controller but do not change its package or
 firmware configuration:
 
+`cargo vescpkg scan` performs passive discovery by default. Pass
+`--probe-firmware` to open each discovered device, query its firmware identity,
+and disconnect. Probe failures leave the discovered device in the output and
+include the failing stage and detail. The probe can add connection and firmware
+response time to the scan, so use it when identity data is needed.
+
+```console
+cargo vescpkg scan --probe-firmware --format json
+```
+
 ```console
 cargo run -p cargo-vescpkg -- custom-config --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- firmware-values --device "Floatwheel PintV"
@@ -150,20 +172,9 @@ are filtered setup totals across controllers, unsuitable for measuring
 individual motor Iq. See the [Keel turn checks](../crates/keel-sim/README.md#check-a-board-recording)
 for timing and motion analysis.
 
-Package-specific read-only probes:
-
-```console
-cargo run -p cargo-vescpkg -- loopback --device "VESC BLE UART"
-cargo run -p cargo-vescpkg -- control-loop --device "VESC BLE UART"
-cargo run -p cargo-vescpkg -- fob-log
-cargo run -p cargo-vescpkg -- fob-log target/fob.csv --samples 100 --interval-ms 100 --device "Floatwheel PintV"
-```
-
-`fob-log` opens one session, requests Float Out Boy realtime command 31 for
-each sample, validates the package/command prefix, and writes host elapsed
-milliseconds plus the complete response bytes as CSV (to stdout when no output
-path is given, or to the specified file). It does not decode away unknown
-future fields.
+Package-specific commands are provided by companion executables. Use
+`cargo vescpkg extensions` to see which companions are available on `PATH`, or
+see the dispatch rules above to select a workspace build with `--local`.
 
 ## Restrained audio probe
 

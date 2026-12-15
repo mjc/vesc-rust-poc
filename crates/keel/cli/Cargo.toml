@@ -1,0 +1,20 @@
+[package]
+name = "vescpkg-keel"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Keel companion CLI and host release diagnostics."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+keel-protocol = { path = "../../keel-protocol" }
+serde_json = "1"
+vescpkg-client = { path = "../../vescpkg-client", features = ["cli"] }
+
+[dev-dependencies]
+cargo-vescpkg = { path = "../../cargo-vescpkg", default-features = false }
+tempfile = "3"

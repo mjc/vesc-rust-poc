@@ -184,23 +184,16 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 name = "cargo-vescpkg"
 version = "0.1.0"
 dependencies = [
- "btleplug",
  "clap",
  "flate2",
- "float-out-boy-protocol",
- "futures-util",
  "indicatif",
- "libc",
  "pulldown-cmark",
  "same-file",
  "serde_json",
- "serialport",
  "tempfile",
- "tokio",
- "uuid",
  "vesc-protocol",
  "vescpkg-build-support",
- "vescpkg-rs-units",
+ "vescpkg-client",
  "zopfli",
 ]
 
@@ -704,6 +697,7 @@ dependencies = [
  "cargo-vescpkg",
  "flate2",
  "keel-core",
+ "keel-protocol",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",
@@ -714,6 +708,13 @@ name = "keel-core"
 version = "0.1.0"
 dependencies = [
  "vescpkg-rs-units",
+]
+
+[[package]]
+name = "keel-protocol"
+version = "0.1.0"
+dependencies = [
+ "vesc-protocol",
 ]
 
 [[package]]
@@ -1490,11 +1491,27 @@ name = "vesc-protocol"
 version = "0.1.0"
 dependencies = [
  "no-panic",
+ "vescpkg-derive",
 ]
 
 [[package]]
 name = "vescpkg-build-support"
 version = "0.1.0"
+
+[[package]]
+name = "vescpkg-client"
+version = "0.1.0"
+dependencies = [
+ "btleplug",
+ "clap",
+ "futures-util",
+ "libc",
+ "serde_json",
+ "serialport",
+ "tokio",
+ "uuid",
+ "vesc-protocol",
+]
 
 [[package]]
 name = "vescpkg-derive"
@@ -1504,6 +1521,32 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "vescpkg-rs",
+]
+
+[[package]]
+name = "vescpkg-fob"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "float-out-boy-protocol",
+ "serde",
+ "serde_json",
+ "vesc-protocol",
+ "vescpkg-client",
+ "vescpkg-rs",
+ "vescpkg-rs-units",
+]
+
+[[package]]
+name = "vescpkg-keel"
+version = "0.1.0"
+dependencies = [
+ "cargo-vescpkg",
+ "clap",
+ "keel-protocol",
+ "serde_json",
+ "tempfile",
+ "vescpkg-client",
 ]
 
 [[package]]
@@ -1828,13 +1871,6 @@ checksum = "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52"
 [[package]]
 name = "xtask"
 version = "0.1.0"
-dependencies = [
- "float-out-boy-protocol",
- "serde",
- "serde_json",
- "vesc-protocol",
- "vescpkg-rs",
-]
 
 [[package]]
 name = "zlib-rs"

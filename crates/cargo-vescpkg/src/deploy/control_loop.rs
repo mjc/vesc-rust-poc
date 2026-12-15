@@ -5,7 +5,6 @@ use vesc_protocol::control_loop::{
     encode_status_command,
 };
 
-use super::probes::build_custom_app_data_packet;
 use crate::loopback::LoopbackTarget;
 use crate::package_install::PackageInstallError;
 use crate::package_transport::{BtlePackageInstallTransport, VescSession};
@@ -182,9 +181,9 @@ fn run_control_loop_on_session(
     progress: &mut impl FnMut(String),
 ) -> Result<ControlLoopProbeReport, ControlLoopProbeError> {
     progress("step fw-version-preflight: starting".to_owned());
-    session
-        .confirm_fw_version()
-        .map_err(ControlLoopProbeError::Transport)?;
+    session.confirm_fw_version().map_err(|error| {
+        ControlLoopProbeError::Transport(PackageInstallError::Device(error.detail().to_owned()))
+    })?;
     progress("step fw-version-preflight: received COMM_FW_VERSION ok".to_owned());
 
     let started = Instant::now();
@@ -290,14 +289,11 @@ fn send_control_loop_packet(
     session: &mut VescSession,
     payload: &[u8],
 ) -> Result<Vec<u8>, ControlLoopProbeError> {
-    session.clear_packet_state();
-    let wire = build_custom_app_data_packet(payload);
     session
-        .send_packet_bytes(&wire)
-        .map_err(ControlLoopProbeError::Transport)?;
-    session
-        .receive_custom_app_data(CONTROL_LOOP_RESPONSE_TIMEOUT)
-        .map_err(ControlLoopProbeError::Transport)
+        .app_data_exchange_with_timeout(payload, CONTROL_LOOP_RESPONSE_TIMEOUT)
+        .map_err(|error| {
+            ControlLoopProbeError::Transport(PackageInstallError::Device(error.detail().to_owned()))
+        })
 }
 
 #[cfg(test)]

@@ -25,27 +25,37 @@ pub(super) enum PanelRequest<'a> {
 
 impl<'a> PanelRequest<'a> {
     pub(super) fn parse(data: &'a [u8]) -> Option<Self> {
-        let action = data.strip_prefix(b"KEEL\x02")?;
-        match action {
-            [0] => Some(Self::Status),
-            [3] => Some(Self::Stop),
-            [4, a, b, c, d] => Some(Self::Arm {
-                mode: super::ArmedMode::Handtest,
-                token: TimestampTicks::from_ticks(u32::from_le_bytes([*a, *b, *c, *d])),
+        match keel_protocol::Request::parse(data).ok()? {
+            keel_protocol::Request::Status => Some(Self::Status),
+            keel_protocol::Request::Stop => Some(Self::Stop),
+            keel_protocol::Request::Timing => Some(Self::Timing),
+            keel_protocol::Request::Trace(request) => Some(Self::Trace(match request {
+                keel_protocol::TraceRequest::Summary => super::trace::TraceRequest::Summary,
+                keel_protocol::TraceRequest::Page { id, offset } => {
+                    super::trace::TraceRequest::Page {
+                        id,
+                        start: offset,
+                        count: 2,
+                    }
+                }
+                keel_protocol::TraceRequest::Resume { id } => {
+                    super::trace::TraceRequest::Resume { id }
+                }
+            })),
+            keel_protocol::Request::ConfigRead => Some(Self::ConfigRead),
+            keel_protocol::Request::Persistence => Some(Self::Persistence),
+            keel_protocol::Request::ConfigWrite { mode, payload } => Some(Self::ConfigWrite {
+                eq: mode.id(),
+                payload,
             }),
-            [5] => Some(Self::Timing),
-            [6..=8, ..] => Some(Self::Trace(super::trace::TraceRequest::parse(action)?)),
-            [9, a, b, c, d] => Some(Self::Arm {
-                mode: super::ArmedMode::Ride,
-                token: TimestampTicks::from_ticks(u32::from_le_bytes([*a, *b, *c, *d])),
+            keel_protocol::Request::Diagnostics => Some(Self::Diagnostics),
+            keel_protocol::Request::Arm { mode, token } => Some(Self::Arm {
+                mode: match mode {
+                    keel_protocol::ArmMode::Handtest => super::ArmedMode::Handtest,
+                    keel_protocol::ArmMode::Ride => super::ArmedMode::Ride,
+                },
+                token: TimestampTicks::from_ticks(token),
             }),
-            [10] => Some(Self::ConfigRead),
-            [11, eq, payload @ ..] if payload.len() == 49 => {
-                Some(Self::ConfigWrite { eq: *eq, payload })
-            }
-            [12] => Some(Self::Diagnostics),
-            [13] => Some(Self::Persistence),
-            _ => None,
         }
     }
 }
@@ -299,10 +309,12 @@ mod request_tests {
         );
         assert_eq!(PanelRequest::parse(b"KEEL\x02\x07\0\0\0\0\0"), None);
         let mut config = [0; 56];
-        config[..7].copy_from_slice(b"KEEL\x02\x0b\x03");
+        config[..7].copy_from_slice(b"KEEL\x02\x0b\x00");
         assert!(
-            matches!(PanelRequest::parse(&config), Some(PanelRequest::ConfigWrite { eq: 3, payload }) if payload.len() == 49)
+            matches!(PanelRequest::parse(&config), Some(PanelRequest::ConfigWrite { eq: 0, payload }) if payload.len() == 49)
         );
         assert_eq!(PanelRequest::parse(&config[..55]), None);
+        config[6] = 3;
+        assert_eq!(PanelRequest::parse(&config), None);
     }
 }

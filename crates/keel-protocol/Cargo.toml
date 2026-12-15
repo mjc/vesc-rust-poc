@@ -1,0 +1,13 @@
+[package]
+name = "keel-protocol"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Shared no_std wire protocol for Keel firmware, host tools, and replay."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+vesc-protocol = { path = "../vesc-protocol", features = ["derive"] }

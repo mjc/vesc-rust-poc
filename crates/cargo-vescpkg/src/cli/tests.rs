@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::{
     BuildArgs, Command, DeployArgs, DeviceArgs, PackageCompression, PackageEraseArgs,
-    PackageInstallArgs, PackagePackArgs, parse_args,
+    PackageInstallArgs, PackagePackArgs, discovery::ScanOutputFormat, parse_args,
 };
 
 #[test]
@@ -22,6 +22,28 @@ fn command_reference_inventories_every_clap_subcommand() {
             "command reference is missing `{row}`"
         );
     }
+}
+
+#[test]
+fn extensions_is_a_documented_json_capable_command() {
+    let Command::Extensions(args) =
+        parse_args(["cargo-vescpkg", "extensions", "--json"]).expect("parse extensions inventory")
+    else {
+        panic!("expected extensions");
+    };
+    assert!(args.json);
+    assert!(parse_args(["cargo-vescpkg", "extensions", "--unknown"]).is_err());
+}
+
+#[test]
+fn local_companion_switch_cannot_be_parsed_as_a_builtin_option() {
+    for args in [
+        vec!["cargo-vescpkg", "build", "--local", "sample"],
+        vec!["cargo-vescpkg", "extensions", "--local", "sample"],
+    ] {
+        assert!(parse_args(args).is_err());
+    }
+    assert!(!super::extensions::valid_namespace("bad-name"));
 }
 
 #[test]
@@ -70,6 +92,56 @@ fn parse_args_accepts_the_cargo_subcommand_shim() {
     .expect("parse Cargo subcommand invocation");
 
     assert!(matches!(command, Command::Build(_)));
+}
+
+#[test]
+fn parse_args_builds_a_bounded_device_scan() {
+    let Command::Scan(defaults) =
+        parse_args(["cargo-vescpkg", "scan"]).expect("parse default scan command")
+    else {
+        panic!("expected scan command");
+    };
+    assert_eq!(defaults.timeout_ms, 3000);
+    assert_eq!(defaults.format, ScanOutputFormat::Human);
+
+    let Command::Scan(jsonl) = parse_args([
+        "cargo-vescpkg",
+        "scan",
+        "--timeout-ms",
+        "12000",
+        "--format",
+        "jsonl",
+    ])
+    .expect("parse customized scan command") else {
+        panic!("expected scan command");
+    };
+    assert_eq!(jsonl.timeout_ms, 12000);
+    assert_eq!(jsonl.format, ScanOutputFormat::Jsonl);
+
+    let Command::Scan(json) = parse_args([
+        "cargo-vescpkg",
+        "scan",
+        "--format",
+        "json",
+        "--timeout-ms",
+        "100",
+    ])
+    .expect("parse lower-bound scan command") else {
+        panic!("expected scan command");
+    };
+    assert_eq!(json.timeout_ms, 100);
+    assert_eq!(json.format, ScanOutputFormat::Json);
+}
+
+#[test]
+fn parse_args_rejects_unbounded_or_invalid_scan_options() {
+    for timeout in ["0", "99", "60001", "65536"] {
+        assert!(
+            parse_args(["cargo-vescpkg", "scan", "--timeout-ms", timeout]).is_err(),
+            "timeout {timeout} should be rejected"
+        );
+    }
+    assert!(parse_args(["cargo-vescpkg", "scan", "--format", "yaml"]).is_err());
 }
 
 #[test]
@@ -139,39 +211,6 @@ fn parse_args_builds_a_fixed_audio_beep_probe() {
 }
 
 #[test]
-fn parse_args_builds_keel_host_commands() {
-    assert!(matches!(
-        parse_args(["cargo-vescpkg", "keel-status", "--device", "VESC BLE UART"]),
-        Ok(Command::KeelStatus(_))
-    ));
-    let Command::KeelConfig(config) = parse_args([
-        "cargo-vescpkg",
-        "keel-config",
-        "--mass-kg",
-        "80.3",
-        "--eq-mode",
-        "integral",
-    ])
-    .expect("parse Keel config") else {
-        panic!("expected Keel config");
-    };
-    assert_eq!(config.mass_kg, Some(80.3));
-    assert_eq!(config.eq_mode.as_deref(), Some("integral"));
-    let Command::KeelTrace(trace) = parse_args([
-        "cargo-vescpkg",
-        "keel-trace",
-        "--output",
-        "capture.csv",
-        "--resume",
-    ])
-    .expect("parse Keel trace") else {
-        panic!("expected Keel trace");
-    };
-    assert_eq!(trace.output, PathBuf::from("capture.csv"));
-    assert!(trace.resume);
-}
-
-#[test]
 fn parse_args_builds_a_read_only_lisp_stats_probe() {
     let command = parse_args(["cargo-vescpkg", "lisp-stats", "--device", "VESC BLE UART"])
         .expect("parse Lisp stats probe");
@@ -196,41 +235,6 @@ fn parse_args_builds_a_read_only_firmware_values_probe() {
         panic!("expected firmware values command");
     };
     assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
-}
-
-#[test]
-fn parse_args_accepts_fob_log_with_no_parameters() {
-    let command = parse_args(["cargo-vescpkg", "fob-log"]).expect("parse no-arg FOB log");
-
-    let Command::FobLog(args) = command else {
-        panic!("expected FOB log command");
-    };
-    assert_eq!(args.output, None);
-    assert_eq!(args.samples.get(), 100);
-    assert_eq!(args.interval_ms.get(), 100);
-    assert_eq!(args.device.device_name, None);
-    assert_eq!(args.device.address, None);
-}
-
-#[test]
-fn parse_args_builds_a_bounded_fob_log() {
-    let command = parse_args([
-        "cargo-vescpkg",
-        "fob-log",
-        "ride.csv",
-        "--samples",
-        "12",
-        "--interval-ms",
-        "50",
-    ])
-    .expect("parse FOB log");
-
-    let Command::FobLog(args) = command else {
-        panic!("expected FOB log command");
-    };
-    assert_eq!(args.output, Some(PathBuf::from("ride.csv")));
-    assert_eq!(args.samples.get(), 12);
-    assert_eq!(args.interval_ms.get(), 50);
 }
 
 #[test]
@@ -650,12 +654,18 @@ fn device_args_parse_to_explicit_routes() {
         panic!("expected loopback command");
     };
     assert_eq!(
-        named.try_into_target().expect("valid BLE selector"),
+        named.clone().try_into_target().expect("valid BLE selector"),
         DeviceTarget::Ble(BleSelector::NameAndAddress {
             name: "VESC BLE UART".to_owned(),
             address: "AA:BB".to_owned(),
         })
     );
+    let loopback_target = named
+        .try_into_loopback_target()
+        .expect("convert combined BLE selector");
+    assert_eq!(loopback_target.device_name_hint(), "VESC BLE UART");
+    assert_eq!(loopback_target.address(), Some("AA:BB"));
+    assert!(loopback_target.requires_name_and_address());
 
     let Command::Probe(port) = parse_args(["cargo-vescpkg", "loopback", "--port", "/dev/ttyUSB0"])
         .expect("parse serial route")

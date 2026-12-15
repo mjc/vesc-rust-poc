@@ -1,54 +1,24 @@
 use std::io::{IsTerminal, Write};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use btleplug::api::{Characteristic, Peripheral as _};
-use btleplug::platform::Peripheral;
 use indicatif::{ProgressBar, ProgressStyle};
-use tokio::runtime::Handle;
-use tokio::time;
 use vesc_protocol::{BeReader, BeWriter};
 
-use crate::ble_discovery::DiscoveryError;
-use crate::loopback::LoopbackTarget;
 use crate::package_install::PackageInstallError;
-use crate::vesc_uart::{PacketDecoder, encode_packet};
 
 mod ble;
 pub(crate) mod motion;
-mod serial;
 #[cfg(test)]
 mod tests;
 
 pub use ble::BtlePackageInstallTransport;
-#[cfg(test)]
-use ble::{
-    BleChunkWriteStep, BleConnectionState, BleWriteDiagnostics, BleWriteFailureKind,
-    ResumableUploadOps, UploadChunkFailure, await_ble_step, ble_write_chunks,
-    ble_write_chunks_for_size, plan_ble_chunk_write, run_connect_with_cleanup,
-    run_resumable_upload,
+pub use vescpkg_client::{
+    DiscoveredDevice, DiscoveryTransport, FirmwareVersion, FirmwareVersionInfo, HardwareType,
+    LispStatsReport, VescClientError, VescClientFailure, VescSession, discover_devices,
+    open_vesc_session,
 };
-use ble::{ble_write_chunk_size, write_ble_uart_packet};
-#[cfg(all(test, unix))]
-use serial::enable_nonblocking_serial;
-#[cfg(test)]
-use serial::{
-    PlainSerialWriter, PolledSerialPort, open_polled_serial_session, open_serial_stream_session,
-    select_usb_vesc_port,
-};
-use serial::{SerialLink, write_serial_packet};
 
-const VESC_BLE_UART_RX_UUID: uuid::Uuid =
-    uuid::Uuid::from_u128(0x6e40_0002_b5a3_f393_e0a9_e50e_24dc_ca9e);
-const VESC_BLE_UART_TX_UUID: uuid::Uuid =
-    uuid::Uuid::from_u128(0x6e40_0003_b5a3_f393_e0a9_e50e_24dc_ca9e);
-
-const SCAN_TIMEOUT: Duration = Duration::from_secs(8);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const FW_VERSION_TIMEOUT: Duration = Duration::from_secs(8);
-const FW_VERSION_OPEN_ATTEMPTS: usize = 3;
-const FW_VERSION_OPEN_RETRY_DELAY: Duration = Duration::from_millis(750);
 const RECOVERY_SET_RUNNING_TIMEOUT: Duration = Duration::from_secs(15);
 // Source: third_party/vesc_tool/codeloader.cpp:1023-1024 installVescPackage()
 // sleeps 500 ms, then calls VescInterface::reloadFirmware().
@@ -60,43 +30,18 @@ const ERASE_ATTEMPTS: usize = 2;
 // Source: third_party/vesc_tool/codeloader.cpp:402-408 and 759-765
 // lispUpload()/qmlUpload() wait 1000 ms per chunk write acknowledgement.
 const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
-// Per-chunk CoreBluetooth/BLE UART write timeout plus an overall packet ceiling
-// so advancing low-MTU writes succeed while stalled queues or idle power-offs
-// fail fast instead of hanging indefinitely.
-const WRITE_CHUNK_TIMEOUT: Duration = Duration::from_secs(5);
-const WRITE_PACKET_TIMEOUT: Duration = Duration::from_secs(15);
-const BLE_IS_CONNECTED_TIMEOUT: Duration = Duration::from_millis(250);
-const BLE_DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const BLE_SETUP_TIMEOUT: Duration = Duration::from_secs(2);
-const BLE_SMALL_CHUNK_COUNT_THRESHOLD: usize = 4;
-const BLE_APPLE_INTER_CHUNK_DELAY: Duration = Duration::from_millis(3);
-const BLE_WITHOUT_RESPONSE_BARRIER_INTERVAL: usize = 6;
 const UPLOAD_RECONNECT_ATTEMPTS: usize = 3;
 const BLE_RECONNECT_SETTLE_DELAY: Duration = Duration::from_millis(300);
 // Largest chunk that keeps 1 command byte + 4 offset bytes + chunk payload
 // (512 B) inside VESC's PACKET_MAX_PL_LEN (512 B).
 const CHUNK_SIZE: usize = 507;
-const BLE_DEFAULT_MTU: u16 = 23;
-const MTU_REFRESH_TIMEOUT: Duration = Duration::from_secs(2);
-// Source: third_party/vesc_tool/bleuart.cpp:134-147 splits BLE writes into
-// 20-byte WriteWithoutResponse chunks when only the default 23-byte ATT MTU is available.
-const ATT_WRITE_HEADER_LEN: u16 = 3;
 const BLE_WRITE_CHUNK_SIZE: usize = 20;
-const MAX_BLE_WRITE_CHUNK_SIZE: usize = 512;
 // Source: third_party/vesc_tool/codeloader.cpp:423-432 and 780-789
 // writeChunk() retries chunk writes with int tries = 5.
 const WRITE_RETRIES: usize = 5;
 const QML_UPLOAD_LIMIT: usize = 1024 * 120;
 // Source: bldc/flash_helper.c:50 (`#define QMLUI_MAX_SIZE (1024 * 128 - 8)`).
 const QML_READ_MAX_SIZE: usize = 1024 * 128 - 8;
-const SERIAL_BAUD_RATE: u32 = 115_200;
-#[cfg(unix)]
-const SERIAL_READ_TIMEOUT: Duration = Duration::from_millis(100);
-const SERIAL_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
-const STM32_USB_VID: u16 = 0x0483;
-const STM32_VCP_PID: u16 = 0x5740;
-const ESP32_USB_VID: u16 = 0x303a;
-const ESP32_JTAG_PID: u16 = 0x1001;
 const LISP_UPLOAD_LIMIT_ESP32: usize = 1024 * 512 - 6;
 const LISP_UPLOAD_LIMIT_VESC: usize = 1024 * 128 - 6;
 // Source: third_party/vesc_tool/vescinterface.cpp:4120-4126 reads QML App UI
@@ -113,10 +58,8 @@ const COMM_LISP_WRITE_CODE: u8 = 131;
 const COMM_LISP_ERASE_CODE: u8 = 132;
 const COMM_LISP_SET_RUNNING: u8 = 133;
 const COMM_LISP_GET_STATS: u8 = 134;
-const COMM_FW_VERSION: u8 = 0;
 const COMM_SET_APPCONF: u8 = 16;
 const COMM_GET_APPCONF: u8 = 17;
-const COMM_CUSTOM_APP_DATA: u8 = 36;
 // VESC Tool `commands.cpp` requests and decodes setup values 20/21 as odometer metres and uptime ms.
 const COMM_GET_VALUES_SETUP_SELECTIVE: u8 = 51;
 const COMM_GET_CUSTOM_CONFIG: u8 = 93;
@@ -125,57 +68,6 @@ const FIRMWARE_SETUP_ODOMETER_UPTIME_MASK: u32 = (1 << 20) | (1 << 21);
 // Source: bldc/confgenerator.c at release_6_06@94b305ec and firmware 7.0.
 const APP_CONFIG_IMU_AHRS_OFFSET_6_06: usize = 226;
 const APP_CONFIG_IMU_AHRS_OFFSET_7_0: usize = 232;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HwType {
-    Vesc,
-    VescBms,
-    CustomModule,
-    Other(i8),
-}
-
-impl HwType {
-    fn from_raw(value: i8) -> Self {
-        match value {
-            0 => Self::Vesc,
-            1 => Self::VescBms,
-            2 => Self::CustomModule,
-            other => Self::Other(other),
-        }
-    }
-
-    fn is_vesc(self) -> bool {
-        matches!(self, Self::Vesc)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Firmware semantic version returned by VESC preflight.
-pub struct FirmwareVersion {
-    major: i8,
-    minor: i8,
-}
-
-impl FirmwareVersion {
-    /// Construct a firmware version from its major and minor components.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn new(major: i8, minor: i8) -> Self {
-        Self { major, minor }
-    }
-
-    /// Return the firmware major version.
-    #[must_use]
-    pub const fn major(self) -> i8 {
-        self.major
-    }
-
-    /// Return the firmware minor version.
-    #[must_use]
-    pub const fn minor(self) -> i8 {
-        self.minor
-    }
-}
 
 /// Runtime statistics returned by VESC's Lisp evaluator.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -314,239 +206,8 @@ impl QmlAppMetadata {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FwVersionInfo {
-    version: FirmwareVersion,
-    hw_type: HwType,
-    custom_config_num: u8,
-    qml_app_flags: u8,
-    hw_conf_crc: Option<u32>,
-}
-
-impl FwVersionInfo {
-    const fn has_qml_app(self) -> bool {
-        self.qml_app_flags > 0
-    }
-}
-
-#[derive(Debug)]
-struct AbortOnDropTask(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDropTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-#[derive(Debug)]
-enum SessionLink {
-    Ble {
-        runtime: Handle,
-        peripheral: Peripheral,
-        rx_char: Characteristic,
-        notification_task: AbortOnDropTask,
-    },
-    Serial(SerialLink),
-}
-
-impl SessionLink {
-    const fn is_ble(&self) -> bool {
-        match self {
-            Self::Ble { .. } => true,
-            Self::Serial(_) => false,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct VescSession {
-    link: SessionLink,
-    responses: Receiver<Vec<u8>>,
-    decoder: PacketDecoder,
-    fw_info: Option<FwVersionInfo>,
-    session_unusable: bool,
-}
-
-impl VescSession {
-    fn require_fw_info(&self) -> Result<FwVersionInfo, PackageInstallError> {
-        self.fw_info.ok_or_else(|| {
-            PackageInstallError::Device(
-                "firmware metadata unavailable: session opened without preflight".to_owned(),
-            )
-        })
-    }
-    fn transport_chunk_summary(&self) -> String {
-        match &self.link {
-            SessionLink::Ble { peripheral, .. } => {
-                format!("{}-byte BLE chunks", ble_write_chunk_size(peripheral.mtu()))
-            }
-            SessionLink::Serial(_) => "USB serial".to_owned(),
-        }
-    }
-
-    fn close(self) {
-        match self.link {
-            SessionLink::Ble {
-                runtime,
-                peripheral,
-                notification_task,
-                ..
-            } => {
-                drop(notification_task);
-                runtime.block_on(async move {
-                    let _ = time::timeout(BLE_DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
-                });
-            }
-            SessionLink::Serial(mut serial) => serial.shutdown(),
-        }
-    }
-
-    pub(crate) fn confirm_fw_version(&mut self) -> Result<(), PackageInstallError> {
-        self.query_fw_info_with_retries(
-            FW_VERSION_OPEN_ATTEMPTS,
-            FW_VERSION_OPEN_RETRY_DELAY,
-            |_, _| {},
-        )
-        .map(|_| ())
-    }
-
-    fn query_fw_info(&mut self) -> Result<FwVersionInfo, PackageInstallError> {
-        self.query_fw_info_with_timeout(FW_VERSION_TIMEOUT)
-    }
-
-    fn query_fw_info_with_retries(
-        &mut self,
-        attempts: usize,
-        retry_delay: Duration,
-        mut on_retry: impl FnMut(usize, usize),
-    ) -> Result<FwVersionInfo, PackageInstallError> {
-        let mut attempt = 0_usize;
-        retry_unless_fatal(attempts, retry_delay, || {
-            attempt += 1;
-            if attempt > 1 {
-                on_retry(attempt, attempts);
-            }
-            self.clear_packet_state();
-            self.query_fw_info().map_err(|error| {
-                if self.session_unusable {
-                    RetryOutcome::Fatal(error)
-                } else {
-                    RetryOutcome::Retryable(error)
-                }
-            })
-        })
-    }
-
-    pub(crate) fn clear_packet_state(&mut self) {
-        clear_response_state(&mut self.decoder, &self.responses);
-    }
-
-    pub(crate) fn receive_custom_app_data(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, PackageInstallError> {
-        let packet = self.recv_packet(COMM_CUSTOM_APP_DATA, timeout)?;
-        Ok(packet[1..].to_vec())
-    }
-
-    pub(crate) fn send_packet_bytes(&mut self, packet: &[u8]) -> Result<(), PackageInstallError> {
-        if self.session_unusable {
-            return Err(PackageInstallError::Device(
-                "transport session is unusable after a write failure or disconnect and cannot safely retry"
-                    .to_owned(),
-            ));
-        }
-        let result = match &mut self.link {
-            SessionLink::Ble {
-                runtime,
-                peripheral,
-                rx_char,
-                notification_task: _,
-            } => runtime.block_on(write_ble_uart_packet(peripheral, rx_char, packet)),
-            SessionLink::Serial(serial) => match serial.writer.as_mut() {
-                Some(writer) => write_serial_packet(writer.as_mut(), packet, SERIAL_WRITE_TIMEOUT),
-                None => Err(PackageInstallError::Device(
-                    "serial session has been closed".to_owned(),
-                )),
-            },
-        };
-        if result.is_err() {
-            self.session_unusable = true;
-        }
-        result
-    }
-
-    fn query_fw_info_with_timeout(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<FwVersionInfo, PackageInstallError> {
-        let request = encode_packet(&[COMM_FW_VERSION]);
-        self.send_packet_bytes(&request)?;
-
-        let response = self.recv_packet(COMM_FW_VERSION, timeout)?;
-        parse_fw_version_info(&response)
-    }
-
-    fn recv_packet(
-        &mut self,
-        expected_command: u8,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, PackageInstallError> {
-        recv_packet_until(
-            &self.responses,
-            &mut self.decoder,
-            expected_command,
-            Instant::now() + timeout,
-        )
-        .map_err(|outcome| match outcome {
-            RetryOutcome::Fatal(error) => {
-                self.session_unusable = true;
-                error
-            }
-            RetryOutcome::Retryable(error) => error,
-        })
-    }
-}
-
-fn recv_packet_until(
-    responses: &Receiver<Vec<u8>>,
-    decoder: &mut PacketDecoder,
-    expected_command: u8,
-    deadline: Instant,
-) -> Result<Vec<u8>, RetryOutcome<PackageInstallError>> {
-    let timeout_error = || {
-        RetryOutcome::Retryable(PackageInstallError::Device(
-            "timed out waiting for a VESC reply".to_owned(),
-        ))
-    };
-
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(timeout_error());
-        }
-
-        let bytes = match responses.recv_timeout(remaining) {
-            Ok(bytes) => bytes,
-            Err(RecvTimeoutError::Timeout) => return Err(timeout_error()),
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(RetryOutcome::Fatal(PackageInstallError::Device(
-                    "VESC device disconnected or response stream closed while waiting for a reply"
-                        .to_owned(),
-                )));
-            }
-        };
-        let packets = decoder.push(&bytes).map_err(|_| {
-            RetryOutcome::Retryable(PackageInstallError::Device(
-                "failed to decode a VESC reply".to_owned(),
-            ))
-        })?;
-        for packet in packets {
-            if packet.first().copied() == Some(expected_command) {
-                return Ok(packet);
-            }
-        }
-    }
+fn map_client_error(error: VescClientError) -> PackageInstallError {
+    PackageInstallError::Device(error.detail().to_owned())
 }
 
 fn spinner_style() -> ProgressStyle {
@@ -590,15 +251,6 @@ fn retry_unless_fatal<T, E>(
         }
     }
     unreachable!("attempts > 0 guaranteed by debug_assert")
-}
-
-fn drain_response_channel(responses: &Receiver<Vec<u8>>) {
-    while responses.try_recv().is_ok() {}
-}
-
-fn clear_response_state(decoder: &mut PacketDecoder, responses: &Receiver<Vec<u8>>) {
-    decoder.clear();
-    drain_response_channel(responses);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -745,20 +397,6 @@ impl<'a> StageReporter<'a> {
     }
 }
 
-fn target_progress_label(target: &LoopbackTarget) -> String {
-    if let Some(port) = target.serial_port_path() {
-        port.to_owned()
-    } else if target.is_usb_auto() {
-        "USB VESC".to_owned()
-    } else if let Some(address) = target.address() {
-        address.to_owned()
-    } else if target.requires_explicit_match() {
-        target.device_name_hint().to_owned()
-    } else {
-        "VESC BLE UART".to_owned()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PlainUploadProgress {
     total_bytes: usize,
@@ -796,22 +434,10 @@ impl PlainUploadProgress {
     }
 }
 
-pub(crate) fn build_command_packet(command: u8, payload: &[u8]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(payload.len() + 1);
-    data.push(command);
-    data.extend_from_slice(payload);
-    encode_packet(&data)
-}
-
-fn map_discovery_error(error: &DiscoveryError) -> PackageInstallError {
-    match error {
-        DiscoveryError::InspectFailed => {
-            PackageInstallError::Device("failed to inspect BLE peripherals".to_owned())
-        }
-    }
-}
-
-fn build_lisp_upload_payload(lisp: &[u8], hw_type: HwType) -> Result<Vec<u8>, PackageInstallError> {
+fn build_lisp_upload_payload(
+    lisp: &[u8],
+    hw_type: HardwareType,
+) -> Result<Vec<u8>, PackageInstallError> {
     let limit = if hw_type.is_vesc() {
         LISP_UPLOAD_LIMIT_VESC
     } else {
@@ -832,44 +458,6 @@ fn build_lisp_upload_payload(lisp: &[u8], hw_type: HwType) -> Result<Vec<u8>, Pa
     }
 
     Ok(payload)
-}
-
-fn parse_fw_version_info(response: &[u8]) -> Result<FwVersionInfo, PackageInstallError> {
-    let mut cursor = response;
-    if read_u8(&mut cursor)? != COMM_FW_VERSION {
-        return Err(malformed_reply(
-            "unexpected VESC reply while reading firmware version",
-        ));
-    }
-
-    let version = FirmwareVersion {
-        major: read_i8(&mut cursor)?,
-        minor: read_i8(&mut cursor)?,
-    };
-    let _hw = read_string(&mut cursor)?;
-    let _uuid = take_bytes(&mut cursor, 12)?;
-    let _is_paired = read_i8(&mut cursor)?;
-    let _is_test_fw = read_i8(&mut cursor)?;
-    let hw_type = HwType::from_raw(read_i8(&mut cursor)?);
-    let custom_config_num = read_u8(&mut cursor)?;
-    let _has_phase_filters = read_i8(&mut cursor)?;
-    let _qml_hw = read_i8(&mut cursor)?;
-    let qml_app_flags = read_u8(&mut cursor)?;
-    let hw_conf_crc = parse_optional_hw_conf_crc(cursor);
-
-    Ok(FwVersionInfo {
-        version,
-        hw_type,
-        custom_config_num,
-        qml_app_flags,
-        hw_conf_crc,
-    })
-}
-
-fn parse_optional_hw_conf_crc(mut cursor: &[u8]) -> Option<u32> {
-    let _nrf_flags = read_u8(&mut cursor).ok()?;
-    let _fw_name = read_string(&mut cursor).ok()?;
-    read_u32_be(&mut cursor).ok()
 }
 
 fn parse_qml_app_chunk(
@@ -949,25 +537,8 @@ fn parse_write_ack(response: &[u8], expected_command: u8) -> Result<bool, Packag
     Ok(ok)
 }
 
-fn read_string<'a>(cursor: &mut &'a [u8]) -> Result<&'a str, PackageInstallError> {
-    let len = cursor
-        .iter()
-        .position(|byte| *byte == 0)
-        .ok_or_else(|| malformed_reply("missing NUL terminator"))?;
-    if cursor.len() <= len {
-        return Err(malformed_reply("truncated VESC reply"));
-    }
-    let bytes = &cursor[..len];
-    *cursor = &cursor[len + 1..];
-    std::str::from_utf8(bytes).map_err(|_| malformed_reply("invalid UTF-8"))
-}
-
 fn read_u8(cursor: &mut &[u8]) -> Result<u8, PackageInstallError> {
-    Ok(take_bytes(cursor, 1)?[0])
-}
-
-fn read_i8(cursor: &mut &[u8]) -> Result<i8, PackageInstallError> {
-    Ok(i8::from_be_bytes([read_u8(cursor)?]))
+    Ok(take_array::<1>(cursor)?[0])
 }
 
 fn read_i16_be(cursor: &mut &[u8]) -> Result<i16, PackageInstallError> {
@@ -988,15 +559,6 @@ fn take_array<const N: usize>(cursor: &mut &[u8]) -> Result<[u8; N], PackageInst
     };
     *cursor = rest;
     Ok(*chunk)
-}
-
-fn take_bytes<'a>(cursor: &mut &'a [u8], len: usize) -> Result<&'a [u8], PackageInstallError> {
-    if cursor.len() < len {
-        return Err(malformed_reply("truncated VESC reply"));
-    }
-    let (head, tail) = cursor.split_at(len);
-    *cursor = tail;
-    Ok(head)
 }
 
 fn malformed_reply(reason: &str) -> PackageInstallError {

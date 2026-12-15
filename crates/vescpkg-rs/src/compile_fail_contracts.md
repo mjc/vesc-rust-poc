@@ -1168,3 +1168,56 @@ fn append_finished(mut flat: ExpressFlatValue<'_>) {
     let _ = flat.push_i(1);
 }
 ```
+
+`MotorCommandSession` cannot be constructed directly, is `Send` + `!Copy` + `!Clone` + `!Sync`, and prevents late motor commands after `end` consumes ownership:
+
+```compile_fail
+let _ = vescpkg_rs::MotorCommandSession;
+```
+
+```rust
+fn requires_send<T: Send>() {}
+requires_send::<vescpkg_rs::MotorCommandSession>();
+```
+
+```compile_fail
+fn requires_copy<T: Copy>() {}
+requires_copy::<vescpkg_rs::MotorCommandSession>();
+```
+
+```compile_fail
+fn requires_clone<T: Clone>() {}
+requires_clone::<vescpkg_rs::MotorCommandSession>();
+```
+
+```compile_fail
+fn requires_sync<T: Sync>() {}
+requires_sync::<vescpkg_rs::MotorCommandSession>();
+```
+
+```compile_fail
+use vescpkg_rs::{Current, MotorCommandSession, MotorCurrent, VescSeconds};
+
+fn command_after_end(mut session: MotorCommandSession) {
+    let _ = session.end(VescSeconds::from_seconds(0.1));
+    let _ = session.set_current(MotorCurrent::new(Current::from_amps(1.0)));
+}
+```
+
+```compile_fail
+use vescpkg_rs::{DutyCycle, MotorCommandSession, SignedRatio, VescSeconds};
+
+fn duty_after_end(mut session: MotorCommandSession) {
+    let _ = session.end(VescSeconds::from_seconds(0.1));
+    let _ = session.set_duty_cycle(DutyCycle::new(SignedRatio::from_ratio_const(0.25)));
+}
+```
+
+```compile_fail
+use vescpkg_rs::{MotorCommandSession, VescSeconds};
+
+fn reset_timeout_after_end(mut session: MotorCommandSession) {
+    let _ = session.end(VescSeconds::from_seconds(0.1));
+    let _ = session.reset_timeout();
+}
+```

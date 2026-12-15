@@ -1,10 +1,10 @@
 //! Package-independent observations from VESC comm/commands.c. One session,
 //! one outstanding request at a time. The two replies are not simultaneous.
 use super::{
-    BtlePackageInstallTransport, COMM_GET_VALUES_SETUP_SELECTIVE, LoopbackTarget,
-    PackageInstallError, malformed_reply, read_i16_be, read_i32_be, read_u8, read_u32_be,
-    take_array,
+    BtlePackageInstallTransport, COMM_GET_VALUES_SETUP_SELECTIVE, PackageInstallError,
+    malformed_reply, read_i16_be, read_i32_be, read_u8, read_u32_be, take_array,
 };
+use crate::loopback::LoopbackTarget;
 use std::{
     error::Error,
     fs::File,

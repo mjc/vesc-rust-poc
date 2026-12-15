@@ -8,24 +8,32 @@ members = [
     "crates/vesc-protocol",
     "crates/float-out-boy-protocol",
     "crates/cargo-vescpkg",
+    "crates/vescpkg-client",
     "crates/xtask",
     "examples/loopback",
     "examples/alloc-smoke",
     "examples/control-loop-smoke",
     "examples/float-out-boy",
+    "examples/float-out-boy/cli",
     "crates/keel-core",
+    "crates/keel-protocol",
     "crates/keel-sim",
     "crates/keel",
+    "crates/keel/cli",
 ]
 default-members = [
     "crates/cargo-vescpkg",
+    "crates/vescpkg-client",
     "examples/loopback",
     "examples/alloc-smoke",
     "examples/control-loop-smoke",
     "examples/float-out-boy",
+    "examples/float-out-boy/cli",
     "crates/keel-core",
+    "crates/keel-protocol",
     "crates/keel-sim",
     "crates/keel",
+    "crates/keel/cli",
 ]
 resolver = "2"
 

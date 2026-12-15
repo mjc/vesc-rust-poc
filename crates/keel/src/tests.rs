@@ -187,6 +187,7 @@ fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
 }
 
 mod config;
+mod fault_replay;
 mod handtest;
 mod readiness;
 mod ride;

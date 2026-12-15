@@ -5,9 +5,9 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Expr, Field, Fields, Ident, Path, Result, Token, Type};
 
 use crate::common::{
-    Endian, ParsedF32, WirePrim, default_crate_path, literal_usize, offset_const_assert,
-    parse_byte_array_expr, parse_byte_array_len, parse_f32_expr, parse_wire_prim_after_eq,
-    scale_const_assert,
+    Endian, ParsedF32, WirePrim, default_crate_path, default_protocol_crate_path, literal_usize,
+    offset_const_assert, parse_byte_array_expr, parse_byte_array_len, parse_f32_expr,
+    parse_wire_prim_after_eq, scale_const_assert,
 };
 
 struct MessageContainerIr {
@@ -18,7 +18,7 @@ struct MessageContainerIr {
 }
 
 impl MessageContainerIr {
-    fn parse(attrs: &[Attribute]) -> Result<Self> {
+    fn parse(attrs: &[Attribute], default_crate: fn() -> Path) -> Result<Self> {
         let mut prefix: Option<Vec<Expr>> = None;
         let mut endian = Endian::Big;
         let mut allow_trailing = false;
@@ -73,7 +73,7 @@ impl MessageContainerIr {
             prefix: prefix.unwrap_or_default(),
             endian,
             allow_trailing,
-            crate_path: crate_path.unwrap_or_else(default_crate_path),
+            crate_path: crate_path.unwrap_or_else(default_crate),
         })
     }
 }
@@ -203,6 +203,7 @@ impl FieldAttrs {
 enum MessageFieldIr<'a> {
     DirectPrim(WirePrim),
     ByteArray(&'a Expr),
+    Nested,
     WireConvert {
         wire: WirePrim,
         encode: Option<Expr>,
@@ -336,7 +337,7 @@ fn expand_enum(
                     Endian::Big => "be",
                     Endian::Little => "le",
                 };
-                helpers.push(quote!(#[derive(#crate_path::VescMessage)] #[vesc_message(endian = #endian_lit)] struct #helper_name #fields_quote));
+                helpers.push(quote!(#[derive(#crate_path::VescMessage)] #[vesc_message(crate = #crate_path, endian = #endian_lit)] struct #helper_name #fields_quote));
                 let names: Vec<_> = fields
                     .named
                     .iter()
@@ -384,7 +385,7 @@ fn expand_enum(
                         Endian::Little => "le",
                     };
                     let field_attrs = &field.attrs;
-                    helpers.push(quote!(#[derive(#crate_path::VescMessage)] #[vesc_message(endian = #endian_lit)] struct #helper_name { #[doc = "Payload value."] #(#field_attrs)* value: #ty }));
+                    helpers.push(quote!(#[derive(#crate_path::VescMessage)] #[vesc_message(crate = #crate_path, endian = #endian_lit)] struct #helper_name { #[doc = "Payload value."] #(#field_attrs)* value: #ty }));
                     (
                         quote!(),
                         quote!(Self::#variant_name(__vesc_value)),
@@ -520,6 +521,10 @@ fn plan_field(field: &Field) -> Result<MessageFieldIr<'_>> {
         return Ok(MessageFieldIr::Float32Auto);
     }
 
+    if attrs.nested {
+        return Ok(MessageFieldIr::Nested);
+    }
+
     if let Some(scale) = attrs.scale {
         let wire = attrs.wire.unwrap_or(WirePrim::I16);
         if !wire.is_scaled_int() {
@@ -566,12 +571,23 @@ fn plan_field(field: &Field) -> Result<MessageFieldIr<'_>> {
 
     Err(syn::Error::new(
         ty.span(),
-        "unsupported `VescMessage` field type; use a primitive (`bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `[u8; N]`) or specify `#[vesc_message(wire = ...)]` / `#[vesc_message(scale = ...)]`",
+        "unsupported `VescMessage` field type; use a primitive (`bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `[u8; N]`) or specify `#[vesc_message(wire = ...)]` / `#[vesc_message(scale = ...)]` / `#[vesc_message(nested)]`",
     ))
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
+    expand_with_default_crate(input, default_crate_path)
+}
+
+pub(crate) fn expand_protocol(input: &DeriveInput) -> Result<TokenStream> {
+    expand_with_default_crate(input, default_protocol_crate_path)
+}
+
+#[allow(clippy::too_many_lines)]
+fn expand_with_default_crate(
+    input: &DeriveInput,
+    default_crate: fn() -> Path,
+) -> Result<TokenStream> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new(
             input.generics.span(),
@@ -579,7 +595,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         ));
     }
 
-    let container = MessageContainerIr::parse(&input.attrs)?;
+    let container = MessageContainerIr::parse(&input.attrs, default_crate)?;
     if let Data::Enum(data) = &input.data {
         return expand_enum(input, data, &container);
     }
@@ -620,7 +636,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     };
 
     let mut literal_len: usize = container.prefix.len();
-    let mut dynamic_lens: Vec<&Expr> = Vec::new();
+    let mut dynamic_lens: Vec<TokenStream> = Vec::new();
     for field in &compiled_fields {
         match &field.plan {
             MessageFieldIr::DirectPrim(prim)
@@ -641,8 +657,12 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                         syn::Error::new(len_expr.span(), "message WIRE_LEN overflowed usize")
                     })?;
                 } else {
-                    dynamic_lens.push(len_expr);
+                    dynamic_lens.push(quote!(#len_expr));
                 }
+            }
+            MessageFieldIr::Nested => {
+                let field_ty = field.ty;
+                dynamic_lens.push(quote!(<#field_ty>::WIRE_LEN));
             }
         }
     }
@@ -725,6 +745,19 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 decode_stmts.push(quote! {
                     let (#head_ident, #rest_ident) = #rest_ident.split_first_chunk::<{ #len_expr }>()?;
                     let #local_ident: #field_ty = *#head_ident;
+                });
+            }
+            MessageFieldIr::Nested => {
+                encode_stmts.push(quote! {
+                    let (#slot_ident, #rest_ident) = #rest_ident.split_at_mut_checked(<#field_ty>::WIRE_LEN)?;
+                    let __vesc_nested_len = self.#field_ident.encode(#slot_ident)?;
+                    if __vesc_nested_len != <#field_ty>::WIRE_LEN {
+                        return ::core::option::Option::None;
+                    }
+                });
+                decode_stmts.push(quote! {
+                    let (#head_ident, #rest_ident) = #rest_ident.split_at_checked(<#field_ty>::WIRE_LEN)?;
+                    let #local_ident: #field_ty = <#field_ty>::decode(#head_ident)?;
                 });
             }
             MessageFieldIr::WireConvert {
@@ -920,7 +953,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
 mod tests {
     use syn::DeriveInput;
 
-    use super::expand;
+    use super::{expand, expand_protocol};
 
     #[test]
     fn rejects_generic_structs() {
@@ -975,5 +1008,41 @@ mod tests {
         assert!(expanded.contains("WIRE_LEN"));
         assert!(expanded.contains("split_first_chunk_mut"));
         assert!(expanded.contains("value"));
+    }
+
+    #[test]
+    fn protocol_entrypoint_defaults_to_vesc_protocol_and_respects_crate_override() {
+        let input: DeriveInput =
+            syn::parse_str("struct AutoFloat { #[vesc_message(float32_auto)] value: f32 }")
+                .expect("parse input");
+        let default_protocol = expand_protocol(&input)
+            .expect("expand protocol")
+            .to_string();
+        assert!(default_protocol.contains(":: vesc_protocol :: __wire_support"));
+        assert!(!default_protocol.contains("vescpkg_rs"));
+
+        let default_vescpkg = expand(&input).expect("expand vescpkg").to_string();
+        assert!(default_vescpkg.contains(":: vescpkg_rs :: __wire_support"));
+
+        let override_on_protocol: DeriveInput = syn::parse_str(
+            "#[vesc_message(crate = custom_proto)] struct AutoFloat { #[vesc_message(float32_auto)] value: f32 }",
+        )
+        .expect("parse input");
+        let expanded_override = expand_protocol(&override_on_protocol)
+            .expect("expand override")
+            .to_string();
+        assert!(expanded_override.contains("custom_proto :: __wire_support"));
+        assert!(!expanded_override.contains(":: vesc_protocol"));
+    }
+
+    #[test]
+    fn nested_field_codegen_uses_child_wire_len_and_codec() {
+        let input: DeriveInput =
+            syn::parse_str("struct Outer { #[vesc_message(nested)] inner: Inner, tail: u8 }")
+                .expect("parse input");
+        let expanded = expand_protocol(&input).expect("expand nested").to_string();
+        assert!(expanded.contains("< Inner > :: WIRE_LEN"));
+        assert!(expanded.contains("split_at_mut_checked"));
+        assert!(expanded.contains("split_at_checked"));
     }
 }
