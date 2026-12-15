@@ -21,7 +21,7 @@ impl Worker {
     ) -> Option<bool> {
         let work = ctx.with_state_mut(|state| match state.control {
             ControlState::Driving { .. } => {
-                ServiceWork::Driving(state.reading.map(|reading| DrivingReading {
+                ServiceWork::Driving(state.reading().map(|reading| DrivingReading {
                     reading,
                     min_voltage: state.settings.min_voltage(),
                     max_voltage: state.settings.max_voltage(),

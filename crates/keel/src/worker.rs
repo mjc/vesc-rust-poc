@@ -4,7 +4,7 @@ use crate::{
     SystemInstant, bms_guard, config_store, feedback, leds, rt_plot, terminal_cmd, timing,
 };
 use keel_core::lifecycle::{Decision, Handtest, Rolling, Stop};
-use vescpkg_rs::{Firmware, Ratio, Speed, Voltage};
+use vescpkg_rs::{Firmware, FirmwareThreads, Ratio, Speed, Voltage};
 
 const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
 
@@ -84,12 +84,10 @@ impl Worker {
         motor: &impl Output,
     ) -> Option<Job> {
         state.watchdog_at(time, motor);
-        let reading = state.reading?;
-        if self.last == state.count {
-            return None;
-        }
-        let skipped = state.count.wrapping_sub(self.last).wrapping_sub(1);
-        self.last = state.count;
+        let sample = state.sample_after(self.last)?;
+        let reading = sample.value;
+        let skipped = sample.missed;
+        self.last = sample.sequence;
         // Drain the slot without giving a sample from a previous session a
         // new mode or new limits. The next publication is consecutive.
         if reading.config_generation != state.generation {
@@ -111,7 +109,7 @@ impl Worker {
         Some(Job {
             frame: reading.frame,
             generation: reading.config_generation,
-            count: state.count,
+            count: sample.sequence,
             mode: state.armed_mode(),
             settings: state.settings,
             margin: reading.margin,
@@ -157,7 +155,7 @@ impl Worker {
             // A fault may invalidate the job in the callback. Still account
             // for that acquisition once in the diagnostic monitors.
             let observation = session
-                .reading
+                .reading()
                 .filter(|_| last != self.last)
                 .map(|reading| (reading.frame.sample.dt, session.firmware_fault));
             (job, observation)
@@ -222,7 +220,7 @@ impl Worker {
         let status = self.bms.refresh(stamp);
         let snapshot = ctx.with_state(|session| IndicatorSnapshot {
             control: session.control,
-            reading: session.reading,
+            reading: session.reading(),
             diagnostics: session.diagnostics,
             min_voltage: session.settings.min_voltage(),
             max_voltage: session.settings.max_voltage(),
@@ -319,10 +317,16 @@ impl vescpkg_rs::Worker for Worker {
         ctx: &mut vescpkg_rs::ThreadContext<Session>,
     ) -> Option<core::time::Duration> {
         let fw = ctx.firmware();
+        if fw.threads().should_terminate() {
+            return None;
+        }
         if let Some(sem) = &self.imu_signal
-            && ctx.with_state(|session| session.reading.is_none() || session.count == self.last)?
+            && ctx.with_state(|session| !session.has_pending_sample(self.last))?
         {
             let _ = sem.wait_timeout(vescpkg_rs::TickDuration::from_ticks(15));
+            if fw.threads().should_terminate() {
+                return None;
+            }
         }
         self.process_job(ctx, fw)?;
         let plot_enabled = ctx.with_state(|session| session.plot_enabled)?;

@@ -78,6 +78,16 @@ const _: () = assert!(
     "min_v default must be less than max_v default"
 );
 
+const _: () = {
+    assert!(SETTING_DEFAULT_DRIVE_A >= 1.0 && SETTING_DEFAULT_DRIVE_A <= 200.0);
+    assert!(SETTING_DEFAULT_BRAKE_A >= 1.0 && SETTING_DEFAULT_BRAKE_A <= 200.0);
+    assert!(SETTING_DEFAULT_DISCHARGE_A >= 1.0 && SETTING_DEFAULT_DISCHARGE_A <= 200.0);
+    assert!(SETTING_DEFAULT_CHARGE_A >= 0.0 && SETTING_DEFAULT_CHARGE_A <= 200.0);
+    assert!(SETTING_DEFAULT_MIN_V >= 1.0 && SETTING_DEFAULT_MIN_V <= 150.0);
+    assert!(SETTING_DEFAULT_MAX_V >= 1.0 && SETTING_DEFAULT_MAX_V <= 150.0);
+    assert!(SETTING_DEFAULT_RESISTANCE_OHM >= 0.005 && SETTING_DEFAULT_RESISTANCE_OHM <= 0.5);
+};
+
 impl ElectricalLimits {
     /// Conservative Pint-class default electrical limits.
     pub(crate) const DEFAULT: Self = Self {

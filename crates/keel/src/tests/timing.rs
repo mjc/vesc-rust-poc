@@ -48,7 +48,9 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
                     .acquired
                     .wrapping_add(TickDuration::from_ticks(11));
             }
-            3 => rig.session.count += 1,
+            3 => rig
+                .session
+                .set_sample_count_for_test(rig.session.sample_count().wrapping_add(1)),
             // Move the next callback to 400 us after the last one.
             _ => {
                 rig.input.acquired = rig
@@ -153,7 +155,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
         let old = Job {
             frame: rig.input,
             generation: s.generation,
-            count: s.count,
+            count: s.sample_count(),
             mode: s.armed_mode(),
             settings: s.settings,
             margin: Ratio::FULL,
@@ -213,7 +215,7 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
         let job = Job {
             frame: rig.input,
             generation: rig.session.generation,
-            count: rig.session.count,
+            count: rig.session.sample_count(),
             mode: rig.session.armed_mode(),
             settings: rig.session.settings,
             margin: Ratio::FULL,
@@ -224,7 +226,8 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
         };
         let issued = rig.motor.calls.get();
         if superseded {
-            rig.session.count += 1;
+            rig.session
+                .set_sample_count_for_test(rig.session.sample_count().wrapping_add(1));
         }
         let (delay_ticks, elapsed) = if superseded {
             (
@@ -380,7 +383,7 @@ fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
         let job = Job {
             frame: rig.input,
             generation: rig.session.generation,
-            count: rig.session.count,
+            count: rig.session.sample_count(),
             mode: rig.session.armed_mode(),
             settings: rig.session.settings,
             margin: Ratio::FULL,
@@ -390,7 +393,8 @@ fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
             fet_temp: Temperature::from_degrees_celsius(25.),
         };
         let issued = rig.motor.calls.get();
-        rig.session.count = rig.session.count.wrapping_add(1);
+        rig.session
+            .set_sample_count_for_test(rig.session.sample_count().wrapping_add(1));
         rig.session.finish(
             &job,
             Decision::Request(Current::from_amps(1.)),

@@ -180,7 +180,7 @@ fn unchanged_motor_telemetry_is_replayed_by_later_imu_callbacks() {
         .expect("later registered IMU callback");
     let replayed = package
         .with_state(|session| {
-            let reading = session.reading.expect("callback publishes reading");
+            let reading = session.reading().expect("callback publishes reading");
             (reading.frame.acquired, reading.frame.sample.speed)
         })
         .expect("live package state");

@@ -14,7 +14,7 @@ fn initializing_imu_blocks_protection_and_motor_output_until_ready() {
     fw.set_clock_ticks(20);
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
     let initializing = package
-        .with_state_mut(|session| session.reading.expect("IMU callback publishes reading"))
+        .with_state_mut(|session| session.reading().expect("IMU callback publishes reading"))
         .expect("package state");
     assert!(matches!(initializing.frame.protection, Protection::Blocked));
     assert_eq!(initializing.reject(Motion::Idle), Some(Stop::Limits));
@@ -22,7 +22,7 @@ fn initializing_imu_blocks_protection_and_motor_output_until_ready() {
     fw.set_clock_ticks(40);
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
     let ready = package
-        .with_state_mut(|session| session.reading.expect("IMU callback publishes reading"))
+        .with_state_mut(|session| session.reading().expect("IMU callback publishes reading"))
         .expect("package state");
     assert!(matches!(ready.frame.protection, Protection::Available(_)));
     assert_eq!(ready.reject(Motion::Idle), None);
@@ -30,7 +30,7 @@ fn initializing_imu_blocks_protection_and_motor_output_until_ready() {
     fw.set_clock_ticks(60);
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
     let unready = package
-        .with_state_mut(|session| session.reading.expect("IMU callback publishes reading"))
+        .with_state_mut(|session| session.reading().expect("IMU callback publishes reading"))
         .expect("package state");
     assert!(matches!(unready.frame.protection, Protection::Blocked));
     assert_eq!(unready.reject(Motion::Driving), Some(Stop::Limits));

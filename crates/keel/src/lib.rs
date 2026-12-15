@@ -51,6 +51,7 @@ use control::{ArmedMode, ControlState, Motion, PanelAccess};
 #[cfg(test)]
 use control::{AuthorizedCurrent, IdleStage, JobAccess, OutputFailed};
 mod rt_plot;
+mod sample_handoff;
 mod services;
 mod session;
 mod settings;

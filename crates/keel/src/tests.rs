@@ -121,7 +121,7 @@ impl Rig {
             let Some(job) = self.worker.take(&mut self.session, time, &self.motor) else {
                 // A callback stop invalidates the frame before the worker sees it.
                 assert_ne!(
-                    self.session.reading.unwrap().config_generation,
+                    self.session.reading().unwrap().config_generation,
                     self.session.generation
                 );
                 assert!(!self.session.is_driving());
