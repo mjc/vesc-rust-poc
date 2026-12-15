@@ -378,6 +378,23 @@ fn parse_args_builds_a_read_only_custom_config_probe() {
 }
 
 #[test]
+fn custom_config_help_and_reference_describe_atomic_output_replacement() {
+    let mut cli = <super::Cli as clap::CommandFactory>::command();
+    cli.build();
+    let help = cli
+        .find_subcommand_mut("custom-config")
+        .expect("custom-config subcommand")
+        .render_help()
+        .to_string();
+    let reference = include_str!("../../../../docs/cargo-vescpkg-command.md");
+
+    assert!(help.contains("-o, --output <OUTPUT>"), "{help}");
+    assert!(help.contains("existing files are overwritten"), "{help}");
+    assert!(reference.contains("`-o, --output <PATH>`"));
+    assert!(reference.contains("atomically replaces an existing destination"));
+}
+
+#[test]
 fn parse_args_builds_a_fixed_audio_beep_probe() {
     let command = parse_args(["cargo-vescpkg", "audio-beep", "--device", "VESC BLE UART"])
         .expect("parse audio-beep probe");

@@ -1,7 +1,9 @@
-use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
+
+use tempfile::NamedTempFile;
 
 use super::{CustomAppDataArgs, CustomConfigArgs, DeviceArgs, FirmwareImuArgs};
 use crate::{deploy, loopback, package_transport};
@@ -51,7 +53,14 @@ pub(super) fn run_custom_config(command: CustomConfigArgs) -> ExitCode {
 }
 
 fn write_custom_config_export(path: &Path, config: &[u8]) -> io::Result<()> {
-    fs::write(path, config)
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut output = NamedTempFile::new_in(parent)?;
+    output.write_all(config)?;
+    output.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 pub(super) fn run_lisp_stats(command: DeviceArgs) -> ExitCode {

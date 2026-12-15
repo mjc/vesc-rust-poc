@@ -179,7 +179,7 @@ struct CustomConfigArgs {
     /// Custom configuration index to read.
     #[arg(long, default_value_t = 0)]
     index: u8,
-    /// Write the exact response bytes to this file instead of printing hex.
+    /// Atomically replace this file with the exact response bytes; existing files are overwritten.
     #[arg(short, long)]
     output: Option<PathBuf>,
     #[command(flatten)]

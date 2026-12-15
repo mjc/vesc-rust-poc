@@ -4,6 +4,7 @@ use crate::cli::{Command, parse_args};
 fn custom_config_export_preserves_response_bytes_exactly() {
     let directory = tempfile::tempdir().expect("temporary export directory");
     let path = directory.path().join("custom-config.bin");
+    std::fs::write(&path, [0x11, 0x22, 0x33, 0x44, 0x55]).expect("seed existing export");
     let response = [0x00, 0x7f, 0x80, 0xff];
 
     super::write_custom_config_export(&path, &response).expect("write raw config response");
@@ -11,6 +12,64 @@ fn custom_config_export_preserves_response_bytes_exactly() {
     assert_eq!(
         std::fs::read(path).expect("read raw config export"),
         response
+    );
+}
+
+#[test]
+fn custom_config_export_propagates_missing_parent_error() {
+    let directory = tempfile::tempdir().expect("temporary export directory");
+    let path = directory.path().join("missing").join("output.bin");
+
+    let error = super::write_custom_config_export(&path, &[9])
+        .expect_err("missing output parent must be reported");
+
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn custom_config_export_replaces_a_symlink_without_changing_its_target() {
+    let directory = tempfile::tempdir().expect("temporary export directory");
+    let target = directory.path().join("target.bin");
+    let path = directory.path().join("custom-config.bin");
+    let original = [0x10, 0x20, 0x30];
+    let response = [0xaa, 0xbb];
+    std::fs::write(&target, original).expect("seed symlink target");
+    std::os::unix::fs::symlink(&target, &path).expect("create export symlink");
+
+    super::write_custom_config_export(&path, &response).expect("replace symlink path");
+
+    assert_eq!(std::fs::read(&path).expect("read exported bytes"), response);
+    assert_eq!(
+        std::fs::read(&target).expect("read original target"),
+        original
+    );
+    assert!(
+        !std::fs::symlink_metadata(path)
+            .expect("inspect replaced export")
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn custom_config_export_replaces_a_hardlink_without_changing_its_sibling() {
+    let directory = tempfile::tempdir().expect("temporary export directory");
+    let original_path = directory.path().join("original.bin");
+    let export_path = directory.path().join("custom-config.bin");
+    let original = [0x10, 0x20, 0x30];
+    let response = [0xaa, 0xbb];
+    std::fs::write(&original_path, original).expect("seed hardlink target");
+    std::fs::hard_link(&original_path, &export_path).expect("create export hardlink");
+
+    super::write_custom_config_export(&export_path, &response).expect("replace hardlink path");
+
+    assert_eq!(
+        std::fs::read(&export_path).expect("read exported bytes"),
+        response
+    );
+    assert_eq!(
+        std::fs::read(original_path).expect("read original hardlink sibling"),
+        original
     );
 }
 

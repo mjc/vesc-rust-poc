@@ -183,9 +183,12 @@ cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.
 ```
 
 `custom-config` reads the firmware response for the selected index. Without
-`--output`, it prints the bytes in hex; `--output` writes the response bytes
-unchanged to the named file. The command only reads configuration bytes and
-makes no claim about active RAM state or persistent storage.
+`--output`, it prints the bytes in hex; `-o, --output <PATH>` writes the
+response bytes unchanged and atomically replaces an existing destination.
+Replacement applies to the destination path itself, so a symbolic link there
+is replaced rather than writing through to its target. The command only reads
+configuration bytes and makes no claim about active RAM state or persistent
+storage.
 
 `motion-log` requires a new output path and accepts 1 to 65,535 samples
 (default 100). It requests IMU data and selective setup values in sequence on
