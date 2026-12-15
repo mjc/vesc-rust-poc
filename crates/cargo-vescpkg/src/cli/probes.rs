@@ -90,6 +90,40 @@ pub(super) fn run_lisp_stats(command: DeviceArgs) -> ExitCode {
     }
 }
 
+pub(super) fn run_firmware_identity(command: DeviceArgs) -> ExitCode {
+    let target = match command.try_into_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("firmware identity failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match deploy::run_firmware_identity_probe(target) {
+        Ok(info) => {
+            let hardware_name = info
+                .hw_name()
+                .chars()
+                .flat_map(char::escape_debug)
+                .collect::<String>();
+            let uuid = info
+                .uuid()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            println!(
+                "firmware identity: {hardware_name} {}.{} uuid={uuid}",
+                info.major(),
+                info.minor()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("firmware identity failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub(super) fn run_firmware_values(command: DeviceArgs) -> ExitCode {
     let target = match command.try_into_loopback_target() {
         Ok(target) => target,

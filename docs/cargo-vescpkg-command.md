@@ -62,14 +62,17 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `device message app-data` | package-specific | Send package-defined decimal bytes to the installed package app-data handler; payload meaning and side effects depend on that package |
 | `custom-app-data` | compatibility alias | Same installed-package app-data exchange as `device message app-data` |
 | `custom-config` | compatibility alias | Same raw custom-config read as `device config custom read`, retaining its existing flags |
-| `firmware-values` | read-only | Read odometer and uptime from selective setup values |
+| `firmware-values` | compatibility alias | Same odometer and uptime read as `device firmware values`, retaining its existing flags |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings, `device config custom read` reads raw custom-config data, `device message app-data` sends package-defined bytes, and `device qml read` inspects the installed QML app |
+| `device` | device operations | Group generic firmware, config, message, and QML operations; `device firmware` reads identity, setup values, and Lisp stats, with config, package-message, and QML commands in their own namespaces |
+| `device firmware identity` | read-only | Read the connected controller's hardware name, firmware version, and reported UUID |
+| `device firmware values` | read-only | Read odometer and uptime from selective firmware setup values |
+| `device firmware lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
 | `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or request storage of the firmware app config |
 | `device config custom read` | read-only | Fetch indexed raw custom-config bytes; print hex or atomically export the exact response bytes |
 | `device qml read` | read-only | Read QML app metadata and bytes, verify decompression, and optionally dump or compare the UI |
 | `firmware-imu` | compatibility alias | Same firmware IMU config operation in the existing flat command form |
-| `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
+| `lisp-stats` | compatibility alias | Same runtime-statistics query as `device firmware lisp-stats`, retaining its existing flags |
 | `qml-read` | compatibility alias | Same QML inspection operation as `device qml read`, retaining its existing flags |
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |
 | `control-loop-deploy` | package-mutating | Build and install a package, then run the control-loop probe |
@@ -179,13 +182,21 @@ cargo vescpkg scan --probe-firmware --format json
 cargo run -p cargo-vescpkg -- custom-config --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- custom-config --index 2 --output config-2.bin --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- firmware-values --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- device firmware identity --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- device firmware values --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- motion-log --device "Floatwheel PintV" --samples 100 --output motion.csv
 cargo run -p cargo-vescpkg -- firmware-imu --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- lisp-stats --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- device firmware lisp-stats --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- device config custom read --index 2 --output config-2.bin --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- device qml read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 ```
+
+`device firmware identity` reads firmware identity from the selected device.
+`scan --probe-firmware` remains available to enrich discovery results for every
+discovered device. `firmware-values` and `lisp-stats` remain compatibility
+aliases for the grouped setup-values and Lisp stats commands.
 
 `device qml read` groups the existing read-only QML inspection under the device
 command. `qml-read` remains a compatibility alias with the same flags and

@@ -288,7 +288,7 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
 }
 
 #[test]
-fn in_memory_serial_session_firmware_confirm_and_app_data_round_trip() {
+fn in_memory_serial_session_firmware_identity_confirm_and_app_data_round_trip() {
     let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
     let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
 
@@ -330,16 +330,18 @@ fn in_memory_serial_session_firmware_confirm_and_app_data_round_trip() {
     assert_eq!(session.transport_chunk_summary(), "USB serial");
     assert!(session.cached_firmware_version().is_none());
 
-    let fw = session.confirm_fw_version().expect("fw confirm");
+    let fw = session.firmware_version().expect("fw identity query");
     assert_eq!(fw.version(), FirmwareVersion::new(7, 0));
     assert_eq!(session.cached_firmware_version(), Some(&fw));
+    let confirmed_fw = session.confirm_fw_version().expect("fw confirm");
+    assert_eq!(confirmed_fw.version(), FirmwareVersion::new(7, 0));
     assert_eq!(
         session.app_data_exchange(&[1, 2]).expect("app data"),
         vec![0xde, 0xad, 1, 2]
     );
     session.disconnect().expect("close session");
 
-    assert_eq!(device.join().expect("fake device"), 1);
+    assert_eq!(device.join().expect("fake device"), 2);
 }
 
 #[test]

@@ -573,6 +573,70 @@ fn parse_args_builds_a_read_only_firmware_values_probe() {
 }
 
 #[test]
+fn parse_args_groups_firmware_identity_values_and_lisp_stats() {
+    let identity = parse_args(["cargo-vescpkg", "device", "firmware", "identity", "--usb"])
+        .expect("parse grouped firmware identity");
+    let Command::Device(device) = identity else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Firmware(firmware) = device.command else {
+        panic!("expected device firmware command");
+    };
+    let super::DeviceFirmwareCommand::Identity(args) = firmware.command else {
+        panic!("expected firmware identity command");
+    };
+    assert_eq!(args.try_into_target(), Ok(super::DeviceTarget::Usb));
+
+    let values = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "firmware",
+        "values",
+        "--port",
+        "/dev/ttyUSB0",
+    ])
+    .expect("parse grouped firmware values");
+    let Command::Device(device) = values else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Firmware(firmware) = device.command else {
+        panic!("expected device firmware command");
+    };
+    let super::DeviceFirmwareCommand::Values(args) = firmware.command else {
+        panic!("expected firmware values command");
+    };
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::SerialPort("/dev/ttyUSB0".to_owned()))
+    );
+
+    let stats = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "firmware",
+        "lisp-stats",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse grouped Lisp stats");
+    let Command::Device(device) = stats else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Firmware(firmware) = device.command else {
+        panic!("expected device firmware command");
+    };
+    let super::DeviceFirmwareCommand::LispStats(args) = firmware.command else {
+        panic!("expected Lisp stats command");
+    };
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+}
+
+#[test]
 fn parse_args_builds_a_read_only_firmware_imu_probe() {
     let command = parse_args(["cargo-vescpkg", "firmware-imu", "--device", "VESC BLE UART"])
         .expect("parse firmware IMU probe");

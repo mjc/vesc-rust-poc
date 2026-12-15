@@ -110,8 +110,25 @@ struct DeviceCliArgs {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceCommand {
     Config(DeviceConfigArgs),
+    Firmware(DeviceFirmwareArgs),
     Message(DeviceMessageArgs),
     Qml(DeviceQmlArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceFirmwareArgs {
+    #[command(subcommand)]
+    command: DeviceFirmwareCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceFirmwareCommand {
+    /// Read hardware name, firmware version, and the reported firmware UUID.
+    Identity(DeviceArgs),
+    /// Read odometer and uptime from firmware setup values.
+    Values(DeviceArgs),
+    /// Read LispBM runtime statistics.
+    LispStats(DeviceArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Args)]
@@ -515,6 +532,11 @@ fn run_command(command: Command) -> ExitCode {
                 DeviceConfigCommand::Custom(config) => match config.command {
                     DeviceCustomConfigCommand::Read(args) => probes::run_custom_config(args),
                 },
+            },
+            DeviceCommand::Firmware(firmware) => match firmware.command {
+                DeviceFirmwareCommand::Identity(args) => probes::run_firmware_identity(args),
+                DeviceFirmwareCommand::Values(args) => probes::run_firmware_values(args),
+                DeviceFirmwareCommand::LispStats(args) => probes::run_lisp_stats(args),
             },
             DeviceCommand::Message(message) => match message.command {
                 DeviceMessageCommand::AppData(args) => probes::run_custom_app_data(args),

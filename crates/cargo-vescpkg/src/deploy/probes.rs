@@ -9,7 +9,7 @@ use crate::loopback::{LoopbackReport, LoopbackTarget, LoopbackTransportError};
 use crate::package_install::PackageInstallError;
 use crate::package_transport::{
     BtlePackageInstallTransport, FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion,
-    LispStats, VescClientError, VescSession, open_vesc_session,
+    FirmwareVersionInfo, LispStats, VescClientError, VescSession, open_vesc_session,
 };
 use crate::vesc_uart::encode_packet;
 use vescpkg_client::DeviceTarget;
@@ -140,6 +140,24 @@ pub fn run_custom_config_probe(
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
         (Ok(bytes), Ok(())) => Ok(bytes),
+    }
+}
+
+/// Opens a shared BLE or USB session and reads firmware identity.
+///
+/// # Errors
+///
+/// Returns an error when session opening, the identity response, or disconnect fails.
+pub fn run_firmware_identity_probe(
+    target: DeviceTarget,
+) -> Result<FirmwareVersionInfo, VescClientError> {
+    let mut session = open_vesc_session(target)?;
+    let result = session.firmware_version();
+    let disconnect = session.disconnect();
+    match (result, disconnect) {
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+        (Ok(info), Ok(())) => Ok(info),
     }
 }
 
