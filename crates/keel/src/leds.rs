@@ -15,8 +15,8 @@ pub(crate) enum FootpadState {
 
 impl FootpadState {
     pub(crate) fn from_adc(adc: [vescpkg_rs::Voltage; 2]) -> Self {
-        let left = adc[0] > vescpkg_rs::Voltage::from_volts(2.0);
-        let right = adc[1] > vescpkg_rs::Voltage::from_volts(2.0);
+        let left = super::inputs::pad_pressed(adc[0]);
+        let right = super::inputs::pad_pressed(adc[1]);
         match (left, right) {
             (false, false) => Self::None,
             (true, false) => Self::Left,

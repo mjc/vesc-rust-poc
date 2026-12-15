@@ -707,6 +707,88 @@ fn both_pads_clear_while_moving_stops_after_the_shared_250ms_contact_hold() {
     }
 }
 
+#[test]
+fn loaded_riding_keeps_driving_through_short_pad_dropout_in_both_directions() {
+    for sign in [-1.0, 1.0] {
+        let plant = Road::Climb.plant_for(sign, 177. * POUND);
+        let config = SimConfig::default_for(plant, LIMITS.max_abs_duty, 0.80);
+        let mut saw_one_pad = false;
+        let mut saw_both_off = false;
+        let mut drove_during_dropout = false;
+        let result = run_configured_with_pads::<2, 3>(
+            Trial::Ride,
+            &mut Controller::Keel,
+            Road::Climb,
+            config,
+            |t| default_goal(Road::Climb, sign, t),
+            |tick, t, _| {
+                if tick < 100 || (2.0..2.15).contains(&t) {
+                    Pads::Released
+                } else if (1.5..1.9).contains(&t) {
+                    Pads::One
+                } else {
+                    Pads::Both
+                }
+            },
+            |row| {
+                saw_one_pad |= row.pads == Pads::One;
+                let time = f64::from(row.tick) * DT;
+                saw_both_off |= row.pads == Pads::Released && time >= 2.0;
+                drove_during_dropout |= row.pads == Pads::Released
+                    && (2.05..2.15).contains(&time)
+                    && row.request.abs() > 1.0
+                    && row.iq.abs() > 1.0;
+            },
+        );
+        assert_eq!(result, Ok(Finish::Cruise), "sign={sign}");
+        assert!(saw_one_pad, "one-pad riding was not exercised, sign={sign}");
+        assert!(
+            saw_both_off,
+            "short both-pad dropout was not exercised, sign={sign}"
+        );
+        assert!(
+            drove_during_dropout,
+            "drive did not continue through dropout, sign={sign}"
+        );
+    }
+}
+
+#[test]
+fn loaded_both_pad_loss_stops_on_contact_in_both_directions() {
+    for sign in [-1.0, 1.0] {
+        let road = Road::Climb;
+        let config = SimConfig::default_for(
+            road.plant_for(sign, 177. * POUND),
+            LIMITS.max_abs_duty,
+            0.80,
+        );
+        let result = run_configured_with_pads::<2, 3>(
+            Trial::Ride,
+            &mut Controller::Keel,
+            road,
+            config,
+            |t| default_goal(road, sign, t),
+            |tick, t, _| {
+                if tick < 80 {
+                    Pads::Released
+                } else if t < 2.0 {
+                    Pads::Both
+                } else {
+                    Pads::Released
+                }
+            },
+            |_| {},
+        );
+        let Ok(Finish::ContactAt(stopped_at)) = result else {
+            panic!("loaded both-pad loss did not stop on contact: sign={sign} {result:?}");
+        };
+        assert!(
+            (stopped_at - 2.25).abs() <= 0.01,
+            "sign={sign} stop={stopped_at}s"
+        );
+    }
+}
+
 #[derive(Clone)]
 struct Row {
     tick: u32,

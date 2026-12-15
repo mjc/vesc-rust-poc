@@ -222,6 +222,47 @@ fn plot_availability_preserves_commands_and_warnings_through_overrun() {
 }
 
 #[test]
+fn registered_footpads_require_more_than_two_volts_to_mount() {
+    for voltage in [1.5, 2.0] {
+        let fw = firmware();
+        let package = fw.start_package::<Keel>().unwrap();
+        let mut replay = Replay::start(&fw, &package, Plot::Off);
+        for _ in 0..60 {
+            replay.sample(false);
+            replay.step();
+        }
+        for _ in 0..100 {
+            replay.sample_pads(voltage, voltage);
+            replay.step();
+        }
+        assert_eq!(package.with_state(Session::is_driving), Some(false));
+        assert_eq!(fw.current_command_count(), 0, "{voltage} V");
+        assert_eq!(
+            package.with_state(|s| s.reading().unwrap().frame.pads),
+            Some(Pads::Indeterminate)
+        );
+        drop(replay);
+        assert!(package.stop());
+    }
+
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    for _ in 0..60 {
+        replay.sample(false);
+        replay.step();
+    }
+    for _ in 0..100 {
+        replay.sample_pads(2.001, 2.001);
+        replay.step();
+    }
+    assert_eq!(package.with_state(Session::is_driving), Some(true));
+    assert!(fw.current_command_count() > 0);
+    drop(replay);
+    assert!(package.stop());
+}
+
+#[test]
 fn live_limit_trip_releases_before_worker_and_requires_a_fresh_mount() {
     use vescpkg_rs::{MosfetTemperature, MotorTemperature, Temperature};
 
@@ -490,6 +531,51 @@ fn firmware_brake_refreshes_timeout_and_voltage_trip_releases_before_worker() {
     assert_eq!(replay.step().stage, 7);
     assert_eq!(fw.brake_current_command_count(), 3);
     assert_eq!(fw.current_command_count(), commands);
+}
+
+#[test]
+fn firmware_braking_thermal_trip_releases_and_does_not_retry_after_clear_pads() {
+    use vescpkg_rs::{MosfetTemperature, MotorTemperature, Temperature};
+
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion_at(&fw, -11.346, -0.45);
+    for _ in 0..126 {
+        replay.sample(false);
+        replay.step();
+    }
+    assert_eq!(package.with_state(|s| s.control.stage()), Some(13));
+    assert_eq!(fw.brake_current_command_count(), 1);
+    assert_eq!(
+        fw.commanded_brake_current().current(),
+        Current::from_amps(6.)
+    );
+
+    fw.set_input_voltage_and_temperatures(
+        InputVoltage::new(Voltage::from_volts(59.8)),
+        MosfetTemperature::new(Temperature::from_degrees_celsius(76.)),
+        MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
+    );
+    replay.sample(false);
+    assert_eq!(fw.motor_release_count(), 1);
+    assert_eq!(fw.brake_current_command_count(), 1);
+    assert_eq!(package.with_state(|s| s.control.stage()), Some(7));
+
+    fw.set_input_voltage_and_temperatures(
+        InputVoltage::new(Voltage::from_volts(59.8)),
+        MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
+        MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
+    );
+    for _ in 0..160 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.releases, 1);
+        assert_eq!(fw.brake_current_command_count(), 1);
+    }
+    drop(replay);
+    assert!(package.stop());
 }
 
 fn pintv_motion_at(fw: &FirmwareTest, speed: f32, duty: f32) {

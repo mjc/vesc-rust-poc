@@ -15,8 +15,12 @@ use vescpkg_rs::{
 
 const PAD_MIN_V: Voltage = Voltage::ZERO;
 const PAD_MAX_V: Voltage = Voltage::from_volts(3.35);
-const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
+const PAD_ACTIVE: Voltage = Voltage::from_volts(2.0);
 const PAD_RELEASED: Voltage = Voltage::from_volts(0.6);
+
+pub(crate) fn pad_pressed(voltage: Voltage) -> bool {
+    voltage > PAD_ACTIVE && voltage <= PAD_MAX_V
+}
 
 const MAX_RIDE_DUTY: f32 = 0.95;
 const MAX_MOTOR_TEMP: Temperature = Temperature::from_degrees_celsius(85.0);
@@ -39,7 +43,7 @@ fn parse_pad_channel(adc: Option<AdcVoltage>) -> Option<PadChannel> {
     if !(PAD_MIN_V..=PAD_MAX_V).contains(&voltage) {
         return None;
     }
-    if voltage >= PAD_ACTIVE {
+    if pad_pressed(voltage) {
         Some(PadChannel::Active)
     } else if voltage <= PAD_RELEASED {
         Some(PadChannel::Released)
