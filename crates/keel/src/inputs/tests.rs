@@ -111,6 +111,8 @@ fn reject_validates_contact_sensors_and_protection_individually() {
         duty: SignedRatio::ZERO,
         motor_temp: Temperature::from_degrees_celsius(30.0),
         fet_temp: Temperature::from_degrees_celsius(30.0),
+        drive_current_limit: Current::ZERO,
+        firmware_fault: vescpkg_rs::FirmwareFault::None,
         config_generation: 0,
     };
     assert_eq!(base.reject(super::super::Motion::Idle), None);
@@ -242,6 +244,8 @@ fn reading_exposes_typed_units_without_changing_values() {
         duty: SignedRatio::from_ratio_const(-0.25),
         motor_temp: Temperature::from_degrees_celsius(42.0),
         fet_temp: Temperature::from_degrees_celsius(51.0),
+        drive_current_limit: Current::ZERO,
+        firmware_fault: vescpkg_rs::FirmwareFault::None,
         config_generation: 0,
     };
     assert_eq!(

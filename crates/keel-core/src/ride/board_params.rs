@@ -119,27 +119,23 @@ impl BoardParams {
     /// # Errors
     ///
     /// Returns the first [`BoardParamsError`] violated by `raw`.
-    pub fn parse(raw: RawBoardParams) -> Result<Self, BoardParamsError> {
-        if !(raw.radius_m.is_finite() && (0.05..=0.50).contains(&raw.radius_m)) {
+    pub const fn parse(raw: RawBoardParams) -> Result<Self, BoardParamsError> {
+        if !(raw.radius_m >= 0.05 && raw.radius_m <= 0.50) {
             return Err(BoardParamsError::RadiusOutOfRange);
         }
-        if !(raw.kt_nm_per_a.is_finite() && (0.05..=5.).contains(&raw.kt_nm_per_a)) {
+        if !(raw.kt_nm_per_a >= 0.05 && raw.kt_nm_per_a <= 5.0) {
             return Err(BoardParamsError::TorqueConstantOutOfRange);
         }
-        if !(raw.mass_kg.is_finite() && (25.0..=250.0).contains(&raw.mass_kg)) {
+        if !(raw.mass_kg >= 25.0 && raw.mass_kg <= 250.0) {
             return Err(BoardParamsError::MassOutOfRange);
         }
-        if !(raw.wheel_inertia_kg_m2.is_finite()
-            && (0.005..=0.50).contains(&raw.wheel_inertia_kg_m2))
-        {
+        if !(raw.wheel_inertia_kg_m2 >= 0.005 && raw.wheel_inertia_kg_m2 <= 0.50) {
             return Err(BoardParamsError::WheelInertiaOutOfRange);
         }
-        if !(1..=128).contains(&raw.pole_pairs) {
+        if raw.pole_pairs < 1 || raw.pole_pairs > 128 {
             return Err(BoardParamsError::PolePairsOutOfRange);
         }
-        if !(raw.posture_gain_deg_per_grade.is_finite()
-            && (-30.0..=30.0).contains(&raw.posture_gain_deg_per_grade))
-        {
+        if !(raw.posture_gain_deg_per_grade >= -30.0 && raw.posture_gain_deg_per_grade <= 30.0) {
             return Err(BoardParamsError::PostureGainOutOfRange);
         }
         Ok(Self {

@@ -69,7 +69,7 @@ fn handtest_uses_rolling_at_seven_degrees_and_one_meter_per_second_without_timeo
         .input
         .acquired
         .wrapping_add(TickDuration::from_ticks(300_001));
-    if let Some(reading) = rig.session.reading.as_mut() {
+    if let Some(reading) = rig.session.reading_mut() {
         reading.frame.acquired = time;
     }
     rig.session.watchdog_at(time, &rig.motor);

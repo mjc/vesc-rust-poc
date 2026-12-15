@@ -91,7 +91,10 @@ fn motor_fault_releases_a_driving_session_through_the_registered_callback() {
                     stage: IdleStage::Stopped(Stop::Limits),
                 }
             ));
-            assert_eq!(session.firmware_fault, Some(fault));
+            assert_eq!(
+                session.reading().map(|reading| reading.firmware_fault),
+                Some(fault)
+            );
         })
         .expect("live package state");
     assert_eq!(fw.motor_release_count(), 1);
@@ -180,7 +183,7 @@ fn unchanged_motor_telemetry_is_replayed_by_later_imu_callbacks() {
         .expect("later registered IMU callback");
     let replayed = package
         .with_state(|session| {
-            let reading = session.reading.expect("callback publishes reading");
+            let reading = session.reading().expect("callback publishes reading");
             (reading.frame.acquired, reading.frame.sample.speed)
         })
         .expect("live package state");

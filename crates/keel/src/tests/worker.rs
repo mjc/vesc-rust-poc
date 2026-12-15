@@ -176,6 +176,290 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
 }
 
 #[test]
+fn callback_overrun_hands_the_latest_complete_reading_to_the_worker() {
+    use vescpkg_rs::test_support::FirmwareTest;
+    use vescpkg_rs::{InputVoltage, Voltage};
+
+    let fw = FirmwareTest::new().with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)));
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+    let mut worker = package.worker::<Worker>().expect("start Keel worker");
+    package
+        .with_state_mut(|session| session.control = ControlState::Disarmed { challenge: None })
+        .unwrap();
+
+    for ticks in [20, 40, 60] {
+        fw.set_clock_ticks(ticks);
+        assert!(
+            package
+                .imu_read::<Sample>(pitch_rate_imu_sample())
+                .is_some()
+        );
+    }
+    let (latest, sequence) = package
+        .with_state(|session| (session.reading().unwrap(), session.sample_count()))
+        .unwrap();
+    assert_eq!(latest.frame.acquired.as_ticks(), 60);
+    assert_eq!(sequence, 3);
+
+    let job = package
+        .with_state_mut(|session| {
+            worker
+                .inner_mut()
+                .take(session, fw.clock().now(), &fw.motor())
+        })
+        .flatten()
+        .expect("latest overrun sample becomes a worker job");
+    assert_eq!(job.frame.acquired.as_ticks(), 60);
+    assert_eq!(job.count, sequence);
+    assert_eq!(worker.inner().last, sequence);
+    assert!(package.stop());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn callback_observation_keeps_control_warning_and_fault_inputs_together() {
+    use vescpkg_rs::{
+        Current, DutyCycle, ElectricalSpeed, FirmwareFault, InputCurrent, InputVoltage,
+        MosfetTemperature, MotorCurrentLimit, MotorTemperature, Rpm, SignedRatio, Speed,
+        Temperature, TotalMotorCurrent, VehicleSpeed, Voltage, test_support::FirmwareTest,
+    };
+
+    let fw = FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(900.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(3.25)),
+            TotalMotorCurrent::new(Current::from_amps(7.0)),
+            InputCurrent::new(Current::from_amps(2.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(-0.3)),
+        )
+        .with_directional_motor_current(vescpkg_rs::DirectionalMotorCurrent::new(
+            Current::from_amps(-12.5),
+        ))
+        .with_motor_current_limits(
+            MotorCurrentLimit::from_amps(44.0),
+            MotorCurrentLimit::from_amps(38.0),
+        )
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)))
+        .with_temperatures(
+            MosfetTemperature::new(Temperature::from_degrees_celsius(51.0)),
+            MotorTemperature::new(Temperature::from_degrees_celsius(42.0)),
+        )
+        .with_firmware_fault(FirmwareFault::None);
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+
+    fw.set_clock_ticks(20);
+    package
+        .imu_read::<Sample>(pitch_rate_imu_sample())
+        .expect("first callback");
+    let first = package
+        .with_state(|session| session.reading().expect("first observation"))
+        .expect("live package state");
+    assert_eq!(
+        first.frame.sample.speed.as_meters_per_second().to_bits(),
+        3.25_f32.to_bits()
+    );
+    assert_eq!(
+        first.frame.sample.iq.as_amps().to_bits(),
+        (-12.5_f32).to_bits()
+    );
+    assert_eq!(first.volts.as_volts().to_bits(), 59.8_f32.to_bits());
+    assert_eq!(
+        first.drive_current_limit.as_amps().to_bits(),
+        44.0_f32.to_bits()
+    );
+    assert_eq!(first.firmware_fault, FirmwareFault::None);
+
+    package
+        .with_state_mut(|session| {
+            let current = session.settings;
+            let updated = settings::KeelSettings::parse_stored(
+                current.board().to_raw(),
+                settings::RawElectricalLimits {
+                    drive_a: 50.0,
+                    brake_a: current.brake_a(),
+                    discharge_a: current.discharge_a(),
+                    charge_a: current.charge_a(),
+                    min_v: current.min_v(),
+                    max_v: current.max_v(),
+                },
+                current.resistance_ohm(),
+            )
+            .expect("valid settings observation update");
+            session
+                .apply_settings(updated)
+                .expect("apply settings between observations");
+        })
+        .expect("live package state");
+
+    fw.set_clock_ticks(40);
+    package
+        .imu_read::<Sample>(imu_sample_with_pitch_rate(4.0))
+        .expect("second callback with a distinct IMU sample");
+    let latest = package
+        .with_state(|session| {
+            let reading = session.reading().expect("latest observation");
+            (
+                reading,
+                session.settings.drive_a(),
+                session.sample_count(),
+                session.generation,
+            )
+        })
+        .expect("live package state");
+    assert_eq!(latest.0.config_generation, latest.3);
+    assert_ne!(latest.0.config_generation, first.config_generation);
+    assert_eq!(latest.0.frame.acquired, SystemInstant::from_ticks(40));
+    assert_ne!(
+        latest.0.frame.sample.rate.as_radians_per_second().to_bits(),
+        first.frame.sample.rate.as_radians_per_second().to_bits()
+    );
+    assert_eq!(latest.0.frame.sample.speed, first.frame.sample.speed);
+    assert_eq!(latest.0.frame.sample.iq, first.frame.sample.iq);
+    assert_eq!(latest.0.volts, first.volts);
+    assert_eq!(latest.0.drive_current_limit, first.drive_current_limit);
+    assert_eq!(latest.0.firmware_fault, first.firmware_fault);
+    assert_eq!(latest.1.to_bits(), 50.0_f32.to_bits());
+    assert_eq!(latest.2, 2);
+    assert!(package.stop());
+}
+
+fn imu_sample_with_pitch_rate(rate_degrees_per_second: f32) -> vescpkg_rs::ImuReadSample {
+    use vescpkg_rs::*;
+
+    let base = pitch_rate_imu_sample();
+    ImuReadSample::from_parts(
+        base.acceleration(),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(
+                rate_degrees_per_second,
+            )),
+            ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        base.magnetic_field(),
+        base.period(),
+    )
+}
+
+#[test]
+fn worker_shutdown_after_timed_wait_does_not_take_pending_control_work() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+    let mut worker = package.worker::<Worker>().expect("start Keel worker");
+    assert!(worker.inner().imu_signal.is_some());
+
+    fw.fail_semaphore_timeout();
+    fw.terminate_threads_after_checks(2);
+    assert_eq!(worker.step(), None);
+    assert_eq!(worker.inner().last, 0);
+    assert_eq!(package.with_state(Session::sample_count), Some(0));
+    assert!(package.stop());
+}
+
+#[test]
+fn spurious_sample_wakeup_rechecks_the_slot_before_processing() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+    let mut worker = package.worker::<Worker>().expect("start Keel worker");
+    let signaled = package
+        .with_state(|session| {
+            let signal = session.imu_signal.as_ref()?;
+            signal.signal();
+            Some(())
+        })
+        .flatten();
+    assert!(signaled.is_some());
+
+    assert!(worker.step().is_some());
+    assert_eq!(worker.inner().last, 0);
+    assert_eq!(package.with_state(Session::sample_count), Some(0));
+    assert!(package.stop());
+}
+
+#[test]
+fn timeout_without_a_sample_leaves_the_worker_slot_empty() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+    let mut worker = package.worker::<Worker>().expect("start Keel worker");
+    fw.fail_semaphore_timeout();
+
+    assert!(worker.step().is_some());
+    assert_eq!(worker.inner().last, 0);
+    assert_eq!(package.with_state(Session::sample_count), Some(0));
+    assert!(package.stop());
+}
+
+#[test]
+fn worker_handoff_accepts_sequence_wrap_without_replaying_old_sample() {
+    let mut rig = Rig::default();
+    rig.session.set_sample_count_for_test(u32::MAX);
+    rig.worker.last = u32::MAX;
+    let reading = rig.session.reading().unwrap();
+
+    rig.session.publish(reading, rig.input.acquired, &rig.motor);
+    let job = rig
+        .worker
+        .take(&mut rig.session, rig.input.acquired, &rig.motor)
+        .expect("wrapped sample is new");
+
+    assert_eq!(job.count, 0);
+    assert_eq!(rig.worker.last, 0);
+}
+
+#[test]
+fn configuration_change_invalidates_pending_samples_and_in_flight_jobs() {
+    let mut rig = Rig::default();
+    rig.arm();
+    let now = rig.input.acquired;
+    let stale = rig.session.reading().unwrap();
+    rig.session.publish(stale, now, &rig.motor);
+    let first_generation = rig.session.generation;
+
+    let settings = rig.session.settings;
+    rig.session.apply_settings(settings).unwrap();
+    assert_ne!(rig.session.generation, first_generation);
+    assert!(rig.worker.take(&mut rig.session, now, &rig.motor).is_none());
+
+    let mut current = stale;
+    current.config_generation = rig.session.generation;
+    rig.session.publish(current, now, &rig.motor);
+    let job = rig
+        .worker
+        .take(&mut rig.session, now, &rig.motor)
+        .expect("current generation sample");
+    let output_calls = rig.motor.calls.get();
+
+    let settings = rig.session.settings;
+    rig.session.apply_settings(settings).unwrap();
+    rig.session.finish(
+        &job,
+        Decision::Request(Current::from_amps(2.0)),
+        now,
+        VescSeconds::ZERO,
+        Diagnostics::default(),
+        &rig.motor,
+    );
+
+    assert_eq!(rig.motor.calls.get(), output_calls);
+}
+
+#[test]
 fn worker_starts_and_steps_when_terminal_slot_is_already_owned() {
     use vescpkg_rs::test_support::FirmwareTest;
 
@@ -255,7 +539,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
     package.with_state_mut(|session| {
         assert!(session.is_armed());
-        session.reading.as_mut().unwrap().volts = Voltage::from_volts(55.5);
+        session.reading_mut().unwrap().volts = Voltage::from_volts(55.5);
     });
     let mut worker = package.worker::<Worker>().expect("start worker");
     assert!(worker.step().is_some());
@@ -266,7 +550,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
         .with_state(|s| {
             crate::worker::status_led_snapshot(
                 s.control,
-                s.reading,
+                s.reading(),
                 false,
                 false,
                 worker.inner().battery_fraction,
@@ -290,7 +574,7 @@ fn worker_enables_and_emits_real_plot_sample() {
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
     package.with_state_mut(|session| {
         session.plot_enabled = true;
-        let reading = session.reading.as_mut().unwrap();
+        let reading = session.reading_mut().unwrap();
         reading.frame.sample.pitch = Angle::from_radians(0.1);
         session.diagnostics.equilibrium = Current::from_amps(12.0);
         session.diagnostics.attitude = Current::from_amps(-3.0);
@@ -298,7 +582,9 @@ fn worker_enables_and_emits_real_plot_sample() {
         session.diagnostics.pushback = Angle::from_degrees(1.5);
     });
     let mut worker = package.worker::<Worker>().expect("start worker");
-    worker.inner_mut().last = package.with_state_mut(|session| session.count).unwrap();
+    worker.inner_mut().last = package
+        .with_state_mut(|session| session.sample_count())
+        .unwrap();
     assert!(worker.step().is_some());
     assert!(worker.inner().plot.is_enabled());
     let points = fw.plot_points();
@@ -341,7 +627,7 @@ fn feedback_and_panel_use_current_in_command_direction() {
         let package = fw.start_package::<Keel>().unwrap();
         fw.set_clock_ticks(20);
         package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
-        let reading = package.with_state_mut(|s| s.reading.unwrap()).unwrap();
+        let reading = package.with_state_mut(|s| s.reading().unwrap()).unwrap();
         assert_eq!(
             reading.frame.sample.iq.as_amps().to_bits(),
             directional.to_bits()
@@ -362,7 +648,7 @@ fn feedback_and_panel_use_current_in_command_direction() {
 #[test]
 fn worker_cannot_relabel_a_pending_preview_as_armed() {
     let mut rig = Rig::default();
-    let reading = rig.session.reading.unwrap();
+    let reading = rig.session.reading().unwrap();
     let now = reading.frame.acquired;
     rig.session.publish(reading, now, &rig.motor);
     rig.arm();
@@ -379,7 +665,7 @@ fn idle_decision_releases_the_live_command_once() {
         let mut rig = Rig::engaged();
         let now = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
         rig.session
-            .publish(rig.session.reading.unwrap(), now, &rig.motor);
+            .publish(rig.session.reading().unwrap(), now, &rig.motor);
         let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();
         rig.session.finish(
             &job,
@@ -402,11 +688,11 @@ fn idle_decision_releases_the_live_command_once() {
 #[test]
 fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
     let mut rig = Rig::engaged();
-    let count = rig.session.count;
-    let mut stale = rig.session.reading.unwrap();
+    let count = rig.session.sample_count();
+    let mut stale = rig.session.reading().unwrap();
     stale.config_generation = rig.session.generation.wrapping_sub(1);
     rig.session.publish(stale, rig.input.acquired, &rig.motor);
-    assert_eq!(rig.session.count, count);
+    assert_eq!(rig.session.sample_count(), count);
     rig.session.diagnostics = Diagnostics {
         equilibrium: Current::from_amps(1.),
         attitude: Current::from_amps(2.),

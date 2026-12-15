@@ -482,7 +482,7 @@ fn trace_decoder_uses_firmware_pitch_scale_10000_and_validates_snapshot_before_r
     }
     .to_wire_bytes();
     let row = decode_trace_row(&raw).unwrap();
-    assert!((row.dt_s - 0.002).abs() < 1e-7);
+    assert!((row.dt_s.unwrap() - 0.002).abs() < 1e-7);
     assert_eq!(row.cmd_age_ticks, None);
     assert!((row.pitch_rad - (-0.05)).abs() < 1e-6);
     assert!((row.rate_rad_s - 1.0).abs() < 1e-6);
@@ -490,8 +490,8 @@ fn trace_decoder_uses_firmware_pitch_scale_10000_and_validates_snapshot_before_r
     assert!((row.erpm - 34.0).abs() < 1e-6);
     assert!((row.iq_a - (-1.0)).abs() < 1e-6);
     assert!((row.cmd_a - 2.3).abs() < 1e-6);
-    assert!((row.adc0_v - 0.003).abs() < 1e-6);
-    assert!((row.adc1_v - 3.2).abs() < 1e-6);
+    assert!((row.adc0_v.unwrap() - 0.003).abs() < 1e-6);
+    assert!((row.adc1_v.unwrap() - 3.2).abs() < 1e-6);
 
     // Valid multi-page download + CSV + resume ACK matching snapshot ID 42.
     let dir = tempdir().unwrap();
@@ -863,27 +863,32 @@ fn trace_capture_across_clock_wrap_and_dropped_sample_gaps_preserves_order_and_s
         ]
     );
 
-    assert!((snapshot.rows[0].dt_s - 0.002).abs() < 1e-7);
+    assert!((snapshot.rows[0].dt_s.unwrap() - 0.002).abs() < 1e-7);
     assert!((snapshot.rows[0].pitch_rad - (-0.1234)).abs() < 1e-6);
     assert!((snapshot.rows[0].rate_rad_s - 0.567).abs() < 1e-6);
     assert!((snapshot.rows[0].speed_mps - 2.345).abs() < 1e-6);
     assert!((snapshot.rows[0].erpm - (-890.0)).abs() < 1e-6);
     assert!((snapshot.rows[0].iq_a - (-2.0)).abs() < 1e-6);
     assert!((snapshot.rows[0].cmd_a - 1.5).abs() < 1e-6);
-    assert!((snapshot.rows[0].adc0_v - 1.5).abs() < 1e-6);
-    assert!((snapshot.rows[0].adc1_v - 2.75).abs() < 1e-6);
+    assert!((snapshot.rows[0].adc0_v.unwrap() - 1.5).abs() < 1e-6);
+    assert!((snapshot.rows[0].adc1_v.unwrap() - 2.75).abs() < 1e-6);
 
-    assert!((snapshot.rows[3].dt_s - 0.002_005).abs() < 1e-7);
+    assert!((snapshot.rows[3].dt_s.unwrap() - 0.002_005).abs() < 1e-7);
     assert!((snapshot.rows[3].pitch_rad - 0.4321).abs() < 1e-6);
     assert!((snapshot.rows[3].rate_rad_s - (-0.25)).abs() < 1e-6);
     assert!((snapshot.rows[3].speed_mps - 1.0).abs() < 1e-6);
     assert!((snapshot.rows[3].erpm - 450.0).abs() < 1e-6);
     assert!((snapshot.rows[3].iq_a - 0.75).abs() < 1e-6);
     assert!((snapshot.rows[3].cmd_a - 1.0).abs() < 1e-6);
-    assert!((snapshot.rows[3].adc0_v - 3.3).abs() < 1e-6);
-    assert!((snapshot.rows[3].adc1_v - 3.299).abs() < 1e-6);
+    assert!((snapshot.rows[3].adc0_v.unwrap() - 3.3).abs() < 1e-6);
+    assert!((snapshot.rows[3].adc1_v.unwrap() - 3.299).abs() < 1e-6);
 
     let csv = std::fs::read_to_string(&csv_path).unwrap();
+    let csv_snapshot = keel_trace::read_trace_csv(&csv).unwrap();
+    assert_eq!(
+        csv_snapshot, snapshot,
+        "shared CSV decoder preserves wire rows"
+    );
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines.len(), 6);
     assert_eq!(

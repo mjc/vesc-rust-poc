@@ -5,6 +5,7 @@ extern crate std;
 
 use super::super::settings::{
     ConfigParseError, ElectricalLimits, KeelSettings, RawElectricalLimits, SettingsSource,
+    VESC_TOOL_SIGNATURE_INPUT,
 };
 use alloc::{format, vec::Vec};
 use keel_core::ride::BoardParams;
@@ -286,7 +287,7 @@ fn xml_boundary_values_round_trip_through_both_formats() {
 fn compressed_config_xml_matches_source_and_vesc_tool_schema() {
     let compressed = KeelCustomConfig::config_xml();
     let bytes = compressed.as_bytes();
-    let source = include_bytes!("../config_xml.xml");
+    let source = include_bytes!(concat!(env!("OUT_DIR"), "/config_xml.xml"));
     assert!(bytes.len() >= 4);
     assert_eq!(
         u32::from_be_bytes(bytes[..4].try_into().unwrap()),
@@ -330,6 +331,76 @@ fn compressed_config_xml_matches_source_and_vesc_tool_schema() {
         "VESC Tool must allow disabling regenerative charge current"
     );
     assert_eq!(VESC_TOOL_DEFAULT_CONFIG.len(), VESC_TOOL_CONFIG_LEN);
+    let field_order = [
+        "equilibrium_mode",
+        "pole_pairs",
+        "radius_m",
+        "kt_nm_per_a",
+        "mass_kg",
+        "wheel_inertia_kg_m2",
+        "posture_gain_deg_per_grade",
+        "drive_a",
+        "brake_a",
+        "discharge_a",
+        "charge_a",
+        "min_v",
+        "max_v",
+        "resistance_ohm",
+    ];
+    assert_eq!(crate::settings::VESC_TOOL_FIELD_NAMES, field_order);
+    let mut cursor = 0;
+    for name in field_order {
+        let token = format!("<ser>{name}</ser>");
+        let start = xml[cursor..]
+            .find(&token)
+            .expect("field appears in generated serialization order");
+        cursor += start + token.len();
+    }
+    assert!(xml.contains("<wheel_inertia_kg_m2><longName>Wheel Inertia</longName><type>1</type><transmittable>1</transmittable><valDouble>0.06</valDouble>"));
+    assert_eq!(VESC_TOOL_SIGNATURE_INPUT, b"equilibrium_mode40PhysicalIntegralpole_pairs23radius_m19kt_nm_per_a19mass_kg19wheel_inertia_kg_m219posture_gain_deg_per_grade19drive_a19brake_a19discharge_a19charge_a19min_v19max_v19resistance_ohm19");
+    for expected_default in [
+        "<equilibrium_mode><longName>Equilibrium Mode</longName><type>4</type><transmittable>1</transmittable><valInt>0</valInt>",
+        "<pole_pairs><longName>Pole Pairs</longName><type>2</type><transmittable>1</transmittable><valInt>15</valInt>",
+        "<radius_m><longName>Wheel Radius</longName><type>1</type><transmittable>1</transmittable><valDouble>0.1325</valDouble>",
+        "<kt_nm_per_a><longName>Motor Torque Constant</longName><type>1</type><transmittable>1</transmittable><valDouble>0.62775</valDouble>",
+        "<mass_kg><longName>Board Mass</longName><type>1</type><transmittable>1</transmittable><valDouble>80.28585</valDouble>",
+        "<wheel_inertia_kg_m2><longName>Wheel Inertia</longName><type>1</type><transmittable>1</transmittable><valDouble>0.06</valDouble>",
+        "<posture_gain_deg_per_grade><longName>Posture Gain</longName><type>1</type><transmittable>1</transmittable><valDouble>0</valDouble>",
+        "<drive_a><longName>Drive Current</longName><type>1</type><transmittable>1</transmittable><valDouble>55</valDouble>",
+        "<brake_a><longName>Brake Current</longName><type>1</type><transmittable>1</transmittable><valDouble>35</valDouble>",
+        "<discharge_a><longName>Discharge Current</longName><type>1</type><transmittable>1</transmittable><valDouble>22</valDouble>",
+        "<charge_a><longName>Charge Current</longName><type>1</type><transmittable>1</transmittable><valDouble>6</valDouble>",
+        "<min_v><longName>Minimum Voltage</longName><type>1</type><transmittable>1</transmittable><valDouble>45</valDouble>",
+        "<max_v><longName>Maximum Voltage</longName><type>1</type><transmittable>1</transmittable><valDouble>66</valDouble>",
+        "<resistance_ohm><longName>Motor Resistance</longName><type>1</type><transmittable>1</transmittable><valDouble>0.05</valDouble>",
+    ] {
+        assert!(
+            xml.contains(expected_default),
+            "missing generated default {expected_default}"
+        );
+    }
+}
+
+#[test]
+fn default_tool_and_kl02_images_match_independent_golden_records() {
+    const TOOL_GOLDEN: &str = "4f6e696c00000f3e07ae143f20b43942a0925b3d75c28f00000000425c0000420c000041b0000040c0000042340000428400003d4ccccd";
+    const KL02_GOLDEN: &str = "4b4c303201000f0014ae073e39b4203f5b92a0428fc2753d0000000000005c4200000c420000b0410000c0400000344200008442cdcc4c3d00000000c6e1c210";
+    let tool = encode_vesc_tool_config(KeelSettings::DEFAULT);
+    let kl02 = encode_image(KeelSettings::DEFAULT);
+    assert_eq!(tool.as_slice(), decode_hex(TOOL_GOLDEN));
+    assert_eq!(kl02.as_slice(), decode_hex(KL02_GOLDEN));
+}
+
+fn decode_hex(value: &str) -> Vec<u8> {
+    value
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let high = char::from(pair[0]).to_digit(16).expect("golden hex");
+            let low = char::from(pair[1]).to_digit(16).expect("golden hex");
+            u8::try_from(high * 16 + low).expect("golden byte")
+        })
+        .collect()
 }
 
 #[test]
@@ -379,7 +450,8 @@ fn image_reads_and_writes_are_zero_copy() {
 
 #[test]
 fn config_xml_describes_the_schema_and_is_well_formed() {
-    let xml = core::str::from_utf8(include_bytes!("../config_xml.xml")).unwrap();
+    let xml =
+        core::str::from_utf8(include_bytes!(concat!(env!("OUT_DIR"), "/config_xml.xml"))).unwrap();
     assert!(xml.starts_with("<?xml"));
     for tag in ["ConfigParams", "Params", "SerOrder", "Grouping"] {
         assert!(xml.contains(&format!("<{tag}>")));

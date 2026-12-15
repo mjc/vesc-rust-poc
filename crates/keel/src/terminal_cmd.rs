@@ -72,7 +72,7 @@ impl StatefulTerminalHandler for KeelTerminal {
                     stage: s.control.stage(),
                     armed: s.is_armed(),
                     driving: s.is_driving(),
-                    count: s.count,
+                    count: s.sample_count(),
                     observed_hz: s.observed_hz,
                     active_fault_code: s.active_fault_code,
                     fault_events: s.fault_events,

@@ -87,7 +87,7 @@ impl Session {
             return None;
         }
 
-        let reading = self.reading?;
+        let reading = self.reading()?;
         if reading.frame.pads != Pads::Released
             || reading.reject(super::Motion::Idle).is_some()
             || now.wrapping_duration_since(reading.frame.acquired) > TickDuration::from_ticks(30)
@@ -122,7 +122,9 @@ impl Session {
                 self.stop(motor);
                 true
             }
-            PanelRequest::Timing => return Some(self.timing.encode(self.count, self.is_armed())),
+            PanelRequest::Timing => {
+                return Some(self.timing.encode(self.sample_count(), self.is_armed()));
+            }
             PanelRequest::Trace(request) => {
                 return match self.control.panel_access() {
                     super::PanelAccess::Available => self.trace.packet(request),
@@ -158,7 +160,7 @@ impl Session {
     }
 
     fn encode(&self, now: SystemInstant, accepted: bool) -> [u8; 64] {
-        let fields = self.reading.as_ref().map_or_else(
+        let fields = self.reading().map_or_else(
             || (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
             |reading| {
                 let sample = reading.frame.sample;
@@ -182,7 +184,7 @@ impl Session {
             mode: self.mode_code(),
             stage: self.control.stage(),
             time_ticks: now.as_ticks(),
-            count: self.count,
+            count: self.sample_count(),
             processed: self.processed,
             max_work_us: vesc_protocol::buffer::saturating_trunc_f32_to_u32(
                 self.max_work.as_seconds() * 1e6,

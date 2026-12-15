@@ -8,8 +8,8 @@ use keel_core::lifecycle::{
 };
 use vescpkg_rs::{
     Acceleration, AdcVoltage, AnalogPin, Angle, AngularVelocity, AttitudeEstimate, AttitudeStep,
-    CentripetalAttitude, Current, FirmwareFault, FirmwareImu, ImuReadHandler, ImuReadSample,
-    ImuReadiness, Ratio, ReadyFirmwareImu, SignedRatio, Speed, Temperature, VescSeconds, Voltage,
+    CentripetalAttitude, Current, FirmwareImu, ImuReadHandler, ImuReadSample, ImuReadiness, Ratio,
+    Rpm, SignedRatio, Speed, Temperature, VescSeconds, Voltage,
 };
 
 const PAD_MIN_V: Voltage = Voltage::ZERO;
@@ -115,6 +115,37 @@ struct Assessment {
     electrical: ElectricalAssessment,
 }
 
+/// Callback-local collection of firmware scalar getters, each read once.
+/// Firmware exposes these values separately, so this groups the reads without
+/// claiming the underlying firmware provides an atomic telemetry timestamp.
+struct MotorLimitsObservation {
+    drive_current: Current,
+    brake_current: Current,
+    motor_temp: Temperature,
+    fet_temp: Temperature,
+    duty: f32,
+}
+
+impl MotorLimitsObservation {
+    #[cfg_attr(
+        target_arch = "arm",
+        expect(
+            clippy::inline_always,
+            reason = "keep scalar snapshot construction within the 640-byte IMU callback budget"
+        )
+    )]
+    #[cfg_attr(target_arch = "arm", inline(always))]
+    fn read(telemetry: vescpkg_rs::FirmwareMotorTelemetry) -> Self {
+        Self {
+            drive_current: telemetry.drive_current_limit().current(),
+            brake_current: telemetry.brake_current_limit().current(),
+            motor_temp: telemetry.motor_temperature_limit_start().temperature(),
+            fet_temp: telemetry.mosfet_temperature_limit_start().temperature(),
+            duty: telemetry.duty_cycle_limit().ratio().as_ratio(),
+        }
+    }
+}
+
 impl Assessment {
     const fn blocked(attitude: AttitudeEstimate) -> Self {
         Self {
@@ -155,15 +186,8 @@ impl InertialSample {
         }
     }
 
-    fn ready(
-        &self,
-        imu: ReadyFirmwareImu,
-        fw: Firmware,
-        session: &Session,
-        observer: &mut CentripetalAttitude,
-        raw: RawElectrical,
-    ) -> Assessment {
-        let attitude = match observer.step(
+    fn attitude(&self, imu: FirmwareImu, observer: &mut CentripetalAttitude) -> AttitudeEstimate {
+        match observer.step(
             self.gyro,
             self.accel_g,
             self.speed.as_meters_per_second(),
@@ -171,32 +195,32 @@ impl InertialSample {
             self.q,
         ) {
             AttitudeStep::Updated(estimate) => estimate,
-            AttitudeStep::Rejected => self.diagnostic(imu.as_imu(), observer),
-        };
-        let motor = fw.telemetry();
-        let settings = &session.settings;
-        let currents = match session.control.mode() {
+            AttitudeStep::Rejected => self.diagnostic(imu, observer),
+        }
+    }
+
+    fn ready(
+        speed: Speed,
+        n2: f32,
+        attitude: AttitudeEstimate,
+        settings: &super::settings::KeelSettings,
+        mode: Option<super::ArmedMode>,
+        motor: &MotorLimitsObservation,
+        raw: RawElectrical,
+    ) -> Assessment {
+        let currents = match mode {
             Some(super::ArmedMode::Ride) => (settings.drive_current(), settings.brake_current()),
             Some(super::ArmedMode::Handtest) | None => (HANDTEST_CURRENT, HANDTEST_CURRENT),
         };
-        let configured_duty = motor.duty_cycle_limit().ratio().as_ratio();
         let limits = Envelope::parse(RawEnvelope {
-            drive: cap_current(motor.drive_current_limit().current(), currents.0),
-            brake: cap_current(motor.brake_current_limit().current(), currents.1),
+            drive: cap_current(motor.drive_current, currents.0),
+            brake: cap_current(motor.brake_current, currents.1),
             min_voltage: settings.min_voltage(),
             max_voltage: settings.max_voltage(),
-            max_motor_temp: cap_temp(
-                motor.motor_temperature_limit_start().temperature(),
-                MAX_MOTOR_TEMP,
-            ),
-            max_fet_temp: cap_temp(
-                motor.mosfet_temperature_limit_start().temperature(),
-                MAX_FET_TEMP,
-            ),
-            max_abs_duty: ride_duty_limit(configured_duty),
+            max_motor_temp: cap_temp(motor.motor_temp, MAX_MOTOR_TEMP),
+            max_fet_temp: cap_temp(motor.fet_temp, MAX_FET_TEMP),
+            max_abs_duty: ride_duty_limit(motor.duty),
         });
-        let [ax, ay, az] = self.accel_g;
-        let n2 = ax * ax + ay * ay + az * az;
         let electrical = Electrical::parse(RawElectrical {
             traction: (MIN_TRACTION_ACCEL_G2..=MAX_TRACTION_ACCEL_G2).contains(&n2),
             ..raw
@@ -212,19 +236,16 @@ impl InertialSample {
                 charge: settings.charge_current(),
                 resistance: settings.resistance(),
             }) {
-                Ok(supply) => match limits.rolling_with_params(
-                    electrical,
-                    supply,
-                    self.speed,
-                    settings.board(),
-                ) {
-                    (Protection::Available(bounds), margin) => {
-                        ElectricalAssessment::Available { bounds, margin }
+                Ok(supply) => {
+                    match limits.rolling_with_params(electrical, supply, speed, settings.board()) {
+                        (Protection::Available(bounds), margin) => {
+                            ElectricalAssessment::Available { bounds, margin }
+                        }
+                        (Protection::Unloaded | Protection::Blocked, _) => {
+                            ElectricalAssessment::Blocked
+                        }
                     }
-                    (Protection::Unloaded | Protection::Blocked, _) => {
-                        ElectricalAssessment::Blocked
-                    }
-                },
+                }
                 Err(_) => ElectricalAssessment::Blocked,
             }
         };
@@ -254,22 +275,30 @@ impl Reading {
     pub(super) fn phase_current(&self) -> Current {
         self.frame.sample.iq
     }
-    fn read(
-        fw: Firmware,
-        imu: ImuReadSample,
-        session: &Session,
-        observer: &mut CentripetalAttitude,
-    ) -> (Self, FirmwareFault) {
+    fn capture(fw: Firmware, imu: ImuReadSample) -> CapturedReading {
         let acquired = fw.clock().now();
         let imu_state = fw.imu();
         let readiness = imu_state.readiness();
-        let motor = fw.telemetry();
-        let firmware_fault = motor.firmware_fault();
+        let (ready, firmware_imu) = match readiness {
+            ImuReadiness::Initializing(handle) => (false, handle),
+            ImuReadiness::Ready(ready) => (true, ready.as_imu()),
+        };
+        let telemetry = fw.telemetry();
+        let limits = MotorLimitsObservation::read(telemetry);
+        let firmware_fault = telemetry.firmware_fault();
+        let erpm = telemetry.electrical_speed().rpm();
+        let speed = telemetry.vehicle_speed().speed();
+        let iq = telemetry.directional_motor_current().current();
+        let volts = telemetry.input_voltage().voltage();
+        let motor_temp = telemetry.motor_temperature().temperature();
+        let fet_temp = telemetry.mosfet_temperature().temperature();
+        let duty = telemetry.duty_cycle().ratio();
+        let dc_calibration_ready = fw.motor().dc_calibration_done();
+        let output_disabled = fw.inputs().output_disabled().unwrap_or(false);
         let gpio = fw.gpio();
         let adc_typed =
             [AnalogPin::ADC1, AnalogPin::ADC2].map(|pin| gpio.sample_analog(pin).ok().flatten());
         let adc = adc_typed.map(|voltage| voltage.map_or(Voltage::ZERO, AdcVoltage::voltage));
-        let erpm = motor.electrical_speed().rpm();
         let q = imu_state.orientation().quaternion();
         let q = [
             q.w().as_f32(),
@@ -285,7 +314,6 @@ impl Reading {
             gyro.pitch().as_radians_per_second(),
             gyro.yaw().as_radians_per_second(),
         ];
-        let speed = motor.vehicle_speed().speed();
         let dt = imu.period();
         let inertial = InertialSample {
             q,
@@ -294,62 +322,120 @@ impl Reading {
             speed,
             dt,
         };
-        let volts = motor.input_voltage().voltage();
-        let motor_temp = motor.motor_temperature().temperature();
-        let fet_temp = motor.mosfet_temperature().temperature();
-        let duty = motor.duty_cycle().ratio();
-        let raw = RawElectrical {
+        CapturedReading {
+            acquired,
+            inertial,
+            firmware_imu,
+            ready,
+            limits,
+            firmware_fault,
+            erpm,
+            iq,
             volts,
             motor_temp,
             fet_temp,
-            duty: duty.as_ratio(),
+            duty,
+            pads: pads(adc_typed),
+            adc,
+            dc_calibration_ready,
+            output_disabled,
+        }
+    }
+}
+
+struct CapturedReading {
+    acquired: vescpkg_rs::SystemInstant,
+    inertial: InertialSample,
+    firmware_imu: FirmwareImu,
+    ready: bool,
+    limits: MotorLimitsObservation,
+    firmware_fault: vescpkg_rs::FirmwareFault,
+    erpm: Rpm,
+    iq: Current,
+    volts: Voltage,
+    motor_temp: Temperature,
+    fet_temp: Temperature,
+    duty: SignedRatio,
+    pads: Pads,
+    adc: [Voltage; 2],
+    dc_calibration_ready: bool,
+    output_disabled: bool,
+}
+
+impl CapturedReading {
+    fn assess(
+        self,
+        settings: &super::settings::KeelSettings,
+        mode: Option<super::ArmedMode>,
+        generation: u32,
+        observer: &mut CentripetalAttitude,
+    ) -> Reading {
+        let attitude = if self.ready {
+            self.inertial.attitude(self.firmware_imu, observer)
+        } else {
+            self.inertial.diagnostic(self.firmware_imu, observer)
+        };
+        let [ax, ay, az] = self.inertial.accel_g;
+        let accel_g2 = ax * ax + ay * ay + az * az;
+        let raw = RawElectrical {
+            volts: self.volts,
+            motor_temp: self.motor_temp,
+            fet_temp: self.fet_temp,
+            duty: self.duty.as_ratio(),
             traction: false,
             firmware_fault: firmware_faulted(
-                fw.motor().dc_calibration_done(),
-                firmware_fault.active_and_wire_code().0,
-                fw.inputs().output_disabled().unwrap_or(false),
+                self.dc_calibration_ready,
+                self.firmware_fault.active_and_wire_code().0,
+                self.output_disabled,
             ),
         };
-        let assessment = match readiness {
-            ImuReadiness::Initializing(handle) => {
-                Assessment::blocked(inertial.diagnostic(handle, observer))
-            }
-            ImuReadiness::Ready(ready) => inertial.ready(ready, fw, session, observer, raw),
+        let assessment = if self.ready {
+            InertialSample::ready(
+                self.inertial.speed,
+                accel_g2,
+                attitude,
+                settings,
+                mode,
+                &self.limits,
+                raw,
+            )
+        } else {
+            Assessment::blocked(attitude)
         };
         let attitude = assessment.attitude;
         let (protection, margin) = assessment.into_frame_fields();
-        let iq = motor.directional_motor_current().current();
         let sample = Observation {
             pitch: Angle::from_radians(attitude.pitch_rad),
             rate: AngularVelocity::from_radians_per_second(attitude.pitch_rate_rad_s),
-            speed,
+            speed: self.inertial.speed,
             // VESC applies motor inversion to current commands. Raw FOC Iq omits it.
-            iq,
-            dt,
+            iq: self.iq,
+            dt: self.inertial.dt,
         };
-        (
-            Self {
-                frame: Frame {
-                    sample,
-                    vertical: Acceleration::from_meters_per_second_squared(attitude.vertical_mps2),
-                    roll: Angle::from_radians(attitude.roll_rad),
-                    acquired,
-                    pads: pads(adc_typed),
-                    protection,
-                },
-                adc,
-                volts,
-                erpm,
-                margin,
-                duty,
-                motor_temp,
-                fet_temp,
-                config_generation: session.generation,
+        Reading {
+            frame: Frame {
+                sample,
+                vertical: Acceleration::from_meters_per_second_squared(attitude.vertical_mps2),
+                roll: Angle::from_radians(attitude.roll_rad),
+                acquired: self.acquired,
+                pads: self.pads,
+                protection,
             },
-            firmware_fault,
-        )
+            adc: self.adc,
+            volts: self.volts,
+            erpm: self.erpm,
+            margin,
+            duty: self.duty,
+            motor_temp: self.motor_temp,
+            fet_temp: self.fet_temp,
+            drive_current_limit: self.limits.drive_current,
+            firmware_fault: self.firmware_fault,
+            config_generation: generation,
+        }
     }
+}
 
+impl Reading {
     fn validate(&self, contact: super::Motion) -> Result<(), Stop> {
         let frame = self.frame;
         let sample = frame.sample;
@@ -410,11 +496,19 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let mut attitude = ctx.with_state(|session| session.attitude);
-        let (reading, fault) =
-            ctx.with_state(|session| Reading::read(fw, sample, session, &mut attitude));
+        let generation = ctx.with_state(|session| session.generation);
+        let captured = Reading::capture(fw, sample);
         ctx.with_state_mut(|session| {
-            session.publish_imu_sample(reading, fault, attitude, fw.clock().now(), &fw.motor());
+            if session.generation != generation {
+                return;
+            }
+            let reading = captured.assess(
+                &session.settings,
+                session.control.mode(),
+                generation,
+                &mut session.attitude,
+            );
+            session.publish_imu_sample(reading, fw.clock().now(), &fw.motor());
         });
     }
 }

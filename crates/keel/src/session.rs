@@ -2,15 +2,17 @@ use crate::control::{
     ActiveJob, ArmedMode, AuthorizedCurrent, ControlState, IdleStage, JobAccess, Motion,
     OutputFailed,
 };
+use crate::sample_handoff::SampleDelivery;
 use crate::{
     Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemInstant, Temperature, TickDuration,
-    VescSeconds, Voltage, config_store, settings, timing, trace,
+    VescSeconds, Voltage, config_store, sample_handoff::SampleHandoff, settings, timing, trace,
 };
 use keel_core::lifecycle::{Decision, Frame, Protection, Stop};
 use vescpkg_rs::MotorCurrent;
 #[cfg(test)]
 use vescpkg_rs::PackageStartError;
 
+/// One complete callback observation shared by control, warnings and recording.
 #[derive(Clone, Copy)]
 pub(crate) struct Reading {
     pub(crate) frame: Frame,
@@ -21,6 +23,8 @@ pub(crate) struct Reading {
     pub(crate) duty: SignedRatio,
     pub(crate) motor_temp: Temperature,
     pub(crate) fet_temp: Temperature,
+    pub(crate) drive_current_limit: Current,
+    pub(crate) firmware_fault: vescpkg_rs::FirmwareFault,
     pub(crate) config_generation: u32,
 }
 
@@ -31,8 +35,7 @@ pub struct Session {
     pub(crate) attitude: vescpkg_rs::CentripetalAttitude,
     pub(crate) trace: trace::Trace,
     pub(crate) timing: timing::Timing,
-    pub(crate) reading: Option<Reading>,
-    pub(crate) count: u32,
+    pub(crate) sample_handoff: SampleHandoff<Reading>,
     pub(crate) generation: u32,
     pub(crate) config_revision: u32,
     pub(crate) saved_config_revision: Option<u32>,
@@ -45,7 +48,6 @@ pub struct Session {
     pub(crate) diagnostics: Diagnostics,
     pub(crate) transient_timing_faults: u8,
     pub(crate) late_timing_faults: u8,
-    pub(crate) firmware_fault: Option<vescpkg_rs::FirmwareFault>,
     pub(crate) eeprom_persist: vescpkg_rs::DeferredPersistence<(settings::KeelSettings, u32)>,
     pub(crate) observed_hz: u32,
     pub(crate) active_fault_code: u8,
@@ -100,6 +102,32 @@ impl Output for vescpkg_rs::FirmwareMotorOutput {
 }
 
 impl Session {
+    pub(crate) const fn reading(&self) -> Option<Reading> {
+        self.sample_handoff.latest()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading_mut(&mut self) -> Option<&mut Reading> {
+        self.sample_handoff.latest_mut()
+    }
+
+    pub(crate) const fn sample_count(&self) -> u32 {
+        self.sample_handoff.sequence()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sample_count_for_test(&mut self, count: u32) {
+        self.sample_handoff.set_sequence_for_test(count);
+    }
+
+    pub(crate) fn sample_after(&self, consumed: u32) -> Option<SampleDelivery<Reading>> {
+        self.sample_handoff.latest_after(consumed)
+    }
+
+    pub(crate) const fn has_pending_sample(&self, consumed: u32) -> bool {
+        self.sample_handoff.has_pending(consumed)
+    }
+
     pub(crate) const fn is_armed(&self) -> bool {
         self.control.mode().is_some()
     }
@@ -159,8 +187,8 @@ impl Session {
         fault_events: u32,
     ) {
         self.observed_hz = observed_hz;
-        self.active_fault_code = self.firmware_fault.map_or(active_fault, |fault| {
-            fault.active_and_wire_code().1.wire_code()
+        self.active_fault_code = self.reading().map_or(active_fault, |reading| {
+            reading.firmware_fault.active_and_wire_code().1.wire_code()
         });
         self.fault_events = fault_events;
     }
@@ -195,16 +223,12 @@ impl Session {
     pub(crate) fn publish_imu_sample(
         &mut self,
         reading: Reading,
-        fault: vescpkg_rs::FirmwareFault,
-        attitude: vescpkg_rs::CentripetalAttitude,
         now: SystemInstant,
         motor: &impl Output,
     ) {
         if self.generation != reading.config_generation {
             return;
         }
-        self.firmware_fault = Some(fault);
-        self.attitude = attitude;
         self.publish_at(reading, now, motor);
     }
 
@@ -242,8 +266,7 @@ impl Session {
             attitude: vescpkg_rs::CentripetalAttitude::default(),
             trace: trace::Trace::default(),
             timing: timing::Timing::default(),
-            reading: None,
-            count: 0,
+            sample_handoff: SampleHandoff::default(),
             generation: 0,
             config_revision: 0,
             saved_config_revision: None,
@@ -258,7 +281,6 @@ impl Session {
             diagnostics: Diagnostics::default(),
             transient_timing_faults: 0,
             late_timing_faults: 0,
-            firmware_fault: None,
             eeprom_persist: vescpkg_rs::DeferredPersistence::default(),
             observed_hz: 0,
             active_fault_code: 0,
@@ -344,7 +366,7 @@ impl Session {
             ControlState::Driving { command, .. } => (TickDuration::from_ticks(100), Some(command)),
         };
         self.timing.stop = if self
-            .reading
+            .reading()
             .is_none_or(|reading| time.wrapping_duration_since(reading.frame.acquired) > limit)
         {
             timing::Cause::Acquisition
@@ -375,11 +397,10 @@ impl Session {
         let recording = !self.trace.frozen();
         let previous = self.control.command().map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
-        if let Some(last) = self.reading {
+        if let Some(last) = self.reading() {
             self.timing.acquire(last.frame.acquired, &reading.frame);
         }
-        self.count = self.count.wrapping_add(1);
-        self.reading = Some(reading);
+        self.sample_handoff.publish(reading);
         let rejection = match self.control {
             ControlState::Disarmed { .. } => None,
             ControlState::ArmedIdle { .. } => reading.reject(Motion::Idle),
@@ -410,7 +431,7 @@ impl Session {
             self.max_work = elapsed;
         }
         let age = time.wrapping_duration_since(job.frame.acquired);
-        self.timing.finish(age, job.count != self.count);
+        self.timing.finish(age, job.count != self.sample_count());
         if job.generation != self.generation {
             return;
         }
@@ -454,7 +475,7 @@ impl Session {
         age: TickDuration,
         protection: Protection,
     ) -> Completion {
-        let current = active.count() == self.count;
+        let current = active.count() == self.sample_count();
         if !current {
             return Completion::Superseded;
         }
