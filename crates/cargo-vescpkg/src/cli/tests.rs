@@ -11,7 +11,8 @@ use super::{
 #[test]
 fn command_reference_inventories_every_clap_subcommand() {
     let reference = include_str!("../../../../docs/cargo-vescpkg-command.md");
-    let cmd = <super::Cli as clap::CommandFactory>::command();
+    let mut cmd = <super::Cli as clap::CommandFactory>::command();
+    cmd.build();
     let subcommands: Vec<_> = cmd
         .get_subcommands()
         .filter(|sub| sub.get_name() != "help")
@@ -24,6 +25,38 @@ fn command_reference_inventories_every_clap_subcommand() {
             reference.contains(&row),
             "command reference is missing `{row}`"
         );
+        assert_nested_leaf_commands_are_documented(sub, name, reference);
+    }
+}
+
+fn assert_nested_leaf_commands_are_documented(
+    command: &clap::Command,
+    parent_path: &str,
+    reference: &str,
+) {
+    let subcommands: Vec<_> = command
+        .get_subcommands()
+        .filter(|sub| sub.get_name() != "help")
+        .collect();
+    if subcommands.is_empty() {
+        return;
+    }
+
+    for subcommand in subcommands {
+        let path = format!("{parent_path} {}", subcommand.get_name());
+        let children: Vec<_> = subcommand
+            .get_subcommands()
+            .filter(|sub| sub.get_name() != "help")
+            .collect();
+        if children.is_empty() {
+            let row = format!("| `{path}` |");
+            assert!(
+                reference.contains(&row),
+                "command reference is missing `{row}`"
+            );
+        } else {
+            assert_nested_leaf_commands_are_documented(subcommand, &path, reference);
+        }
     }
 }
 

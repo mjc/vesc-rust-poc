@@ -64,7 +64,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `custom-config` | compatibility alias | Same raw custom-config read as `device config custom read`, retaining its existing flags |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config` reads IMU or raw custom-config data, `device message app-data` sends package-defined bytes, and `device qml read` inspects the installed QML app |
+| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings, `device config custom read` reads raw custom-config data, `device message app-data` sends package-defined bytes, and `device qml read` inspects the installed QML app |
 | `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or request storage of the firmware app config |
 | `device config custom read` | read-only | Fetch indexed raw custom-config bytes; print hex or atomically export the exact response bytes |
 | `device qml read` | read-only | Read QML app metadata and bytes, verify decompression, and optionally dump or compare the UI |
@@ -183,7 +183,6 @@ cargo run -p cargo-vescpkg -- motion-log --device "Floatwheel PintV" --samples 1
 cargo run -p cargo-vescpkg -- firmware-imu --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- lisp-stats --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- device config custom read --index 2 --output config-2.bin --device "Floatwheel PintV"
-cargo run -p cargo-vescpkg -- custom-config --index 2 --output config-2.bin --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- device qml read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 ```
@@ -247,8 +246,9 @@ The example above is a read-only Float Out Boy info query. Other payloads can
 change runtime tuning, persist configuration, control lights, or request motor
 behavior.
 
-> **Warning:** `custom-app-data` is package-specific and may mutate controller
-> state. Inspect the installed package protocol before sending a payload.
+> **Warning:** `device message app-data` (also available as `custom-app-data`)
+> is package-specific and may mutate controller state. Inspect the installed
+> package protocol before sending a payload.
 
 Float Out Boy deliberately sends no app-data response for several successful
 mutation commands, including runtime tune and config save/restore. This generic
