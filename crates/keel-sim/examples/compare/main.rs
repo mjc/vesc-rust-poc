@@ -243,15 +243,16 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         Some(delivered)
     }
 
-    fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> f64 {
+    fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> Option<f64> {
         let deck = state.deck().as_radians();
         let deck_rate = state.deck_rate().as_radians_per_second();
         let rotor =
             (state.speed() / plant.board().radius() - state.deck_rate()).as_radians_per_second();
         if let Mode::Study(policy, stress) = mode {
-            return self
-                .bench
-                .command(tick, policy, stress, deck, deck_rate, rotor);
+            return Some(
+                self.bench
+                    .command(tick, policy, stress, deck, deck_rate, rotor),
+            );
         }
         // A missed capture holds the last synchronized measurements at delivery.
         // The plant, rider and motor still advance on the normal 2 ms clock.
@@ -280,11 +281,11 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             )
         };
         let (Some(angle), Some(speed)) = (imu, motor) else {
-            return 0.0;
+            return Some(0.0);
         };
         let (pitch, rate, vertical) = angle.value;
         let (rotor, iq) = speed.value;
-        match mode {
+        Some(match mode {
             Mode::Trail => {
                 assert_eq!(angle.tick, speed.tick);
                 let speed = (rotor + rate) * f64::from(keel_core::ride::RADIUS);
@@ -299,7 +300,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             }
             Mode::Ride | Mode::Support(_) => {
                 assert_eq!(angle.tick, speed.tick);
-                let amps = ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical);
+                let amps = ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical)?;
                 if let Mode::Support(variant) = mode {
                     self.support.command(variant, amps, pitch, rate)
                 } else {
@@ -326,7 +327,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                 (self.filter.torque(law, pitch, rate) / KT).clamp(-LIMIT, LIMIT)
             }
             Mode::Study(..) => unreachable!(),
-        }
+        })
     }
 }
 
@@ -360,7 +361,7 @@ fn ride_command(
     rotor: f64,
     iq: f64,
     vertical: f64,
-) -> f64 {
+) -> Option<f64> {
     use keel_core::balance::{Bounds, Observation};
     let sample = Observation {
         pitch: vesc_units::Angle::from_radians(pitch as f32),
@@ -371,15 +372,14 @@ fn ride_command(
         iq: vesc_units::Current::from_amps(iq as f32),
         dt: vesc_units::VescSeconds::from_seconds(DT as f32),
     };
-    f64::from(
+    Some(f64::from(
         ride.update(
             sample,
             vesc_units::Acceleration::from_meters_per_second_squared(vertical as f32),
             Bounds::try_symmetric(LIMIT as f32).unwrap(),
-        )
-        .expect("valid rolling observation")
+        )?
         .as_amps(),
-    )
+    ))
 }
 
 fn run<const N: usize, const R: usize>(case: Case, mode: Mode, record: impl FnMut(Row)) -> Score {
@@ -593,7 +593,10 @@ fn trial_with<const N: usize, const R: usize>(
             score.mark_exit(tick, Exit::Invalid);
             break;
         };
-        let request = rig.command(tick, state, plant, mode);
+        let Some(request) = rig.command(tick, state, plant, mode) else {
+            score.mark_exit(tick, Exit::Invalid);
+            break;
+        };
         let Some(delivered) = rig.apply(request) else {
             score.mark_exit(tick, Exit::Invalid);
             break;

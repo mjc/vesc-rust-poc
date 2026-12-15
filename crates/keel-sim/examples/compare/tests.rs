@@ -371,13 +371,25 @@ fn ride_waits_for_both_measurements_at_the_same_capture_tick() {
             ));
             let expected = (tick as usize).checked_sub(N.max(2)).map_or(0., |i| {
                 let (angle, rotor, iq, vertical) = samples[i];
-                ride_command(&mut replay, angle, 0., rotor, iq, vertical)
+                ride_command(&mut replay, angle, 0., rotor, iq, vertical).unwrap()
             });
-            let actual = experiment.command(tick, state, plant, Mode::Ride);
+            let actual = experiment.command(tick, state, plant, Mode::Ride).unwrap();
             assert!((actual - expected).abs() < 1e-10, "delay {N}, tick {tick}");
         }
     }
     check::<1>();
     check::<2>();
     check::<4>();
+}
+
+#[test]
+fn rejected_ride_observation_ends_only_the_affected_run() {
+    let result = run::<1, 40>(Case::default(), Mode::Ride, |_| {});
+    assert!(matches!(
+        result.outcome,
+        RunOutcome::Exited {
+            reason: Exit::Invalid,
+            ..
+        }
+    ));
 }
