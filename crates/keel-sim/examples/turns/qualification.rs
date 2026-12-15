@@ -121,7 +121,10 @@ fn corrections(samples: &[Sample]) -> Option<usize> {
                 (delta != 0.).then_some(delta.signum())
             })
             .collect();
-        count += signs.windows(2).filter(|w| w[0] != w[1]).count();
+        count += signs
+            .windows(2)
+            .filter(|w| w[0].is_sign_positive() != w[1].is_sign_positive())
+            .count();
     }
     observed.then_some(count)
 }
@@ -131,8 +134,11 @@ fn analyze(samples: &[Sample]) -> Metrics {
         .iter()
         .filter_map(|s| Some((s.x_m? - s.reference_x_m).hypot(s.y_m? - s.reference_y_m)));
     let errors: Vec<_> = errors.collect();
-    let line_rms_m = (!errors.is_empty())
-        .then(|| (errors.iter().map(|e| e * e).sum::<f64>() / errors.len() as f64).sqrt());
+    let line_rms_m = (!errors.is_empty()).then(|| {
+        (errors.iter().map(|e| e * e).sum::<f64>()
+            / f64::from(u32::try_from(errors.len()).expect("bounded trace")))
+        .sqrt()
+    });
     let speed: Vec<_> = samples.iter().filter_map(|s| s.speed_m_s).collect();
     let speed_drift_m_s = (speed.len() >= 2).then(|| speed.last().unwrap() - speed[0]);
     let exit_overshoot_m = phase_samples(samples, Phase::Exit)
@@ -158,6 +164,75 @@ fn analyze(samples: &[Sample]) -> Metrics {
         speed_drift_m_s,
         exit_overshoot_m,
     }
+}
+
+fn synthetic_trace(
+    cfg: Setup,
+    path: Path,
+    direction: TurnDirection,
+    context: Context,
+) -> Vec<Sample> {
+    let travel = context.travel;
+    let load = context.load;
+    let trace = simulate(cfg, path, direction);
+    let last = trace.len() - 1;
+    let count = 80usize;
+    (0..count)
+        .map(|i| {
+            let index = i * last / (count - 1);
+            let row = &trace[index];
+            let phase = if i < 8 {
+                Phase::Entry
+            } else if i >= count - 8 {
+                Phase::Exit
+            } else if matches!(path, Path::Carve) && (39..=43).contains(&i) {
+                Phase::EdgeReversal
+            } else {
+                Phase::SteadyArc
+            };
+            let sign = if matches!(path, Path::Carve) && i >= 39 {
+                -direction.sign()
+            } else {
+                direction.sign()
+            };
+            let edge = if matches!(path, Path::Carve) && (i == 39 || i == 40) {
+                direction.sign()
+            } else {
+                sign
+            };
+            let offset = if i % 13 == 0 { 0.02 } else { 0. };
+            let travel_sign = match travel {
+                Travel::Forward => 1.,
+                Travel::Reverse => -1.,
+            };
+            let x = travel_sign * row.x.as_meters();
+            Sample {
+                time_s: row.time.as_seconds(),
+                phase,
+                reference_x_m: x,
+                reference_y_m: row.y.as_meters(),
+                cue_edge: (i == 0 || (matches!(path, Path::Carve) && i == 39)).then_some(sign),
+                measured_edge: Some(edge),
+                x_m: Some(x),
+                y_m: Some(row.y.as_meters() + offset),
+                roll_rad: Some(0.12 * edge),
+                yaw_rate_rad_s: Some(travel_sign * row.yaw.as_radians_per_second()),
+                pitch_rad: Some(match load {
+                    Load::Drive => 0.02,
+                    Load::Brake => -0.03,
+                    Load::Coast => 0.,
+                }),
+                speed_m_s: Some(
+                    context.speed_m_s
+                        - match load {
+                            Load::Drive => -0.02,
+                            Load::Coast => 0.,
+                            Load::Brake => 0.04,
+                        } * row.time.as_seconds(),
+                ),
+            }
+        })
+        .collect()
 }
 
 fn rows() -> Vec<String> {
@@ -189,66 +264,7 @@ fn rows() -> Vec<String> {
                         travel,
                         load,
                     };
-                    let trace = simulate(cfg, path, direction);
-                    let last = trace.len() - 1;
-                    let count = 80usize;
-                    let samples: Vec<_> = (0..count)
-                        .map(|i| {
-                            let index = i * last / (count - 1);
-                            let row = &trace[index];
-                            let phase = if i < 8 {
-                                Phase::Entry
-                            } else if i >= count - 8 {
-                                Phase::Exit
-                            } else if matches!(path, Path::Carve) && (39..=43).contains(&i) {
-                                Phase::EdgeReversal
-                            } else {
-                                Phase::SteadyArc
-                            };
-                            let sign = if matches!(path, Path::Carve) && i >= 39 {
-                                -direction.sign()
-                            } else {
-                                direction.sign()
-                            };
-                            let edge = if matches!(path, Path::Carve) && (i == 39 || i == 40) {
-                                direction.sign()
-                            } else {
-                                sign
-                            };
-                            let offset = if i % 13 == 0 { 0.02 } else { 0. };
-                            let travel_sign = match travel {
-                                Travel::Forward => 1.,
-                                Travel::Reverse => -1.,
-                            };
-                            let x = travel_sign * row.x.as_meters();
-                            Sample {
-                                time_s: row.time.as_seconds(),
-                                phase,
-                                reference_x_m: x,
-                                reference_y_m: row.y.as_meters(),
-                                cue_edge: (i == 0 || (matches!(path, Path::Carve) && i == 39))
-                                    .then_some(sign),
-                                measured_edge: Some(edge),
-                                x_m: Some(x),
-                                y_m: Some(row.y.as_meters() + offset),
-                                roll_rad: Some(0.12 * edge),
-                                yaw_rate_rad_s: Some(travel_sign * row.yaw.as_radians_per_second()),
-                                pitch_rad: Some(match load {
-                                    Load::Drive => 0.02,
-                                    Load::Brake => -0.03,
-                                    Load::Coast => 0.,
-                                }),
-                                speed_m_s: Some(
-                                    context.speed_m_s
-                                        - match load {
-                                            Load::Drive => -0.02,
-                                            Load::Coast => 0.,
-                                            Load::Brake => 0.04,
-                                        } * row.time.as_seconds(),
-                                ),
-                            }
-                        })
-                        .collect();
+                    let samples = synthetic_trace(cfg, path, direction, context);
                     let travel = match context.travel {
                         Travel::Forward => "forward",
                         Travel::Reverse => "reverse",

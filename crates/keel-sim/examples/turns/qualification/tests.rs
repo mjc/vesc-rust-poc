@@ -18,7 +18,7 @@ fn fixture(delay: usize, correction: bool, pitch: f64) -> Vec<Sample> {
             } else {
                 desired
             };
-            let t = (p * 5 + i) as f64 * 0.1;
+            let t = f64::from(u32::try_from(p * 5 + i).unwrap()) * 0.1;
             result.push(Sample {
                 time_s: t,
                 phase,

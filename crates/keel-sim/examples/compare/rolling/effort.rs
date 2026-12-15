@@ -1,5 +1,5 @@
 //! Phase-separated mechanical estimates from matched rolling simulations.
-use super::*;
+use super::{Controller, DT, Finish, Oracle, POUND, Plant, Road, Row, Trial, run};
 
 // Ticks align with the rider goal below. Windows are half-open.
 const PHASES: [(&str, u32, u32); 7] = [
@@ -139,11 +139,14 @@ pub(super) fn effort_report(binary: Option<&str>) {
             } else {
                 "RefloatLevel"
             };
-            let traces = ["Keel", reference, "Integral"].map(|name| {
+            let traces = ["Keel", reference, "TrailFeel", "Integral"].map(|name| {
                 let [flat, rise] = [Road::Flat, Road::Rise].map(|road| {
                     let mut ctrl = match name {
                         "Keel" => Controller::Keel,
                         "Integral" => Controller::Integral,
+                        "TrailFeel" => {
+                            Controller::TrailFeel(super::TrailFeel::new(super::TrailPreset::Trail))
+                        }
                         _ => match binary {
                             Some(path) => Controller::Refloat(Oracle::new(path)),
                             None => Controller::RefloatLevel(super::super::Refloat::new()),
@@ -184,6 +187,8 @@ pub(super) fn effort_report(binary: Option<&str>) {
                         let guard = if *name == "Keel" {
                             baseline = Some((m.rms_ankle, m.feedback_rms, matched));
                             "baseline"
+                        } else if *name == "TrailFeel" {
+                            "reference_only"
                         } else if let Some((total, feedback, ok)) = baseline {
                             comparison(total, feedback, &m, ok && matched, label.ends_with("hold"))
                         } else {
@@ -212,6 +217,7 @@ fn within_five_percent(error: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Angle, Pads, PlantState};
     use super::*;
 
     fn row(tick: u32, ankle: f64, rider: f64, rate: f64) -> Row {
@@ -245,9 +251,9 @@ mod tests {
     fn static_hold_has_sustained_torque_without_angular_work() {
         let rows: Vec<_> = (0..500).map(|tick| row(tick, 12., 0.2, 0.)).collect();
         let m = phase(&rows, Plant::default_fixture(), (0, 500), None).unwrap();
-        assert_eq!(m.rms_ankle, 12.);
-        assert_eq!(m.holding_moment, 12.);
-        assert_eq!(m.work_j, 0.);
+        assert!((m.rms_ankle - 12.).abs() < 1e-12);
+        assert!((m.holding_moment - 12.).abs() < 1e-12);
+        assert!(m.work_j.abs() < 1e-12);
     }
 
     #[test]
@@ -264,7 +270,7 @@ mod tests {
             Some(&baseline),
         )
         .unwrap();
-        assert_eq!(m.rms_ankle, 11.);
+        assert!((m.rms_ankle - 11.).abs() < 1e-12);
         assert_eq!(m.correction_rms, Some(3.));
     }
 
@@ -272,7 +278,7 @@ mod tests {
     fn undisturbed_maneuver_does_not_report_paired_correction() {
         let rows: Vec<_> = (0..500).map(|tick| row(tick, 5., 0., 0.)).collect();
         let m = phase(&rows, Plant::default_fixture(), (0, 500), Some(&rows)).unwrap();
-        assert_eq!(m.rms_ankle, 5.);
+        assert!((m.rms_ankle - 5.).abs() < 1e-12);
         assert_eq!(m.correction_rms, Some(0.));
     }
 
@@ -280,7 +286,7 @@ mod tests {
     fn torque_rate_is_zero_at_constant_rate_and_response_limit_is_inclusive() {
         let rows: Vec<_> = (0..500).map(|tick| row(tick, 5., 0., 0.)).collect();
         let m = phase(&rows, Plant::default_fixture(), (0, 500), None).unwrap();
-        assert_eq!(m.torque_rate_rms, 0.);
+        assert!(m.torque_rate_rms.abs() < 1e-12);
         assert!(within_five_percent(5.));
         assert!(!within_five_percent(5.000_001));
         assert!(!within_five_percent(f64::NAN));
@@ -291,7 +297,7 @@ mod tests {
 fn partial_or_shifted_windows_cannot_report_a_matched_correction() {
     let mut rows = Vec::new();
     run(Trial::Ride, &mut Controller::Keel, 1., Road::Flat, |r| {
-        rows.push(r)
+        rows.push(r);
     })
     .unwrap();
     let plant = Road::Flat.plant(1.);

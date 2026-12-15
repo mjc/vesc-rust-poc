@@ -17,6 +17,10 @@ test = true
 name = "turns"
 test = true
 
+[[example]]
+name = "preferences"
+test = true
+
 [dependencies]
 keel-trace = { path = "../keel-trace" }
 vescpkg-rs-units = { path = "../vescpkg-rs-units", features = ["std"] }

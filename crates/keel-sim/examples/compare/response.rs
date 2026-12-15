@@ -100,8 +100,11 @@ pub(super) fn phase_metrics(
             .map(|(first, last)| samples[last].tick.saturating_sub(samples[first].tick) * 2),
         target_miss_m_s: Some((target_delta_m_s - peak).max(0.0)),
         overshoot_m_s: Some((peak - target_delta_m_s).max(0.0)),
-        jerk_rms_m_s3: (!jerk.is_empty())
-            .then(|| (jerk.iter().sum::<f64>() / jerk.len() as f64).sqrt()),
+        jerk_rms_m_s3: (!jerk.is_empty()).then(|| {
+            (jerk.iter().sum::<f64>()
+                / f64::from(u32::try_from(jerk.len()).expect("bounded simulation")))
+            .sqrt()
+        }),
         peak_pitch_deg: samples
             .iter()
             .map(|sample| sample.pitch_rad.abs().to_degrees())
@@ -198,7 +201,7 @@ fn measured(case: Case, mode: Mode, conditions: Conditions) -> Run {
                 acceleration_m_s2: row.accel,
                 ankle_nm: row.ankle,
                 commanded: (START..case.release()).contains(&row.tick),
-            })
+            });
         },
     );
     Run { score, samples }
@@ -272,7 +275,7 @@ fn input_fields(run: &Run, case: Case, conditions: Conditions) -> String {
     let target = REQUEST_MPS * conditions.lean_deg / 3.;
     // Measure the second request from the reversal sample in the new direction.
     let (samples, sign) = if conditions.reversal {
-        let mid = ((START + case.release()) / 2) as usize;
+        let mid = u32::midpoint(START, case.release()) as usize;
         (&run.samples[mid..], -direction)
     } else {
         (&run.samples[..], direction)
@@ -294,7 +297,11 @@ fn input_fields(run: &Run, case: Case, conditions: Conditions) -> String {
 fn emit(phase: Phase, mut case: Case, mut conditions: Conditions) {
     case.maneuver = phase.maneuver();
     conditions.bump = phase.has_bump();
-    for (controller, mode) in [("Keel", Mode::Ride), ("RefloatLevel", Mode::Refloat)] {
+    for (controller, mode) in [
+        ("Keel", Mode::Ride),
+        ("RefloatLevel", Mode::Refloat),
+        ("TrailFeel", Mode::Trail),
+    ] {
         let run = measured(case, mode, conditions);
         let (paired, control_status) = if conditions.bump {
             let control = measured(
@@ -333,7 +340,7 @@ fn emit(phase: Phase, mut case: Case, mut conditions: Conditions) {
             conditions.lean_deg,
             conditions.jitter,
             conditions.reversal,
-            conditions.speed_m_s == 5.,
+            conditions.speed_m_s.to_bits() == 5_f64.to_bits(),
             super::status(&run.score),
             control_status,
             run.score.peak_deg,

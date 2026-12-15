@@ -215,6 +215,8 @@ struct Experiment<const N: usize, const R: usize> {
     last_speed: Option<f64>,
     imu: Sensor<(f64, f64, f64), N>,
     encoder: Sensor<(f64, f64), 2>,
+    imu_at_encoder_delay: Sensor<(f64, f64, f64), 2>,
+    encoder_at_imu_delay: Sensor<(f64, f64), N>,
     delivered_mean: f64,
     prediction: predictive::Predictive,
     ride: keel_core::ride::Ride,
@@ -254,14 +256,29 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         // A missed capture holds the last synchronized measurements at delivery.
         // The plant, rider and motor still advance on the normal 2 ms clock.
         let capture = !self.conditions.jitter || tick % 17 != 16;
-        let imu = self.imu.sample(
-            tick,
-            capture.then_some((deck, deck_rate, self.acceleration)),
-        );
-        // Pair the rotor reading with current over the interval ending here.
-        let motor = self
-            .encoder
-            .sample(tick, capture.then_some((rotor, self.delivered_mean)));
+        let inertial = capture.then_some((deck, deck_rate, self.acceleration));
+        let motor = capture.then_some((rotor, self.delivered_mean));
+        // Ride needs one capture tick for attitude, rotor and interval current.
+        // Buffer the faster stream until its counterpart arrives. Refloat
+        // consumes each channel as soon as it arrives.
+        let (imu, motor) = if let Mode::Ride | Mode::Support(_) | Mode::Trail = mode {
+            if N < 2 {
+                (
+                    self.imu_at_encoder_delay.sample(tick, inertial),
+                    self.encoder.sample(tick, motor),
+                )
+            } else {
+                (
+                    self.imu.sample(tick, inertial),
+                    self.encoder_at_imu_delay.sample(tick, motor),
+                )
+            }
+        } else {
+            (
+                self.imu.sample(tick, inertial),
+                self.encoder.sample(tick, motor),
+            )
+        };
         let (Some(angle), Some(speed)) = (imu, motor) else {
             return 0.0;
         };

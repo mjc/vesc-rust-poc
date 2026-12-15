@@ -249,14 +249,18 @@ fn compare(s: Scenario) {
     );
     let baseline = s.run(Mode::Ride);
     let reference = s.run(Mode::Refloat);
-    let trail_status = status(&s.run(Mode::Trail).score);
-    for (name, run) in [("Keel", &baseline), ("RefloatLevel", &reference)] {
-        println!("{key},{name},{},,,{trail_status}", run.fields(case));
+    let trail = s.run(Mode::Trail);
+    for (name, run) in [
+        ("Keel", &baseline),
+        ("RefloatLevel", &reference),
+        ("TrailFeel", &trail),
+    ] {
+        println!("{key},{name},{},,", run.fields(case));
     }
     for variant in Variant::ALL {
         let run = s.run(Mode::Support(variant));
         println!(
-            "{key},{variant:?},{},{},{},{trail_status}",
+            "{key},{variant:?},{},{},{}",
             run.fields(case),
             run.guard(case, &baseline),
             run.guard(case, &reference)
@@ -266,7 +270,7 @@ fn compare(s: Scenario) {
 
 pub(super) fn report() {
     println!(
-        "policy,maneuver,terrain,direction,mass_kg,holdout,variant,status,peak_deg,constrained_ms,delta_speed_mps,rms_ankle_nm,onset_ms,peak_jerk_mps3,release_peak_deg,release_speed_drift_mps,release_impulse_ns,settle_ms,vs_keel,vs_refloat,trail_rideability_status"
+        "policy,maneuver,terrain,direction,mass_kg,holdout,variant,status,peak_deg,constrained_ms,delta_speed_mps,rms_ankle_nm,onset_ms,peak_jerk_mps3,release_peak_deg,release_speed_drift_mps,release_impulse_ns,settle_ms,vs_keel,vs_refloat"
     );
     for profile in [Profile::Original, Profile::Reduced] {
         for (mass, direction, holdout) in [(85., 1., false), (85., -1., false), (97., -1., true)] {

@@ -30,6 +30,10 @@ fn release_filter_unwinds_without_unbounded_tail() {
 }
 
 #[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "bypass must return the unmodified command"
+)]
 fn recovery_bypasses_and_clears_optional_support() {
     let mut filter = Filter::default();
     for _ in 0..80 {
@@ -71,6 +75,6 @@ fn measured_effort_and_onset_are_observable_for_a_completed_acceleration() {
             .iter()
             .all(|m| m.onset_ms.is_some() && m.effort > 0.)
     );
-    assert_ne!(metrics[0].effort, metrics[2].effort);
-    assert_ne!(metrics[0].response, metrics[1].response);
+    assert!((metrics[0].effort - metrics[2].effort).abs() > 1e-9);
+    assert!((metrics[0].response - metrics[1].response).abs() > 1e-9);
 }
