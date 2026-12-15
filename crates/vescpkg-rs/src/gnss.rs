@@ -79,6 +79,11 @@ impl GnssSnapshot {
     pub const fn last_update(self) -> TimestampTicks {
         self.last_update
     }
+    /// Return source acquisition provenance anchored at [`Self::last_update`].
+    #[must_use]
+    pub const fn sample_time(self) -> crate::SampleTime {
+        crate::SampleTime::from_source(self.last_update)
+    }
     /// Return milliseconds since midnight in the firmware date record.
     #[must_use]
     pub const fn milliseconds_today(self) -> i32 {

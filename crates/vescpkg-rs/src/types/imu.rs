@@ -6,7 +6,9 @@ use crate::types::frame::{
 };
 #[cfg(feature = "math")]
 use crate::units::Acceleration;
-use crate::units::{AccelerationG, Angle, AngularVelocity, MagneticFluxDensity, VescSeconds};
+use crate::units::{
+    AccelerationG, Angle, AngularVelocity, MagneticFluxDensity, TimestampTicks, VescSeconds,
+};
 
 macro_rules! finite_imu_scalar {
     ($name:ident, $doc:literal) => {
@@ -652,6 +654,18 @@ impl ImuReadSample {
     #[must_use]
     pub const fn period(self) -> VescSeconds {
         self.period
+    }
+
+    /// Pair this IMU callback sample with synchronous read-completion provenance.
+    #[must_use]
+    pub const fn timed_at_read(self, read_completed: TimestampTicks) -> crate::TimedSnapshot<Self> {
+        crate::TimedSnapshot::from_getter_read(self, read_completed)
+    }
+
+    /// Pair this IMU callback sample with explicit [`crate::SampleTime`] provenance.
+    #[must_use]
+    pub const fn timed_with(self, time: crate::SampleTime) -> crate::TimedSnapshot<Self> {
+        crate::TimedSnapshot::new(self, time)
     }
 }
 

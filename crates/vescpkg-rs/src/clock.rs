@@ -41,6 +41,12 @@ impl FirmwareClock {
         self.api.system_timestamp()
     }
 
+    /// Record the current clock tick as synchronous getter read-completion provenance.
+    #[must_use]
+    pub fn read_completed_now(&self) -> crate::SampleTime {
+        crate::SampleTime::from_read(self.now())
+    }
+
     /// Return firmware uptime in the native floating-point seconds domain.
     #[must_use]
     pub fn uptime(&self) -> VescSeconds {

@@ -622,6 +622,7 @@ pub use runtime::{
 pub use sample_rate_tracker::{
     SampleRateTracker, SampleRateTrackingPolicy, SampleRateTrackingPolicyError,
 };
+pub use sample_time::{SampleFreshness, SampleTime, SampleUpdate, TimedSnapshot};
 pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
 pub use terminal::{
     StatefulTerminalHandler, StatefulTerminalRegistration, Terminal, TerminalArgs, TerminalError,
@@ -657,6 +658,8 @@ mod input;
 mod inputs;
 /// Motor telemetry bindings and convenience wrappers for package code.
 mod motor;
+/// Allocation-free sample timing and provenance wrappers for telemetry snapshots.
+mod sample_time;
 /// Firmware thread bindings and convenience wrappers for package code.
 mod thread;
 
@@ -699,14 +702,15 @@ pub mod prelude {
         MotorCommandSession, MotorOutput, MotorReleaseOutcome, MotorSessionError, MotorTelemetry,
         NvmEffects, PackageStart, PackageStartError, PackageStopDisposition, PacketWriter,
         PersistedLoadOutcome, PersistedValue, Plot, PlotError, ReadToken, RecordingWindow,
-        RecordingWindowError, SampleRateTracker, SampleRateTrackingPolicy,
-        SampleRateTrackingPolicyError, SelectedGraph, SemaphoreWaitOutcome, ServiceStatus,
-        SettingsMut, SpawnThreadSpec, StaleReadToken, StaleWriteToken, StatefulCallbackContext,
-        StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart,
-        StatefulTerminalHandler, StatefulTerminalRegistration, StatefulThread,
-        StatelessFirmwareThread, StatelessThread, StatelessThreadContext, ThreadContext,
-        ThreadName, ThreadSpec, ThreadWorkingAreaSize, TypedThreadSpec, VescPackage, Worker,
-        WorkerThread, WriteOutcome, WriteToken,
+        RecordingWindowError, SampleFreshness, SampleRateTracker, SampleRateTrackingPolicy,
+        SampleRateTrackingPolicyError, SampleTime, SampleUpdate, SelectedGraph,
+        SemaphoreWaitOutcome, ServiceStatus, SettingsMut, SpawnThreadSpec, StaleReadToken,
+        StaleWriteToken, StatefulCallbackContext, StatefulCustomConfigCallback,
+        StatefulLbmExtension, StatefulPackageStart, StatefulTerminalHandler,
+        StatefulTerminalRegistration, StatefulThread, StatelessFirmwareThread, StatelessThread,
+        StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec, ThreadWorkingAreaSize,
+        TimedSnapshot, TypedThreadSpec, VescPackage, Worker, WorkerThread, WriteOutcome,
+        WriteToken,
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleArc, FallibleBox, VescAllocator};
