@@ -55,27 +55,17 @@ pub struct Session {
     pub(crate) imu_signal: Option<vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum ConfigPersistenceStatus {
-    Saved = 0,
-    Pending = 1,
-    Writing = 2,
-    WritingWithPending = 3,
-    Failed = 4,
-    Unsaved = 5,
+pub(crate) type ConfigPersistenceStatus = keel_protocol::PersistenceState;
+
+pub(crate) struct PendingConfigWrite {
+    settings: settings::KeelSettings,
+    revision: u32,
+    token: vescpkg_rs::WriteToken,
 }
 
-impl ConfigPersistenceStatus {
-    pub(crate) const fn wire_code(self) -> u8 {
-        match self {
-            Self::Saved => 0,
-            Self::Pending => 1,
-            Self::Writing => 2,
-            Self::WritingWithPending => 3,
-            Self::Failed => 4,
-            Self::Unsaved => 5,
-        }
+impl PendingConfigWrite {
+    pub(crate) const fn settings(&self) -> settings::KeelSettings {
+        self.settings
     }
 }
 
@@ -175,16 +165,30 @@ impl Session {
         self.fault_events = fault_events;
     }
 
-    pub(crate) fn record_persistence_result(
+    pub(crate) fn begin_config_save(&mut self) -> Option<PendingConfigWrite> {
+        self.eeprom_persist.retry_failed();
+        match self.eeprom_persist.begin_pending() {
+            vescpkg_rs::BeginWrite::Started {
+                value: (settings, revision),
+                token,
+            } => Some(PendingConfigWrite {
+                settings,
+                revision,
+                token,
+            }),
+            vescpkg_rs::BeginWrite::Blocked(_) => None,
+        }
+    }
+
+    pub(crate) fn finish_config_save(
         &mut self,
-        token: vescpkg_rs::WriteToken,
-        saved_revision: u32,
+        write: PendingConfigWrite,
         outcome: vescpkg_rs::WriteOutcome,
     ) {
-        if self.eeprom_persist.finish(token, outcome).is_ok()
+        if self.eeprom_persist.finish(write.token, outcome).is_ok()
             && outcome == vescpkg_rs::WriteOutcome::Stored
         {
-            self.saved_config_revision = Some(saved_revision);
+            self.saved_config_revision = Some(write.revision);
         }
     }
 

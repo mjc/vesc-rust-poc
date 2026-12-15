@@ -64,7 +64,7 @@ impl StatefulTerminalHandler for KeelTerminal {
     fn run(ctx: &mut StatefulCallbackContext<'_, Self::State>, mut args: TerminalArgs<'_>) {
         let arg = args.next();
         let subarg = args.next();
-        let mut log = FirmwareLog::<192>::new();
+        let mut log = FirmwareLog::<256>::new();
         match parse_command(arg, subarg) {
             Command::Status => {
                 let snapshot = ctx.with_state(|s| Status {

@@ -406,6 +406,13 @@ impl<P: crate::VescPackage> TestPackage<P> {
         crate::test_ffi::invoke_registered_custom_config_set(copy.as_mut_ptr())
     }
 
+    /// Dispatch through the registered terminal command callback.
+    #[cfg(all(feature = "test-support", not(test)))]
+    #[must_use]
+    pub fn dispatch_terminal(&self, args: &[&core::ffi::CStr]) -> bool {
+        crate::test_ffi::invoke_registered_terminal(args)
+    }
+
     /// Dispatch through the registered `LispBM` extension handler with raw arguments.
     #[cfg(all(feature = "test-support", not(test)))]
     #[must_use]

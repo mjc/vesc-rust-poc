@@ -225,7 +225,7 @@ impl Session {
     fn encode_persistence(&self, accepted: bool) -> [u8; 64] {
         PersistenceReply {
             accepted,
-            status: self.config_persistence_status().wire_code(),
+            status: self.config_persistence_status().id(),
             generation: self.config_revision,
             has_saved_generation: self.saved_config_revision.is_some(),
             saved_generation: self.saved_config_revision.unwrap_or_default(),

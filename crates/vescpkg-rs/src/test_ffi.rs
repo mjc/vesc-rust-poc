@@ -32,7 +32,7 @@ const LBM_FLOAT_TAG: u32 = 0x05;
 const LBM_FLOAT_VALUE: u32 = LBM_FLOAT_TAG;
 const LBM_FLOAT_SLOT_SHIFT: u32 = 8;
 const LBM_FLOAT_SLOTS: usize = 64;
-const LOG_CAPACITY: usize = 128;
+const LOG_CAPACITY: usize = 256;
 const REGISTERED_EXTENSION_CAPACITY: usize = 16;
 const REGISTERED_EXTENSION_NAME_CAPACITY: usize = 48;
 static LOG_BYTES: [AtomicU8; LOG_CAPACITY] = [const { AtomicU8::new(0) }; LOG_CAPACITY];
@@ -428,6 +428,7 @@ static SPAWNED_TYPES: SpawnedTypesSync = SpawnedTypesSync(core::cell::UnsafeCell
     [None; crate::thread::MAX_PACKAGE_THREADS],
 ));
 static REGISTERED_CUSTOM_LEN: AtomicUsize = AtomicUsize::new(0);
+static REGISTERED_TERMINAL: AtomicUsize = AtomicUsize::new(0);
 struct SpawnedTypeGuard;
 
 impl Drop for SpawnedTypeGuard {
@@ -1281,6 +1282,7 @@ fn reset_registrations() {
     REGISTERED_CUSTOM_SET.store(0, Ordering::Relaxed);
     REGISTERED_CUSTOM_XML.store(0, Ordering::Relaxed);
     REGISTERED_CUSTOM_LEN.store(0, Ordering::Relaxed);
+    REGISTERED_TERMINAL.store(0, Ordering::Relaxed);
     clear_spawned_threads();
     clear_captured_app_data_reply();
     clear_registered_extensions();
@@ -2706,15 +2708,41 @@ pub unsafe fn terminal_register_command_callback(
     _command: *const c_char,
     _help: *const c_char,
     _arg_names: *const c_char,
-    _callback: unsafe extern "C" fn(i32, *mut *const c_char),
+    callback: unsafe extern "C" fn(i32, *mut *const c_char),
 ) -> Option<()> {
-    TERMINAL_AVAILABLE.load(Ordering::Relaxed).then_some(())
+    if !TERMINAL_AVAILABLE.load(Ordering::Relaxed) {
+        return None;
+    }
+    REGISTERED_TERMINAL.store(callback as usize, Ordering::Release);
+    Some(())
 }
 
 pub unsafe fn terminal_unregister_callback(
     _callback: unsafe extern "C" fn(i32, *mut *const c_char),
 ) -> Option<()> {
-    TERMINAL_AVAILABLE.load(Ordering::Relaxed).then_some(())
+    if !TERMINAL_AVAILABLE.load(Ordering::Relaxed) {
+        return None;
+    }
+    REGISTERED_TERMINAL.store(0, Ordering::Release);
+    Some(())
+}
+
+pub(crate) fn invoke_registered_terminal(args: &[&core::ffi::CStr]) -> bool {
+    let pointer = REGISTERED_TERMINAL.load(Ordering::Acquire);
+    if pointer == 0 {
+        return false;
+    }
+    let Ok(arg_count) = i32::try_from(args.len()) else {
+        return false;
+    };
+    let mut ptrs: crate::rust_alloc::vec::Vec<*const c_char> =
+        args.iter().map(|arg| arg.as_ptr()).collect();
+    // SAFETY: the pointer was stored from the registered C ABI terminal callback.
+    let callback: unsafe extern "C" fn(i32, *mut *const c_char) =
+        unsafe { core::mem::transmute(pointer) };
+    // SAFETY: `ptrs` remains valid for the duration of the synchronous callback call.
+    unsafe { callback(arg_count, ptrs.as_mut_ptr()) };
+    true
 }
 
 pub unsafe fn encoder_set_custom_callbacks(

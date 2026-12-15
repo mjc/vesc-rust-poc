@@ -1274,3 +1274,72 @@ fn session_transport_config_persistence_timeout_vs_malformed_reply() {
     assert!(err.contains("persistence"), "{err}");
     device_bad.join().unwrap();
 }
+
+#[test]
+fn config_reports_saved_pending_failed_and_unknown_durability_in_human_and_json_modes() {
+    let cfg = sample_config();
+    for (status_byte, has_saved, saved_gen, expected_name) in [
+        (0_u8, true, 4_u32, "saved"),
+        (1_u8, false, 0_u32, "pending"),
+        (4_u8, true, 3_u32, "failed"),
+    ] {
+        let persistence = PersistenceReply {
+            accepted: true,
+            status: status_byte,
+            generation: 4,
+            has_saved_generation: has_saved,
+            saved_generation: saved_gen,
+            reserved: [0; 47],
+        }
+        .to_wire_bytes();
+        for json_mode in [false, true] {
+            let mut ex = ScriptedExchange::from_replies([
+                Ok(sample_config_reply(10, true, cfg).to_vec()),
+                Ok(persistence.to_vec()),
+            ]);
+            let cmd = if json_mode {
+                parse_args(["vescpkg-keel", "config", "--json"]).unwrap()
+            } else {
+                parse_args(["vescpkg-keel", "config"]).unwrap()
+            };
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            execute_command(&cmd, &mut ex, &mut stdout, &mut stderr).unwrap();
+            let text = String::from_utf8(stdout).unwrap();
+            if json_mode {
+                let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(parsed["persistence"]["status"], expected_name);
+                assert_eq!(parsed["persistence"]["generation"], 4);
+                let expected_saved = has_saved
+                    .then_some(serde_json::json!(saved_gen))
+                    .unwrap_or(serde_json::Value::Null);
+                assert_eq!(parsed["persistence"]["saved_generation"], expected_saved);
+            } else {
+                assert!(
+                    text.contains(&format!("persistence={expected_name} generation=4")),
+                    "{text}"
+                );
+                let expected_saved = if has_saved {
+                    format!("saved_generation={saved_gen}")
+                } else {
+                    "saved_generation=unknown".to_owned()
+                };
+                assert!(text.contains(&expected_saved), "{text}");
+            }
+        }
+    }
+
+    let mut ex_unknown_human = ScriptedExchange::from_replies([
+        Ok(sample_config_reply(10, true, cfg).to_vec()),
+        Err("timeout waiting for persistence reply".to_owned()),
+    ]);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let cmd_human = parse_args(["vescpkg-keel", "config"]).unwrap();
+    execute_command(&cmd_human, &mut ex_unknown_human, &mut stdout, &mut stderr).unwrap();
+    let human = String::from_utf8(stdout).unwrap();
+    assert!(
+        human.contains("persistence=unknown generation=unknown saved_generation=unknown"),
+        "{human}"
+    );
+}

@@ -1,8 +1,9 @@
+use crate::session::PendingConfigWrite;
 use crate::{Session, Worker, config_store, control::ControlState, feedback};
-use vescpkg_rs::{BeginWrite, Current, Firmware, Voltage, WriteOutcome};
+use vescpkg_rs::{Current, Firmware, Voltage, WriteOutcome};
 
 enum ServiceWork {
-    Idle(Option<(crate::settings::KeelSettings, u32, vescpkg_rs::WriteToken)>),
+    Idle(Option<PendingConfigWrite>),
     Driving(Option<DrivingReading>),
 }
 
@@ -27,15 +28,7 @@ impl Worker {
                 }))
             }
             ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. } => {
-                state.eeprom_persist.retry_failed();
-                let pending = match state.eeprom_persist.begin_pending() {
-                    BeginWrite::Started {
-                        value: (settings, revision),
-                        token,
-                    } => Some((settings, revision, token)),
-                    BeginWrite::Blocked(_) => None,
-                };
-                ServiceWork::Idle(pending)
+                ServiceWork::Idle(state.begin_config_save())
             }
         })?;
 
@@ -44,13 +37,13 @@ impl Worker {
                 self.live_output = None;
                 self.shutdown_guard = None;
                 self.haptic.silence(fw.audio());
-                if let Some((settings, revision, token)) = pending {
-                    let stored =
-                        ctx.with_effects(|effects| config_store::persist(fw, effects, settings));
+                if let Some(write) = pending {
+                    let stored = ctx.with_effects(|effects| {
+                        config_store::persist(fw, effects, write.settings())
+                    });
                     ctx.with_state_mut(|state| {
-                        state.record_persistence_result(
-                            token,
-                            revision,
+                        state.finish_config_save(
+                            write,
                             if stored {
                                 WriteOutcome::Stored
                             } else {
