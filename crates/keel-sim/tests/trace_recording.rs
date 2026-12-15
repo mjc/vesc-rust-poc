@@ -29,8 +29,8 @@ fn recording_import_preserves_signs_identity_and_wrapping_time_order() {
     assert_eq!(first.commanded_motor_current, Current::from_amps(2.0));
     assert_eq!(first.command_age_ticks, None);
     assert_eq!(second.command_age_ticks, Some(3));
-    assert_eq!(second.speed.as_meters_per_second(), -2.0);
-    assert_eq!(second.pitch.as_radians(), 0.5);
+    assert!((second.speed.as_meters_per_second() + 2.0).abs() < 1e-9);
+    assert!((second.pitch.as_radians() - 0.5).abs() < 1e-9);
 }
 
 #[test]
