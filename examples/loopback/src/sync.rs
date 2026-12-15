@@ -12,7 +12,7 @@ pub fn with_probe_lock<R>(operation: impl FnOnce() -> R) -> Option<R> {
 pub fn after_probe_signal<R>(operation: impl FnOnce() -> R) -> Option<R> {
     let semaphore = FirmwareSemaphore::new()?;
     semaphore.signal();
-    match semaphore.wait_timeout(SystemTicks::from_ticks(1)) {
+    match semaphore.wait_timeout(TickDuration::from_ticks(1)) {
         SemaphoreWaitOutcome::Signaled => Some(operation()),
         SemaphoreWaitOutcome::TimedOut => None,
     }

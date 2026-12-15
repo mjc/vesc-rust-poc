@@ -68,7 +68,7 @@ fn handtest_uses_rolling_at_seven_degrees_and_one_meter_per_second_without_timeo
     let time = rig
         .input
         .acquired
-        .wrapping_add(SystemTicks::from_ticks(300_001));
+        .wrapping_add(TickDuration::from_ticks(300_001));
     if let Some(reading) = rig.session.reading.as_mut() {
         reading.frame.acquired = time;
     }
@@ -152,7 +152,7 @@ fn assert_handtest_input_safety_stop(
             s.control = ControlState::Driving {
                 mode: ArmedMode::Handtest,
                 command: Command {
-                    time: TimestampTicks::from_ticks(20),
+                    time: SystemInstant::from_ticks(20),
                     issued: Current::ZERO,
                 },
             }
@@ -204,7 +204,7 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
             ticks += 20;
             fw.set_clock_ticks(ticks);
             package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
-            let time = TimestampTicks::from_ticks(ticks);
+            let time = SystemInstant::from_ticks(ticks);
             let job = package
                 .with_state_mut(|s| worker.take(s, time, &fw.motor()))
                 .unwrap()
@@ -215,7 +215,7 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
                     s.finish(
                         &job,
                         decision,
-                        time.wrapping_add(SystemTicks::from_ticks(2)),
+                        time.wrapping_add(TickDuration::from_ticks(2)),
                         VescSeconds::from_seconds(0.0002),
                         Diagnostics::default(),
                         &fw.motor(),
@@ -264,7 +264,7 @@ fn exercise_footpad(drive: f32, brake: f32, expected: f32) {
 #[test]
 fn arming_needs_a_fresh_board_reply_and_cannot_restart_an_active_session() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+    let t = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
     let mut request = *b"KEEL\x02\x04\0\0\0\0";
     request[6..].copy_from_slice(&t.as_ticks().to_le_bytes());
     assert_eq!(rig.session.packet(&request, t, &rig.motor).unwrap()[5], 0);
@@ -307,7 +307,7 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
         rig.session.control = ControlState::Driving {
             mode,
             command: Command {
-                time: TimestampTicks::from_ticks(0),
+                time: SystemInstant::from_ticks(0),
                 issued: Current::from_amps(1.),
             },
         };
@@ -367,7 +367,7 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
 #[test]
 fn old_panel_requests_cannot_arm_the_higher_limit() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+    let t = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
     for op in [1, 2] {
         rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
         let mut request = *b"KEEL\x02\x00\0\0\0\0";
@@ -447,20 +447,20 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
     }
     assert!((after_invalid / after_invalid_standard - 0.62775 / 0.4).abs() < 0.02);
 
-    frame.acquired = frame.acquired.wrapping_add(SystemTicks::from_ticks(20));
+    frame.acquired = frame.acquired.wrapping_add(TickDuration::from_ticks(20));
     assert!(matches!(
         custom.tick(
             frame,
-            frame.acquired.wrapping_add(SystemTicks::from_ticks(50)),
+            frame.acquired.wrapping_add(TickDuration::from_ticks(50)),
             Current::ZERO,
         ),
         Decision::Stopped(Stop::Timing)
     ));
-    frame.acquired = frame.acquired.wrapping_add(SystemTicks::from_ticks(20));
+    frame.acquired = frame.acquired.wrapping_add(TickDuration::from_ticks(20));
     assert!(matches!(
         standard.tick(
             frame,
-            frame.acquired.wrapping_add(SystemTicks::from_ticks(50)),
+            frame.acquired.wrapping_add(TickDuration::from_ticks(50)),
             Current::ZERO,
         ),
         Decision::Stopped(Stop::Timing)

@@ -9,12 +9,13 @@ use super::{
     FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStateTransitionAction, FloatOutBoyStateTransitionEffect,
     FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition, FloatOutBoyStopReason,
-    FloatOutBoyWheelSlipState, Imu, RideModifierInput, Rpm, TimestampTicks,
+    FloatOutBoyWheelSlipState, Imu, RideModifierInput, Rpm, SystemInstant,
     float_out_boy_state_transition,
 };
 use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
 use vescpkg_rs::BmsFaults;
+use vescpkg_rs::TickDuration;
 use vescpkg_rs::prelude::{BatteryCellCount, Temperature, VescSeconds, Voltage};
 
 fn pack_voltage_threshold(
@@ -37,7 +38,7 @@ fn refresh_ready_alert(
     state: &mut FloatOutBoyPackageState,
     run_state: FloatOutBoyRunState,
     ready_flywheel_stop: bool,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> Option<(FloatOutBoyBeepReason, FloatOutBoyBeeperAlert)> {
     if run_state != FloatOutBoyRunState::Ready || ready_flywheel_stop {
         return None;
@@ -50,9 +51,13 @@ fn refresh_ready_alert(
 
     // READY nags after 30 idle minutes, at most once per minute, and suppresses
     // the alert while pack voltage rises.
-    if state.idle_ticks.older_than_secs(system_time_ticks, 1_800) {
-        if state.nag_ticks.older_than_secs(system_time_ticks, 60) {
-            state.nag_ticks.restart(system_time_ticks);
+    if system_time_ticks.wrapping_duration_since(state.idle_ticks)
+        > TickDuration::saturating_from_secs(1_800)
+    {
+        if system_time_ticks.wrapping_duration_since(state.nag_ticks)
+            > TickDuration::saturating_from_secs(60)
+        {
+            state.nag_ticks = system_time_ticks;
             let battery_voltage = state.all_data_payloads.motor_battery_voltage();
             if battery_voltage > state.idle_voltage {
                 state.idle_voltage = battery_voltage;
@@ -61,7 +66,7 @@ fn refresh_ready_alert(
             }
         }
     } else {
-        state.nag_ticks.restart(system_time_ticks);
+        state.nag_ticks = system_time_ticks;
         state.idle_voltage = BatteryVoltage::new(Voltage::ZERO);
     }
     alert
@@ -123,7 +128,7 @@ impl RunningFaultOutcome {
 fn evaluate_can_engage(
     state: &FloatOutBoyPackageState,
     ride_state: FloatOutBoyRideState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> bool {
     let faults = state.serialized_config.faults();
     let startup = state.serialized_config.startup();
@@ -134,8 +139,10 @@ fn evaluate_can_engage(
         FloatOutBoyFootpadState::None | FloatOutBoyFootpadState::Both => false,
     };
     let simple_start = startup.simplestart_enabled()
-        && (state.disengage_ticks.older_than_secs(system_time_ticks, 2)
-            || !state.engage_ticks.older_than_secs(system_time_ticks, 1));
+        && (system_time_ticks.wrapping_duration_since(state.disengage_ticks)
+            > TickDuration::saturating_from_secs(2)
+            || system_time_ticks.wrapping_duration_since(state.engage_ticks)
+                <= TickDuration::saturating_from_secs(1));
     ride_state.charging() == FloatOutBoyChargingState::NotCharging
         && state.imu_timeout.data_settled(system_time_ticks)
         && (footpad == FloatOutBoyFootpadState::Both
@@ -146,7 +153,7 @@ fn evaluate_can_engage(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn evaluate_upright_faults(
     state: &mut FloatOutBoyPackageState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     input: &FaultInputs,
     can_engage: bool,
 ) -> Option<RunningFaultOutcome> {
@@ -161,22 +168,18 @@ fn evaluate_upright_faults(
             && input.motor_erpm > half_erpm * 2.0
             && input.roll_abs < MOVING_FAULT_ROLL;
         if !switch_faults_disabled
-            && (state
-                .faults
-                .switch
-                .older_than(system_time_ticks, faults.switch_full_delay())
+            && (system_time_ticks.wrapping_duration_since(state.faults.switch)
+                > faults.switch_full_delay().saturating_to_ticks()
                 || (input.motor_erpm.abs() < half_erpm * 6.0
-                    && state
-                        .faults
-                        .switch
-                        .older_than(system_time_ticks, faults.switch_half_delay())))
+                    && system_time_ticks.wrapping_duration_since(state.faults.switch)
+                        > faults.switch_half_delay().saturating_to_ticks()))
         {
             return Some(RunningFaultOutcome::Stop(
                 FloatOutBoyStopCondition::SwitchFull,
             ));
         }
     } else {
-        state.faults.switch.restart(system_time_ticks);
+        state.faults.switch = system_time_ticks;
     }
 
     if switch_open
@@ -200,17 +203,15 @@ fn evaluate_upright_faults(
     }
 
     if !faults.dual_switch() && !can_engage && input.motor_erpm.abs() < half_erpm {
-        if state
-            .faults
-            .switch_half
-            .older_than(system_time_ticks, faults.switch_half_delay())
+        if system_time_ticks.wrapping_duration_since(state.faults.switch_half)
+            > faults.switch_half_delay().saturating_to_ticks()
         {
             return Some(RunningFaultOutcome::Stop(
                 FloatOutBoyStopCondition::SwitchHalf,
             ));
         }
     } else {
-        state.faults.switch_half.restart(system_time_ticks);
+        state.faults.switch_half = system_time_ticks;
     }
 
     // Check flywheel footpad abort ahead of roll faults so releasing the pad
@@ -220,15 +221,13 @@ fn evaluate_upright_faults(
     }
 
     if input.roll_abs > faults.roll_angle() {
-        if state
-            .faults
-            .angle_roll
-            .older_than(system_time_ticks, faults.roll_delay())
+        if system_time_ticks.wrapping_duration_since(state.faults.angle_roll)
+            > faults.roll_delay().saturating_to_ticks()
         {
             return Some(RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Roll));
         }
     } else {
-        state.faults.angle_roll.restart(system_time_ticks);
+        state.faults.angle_roll = system_time_ticks;
     }
     // Preserve Float Out Boy's immediate 100..135 deg upright roll stop even when
     // `roll_angle` is configured below 100 deg; C Refloat (`src/main.c:434-443`)
@@ -243,7 +242,7 @@ fn evaluate_upright_faults(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn evaluate_running_faults(
     state: &mut FloatOutBoyPackageState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     input: &FaultInputs,
     can_engage: bool,
 ) -> RunningFaultOutcome {
@@ -251,7 +250,7 @@ fn evaluate_running_faults(
         // Restart the upright half-switch timer while darkride is active so
         // returning upright does not trip a stale immediate half-switch stop
         // (C Refloat `src/main.c:331-362` leaves `fault_switch_half_timer` untouched).
-        state.faults.switch_half.restart(system_time_ticks);
+        state.faults.switch_half = system_time_ticks;
         if let Some(stop_condition) = state.darkride.evaluate_active_fault(
             input.motor_erpm,
             input.ride_state.wheelslip(),
@@ -272,15 +271,13 @@ fn evaluate_running_faults(
     if input.pitch_abs > faults.pitch_angle()
         && input.remote_setpoint_abs < REMOTE_SETPOINT_FAULT_ANGLE
     {
-        if state
-            .faults
-            .angle_pitch
-            .older_than(system_time_ticks, faults.pitch_delay())
+        if system_time_ticks.wrapping_duration_since(state.faults.angle_pitch)
+            > faults.pitch_delay().saturating_to_ticks()
         {
             return RunningFaultOutcome::Stop(FloatOutBoyStopCondition::Pitch);
         }
     } else {
-        state.faults.angle_pitch.restart(system_time_ticks);
+        state.faults.angle_pitch = system_time_ticks;
     }
 
     RunningFaultOutcome::None
@@ -315,7 +312,7 @@ fn evaluate_ready_engagement(
     state: &FloatOutBoyPackageState,
     run_state: FloatOutBoyRunState,
     input: &ReadyEngagementInputs,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> bool {
     if run_state != FloatOutBoyRunState::Ready
         || input.ready_flywheel_stop
@@ -433,7 +430,7 @@ struct PhaseInputs {
 fn prepare_phase_inputs(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     elapsed: VescSeconds,
 ) -> PhaseInputs {
     let mut ride_state = state.all_data_payloads.ride_state();
@@ -532,7 +529,7 @@ fn select_transition_action(
 fn evaluate_transition_phase(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     elapsed: VescSeconds,
 ) -> TransitionPhase {
     let inputs = prepare_phase_inputs(state, imu, system_time_ticks, elapsed);
@@ -752,7 +749,7 @@ fn select_voltage_or_temp_decision(
     state: &FloatOutBoyPackageState,
     phase: &TransitionPhase,
     signals: &ProtectionSignals,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     duty: f32,
 ) -> Option<ProtectiveDecision> {
     if duty > 0.05
@@ -764,9 +761,8 @@ fn select_voltage_or_temp_decision(
         } else {
             FloatOutBoyBeepReason::HighVoltage
         };
-        let tiltback = state
-            .high_voltage_ticks
-            .older_than(system_time_ticks, VescSeconds::from_seconds(0.5))
+        let tiltback = system_time_ticks.wrapping_duration_since(state.high_voltage_ticks)
+            > TickDuration::saturating_from_millis(500)
             || signals.battery_voltage > signals.high_voltage_threshold + Voltage::from_volts(1.0)
             || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE);
         return Some(ProtectiveDecision::pushback(
@@ -843,7 +839,7 @@ fn select_protective_setpoint(
     state: &FloatOutBoyPackageState,
     phase: &TransitionPhase,
     signals: &ProtectionSignals,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> ProtectiveDecision {
     let duty = state.all_data_payloads.duty_cycle().ratio().as_ratio();
     if duty > state.runtime_duty_pushback_threshold().as_ratio() {
@@ -894,7 +890,7 @@ fn apply_protective_setpoint(
     state: &FloatOutBoyPackageState,
     phase: &mut TransitionPhase,
     signals: &ProtectionSignals,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     target: &mut Angle,
 ) {
     let decision = select_protective_setpoint(state, phase, signals, system_time_ticks);
@@ -935,7 +931,7 @@ fn advance_traction_or_protective(
     signals: &ProtectionSignals,
     target: &mut Angle,
     above_duty_limit: bool,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) {
     let darkride = phase.ride_state.darkride();
     if !darkride.is_active()
@@ -955,7 +951,7 @@ fn advance_traction_or_protective(
             .ride_state
             .with_wheelslip(FloatOutBoyWheelSlipState::Detected)
             .with_setpoint_adjustment(FloatOutBoySetpointAdjustment::None);
-        state.wheelslip_ticks.restart(system_time_ticks);
+        state.wheelslip_ticks = system_time_ticks;
         if darkride.is_active() {
             state.traction_control = true;
         }
@@ -964,10 +960,9 @@ fn advance_traction_or_protective(
             state.traction_control = false;
         }
         if above_duty_limit {
-            state.wheelslip_ticks.restart(system_time_ticks);
-        } else if state
-            .wheelslip_ticks
-            .older_than(system_time_ticks, traction_loss::CLEAR_DELAY)
+            state.wheelslip_ticks = system_time_ticks;
+        } else if system_time_ticks.wrapping_duration_since(state.wheelslip_ticks)
+            > traction_loss::CLEAR_DELAY
             && state.motor_duty_raw < traction_loss::RAW_DUTY_CLEAR
         {
             state.traction_control = false;
@@ -1010,7 +1005,7 @@ fn adjustment_step(
 
 fn advance_running_control(
     state: &mut FloatOutBoyPackageState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     phase: &mut TransitionPhase,
     elapsed: VescSeconds,
 ) {
@@ -1018,7 +1013,7 @@ fn advance_running_control(
     if signals.battery_voltage < signals.high_voltage_threshold
         && !signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE)
     {
-        state.high_voltage_ticks.restart(system_time_ticks);
+        state.high_voltage_ticks = system_time_ticks;
     }
     let above_duty_limit = state.all_data_payloads.duty_cycle().magnitude()
         > state.motor_config.duty_max_with_margin.ratio();
@@ -1102,7 +1097,7 @@ fn advance_running_control(
 pub(super) fn refresh(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     elapsed: VescSeconds,
 ) -> bool {
     let mut phase = evaluate_transition_phase(state, imu, system_time_ticks, elapsed);

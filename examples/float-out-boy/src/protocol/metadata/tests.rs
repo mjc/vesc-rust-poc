@@ -1,5 +1,5 @@
 use super::{
-    FLOAT_OUT_BOY_INFO_RESPONSE_V2_LEN, FLOAT_OUT_BOY_SYSTEM_TICK_RATE_HZ, FloatOutBoyInfoResponse,
+    FLOAT_OUT_BOY_INFO_RESPONSE_V2_LEN, FloatOutBoyInfoResponse, SYSTEM_TICK_RATE_HZ,
     encode_float_out_boy_info_response, encode_float_out_boy_realtime_data_ids_response,
 };
 
@@ -20,7 +20,7 @@ fn info_v2_response_matches_float_out_boy_qml_metadata() {
     );
     assert_eq!(
         u32::from_be_bytes([bytes[51], bytes[52], bytes[53], bytes[54]]),
-        FLOAT_OUT_BOY_SYSTEM_TICK_RATE_HZ
+        SYSTEM_TICK_RATE_HZ
     );
     assert_eq!(
         u32::from_be_bytes([bytes[55], bytes[56], bytes[57], bytes[58]]),

@@ -62,7 +62,7 @@ fn handle_phased_tune_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     command: FloatOutBoyAppDataCommand,
     payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> Option<bool> {
     if !matches!(
         command,
@@ -96,7 +96,7 @@ fn handle_phased_tune_packet(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_config_save_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     let config = context.with_state_mut(|state| state.begin_active_config_persistence(now()));
     if let Some((stored, token)) = config.map(|(config, token)| {
@@ -115,7 +115,7 @@ fn handle_config_save_packet(
 fn restore_persisted_config_in_context(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     token: vescpkg_rs::ReadToken,
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
     handtest_only: bool,
 ) {
     let loaded = context.with_effects(super::state::load_persisted_config);
@@ -136,7 +136,7 @@ fn restore_persisted_config_in_context(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_config_restore_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     let Some(token) =
         context.with_state_mut(super::state::FloatOutBoyPackageState::begin_config_eeprom_read)
@@ -151,7 +151,7 @@ fn handle_config_restore_packet(
 fn handle_lock_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     let Some(disabled) = payload.first() else {
         return false;
@@ -198,7 +198,7 @@ fn handle_lock_packet(
 fn handle_handtest_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     let Some(action) = context.with_state_mut(|state| state.prepare_handtest_command(payload))
     else {
@@ -214,7 +214,7 @@ fn handle_handtest_packet(
 fn handle_flywheel_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     let Some(action) = context.with_state_mut(|state| state.prepare_flywheel_command(payload))
     else {
@@ -231,7 +231,7 @@ fn handle_effectful_float_out_boy_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     command: FloatOutBoyAppDataCommand,
     payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> Option<bool> {
     match command {
         FloatOutBoyAppDataCommand::ConfigSave => Some(handle_config_save_packet(context, now)),
@@ -261,7 +261,7 @@ fn handle_phased_info_packet(
         .firmware()
         .gnss()
         .snapshot()
-        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0);
+        .is_ok_and(|gnss| gnss.sample_time() != vescpkg_rs::SampleTime::Unavailable);
     let snapshot = context.with_state_mut(|state| state.info_snapshot());
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
     super::state::reply_info_snapshot(snapshot, gnss_capable, payload, &mut write_reply)
@@ -282,7 +282,7 @@ fn handle_phased_realtime_data_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     let sampled = super::state::RealtimeTelemetrySnapshot::sample(telemetry);
     let timestamp = now();
@@ -297,7 +297,7 @@ fn handle_phased_realtime_selected_packet(
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     let Some(request) = crate::protocol::FloatOutBoyRealtimeSelectedRequest::parse(payload) else {
         return false;
@@ -375,7 +375,7 @@ fn handle_phased_query_packet(
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     command: FloatOutBoyAppDataCommand,
     payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> Option<bool> {
     match command {
         FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => Some(true),
@@ -487,7 +487,7 @@ fn handle_phased_state_command_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     command: FloatOutBoyAppDataCommand,
     payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     match command {
         FloatOutBoyAppDataCommand::ChargingState => {
@@ -509,7 +509,7 @@ pub(super) fn dispatch_app_data(
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
     bytes: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::TimestampTicks,
+    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     let (command, payload) = match float_out_boy_command(bytes) {
         Ok(Some(command)) => command,

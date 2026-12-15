@@ -1,7 +1,7 @@
 use super::*;
 use vescpkg_rs::{
     Angle, AngularVelocity, Current, FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier,
-    FirmwareFault, Ratio, SampleRate, Temperature, TimestampTicks, VescSeconds, Voltage,
+    FirmwareFault, Ratio, SampleRate, SystemInstant, Temperature, VescSeconds, Voltage,
     test_support::FirmwareTest,
 };
 
@@ -49,7 +49,7 @@ fn select(
             current_limit: Current::from_amps(20.0),
             bms: BmsWarningFlags::none(),
         },
-        TimestampTicks::from_ticks(now),
+        SystemInstant::from_ticks(now),
     )
 }
 
@@ -79,7 +79,7 @@ fn select_full(
             current_limit: Current::from_amps(20.0),
             bms,
         },
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     )
 }
 
@@ -159,7 +159,7 @@ fn telemetry_smoother_moves_monotonically_without_overshoot() {
 fn stationary_high_voltage_does_not_arm_timer() {
     let mut feedback = HapticFeedback::new();
     assert_eq!(select(&mut feedback, true, 0.0, 64.6, 10), None);
-    assert_eq!(feedback.hv_timer, None);
+    assert_eq!(feedback.high_voltage_since, None);
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn moving_high_voltage_waits_strictly_past_half_second_and_resets_on_drop() {
         Some(WarningKind::Voltage)
     );
     assert_eq!(select(&mut feedback, true, 0.2, 64.4, 15_002), None);
-    assert_eq!(feedback.hv_timer, None);
+    assert_eq!(feedback.high_voltage_since, None);
     assert_eq!(select(&mut feedback, true, 0.2, 64.6, 20_000), None);
 }
 
@@ -180,10 +180,10 @@ fn moving_high_voltage_waits_strictly_past_half_second_and_resets_on_drop() {
 fn idle_contact_resets_high_voltage_timer_before_driving_resumes() {
     let mut feedback = HapticFeedback::new();
     assert_eq!(select(&mut feedback, true, 0.2, 64.6, 10_000), None);
-    assert!(feedback.hv_timer.is_some());
+    assert!(feedback.high_voltage_since.is_some());
 
     assert_eq!(select(&mut feedback, false, 0.2, 64.6, 15_001), None);
-    assert_eq!(feedback.hv_timer, None);
+    assert_eq!(feedback.high_voltage_since, None);
 
     assert_eq!(select(&mut feedback, true, 0.2, 64.6, 15_002), None);
     assert_eq!(select(&mut feedback, true, 0.2, 64.6, 20_002), None);
@@ -215,9 +215,9 @@ fn low_voltage_warning_is_immediate() {
 fn silence_clears_high_voltage_timer() {
     let mut feedback = HapticFeedback::new();
     let _ = select(&mut feedback, true, 0.2, 64.6, 10);
-    assert!(feedback.hv_timer.is_some());
+    assert!(feedback.high_voltage_since.is_some());
     feedback.silence(FirmwareTest::new().audio());
-    assert_eq!(feedback.hv_timer, None);
+    assert_eq!(feedback.high_voltage_since, None);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn haptic_warning_selection_covers_duty_and_contact() {
                 current_limit: Current::from_amps(20.0),
                 bms: BmsWarningFlags::none(),
             },
-            TimestampTicks::from_ticks(0)
+            SystemInstant::from_ticks(0)
         ),
         Some(WarningKind::Duty)
     );
@@ -257,12 +257,12 @@ fn haptic_warning_selection_covers_duty_and_contact() {
                 current_limit: Current::from_amps(20.0),
                 bms: BmsWarningFlags::none(),
             },
-            TimestampTicks::from_ticks(1)
+            SystemInstant::from_ticks(1)
         ),
         Some(WarningKind::OneSided)
     );
     feedback.silence(FirmwareTest::new().audio());
-    assert!(feedback.hv_timer.is_none());
+    assert!(feedback.high_voltage_since.is_none());
 }
 
 #[test]
@@ -282,18 +282,18 @@ fn drive_warning_priority_keeps_duty_ahead_of_contact_thermal_and_voltage() {
             current_limit: Current::from_amps(20.0),
             bms: BmsWarningFlags::none(),
         },
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     );
     assert_eq!(warning, Some(WarningKind::Duty));
 }
 
 #[test]
 fn runtime_monitors_track_fault_edges_and_sample_rate() {
-    let t0 = TimestampTicks::from_ticks(10);
+    let t0 = SystemInstant::from_ticks(10);
     let mut monitors = RuntimeMonitors::new(t0, SampleRate::from_hertz(500.0));
     monitors.observe_fault(FirmwareFault::Unknown, t0);
     assert_eq!(monitors.active_fault_code(), 0);
     assert_eq!(monitors.fault_record_count(), 1);
-    monitors.observe_sample(TimestampTicks::from_ticks(20), 0.002);
+    monitors.observe_sample(SystemInstant::from_ticks(20), 0.002);
     assert!((monitors.observed_hz() - 500.0).abs() < 1.0);
 }

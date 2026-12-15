@@ -39,7 +39,7 @@ pub mod balance;
 pub mod lifecycle;
 pub mod ride;
 
-pub use vescpkg_rs_units::{SystemTicks, TimestampTicks};
+pub use vescpkg_rs_units::{SystemInstant, TickDuration};
 
 /// Local first move in amps for a fresh predictive solve about upright.
 /// Pitch and pitch rate are nose-down positive in rad and rad/s. The third

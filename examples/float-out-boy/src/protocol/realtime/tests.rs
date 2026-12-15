@@ -10,7 +10,7 @@ use crate::protocol::{
     encode_float_out_boy_realtime_selected_response, realtime_value,
 };
 use vescpkg_rs::prelude::{
-    Angle, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed, TimestampTicks, VehicleSpeed,
+    Angle, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed, SystemInstant, VehicleSpeed,
     VescSeconds,
 };
 
@@ -41,7 +41,7 @@ fn selected_request(flags: u8, mask1: u32, mask2: u32) -> FloatOutBoyRealtimeSel
 
 fn selected_header(payloads: &FloatOutBoyAllDataPayloads) -> FloatOutBoyRealtimeDataHeader {
     FloatOutBoyRealtimeDataHeader::new(
-        TimestampTicks::from_ticks(0x0102_0304),
+        SystemInstant::from_ticks(0x0102_0304),
         payloads.ride_state(),
         payloads.footpad().state(),
         payloads.beep_reason(),
@@ -64,7 +64,7 @@ fn encode_float_out_boy_get_realtime_data_response(
 
 fn encode_float_out_boy_realtime_data_response(
     payloads: &FloatOutBoyAllDataPayloads,
-    timestamp: TimestampTicks,
+    timestamp: SystemInstant,
 ) -> crate::protocol::FloatOutBoyRealtimeDataResponse {
     encode_float_out_boy_realtime_data_response_with_runtime(
         payloads,
@@ -167,7 +167,7 @@ fn legacy_and_internal_realtime_encode_every_live_modifier_with_source_signs() {
     }
 
     let command_31 =
-        encode_float_out_boy_realtime_data_response(&payloads, TimestampTicks::from_ticks(0));
+        encode_float_out_boy_realtime_data_response(&payloads, SystemInstant::from_ticks(0));
     let bytes = command_31.as_bytes();
     assert!((decode_normal_float16([bytes[50], bytes[51]]) - 1.0).abs() < 0.001);
     assert_eq!(&bytes[52..54], &[0, 0]);
@@ -191,7 +191,7 @@ fn float32_auto_zeros_small_normal_like_float_out_boy() {
 fn app_data_processes_non_running_realtime_data_like_float_out_boy_qml() {
     let response = encode_float_out_boy_realtime_data_response(
         &FloatOutBoyAllDataPayloads::default(),
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     );
     let bytes = response.as_bytes();
 
@@ -218,7 +218,7 @@ fn internal_realtime_encodes_typed_control_timing_and_atr_transition_boost() {
     let response = encode_float_out_boy_realtime_data_response_with_runtime(
         &payloads,
         FloatOutBoyRealtimeDataHeader::new(
-            TimestampTicks::from_ticks(7),
+            SystemInstant::from_ticks(7),
             payloads.ride_state(),
             payloads.footpad().state(),
             payloads.beep_reason(),
@@ -419,7 +419,7 @@ fn selected_realtime_all_current_float32_fields_fit_the_exact_capacity() {
 fn command_31_motor_speed_encodes_kilometres_per_hour_like_float_out_boy() {
     let baseline = encode_float_out_boy_realtime_data_response(
         &sample_payloads_with_speed(0.0),
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     );
 
     for (meters_per_second, expected) in [
@@ -431,7 +431,7 @@ fn command_31_motor_speed_encodes_kilometres_per_hour_like_float_out_boy() {
     ] {
         let response = encode_float_out_boy_realtime_data_response(
             &sample_payloads_with_speed(meters_per_second),
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
         );
         let bytes = response.as_bytes();
 
@@ -449,7 +449,7 @@ fn command_31_motor_speed_encodes_kilometres_per_hour_like_float_out_boy() {
 fn command_31_qml_visible_motor_speed_is_kilometres_per_hour() {
     let response = encode_float_out_boy_realtime_data_response(
         &sample_payloads_with_speed(1.0),
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     );
     let bytes = response.as_bytes();
     let qml_value = decode_normal_float16([bytes[18], bytes[19]]);

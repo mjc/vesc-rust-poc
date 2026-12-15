@@ -1,11 +1,11 @@
 use super::FloatOutBoyPackageState;
-use vescpkg_rs::prelude::{Angle, TimestampTicks, VescSeconds};
-use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, TimerInstant};
+use vescpkg_rs::prelude::{Angle, SystemInstant, VescSeconds};
+use vescpkg_rs::{HighResInstant, Imu, ImuReadSample, MotorOutput};
 
 pub(super) struct FloatOutBoyImuRead;
 
 struct ImuCallbackInputs {
-    sampled_at: TimerInstant,
+    sampled_at: HighResInstant,
     imu_ready: bool,
     pitch: Angle,
     roll: Angle,
@@ -14,7 +14,7 @@ struct ImuCallbackInputs {
 impl ImuCallbackInputs {
     fn sample(imu: &impl Imu, clock: vescpkg_rs::FirmwareClock) -> Self {
         Self {
-            sampled_at: clock.timer_now(),
+            sampled_at: clock.high_res_now(),
             imu_ready: imu.is_ready(),
             pitch: imu.pitch(),
             roll: imu.roll(),
@@ -26,8 +26,8 @@ fn commit_imu_callback_sample(
     state: &mut FloatOutBoyPackageState,
     inputs: &ImuCallbackInputs,
     sample: ImuReadSample,
-    entered_at: TimerInstant,
-    now: TimestampTicks,
+    entered_at: HighResInstant,
+    now: SystemInstant,
     sample_age: VescSeconds,
     motor: &impl MotorOutput,
 ) {
@@ -50,9 +50,9 @@ impl vescpkg_rs::ImuReadHandler for FloatOutBoyImuRead {
         let inputs = ImuCallbackInputs::sample(&imu, clock);
         let motor = firmware.motor();
         context.with_state_mut(|state| {
-            let entered_at = clock.timer_now();
+            let entered_at = clock.high_res_now();
             let now = clock.now();
-            let sample_age = clock.timer_elapsed_since(inputs.sampled_at);
+            let sample_age = clock.high_res_elapsed_since(inputs.sampled_at);
             commit_imu_callback_sample(state, &inputs, sample, entered_at, now, sample_age, &motor);
         });
     }

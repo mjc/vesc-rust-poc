@@ -35,7 +35,7 @@ fn configure_ready_darkride_imu(firmware: &FirmwareTest) {
 
 #[test]
 fn app_data_ready_darkride_first_second_engages_without_roll_gate_like_float_out_boy() {
-    let lifecycle = TimestampTicks::from_ticks(5_000);
+    let lifecycle = SystemInstant::from_ticks(5_000);
     let telemetry = FirmwareTest::new();
     configure_ready_darkride_imu(&telemetry);
     let imu = telemetry.imu();
@@ -61,7 +61,7 @@ fn app_data_ready_darkride_first_second_engages_without_roll_gate_like_float_out
 
 #[test]
 fn app_data_ready_darkride_after_grace_engages_with_upside_down_roll_like_float_out_boy() {
-    let lifecycle = TimestampTicks::from_ticks(10_001);
+    let lifecycle = SystemInstant::from_ticks(10_001);
     let telemetry = FirmwareTest::new();
     configure_ready_darkride_imu(&telemetry);
     let imu = telemetry.imu();
@@ -104,7 +104,7 @@ fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
     let mut within_grace = FloatOutBoyPackageState::new(payloads);
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut within_grace,
-        TimestampTicks::from_ticks(5_000),
+        SystemInstant::from_ticks(5_000),
         &telemetry.telemetry(),
         &telemetry.imu(),
         &packet,
@@ -119,7 +119,7 @@ fn app_data_ready_darkride_reverse_stop_blocks_first_second_even_upside_down() {
     let mut after_grace = FloatOutBoyPackageState::new(payloads);
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut after_grace,
-        TimestampTicks::from_ticks(10_001),
+        SystemInstant::from_ticks(10_001),
         &telemetry.telemetry(),
         &telemetry.imu(),
         &packet,
@@ -152,7 +152,7 @@ fn ready_darkride_disables_and_alerts_after_ten_seconds_like_float_out_boy() {
 
         assert!(tick_float_out_boy_state_and_handle_packet(
             &mut state,
-            TimestampTicks::from_ticks(ticks),
+            SystemInstant::from_ticks(ticks),
             &telemetry.telemetry(),
             &imu,
             &[
@@ -190,7 +190,7 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
-        TimestampTicks::from_ticks(100_001),
+        SystemInstant::from_ticks(100_001),
         &telemetry.telemetry(),
         &telemetry.imu(),
         &[
@@ -207,8 +207,8 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
 #[test]
 fn ready_darkride_engagement_rejects_nan_balance_pitch() {
     let payloads = ready_darkride_payloads();
-    let disengage_ticks = vescpkg_rs::WrappingTimer::started_at(TimestampTicks::from_ticks(0));
-    let now = TimestampTicks::from_ticks(1_000);
+    let disengage_ticks = SystemInstant::from_ticks(0);
+    let now = SystemInstant::from_ticks(1_000);
     assert!(!super::darkride::DarkRide::can_engage_ready(
         payloads.ride_state(),
         true,

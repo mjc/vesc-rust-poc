@@ -1,7 +1,7 @@
 //! Fixed storage allocated once at package start. The IMU producer never waits
 //! on BLE. Only frozen, disarmed captures can be paged out, oldest row first.
 use super::wire::{TraceRow, TraceSummaryReply};
-use super::{Current, PackageStartError, Reading, TimestampTicks};
+use super::{Current, PackageStartError, Reading, SystemInstant};
 use alloc::vec::Vec;
 use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
 use vescpkg_rs::{FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
@@ -166,7 +166,7 @@ impl Trace {
         }
     }
 
-    pub fn record(&mut self, reading: Reading, previous: Option<(TimestampTicks, Current)>) {
+    pub fn record(&mut self, reading: Reading, previous: Option<(SystemInstant, Current)>) {
         let Some(records) = self.records.as_mut() else {
             return;
         };

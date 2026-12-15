@@ -3,6 +3,8 @@
 //! Link this crate into native VESC package code. It wraps `vescpkg-rs-sys` with
 //! lifecycle, `LispBM` extension, app-data, GPIO, and typed firmware helpers.
 //!
+//! See [`time`] for clock domains, sample ages and sleep durations.
+//!
 //! Device builds stay `no_std`; package crates must opt into the `alloc`
 //! feature before installing the VESC-backed global allocator.
 
@@ -101,8 +103,8 @@ macro_rules! impl_error {
     clippy::cast_precision_loss,
     reason = "firmware tick durations are represented as f32 seconds"
 )]
-fn tick_count_as_seconds(ticks: u32, ticks_per_second: f32) -> f32 {
-    ticks as f32 / ticks_per_second
+fn test_timer_seconds(ticks: u32) -> f32 {
+    ticks as f32 / 1_000_000.0
 }
 
 /// Firmware allocation helpers backed by the VESC native package allocator.
@@ -150,6 +152,7 @@ mod sync;
 mod terminal;
 #[cfg(all(feature = "test-support", not(test)))]
 mod test_ffi;
+pub mod time;
 mod timer;
 mod uart;
 
@@ -508,7 +511,6 @@ pub mod __wire_support {
 
 /// Capability-safe ABI inspection for loaders and host fixtures.
 pub use capabilities::FirmwareCapabilities;
-pub use clock::{FirmwareClock, TimerInstant};
 pub use data_recorder::{
     DataRecorder, DataRecorderFlags, DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing,
     FirmwareDataRecorderBuffer, FirmwareDataRecorderDescriptor,
@@ -518,6 +520,7 @@ pub use data_recorder::{
 pub use settings::{
     FirmwareFloatSetting, FirmwareIntSetting, FirmwareSettings, SettingsError, SettingsMut,
 };
+pub use time::{FirmwareClock, FixedRateLoopTiming, HighResInstant, SampleTime, TimedSnapshot};
 pub use vesc_protocol::app_data as protocol_app_data;
 pub use vesc_protocol::buffer as protocol_buffer;
 pub use vesc_protocol::{UnknownWireId, wire_enum};
@@ -528,8 +531,8 @@ pub use vescpkg_rs_units::{
     DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency,
     Height, Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power, PropulsionGain,
     PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2,
-    SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature,
-    TimestampTicks, Torque, VescSeconds, Voltage,
+    SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemInstant, TachometerSteps,
+    Temperature, TickDuration, Torque, VescSeconds, Voltage,
 };
 
 #[cfg(feature = "alloc")]
@@ -633,10 +636,6 @@ pub use thread::{
     ThreadContext, ThreadError, ThreadName, ThreadSpec, ThreadSpecGroup, ThreadWorkingAreaSize,
     ThreadWorkingAreaSizeError, TypedThreadSpec, Worker, WorkerThread,
 };
-pub use timer::{
-    FixedRateLoopTiming, WrappingTimer, expire_timer_whole_seconds, timer_older,
-    timer_older_whole_seconds,
-};
 pub use uart::{Uart, UartError, UartSession};
 
 /// CAN transport and status snapshot helpers for package code.
@@ -657,6 +656,8 @@ mod input;
 mod inputs;
 /// Motor telemetry bindings and convenience wrappers for package code.
 mod motor;
+/// Allocation-free sample timing and provenance wrappers for telemetry snapshots.
+mod sample_time;
 /// Firmware thread bindings and convenience wrappers for package code.
 mod thread;
 
@@ -679,8 +680,8 @@ pub mod prelude {
     pub use crate::units::{
         Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, FluxLinkage,
         Frequency, Percent, PropulsionGain, Ratio, Resistance, Rpm, STANDARD_GRAVITY_MPS2,
-        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
-        TimestampTicks, Torque, VescSeconds, Voltage,
+        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemInstant, Temperature,
+        TickDuration, Torque, VescSeconds, Voltage,
     };
     #[cfg(feature = "math")]
     pub use crate::{Ahrs, AxisMahony, BiquadLowPass, CentripetalAttitude};
@@ -694,19 +695,20 @@ pub mod prelude {
         FirmwareClock, FirmwareEffects, FirmwareImu, FirmwareMutex, FirmwareSemaphore,
         FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs, FromLispValue,
         GraphHandle, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
-        HapticStrengthCurve, HapticStrengthCurveError, Imu, InitializedPlot, InputsEffects,
-        IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue, MotorCommandError,
-        MotorCommandSession, MotorOutput, MotorReleaseOutcome, MotorSessionError, MotorTelemetry,
-        NvmEffects, PackageStart, PackageStartError, PackageStopDisposition, PacketWriter,
-        PersistedLoadOutcome, PersistedValue, Plot, PlotError, ReadToken, RecordingWindow,
-        RecordingWindowError, SampleRateTracker, SampleRateTrackingPolicy,
-        SampleRateTrackingPolicyError, SelectedGraph, SemaphoreWaitOutcome, ServiceStatus,
-        SettingsMut, SpawnThreadSpec, StaleReadToken, StaleWriteToken, StatefulCallbackContext,
-        StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart,
-        StatefulTerminalHandler, StatefulTerminalRegistration, StatefulThread,
-        StatelessFirmwareThread, StatelessThread, StatelessThreadContext, ThreadContext,
-        ThreadName, ThreadSpec, ThreadWorkingAreaSize, TypedThreadSpec, VescPackage, Worker,
-        WorkerThread, WriteOutcome, WriteToken,
+        HapticStrengthCurve, HapticStrengthCurveError, HighResInstant, Imu, InitializedPlot,
+        InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue,
+        MotorCommandError, MotorCommandSession, MotorOutput, MotorReleaseOutcome,
+        MotorSessionError, MotorTelemetry, NvmEffects, PackageStart, PackageStartError,
+        PackageStopDisposition, PacketWriter, PersistedLoadOutcome, PersistedValue, Plot,
+        PlotError, ReadToken, RecordingWindow, RecordingWindowError, SampleRateTracker,
+        SampleRateTrackingPolicy, SampleRateTrackingPolicyError, SampleTime, SelectedGraph,
+        SemaphoreWaitOutcome, ServiceStatus, SettingsMut, SpawnThreadSpec, StaleReadToken,
+        StaleWriteToken, StatefulCallbackContext, StatefulCustomConfigCallback,
+        StatefulLbmExtension, StatefulPackageStart, StatefulTerminalHandler,
+        StatefulTerminalRegistration, StatefulThread, StatelessFirmwareThread, StatelessThread,
+        StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec, ThreadWorkingAreaSize,
+        TimedSnapshot, TypedThreadSpec, VescPackage, Worker, WorkerThread, WriteOutcome,
+        WriteToken,
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleArc, FallibleBox, VescAllocator};
@@ -740,8 +742,8 @@ mod tests {
         DutyCycle, ElectricalSpeed, GearRatio, GnssHdop, HandbrakeRelative, ImuAcceleration,
         ImuAngularRate, ImuAttitude, ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX,
         ImuQuaternionY, ImuQuaternionZ, JoystickX, JoystickY, MechanicalSpeed, MotorCurrent,
-        MotorPoleCount, OpenLoopPhase, PacketLength, PeakPower, PidPosition, PpmAge, PpmInput, Pwm,
-        QVoltage, RemoteAge, ThreadPriority, TotalMotorCurrent, TripDistance, VehicleSpeed,
+        MotorPoleCount, OpenLoopPhase, PacketLength, PeakPower, PidPosition, PpmInput, Pwm,
+        QVoltage, ThreadPriority, TotalMotorCurrent, TripDistance, VehicleSpeed,
         WattHoursDischarged,
     };
     use vesc_protocol::app_data::parse_app_data_header;
@@ -749,7 +751,7 @@ mod tests {
     use vescpkg_rs_units::{
         AccelerationG, Angle, AngularVelocity, Current, Distance, Energy, FluxLinkage, Frequency,
         Inductance, Latitude, Longitude, Power, Ratio, Resistance, Rpm, SampleRate, SignedRatio,
-        Speed, SystemTicks, TimestampTicks, VescSeconds, Voltage,
+        Speed, SystemInstant, TickDuration, VescSeconds, Voltage,
     };
 
     use crate::types::{
@@ -783,7 +785,7 @@ mod tests {
             LispMessageError, LispProcess, LispSymbol, MotorCommandError, MotorCurrentLimit,
             PackageRuntimeState, PackageStateStore, PacketHandler, PacketRegistration, PpmSnapshot,
             RemoteInputSnapshot, SampleRateTracker, ShutdownInhibit, TimeoutSnapshot,
-            UartDuplexMode, WrappingTimer,
+            UartDuplexMode,
         };
 
         struct DummyState;
@@ -836,7 +838,7 @@ mod tests {
         let _: Option<FirmwareMotorOutput> = None;
         let _: Option<FirmwareThreadControl> = None;
         let _: Option<PackageStopDisposition> = None;
-        let _: Option<WrappingTimer> = None;
+        let _: Option<SystemInstant> = None;
         let _: Option<FixedRateLoopTiming> = None;
         let _: Option<GpioError> = None;
         let _: Option<GpioMode> = None;
@@ -999,18 +1001,14 @@ mod tests {
     }
 
     #[test]
-    fn semantic_time_types_wrap_fugit_and_tick_units() {
-        let ticks = SystemTicks::from_ticks(25_000);
+    fn system_intervals_convert_to_firmware_seconds() {
+        let ticks = TickDuration::from_ticks(25_000);
         let seconds = VescSeconds::from_seconds(2.5);
-        let timestamp = TimestampTicks::from_ticks(123_456);
-        let remote_age = RemoteAge::new(seconds);
-        let ppm_age = PpmAge::new(seconds);
+        let timestamp = SystemInstant::from_ticks(123_456);
 
         assert_eq!(timestamp.as_ticks(), 123_456);
         assert_eq!(ticks.as_ticks(), 25_000);
-        assert_eq!(seconds.as_seconds(), 2.5);
-        assert_eq!(remote_age.duration().as_seconds(), 2.5);
-        assert_eq!(ppm_age.duration().as_seconds(), 2.5);
+        assert_eq!(ticks.as_vesc_seconds(), seconds);
     }
 
     #[test]

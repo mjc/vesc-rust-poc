@@ -11,7 +11,7 @@ use vescpkg_rs::test_support::{
     FirmwareTest, TestCallbackContext, invoke_stateful_custom_config_handler,
     is_package_state_installed,
 };
-use vescpkg_rs::{StatefulCustomConfigCallback, TimestampTicks};
+use vescpkg_rs::{StatefulCustomConfigCallback, SystemInstant};
 
 fn nondefault_float_out_boy_config() -> [u8; FLOAT_OUT_BOY_CONFIG_LEN] {
     let mut config = default_float_out_boy_config_bytes();
@@ -121,7 +121,7 @@ fn safely_stopped_custom_config_set_persists_immediately() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     ));
-    state.initialize_time_epochs(TimestampTicks::from_ticks(0));
+    state.initialize_time_epochs(SystemInstant::from_ticks(0));
     let incoming = nondefault_float_out_boy_config();
 
     assert!(set_config_direct(&mut state, &incoming));
@@ -162,7 +162,7 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
     let firmware = FirmwareTest::new();
     firmware.set_clock_ticks(1_500);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state.idle_ticks.restart(TimestampTicks::from_ticks(7));
+    state.idle_ticks = SystemInstant::from_ticks(7);
     let mut incoming = default_float_out_boy_config_bytes();
     incoming[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     incoming.edit_float_out_boy_config(|config| {
@@ -179,10 +179,7 @@ fn custom_config_set_callback_stores_serialized_config_in_state() {
     // `third_party/float-out-boy/src/main.c:2368`; generated `conf/confparser.c:187-190` rejects a
     // bad signature before reading the field bytes.
     assert_eq!(*current.as_bytes(), incoming);
-    assert_eq!(
-        state.idle_ticks.started(),
-        TimestampTicks::from_ticks(1_500)
-    );
+    assert_eq!(state.idle_ticks, SystemInstant::from_ticks(1_500));
     assert_eq!(state.internal_led_confirmation_start_for_test(), Some(0.15));
 }
 

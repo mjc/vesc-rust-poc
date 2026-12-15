@@ -2,12 +2,13 @@ use super::{FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
 use crate::config::FloatOutBoyMetadataConfig as Metadata;
 use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyConfigImage};
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
+use vescpkg_rs::TickDuration;
 use vescpkg_rs::{
-    BeginRead, BeginWrite, FirmwareEffects, ReadToken, TimestampTicks, WriteOutcome, WriteToken,
+    BeginRead, BeginWrite, FirmwareEffects, ReadToken, SystemInstant, WriteOutcome, WriteToken,
 };
 
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
-const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
+const DEFERRED_CONFIG_PERSISTENCE_DELAY: TickDuration = TickDuration::saturating_from_secs(1);
 
 #[derive(Debug, Default)]
 pub(super) struct DeferredConfigPersistence {
@@ -209,7 +210,7 @@ pub(in crate::package) fn store_persisted_config(
 }
 
 impl FloatOutBoyPackageState {
-    pub(in crate::package) fn acknowledge_command_config_write(&mut self, now: TimestampTicks) {
+    pub(in crate::package) fn acknowledge_command_config_write(&mut self, now: SystemInstant) {
         self.alert_beeper(FloatOutBoyBeeperAlert::Short(1));
         self.start_internal_led_confirmation(now);
     }
@@ -229,12 +230,13 @@ impl FloatOutBoyPackageState {
             .request(self.active_config_image());
     }
 
-    fn config_can_persist_now(&self, now: TimestampTicks) -> bool {
+    fn config_can_persist_now(&self, now: SystemInstant) -> bool {
         match self.all_data_payloads.ride_state().run_state() {
             FloatOutBoyRunState::Running => false,
-            FloatOutBoyRunState::Ready => self
-                .disengage_ticks
-                .older_than_secs(now, DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS),
+            FloatOutBoyRunState::Ready => {
+                now.wrapping_duration_since(self.disengage_ticks)
+                    > DEFERRED_CONFIG_PERSISTENCE_DELAY
+            }
             FloatOutBoyRunState::Disabled | FloatOutBoyRunState::Startup => true,
         }
     }
@@ -242,7 +244,7 @@ impl FloatOutBoyPackageState {
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(in crate::package) fn begin_active_config_persistence(
         &mut self,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) -> Option<(FloatOutBoyConfigImage, WriteToken)> {
         let can_begin = self.config_can_persist_now(now);
         self.request_active_config_persistence();
@@ -260,10 +262,7 @@ impl FloatOutBoyPackageState {
         self.deferred_config_persistence.begin_pending()
     }
 
-    pub(in crate::package) fn deferred_config_persistence_ready(
-        &self,
-        now: TimestampTicks,
-    ) -> bool {
+    pub(in crate::package) fn deferred_config_persistence_ready(&self, now: SystemInstant) -> bool {
         self.deferred_config_persistence.persistence.has_pending()
             && !self.deferred_config_persistence.persistence.is_busy()
             && self.config_can_persist_now(now)
@@ -271,7 +270,7 @@ impl FloatOutBoyPackageState {
 
     pub(in crate::package) fn begin_deferred_config_persistence(
         &mut self,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) -> Option<(FloatOutBoyConfigImage, WriteToken)> {
         let can_begin = self.config_can_persist_now(now);
         if can_begin {
@@ -286,7 +285,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         token: WriteToken,
         stored: bool,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         let outcome = if stored {
             WriteOutcome::Stored
@@ -382,7 +381,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn begin_restore_persisted_config(
         &mut self,
         loaded: &FloatOutBoyPersistedConfig,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
             != loaded.value().hardware_led_config_bytes();
@@ -420,7 +419,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn commit_custom_config(
         &mut self,
         config: &FloatOutBoyConfigImage,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
             != config.hardware_led_config_bytes();
@@ -454,7 +453,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn apply_custom_config(
         &mut self,
         bytes: &[u8],
-        now: TimestampTicks,
+        now: SystemInstant,
     ) -> bool {
         let Some(hardware_leds_changed) = self.stage_custom_config_bytes(bytes) else {
             return false;
@@ -468,7 +467,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         loaded: &mut FloatOutBoyPersistedConfig,
         disabled: bool,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) -> bool {
         if self.is_running() {
             return false;
@@ -484,7 +483,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn begin_startup_configure(
         &mut self,
         loaded: &FloatOutBoyPersistedConfig,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         self.apply_persisted_config(loaded);
         self.initialize_time_epochs(now);
@@ -504,7 +503,7 @@ impl FloatOutBoyPackageState {
     }
 
     #[cfg(test)]
-    pub(in crate::package) fn load_persisted_config_on_main_thread(&mut self, now: TimestampTicks) {
+    pub(in crate::package) fn load_persisted_config_on_main_thread(&mut self, now: SystemInstant) {
         let loaded = vescpkg_rs::test_support::with_firmware_effects(load_persisted_config);
         self.apply_persisted_config(&loaded);
         self.initialize_time_epochs(now);

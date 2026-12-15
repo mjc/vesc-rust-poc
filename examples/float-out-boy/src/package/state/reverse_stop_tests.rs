@@ -1,5 +1,5 @@
 use super::reverse_stop::ReverseStop;
-use vescpkg_rs::prelude::{Angle, Distance, Rpm, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{Angle, Distance, Rpm, SystemInstant, VescSeconds};
 
 #[test]
 fn reverse_distance_enters_and_returns_through_smooth_progress() {
@@ -11,7 +11,7 @@ fn reverse_distance_enters_and_returns_through_smooth_progress() {
         Distance::from_meters(0.97),
         Rpm::from_revolutions_per_minute(-500.0),
         Angle::ZERO,
-        TimestampTicks::from_ticks(1),
+        SystemInstant::from_ticks(1),
         true,
         elapsed,
     );
@@ -25,7 +25,7 @@ fn reverse_distance_enters_and_returns_through_smooth_progress() {
             Distance::from_meters(distance),
             Rpm::from_revolutions_per_minute(-500.0),
             reverse.setpoint(),
-            TimestampTicks::from_ticks(step),
+            SystemInstant::from_ticks(step),
             true,
             elapsed,
         );
@@ -40,7 +40,7 @@ fn disabled_reverse_stop_tracks_distance_without_activating() {
         Distance::from_meters(-1.0),
         Rpm::from_revolutions_per_minute(-1_000.0),
         Angle::ZERO,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         false,
         VescSeconds::from_seconds(1.0 / 832.0),
     );
@@ -58,7 +58,7 @@ fn reverse_stop_enters_below_minus_150_erpm_and_targets_13_degrees() {
         Distance::from_meters(0.97),
         Rpm::from_revolutions_per_minute(-149.0),
         Angle::ZERO,
-        TimestampTicks::from_ticks(1),
+        SystemInstant::from_ticks(1),
         true,
         elapsed,
     );
@@ -68,7 +68,7 @@ fn reverse_stop_enters_below_minus_150_erpm_and_targets_13_degrees() {
         Distance::from_meters(0.94),
         Rpm::from_revolutions_per_minute(-151.0),
         Angle::ZERO,
-        TimestampTicks::from_ticks(2),
+        SystemInstant::from_ticks(2),
         true,
         elapsed,
     );
@@ -79,7 +79,7 @@ fn reverse_stop_enters_below_minus_150_erpm_and_targets_13_degrees() {
             Distance::from_meters(0.76),
             Rpm::from_revolutions_per_minute(-151.0),
             reverse.setpoint(),
-            TimestampTicks::from_ticks(step),
+            SystemInstant::from_ticks(step),
             true,
             elapsed,
         );
@@ -114,18 +114,18 @@ fn reverse_stop_should_enter_and_check_fault_cover_active_and_footpad_states() {
         Distance::from_meters(0.97),
         Rpm::from_revolutions_per_minute(-500.0),
         Angle::ZERO,
-        TimestampTicks::from_ticks(1),
+        SystemInstant::from_ticks(1),
         true,
         elapsed,
     );
     assert!(reverse.should_enter(true));
     assert!(!reverse.should_enter(false));
     assert_eq!(
-        reverse.check_fault(false, TimestampTicks::from_ticks(1)),
+        reverse.check_fault(false, SystemInstant::from_ticks(1)),
         Some(crate::protocol::FloatOutBoyStopCondition::SwitchFull)
     );
     assert_eq!(
-        reverse.check_fault(true, TimestampTicks::from_ticks(1)),
+        reverse.check_fault(true, SystemInstant::from_ticks(1)),
         None
     );
 
@@ -134,13 +134,13 @@ fn reverse_stop_should_enter_and_check_fault_cover_active_and_footpad_states() {
             Distance::from_meters(0.79),
             Rpm::from_revolutions_per_minute(-500.0),
             reverse.setpoint(),
-            TimestampTicks::from_ticks(step),
+            SystemInstant::from_ticks(step),
             true,
             elapsed,
         );
     }
     assert_eq!(
-        reverse.check_fault(true, TimestampTicks::from_ticks(30_000)),
+        reverse.check_fault(true, SystemInstant::from_ticks(30_000)),
         Some(crate::protocol::FloatOutBoyStopCondition::ReverseStop)
     );
 }

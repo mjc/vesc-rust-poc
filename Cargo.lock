@@ -1547,6 +1547,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vescpkg-client",
+ "vescpkg-rs-units",
 ]
 
 [[package]]

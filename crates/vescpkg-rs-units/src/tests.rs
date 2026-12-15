@@ -4,8 +4,8 @@ use super::{
     Acceleration, AccelerationG, Angle, AngularVelocity, Charge, Current, DeciampCurrent, Distance,
     DistancePerEnergy, Energy, EnergyPerDistance, Finite, Frequency, Latitude, Longitude,
     NonFiniteValueError, Percent, Power, PropulsionGain, PropulsionGainError, Ratio, Resistance,
-    Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2, SampleRate, SignedRatio, Speed, SystemTicks,
-    Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
+    Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2, SampleRate, SignedRatio, Speed, SystemInstant,
+    Temperature, TickDuration, Torque, VescSeconds, Voltage,
 };
 
 macro_rules! assert_f32_eq {
@@ -334,7 +334,7 @@ fn package_author_estimates_energy_from_pack_power_over_tick_window() {
 
     let pack_voltage = Voltage::from_volts(50.4);
     let pack_current = Current::from_amps(10.0);
-    let sample_window = SystemTicks::from_ticks(20_000);
+    let sample_window = TickDuration::from_ticks(20_000);
     let energy = (pack_voltage * pack_current) * sample_window;
 
     assert!((energy.as_watt_hours() - (1008.0 / 3600.0)).abs() < 0.000_01);
@@ -345,7 +345,7 @@ fn package_author_derives_speed_from_distance_and_tick_window() {
     use super::prelude::*;
 
     let distance = Distance::from_meters(42.0);
-    let sample_window = SystemTicks::from_ticks(30_000);
+    let sample_window = TickDuration::from_ticks(30_000);
     let speed = distance / sample_window;
 
     assert_f32_eq!(speed.as_meters_per_second(), 14.0);
@@ -381,7 +381,7 @@ fn package_author_keeps_trip_math_typed_until_display() {
     use super::prelude::*;
 
     let cruise_speed = Speed::from_kilometers_per_hour(36.0);
-    let elapsed = SystemTicks::from_ticks(60_000);
+    let elapsed = TickDuration::from_ticks(60_000);
     let distance = cruise_speed * elapsed;
     let energy = Power::from_watts(180.0) * elapsed;
     let efficiency = energy / distance;
@@ -462,18 +462,18 @@ fn ratios_slew_between_boolean_endpoints_without_leaving_bounds() {
 
 #[test]
 fn fugit_timer_aliases_model_vesc_system_ticks() {
-    let ticks = SystemTicks::from_ticks(10_000);
+    let ticks = TickDuration::from_ticks(10_000);
 
     assert_eq!(ticks.as_ticks(), 10_000);
     assert_eq!(ticks.as_millis(), 1_000);
     assert_f32_eq!(ticks.as_vesc_seconds().as_seconds(), 1.0);
     assert_eq!(Duration::from(ticks), Duration::from_secs(1));
     assert_eq!(
-        Duration::from(SystemTicks::from_ticks(12_345)),
+        Duration::from(TickDuration::from_ticks(12_345)),
         Duration::from_micros(1_234_500)
     );
     assert_eq!(
-        Duration::from(SystemTicks::from_ticks(u32::MAX)),
+        Duration::from(TickDuration::from_ticks(u32::MAX)),
         Duration::new(429_496, 729_500_000)
     );
 }
@@ -484,7 +484,9 @@ fn system_tick_seconds_follow_the_vesc_tick_rate() {
 
     assert_ne!(ticks_per_second, 0);
     assert_f32_eq!(
-        crate::time::system_ticks_as_secs_f32(SystemTicks::from_ticks(u32::from(ticks_per_second))),
+        crate::time::system_ticks_as_secs_f32(TickDuration::from_ticks(u32::from(
+            ticks_per_second
+        ))),
         1.0
     );
 }
@@ -492,7 +494,8 @@ fn system_tick_seconds_follow_the_vesc_tick_rate() {
 #[test]
 fn timestamp_ticks_convert_to_vesc_seconds() {
     assert_f32_eq!(
-        TimestampTicks::from_ticks(15_000)
+        SystemInstant::from_ticks(15_000)
+            .since_wrap()
             .as_vesc_seconds()
             .as_seconds(),
         1.5
@@ -501,18 +504,18 @@ fn timestamp_ticks_convert_to_vesc_seconds() {
 
 #[test]
 fn timestamp_delta_preserves_vesc_unsigned_wraparound() {
-    let then = TimestampTicks::from_ticks(u32::MAX - 4);
-    let now = TimestampTicks::from_ticks(5);
+    let then = SystemInstant::from_ticks(u32::MAX - 4);
+    let now = SystemInstant::from_ticks(5);
 
     assert_eq!(now.wrapping_duration_since(then).as_ticks(), 10);
-    assert_eq!(then.wrapping_add(SystemTicks::from_ticks(10)), now);
-    assert_eq!(now.wrapping_sub(SystemTicks::from_ticks(10)), then);
+    assert_eq!(then.wrapping_add(TickDuration::from_ticks(10)), now);
+    assert_eq!(now.wrapping_sub(TickDuration::from_ticks(10)), then);
     assert!(now.is_after(then));
     assert!(then.is_before(now));
     assert!(!then.is_after(now));
     assert!(!now.is_after(now));
-    assert!(TimestampTicks::from_ticks(0).is_after(TimestampTicks::from_ticks(u32::MAX)));
-    assert!(!TimestampTicks::from_ticks(u32::MAX).is_after(TimestampTicks::from_ticks(0)));
+    assert!(SystemInstant::from_ticks(0).is_after(SystemInstant::from_ticks(u32::MAX)));
+    assert!(!SystemInstant::from_ticks(u32::MAX).is_after(SystemInstant::from_ticks(0)));
 }
 
 #[test]
@@ -560,7 +563,7 @@ fn rpm_per_second_preserves_acceleration_units_across_time_and_sample_rate() {
 
 #[test]
 fn system_tick_duration_arithmetic_stays_typed() {
-    let two_seconds = SystemTicks::from_ticks(20_000);
+    let two_seconds = TickDuration::from_ticks(20_000);
 
     assert_f32_eq!(
         (Speed::from_meters_per_second(2.0) * two_seconds).as_meters(),
@@ -574,7 +577,10 @@ fn system_tick_duration_arithmetic_stays_typed() {
         (Power::from_watts(100.0) * two_seconds).as_watt_hours(),
         200.0 / 3600.0
     );
-    assert_eq!(TimestampTicks::from_ticks(12_345).as_millis(), 1_234);
+    assert_eq!(
+        SystemInstant::from_ticks(12_345).since_wrap().as_millis(),
+        1_234
+    );
     assert_eq!(
         VescSeconds::from_seconds(0.125).as_sample_rate(),
         Some(SampleRate::from_hertz(8.0))
@@ -715,4 +721,90 @@ fn ratio_and_physical_unit_relationships_preserve_units() {
         (Acceleration::from_meters_per_second_squared(2.0) / gain).as_amps(),
         16.0
     );
+}
+
+#[test]
+fn exact_tick_conversion_rejects_rounding_and_overflow() {
+    for ticks in [0, 1, 9_999, 10_000, 16_777_217, u32::MAX] {
+        let span = TickDuration::from_ticks(ticks);
+        assert_eq!(
+            TickDuration::checked_from_duration(Duration::from(span)),
+            Some(span)
+        );
+    }
+    assert_eq!(
+        TickDuration::checked_from_duration(Duration::from_nanos(100_001)),
+        None
+    );
+    assert_eq!(
+        TickDuration::checked_from_duration(Duration::new(429_496, 729_600_000)),
+        None
+    );
+    assert_eq!(TickDuration::checked_from_duration(Duration::MAX), None);
+}
+
+#[test]
+fn checked_elapsed_rejects_future_and_ambiguous_instants() {
+    let now = SystemInstant::from_ticks(4);
+    for (then, expected) in [
+        (u32::MAX, Some(5)),
+        (4, Some(0)),
+        (5, None),
+        (0x8000_0004, None),
+        (0x8000_0005, Some(0x7fff_ffff)),
+    ] {
+        assert_eq!(
+            now.checked_duration_since(SystemInstant::from_ticks(then)),
+            expected.map(TickDuration::from_ticks)
+        );
+    }
+}
+
+#[test]
+fn tick_deadlines_keep_strict_boundaries_and_firmware_rounding() {
+    assert_eq!(TickDuration::RESOLUTION, Duration::from_micros(100));
+    let start = SystemInstant::from_ticks(u32::MAX - 5_000);
+    let second = TickDuration::saturating_from_secs(1);
+    assert_eq!(
+        SystemInstant::from_ticks(4_999).wrapping_duration_since(start),
+        second
+    );
+    assert!(SystemInstant::from_ticks(5_000).wrapping_duration_since(start) > second);
+    assert_eq!(
+        SystemInstant::from_ticks(0)
+            .wrapping_sub(TickDuration::saturating_from_secs(60))
+            .as_ticks(),
+        0_u32.wrapping_sub(600_000)
+    );
+    let delay = VescSeconds::from_seconds(0.000_19).saturating_to_ticks();
+    assert_eq!(delay, TickDuration::from_ticks(1));
+    assert_eq!(
+        TickDuration::saturating_from_millis(750),
+        TickDuration::from_ticks(7_500)
+    );
+    assert_eq!(
+        TickDuration::from_ticks(u32::MAX).as_micros(),
+        429_496_729_500
+    );
+    assert_eq!(size_of::<SystemInstant>(), size_of::<u32>());
+    assert_eq!(size_of::<TickDuration>(), size_of::<u32>());
+}
+
+#[test]
+fn tick_conversions_saturate_only_when_requested() {
+    let max = TickDuration::from_ticks(u32::MAX);
+    assert_eq!(TickDuration::saturating_from_secs(u32::MAX), max);
+    assert_eq!(TickDuration::saturating_from_millis(u32::MAX), max);
+    for seconds in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.0, 0.000_099] {
+        assert_eq!(
+            VescSeconds::from_seconds(seconds).saturating_to_ticks(),
+            TickDuration::ZERO
+        );
+    }
+    for seconds in [f32::INFINITY, f32::MAX] {
+        assert_eq!(
+            VescSeconds::from_seconds(seconds).saturating_to_ticks(),
+            max
+        );
+    }
 }

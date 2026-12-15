@@ -6,7 +6,7 @@ use crate::config::{
 };
 #[cfg(test)]
 use vescpkg_rs::prelude::{Angle, Current, MotorCurrent, PidScale, WireByte};
-use vescpkg_rs::{CustomConfigRawField, TimestampTicks};
+use vescpkg_rs::{CustomConfigRawField, SystemInstant};
 
 #[cfg(test)]
 fn tune_angle_from(value: WireByte, base: Angle) -> Angle {
@@ -973,7 +973,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         config: &[u8; FLOAT_OUT_BOY_CONFIG_LEN],
         commit: PreparedTuneCommit,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         self.serialized_config.copy_from_bytes(config);
         if matches!(commit, PreparedTuneCommit::Runtime { brake_tune: true }) {

@@ -118,3 +118,73 @@ fn formats_plot_state() {
     format_plot_line(&mut log, false);
     assert_eq!(log.as_bytes(), b"keel plot: off");
 }
+
+#[test]
+fn formats_all_persistence_states_including_failed_and_unknown_saved_revision() {
+    for (persistence, saved_config_revision, expected) in [
+        (
+            ConfigPersistenceStatus::Saved,
+            Some(4),
+            "persistence=saved config_revision=4 saved_revision=4",
+        ),
+        (
+            ConfigPersistenceStatus::Pending,
+            Some(3),
+            "persistence=pending config_revision=4 saved_revision=3",
+        ),
+        (
+            ConfigPersistenceStatus::Writing,
+            Some(3),
+            "persistence=writing config_revision=4 saved_revision=3",
+        ),
+        (
+            ConfigPersistenceStatus::WritingWithPending,
+            Some(3),
+            "persistence=writing-with-pending config_revision=5 saved_revision=3",
+        ),
+        (
+            ConfigPersistenceStatus::Failed,
+            Some(3),
+            "persistence=failed config_revision=4 saved_revision=3",
+        ),
+        (
+            ConfigPersistenceStatus::Failed,
+            None,
+            "persistence=failed config_revision=1 saved_revision=unknown",
+        ),
+        (
+            ConfigPersistenceStatus::Unsaved,
+            None,
+            "persistence=unsaved config_revision=1 saved_revision=unknown",
+        ),
+    ] {
+        let mut log = vescpkg_rs::FirmwareLog::<256>::new();
+        let revision = match persistence {
+            ConfigPersistenceStatus::WritingWithPending => 5,
+            ConfigPersistenceStatus::Unsaved => 1,
+            ConfigPersistenceStatus::Failed if saved_config_revision.is_none() => 1,
+            _ => 4,
+        };
+        format_status_line(
+            &mut log,
+            Status {
+                mode: 0,
+                stage: 0,
+                armed: false,
+                driving: false,
+                count: 0,
+                observed_hz: 0,
+                active_fault_code: 0,
+                fault_events: 0,
+                persistence,
+                config_revision: revision,
+                saved_config_revision,
+                max_work: VescSeconds::ZERO,
+            },
+            None,
+            None,
+        );
+        let text = core::str::from_utf8(log.as_bytes()).unwrap();
+        assert!(text.contains(expected), "missing `{expected}` in `{text}`");
+    }
+}

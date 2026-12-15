@@ -16,14 +16,14 @@ use std::sync::Mutex;
 
 use crate::thread::test_support::FakeThreadBindings;
 use crate::types::ThreadPriority;
-use crate::units::TimestampTicks;
+use crate::units::SystemInstant;
 
 #[test]
 fn semantic_clock_capability_hides_binding_shape() {
     let bindings = crate::test_support::FakeAppDataBindings::new();
     let clock = ClockApi::new(&bindings);
 
-    assert_eq!(clock.system_timestamp(), TimestampTicks::from_ticks(0));
+    assert_eq!(clock.system_timestamp(), SystemInstant::from_ticks(0));
 }
 
 #[test]
@@ -53,13 +53,6 @@ fn sleep_for_stays_within_vesc_chibios_conversion_range() {
     ));
     assert_eq!(
         overflow.sleep_micros.get()[..2],
-        [VESC_MAX_SAFE_SLEEP_MICROS, 1]
-    );
-
-    let direct = FakeThreadBindings::new();
-    ThreadApi::new(&direct).sleep_for_micros(u64::from(VESC_MAX_SAFE_SLEEP_MICROS) + 1);
-    assert_eq!(
-        direct.sleep_micros.get()[..2],
         [VESC_MAX_SAFE_SLEEP_MICROS, 1]
     );
 

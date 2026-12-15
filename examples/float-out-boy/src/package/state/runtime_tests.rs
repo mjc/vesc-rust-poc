@@ -23,26 +23,26 @@ use std::vec::Vec;
 
 #[test]
 fn startup_expires_disengage_epoch_one_minute_like_fixed_refloat() {
-    let now = TimestampTicks::from_ticks(1_000_000);
+    let now = SystemInstant::from_ticks(1_000_000);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     state.initialize_time_epochs(now);
 
-    assert_eq!(state.engage_ticks.started(), now);
+    assert_eq!(state.engage_ticks, now);
     assert_eq!(
-        state.disengage_ticks.started(),
-        TimestampTicks::from_ticks(now.as_ticks().wrapping_sub(600_000))
+        state.disengage_ticks,
+        SystemInstant::from_ticks(now.as_ticks().wrapping_sub(600_000))
     );
-    assert_eq!(state.idle_ticks.started(), now);
+    assert_eq!(state.idle_ticks, now);
 }
 
 #[test]
 fn startup_epoch_also_controls_bms_connection_grace_like_refloat() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     enable_bms(&mut state);
-    state.initialize_time_epochs(TimestampTicks::from_ticks(10_000));
+    state.initialize_time_epochs(SystemInstant::from_ticks(10_000));
 
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(60_001));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(60_001));
 
     assert_eq!(
         state.bms_faults_for_test(),
@@ -52,7 +52,7 @@ fn startup_epoch_also_controls_bms_connection_grace_like_refloat() {
 
 #[test]
 fn startup_ready_gate_refreshes_imu_attitude_like_float_out_boy() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
@@ -94,7 +94,7 @@ fn startup_ready_above_low_voltage_margin_schedules_one_long_beep_like_float_out
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         &telemetry.telemetry(),
         &telemetry.imu(),
         &[
@@ -127,7 +127,7 @@ fn startup_ready_below_low_voltage_margin_reports_low_battery_and_beeps_twice() 
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         &telemetry.telemetry(),
         &telemetry.imu(),
         &[
@@ -195,7 +195,7 @@ fn startup_balance_filter_uses_firmware_orientation_like_float_out_boy_data_init
 
 #[test]
 fn startup_ready_gate_does_not_engage_active_footpads_until_next_loop() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     let imu = telemetry.imu();
@@ -226,7 +226,7 @@ fn startup_ready_gate_does_not_engage_active_footpads_until_next_loop() {
 
 #[test]
 fn startup_ready_resets_runtime_vars_like_float_out_boy() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
@@ -295,7 +295,7 @@ fn startup_ready_resets_runtime_vars_like_float_out_boy() {
 
 #[test]
 fn disabled_config_applies_before_startup_ready_like_float_out_boy() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     let imu = telemetry.imu();
@@ -333,7 +333,7 @@ fn disabled_config_applies_before_startup_ready_like_float_out_boy() {
 
 #[test]
 fn ready_engage_resets_runtime_vars_like_float_out_boy() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new().with_runtime_motor(
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1_000.0)),
         VehicleSpeed::new(Speed::ZERO),
@@ -422,7 +422,7 @@ fn ready_engage_resets_runtime_vars_like_float_out_boy() {
 
 #[test]
 fn ready_normal_charging_does_not_engage_like_float_out_boy_can_engage() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     let imu = telemetry.imu();
@@ -459,7 +459,7 @@ fn ready_normal_charging_does_not_engage_like_float_out_boy_can_engage() {
 
 #[test]
 fn motor_payload_refreshes_like_float_out_boy_motor_data_update() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new()
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(1234.0)),
@@ -515,7 +515,7 @@ fn motor_payload_refreshes_like_float_out_boy_motor_data_update() {
 fn foc_id_current_refreshes_like_float_out_boy_all_data() {
     // Float Out Boy v1.2.1 encodes `fabsf(VESC_IF->foc_get_id()) * 3` for
     // compact all-data at `third_party/float-out-boy/src/main.c:1364-1368`.
-    let now = TimestampTicks::from_ticks(0);
+    let now = SystemInstant::from_ticks(0);
     let telemetry =
         FirmwareTest::new().with_d_axis_current(Some(DCurrent::new(Current::from_amps(-4.0))));
     let imu = telemetry.imu();
@@ -552,10 +552,10 @@ fn foc_id_current_refreshes_like_float_out_boy_all_data() {
     assert_eq!(packet[33], 12);
 }
 
-fn running_runtime_fixture() -> (TimestampTicks, FirmwareTest, FloatOutBoyPackageState) {
+fn running_runtime_fixture() -> (SystemInstant, FirmwareTest, FloatOutBoyPackageState) {
     // C map: this fixture shapes the RUNNING loop's cached runtime state the
     // same way Float Out Boy refreshes it before balance-current and motor-control math.
-    let now = TimestampTicks::from_ticks(0);
+    let now = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     let payloads = sample_all_data_payloads_with_ride_state(
@@ -596,7 +596,7 @@ fn ready_bms_fixture() -> (FirmwareTest, FloatOutBoyPackageState) {
 
 #[test]
 fn running_enters_reverse_stop_from_reverse_distance_like_refloat() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new()
         .with_runtime_motor(
             ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-500.0)),
@@ -639,7 +639,7 @@ fn running_enters_reverse_stop_from_reverse_distance_like_refloat() {
 
 #[test]
 fn reverse_erpm_without_distance_does_not_enter_refloat_reverse_stop() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new().with_runtime_motor(
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-1_000.0)),
         VehicleSpeed::new(Speed::ZERO),
@@ -681,8 +681,8 @@ fn running_protective_pushback_fixture(
     motor_erpm: Rpm,
     adjustment: FloatOutBoySetpointAdjustment,
     input_voltage: InputVoltage,
-) -> (TimestampTicks, FirmwareTest, FloatOutBoyPackageState) {
-    let app_data = TimestampTicks::from_ticks(0);
+) -> (SystemInstant, FirmwareTest, FloatOutBoyPackageState) {
+    let app_data = SystemInstant::from_ticks(0);
     let duty_cycle = DutyCycle::new(duty_ratio);
     let telemetry = FirmwareTest::new()
         .with_runtime_motor(
@@ -728,7 +728,7 @@ fn running_speed_or_sag_fixture(
     input_voltage: InputVoltage,
     directional_current: DirectionalMotorCurrent,
     vehicle_speed: VehicleSpeed,
-) -> (TimestampTicks, FirmwareTest, FloatOutBoyPackageState) {
+) -> (SystemInstant, FirmwareTest, FloatOutBoyPackageState) {
     let motor_erpm = Rpm::from_revolutions_per_minute(1_000.0);
     let duty_cycle = DutyCycle::new(SignedRatio::from_ratio_const(0.10));
     let (now, telemetry, state) = running_protective_pushback_fixture(
@@ -786,11 +786,11 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let firmware = FirmwareTest::new();
         firmware.set_ppm_input(
             PpmInput::new(SignedRatio::from_ratio_const(ppm)),
-            PpmAge::new(VescSeconds::from_seconds(0.498)),
+            VescSeconds::from_seconds(0.498),
         );
         firmware.set_remote_input(
             JoystickY::new(SignedRatio::from_ratio_const(uart)),
-            RemoteAge::new(VescSeconds::from_seconds(0.4999)),
+            VescSeconds::from_seconds(0.4999),
         );
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         edit_config(&mut state, |config| {
@@ -812,9 +812,9 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            || vescpkg_rs::TimerInstant::from_raw(0),
+            || vescpkg_rs::HighResInstant::from_ticks(0),
         );
-        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0), VescSeconds::ZERO);
+        state.refresh_controller_input(sample, SystemInstant::from_ticks(0), VescSeconds::ZERO);
 
         let actual = state.remote_control.input().as_ratio();
         assert!(
@@ -827,11 +827,11 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let firmware = FirmwareTest::new();
         firmware.set_ppm_input(
             PpmInput::new(SignedRatio::from_ratio_const(0.8)),
-            PpmAge::new(VescSeconds::from_seconds(0.5)),
+            VescSeconds::from_seconds(0.5),
         );
         firmware.set_remote_input(
             JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-            RemoteAge::new(VescSeconds::from_seconds(0.5)),
+            VescSeconds::from_seconds(0.5),
         );
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         edit_config(&mut state, |config| {
@@ -845,9 +845,9 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            || vescpkg_rs::TimerInstant::from_raw(0),
+            || vescpkg_rs::HighResInstant::from_ticks(0),
         );
-        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0), VescSeconds::ZERO);
+        state.refresh_controller_input(sample, SystemInstant::from_ticks(0), VescSeconds::ZERO);
 
         assert!(state.remote_control.input().as_ratio().abs() < f32::EPSILON);
     }
@@ -871,9 +871,9 @@ fn controller_input_fails_closed_when_the_selected_optional_slot_is_absent() {
         let sample = super::remote_control::ControllerInputSnapshot::sample(
             source,
             firmware.inputs(),
-            || vescpkg_rs::TimerInstant::from_raw(0),
+            || vescpkg_rs::HighResInstant::from_ticks(0),
         );
-        state.refresh_controller_input(sample, TimestampTicks::from_ticks(0), VescSeconds::ZERO);
+        state.refresh_controller_input(sample, SystemInstant::from_ticks(0), VescSeconds::ZERO);
 
         assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     }
@@ -903,7 +903,7 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
                 VescSeconds::from_seconds(0.1),
             ))
         },
-        || vescpkg_rs::TimerInstant::from_raw(0),
+        || vescpkg_rs::HighResInstant::from_ticks(0),
     );
     assert!(state.remote_control.input().as_ratio() > 0.0);
     assert!(state.remote_control.move_target_for_test().is_some());
@@ -915,7 +915,7 @@ fn controller_input_discards_a_sample_when_its_configured_source_changes() {
         ));
     });
 
-    state.refresh_controller_input(sample, TimestampTicks::from_ticks(0), VescSeconds::ZERO);
+    state.refresh_controller_input(sample, SystemInstant::from_ticks(0), VescSeconds::ZERO);
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
     assert_eq!(state.remote_control.move_target_for_test(), None);
@@ -926,7 +926,7 @@ fn controller_input_sample_that_ages_past_timeout_before_commit_is_discarded() {
     let firmware = FirmwareTest::new();
     firmware.set_remote_input(
         JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-        RemoteAge::new(VescSeconds::from_seconds(0.4999)),
+        VescSeconds::from_seconds(0.4999),
     );
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
@@ -947,13 +947,13 @@ fn controller_input_sample_that_ages_past_timeout_before_commit_is_discarded() {
     let sample = super::remote_control::ControllerInputSnapshot::sample(
         state.controller_input_source(),
         firmware.inputs(),
-        || firmware.clock().timer_now(),
+        || firmware.clock().high_res_now(),
     );
     firmware.set_timer_ticks(100);
     state.refresh_controller_input(
         sample,
         firmware.clock().now(),
-        firmware.clock().timer_elapsed_since(sample.sampled_at()),
+        firmware.clock().high_res_elapsed_since(sample.sampled_at()),
     );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
@@ -965,7 +965,7 @@ fn controller_input_expires_when_the_system_timestamp_stalls_between_real_ticks(
     let firmware = FirmwareTest::new();
     firmware.set_remote_input(
         JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-        RemoteAge::new(VescSeconds::from_seconds(0.4999)),
+        VescSeconds::from_seconds(0.4999),
     );
     firmware.set_clock_ticks(20_480_000);
     firmware.set_timer_ticks(1_000);
@@ -986,7 +986,7 @@ fn controller_input_expires_when_the_system_timestamp_stalls_between_real_ticks(
     let sample = super::remote_control::ControllerInputSnapshot::sample(
         state.controller_input_source(),
         firmware.inputs(),
-        || firmware.clock().timer_now(),
+        || firmware.clock().high_res_now(),
     );
     let system_timestamp = firmware.clock().now();
     firmware.set_timer_ticks(1_100);
@@ -995,7 +995,7 @@ fn controller_input_expires_when_the_system_timestamp_stalls_between_real_ticks(
     state.refresh_controller_input(
         sample,
         firmware.clock().now(),
-        firmware.clock().timer_elapsed_since(sample.sampled_at()),
+        firmware.clock().high_res_elapsed_since(sample.sampled_at()),
     );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
@@ -1007,7 +1007,7 @@ fn controller_input_sample_expires_at_the_exact_half_second_boundary() {
     let firmware = FirmwareTest::new();
     firmware.set_remote_input(
         JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-        RemoteAge::new(VescSeconds::from_seconds(0.4998)),
+        VescSeconds::from_seconds(0.4998),
     );
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
@@ -1026,11 +1026,11 @@ fn controller_input_sample_expires_at_the_exact_half_second_boundary() {
     let sample = super::remote_control::ControllerInputSnapshot::sample(
         state.controller_input_source(),
         firmware.inputs(),
-        || vescpkg_rs::TimerInstant::from_raw(0),
+        || vescpkg_rs::HighResInstant::from_ticks(0),
     );
     state.refresh_controller_input(
         sample,
-        TimestampTicks::from_ticks(2),
+        SystemInstant::from_ticks(2),
         VescSeconds::from_seconds(0.0002),
     );
 
@@ -1045,7 +1045,7 @@ fn controller_ppm_age_truncation_cannot_keep_input_after_the_timeout() {
         PpmInput::new(SignedRatio::from_ratio_const(0.8)),
         // The firmware reports PPM age as whole milliseconds. A reported
         // 0.499 s may represent an actual age just under 0.500 s.
-        PpmAge::new(VescSeconds::from_seconds(0.499)),
+        VescSeconds::from_seconds(0.499),
     );
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
@@ -1064,13 +1064,13 @@ fn controller_ppm_age_truncation_cannot_keep_input_after_the_timeout() {
     let sample = super::remote_control::ControllerInputSnapshot::sample(
         state.controller_input_source(),
         firmware.inputs(),
-        || firmware.clock().timer_now(),
+        || firmware.clock().high_res_now(),
     );
     firmware.set_timer_ticks(200);
     state.refresh_controller_input(
         sample,
         firmware.clock().now(),
-        firmware.clock().timer_elapsed_since(sample.sampled_at()),
+        firmware.clock().high_res_elapsed_since(sample.sampled_at()),
     );
 
     assert_f32_eq!(state.remote_control.input().as_ratio(), 0.0);
@@ -1101,11 +1101,11 @@ fn controller_input_sub_tick_age_rounding_cannot_accept_an_expired_sample() {
                 VescSeconds::from_seconds(0.49994),
             ))
         },
-        || vescpkg_rs::TimerInstant::from_raw(0),
+        || vescpkg_rs::HighResInstant::from_ticks(0),
     );
     state.refresh_controller_input(
         sample,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         VescSeconds::from_seconds(0.00008),
     );
 
@@ -1127,7 +1127,7 @@ fn controller_input_sample_anchors_before_reading_firmware_age() {
         || {
             clock_reads.set(clock_reads.get() + 1);
             age.set(VescSeconds::from_seconds(0.2));
-            vescpkg_rs::TimerInstant::from_raw(0)
+            vescpkg_rs::HighResInstant::from_ticks(0)
         },
     );
 
@@ -1136,7 +1136,10 @@ fn controller_input_sample_anchors_before_reading_firmware_age() {
         Some(SignedRatio::from_ratio_const(0.8))
     );
     assert_eq!(sample.raw_at(VescSeconds::from_seconds(0.301)), None);
-    assert_eq!(sample.sampled_at(), vescpkg_rs::TimerInstant::from_raw(0));
+    assert_eq!(
+        sample.sampled_at(),
+        vescpkg_rs::HighResInstant::from_ticks(0)
+    );
     assert_eq!(clock_reads.get(), 1);
 }
 
@@ -1151,12 +1154,15 @@ fn controller_input_sample_ages_from_before_the_firmware_read() {
             firmware.set_timer_ticks(100);
             Some((SignedRatio::from_ratio_const(0.8), age.get()))
         },
-        || firmware.clock().timer_now(),
+        || firmware.clock().high_res_now(),
     );
 
-    assert_eq!(sample.sampled_at(), vescpkg_rs::TimerInstant::from_raw(0));
     assert_eq!(
-        sample.raw_at(firmware.clock().timer_elapsed_since(sample.sampled_at())),
+        sample.sampled_at(),
+        vescpkg_rs::HighResInstant::from_ticks(0)
+    );
+    assert_eq!(
+        sample.raw_at(firmware.clock().high_res_elapsed_since(sample.sampled_at())),
         None
     );
 }
@@ -1171,7 +1177,7 @@ fn controller_input_sample_fails_closed_when_firmware_age_is_unavailable() {
         || {
             clock_reads.set(clock_reads.get() + 1);
             clock_ticks.set(30);
-            vescpkg_rs::TimerInstant::from_raw(clock_ticks.get())
+            vescpkg_rs::HighResInstant::from_ticks(clock_ticks.get())
         },
     );
 
@@ -1336,7 +1342,7 @@ fn settle_motor_acceleration(state: &mut FloatOutBoyPackageState, motor_erpm: Rp
 fn tick_running_protective_pushback(
     state: &mut FloatOutBoyPackageState,
     telemetry: &FirmwareTest,
-    now: TimestampTicks,
+    now: SystemInstant,
 ) {
     assert!(tick_float_out_boy_state_and_handle_packet(
         state,
@@ -1753,7 +1759,7 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
 
     // Build non-zero torque tilt while upright so the modifier state is seeded.
     for tick in 1..=20 {
-        tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(tick));
+        tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(tick));
     }
     let seeded_torque = state.all_data_payloads().setpoints().torque_tilt();
     assert!(seeded_torque.as_degrees() > 0.0);
@@ -1773,7 +1779,7 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
             FloatOutBoyFootpadState::None,
         ))
         .with_ride_state(darkride_wheelslip);
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(21));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(21));
     let during_darkride = state.all_data_payloads().setpoints();
     assert_eq!(
         state.all_data_payloads().ride_state().darkride(),
@@ -1792,7 +1798,7 @@ fn darkride_with_wheelslip_freezes_ride_modifiers_until_upright_resume() {
                 Voltage::from_volts(3.0),
                 FloatOutBoyFootpadState::Both,
             ));
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(22));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(22));
     let resumed = state.all_data_payloads().setpoints();
     assert_eq!(
         state.all_data_payloads().ride_state().darkride(),
@@ -1818,13 +1824,13 @@ fn running_wheelslip_refreshes_timer_and_zeros_target_above_max_duty_like_float_
     );
     settle_motor_acceleration(&mut state, Rpm::from_revolutions_per_minute(1_000.0));
     state.traction_control = true;
-    state.wheelslip_ticks.restart(TimestampTicks::from_ticks(1));
-    let now = TimestampTicks::from_ticks(5_000);
+    state.wheelslip_ticks = SystemInstant::from_ticks(1);
+    let now = SystemInstant::from_ticks(5_000);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
     run_stationary_imu_tick(&mut state, Angle::ZERO);
 
-    assert_eq!(state.wheelslip_ticks.started(), now);
+    assert_eq!(state.wheelslip_ticks, now);
     assert!(!state.traction_control);
     assert_eq!(
         state.all_data_payloads().ride_state().wheelslip(),
@@ -1851,15 +1857,15 @@ fn running_wheelslip_exit_uses_strict_timer_and_raw_duty_thresholds_like_float_o
         FloatOutBoyWheelSlipState::Detected,
     );
     settle_motor_acceleration(&mut state, Rpm::from_revolutions_per_minute(1_000.0));
-    state.wheelslip_ticks.restart(TimestampTicks::from_ticks(0));
+    state.wheelslip_ticks = SystemInstant::from_ticks(0);
 
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2_000));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(2_000));
     assert_eq!(
         state.all_data_payloads().ride_state().wheelslip(),
         FloatOutBoyWheelSlipState::Detected
     );
 
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2_001));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(2_001));
     assert_eq!(
         state.all_data_payloads().ride_state().wheelslip(),
         FloatOutBoyWheelSlipState::None
@@ -1879,9 +1885,9 @@ fn running_wheelslip_exit_uses_strict_timer_and_raw_duty_thresholds_like_float_o
         FloatOutBoyWheelSlipState::Detected,
     );
     settle_motor_acceleration(&mut state, Rpm::from_revolutions_per_minute(1_000.0));
-    state.wheelslip_ticks.restart(TimestampTicks::from_ticks(0));
+    state.wheelslip_ticks = SystemInstant::from_ticks(0);
 
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2_001));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(2_001));
     assert_eq!(
         state.all_data_payloads().ride_state().wheelslip(),
         FloatOutBoyWheelSlipState::Detected
@@ -2029,7 +2035,7 @@ fn reverse_stop_tracks_distance_across_active_darkride_and_enters_on_upright_ret
     });
 
     // While darkride is active, reverse_stop.update tracks reverse travel without entering.
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(1));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(1));
     assert!(state.reverse_stop.active());
     assert_eq!(
         state.all_data_payloads().ride_state().setpoint_adjustment(),
@@ -2046,7 +2052,7 @@ fn reverse_stop_tracks_distance_across_active_darkride_and_enters_on_upright_ret
                 Voltage::from_volts(3.0),
                 FloatOutBoyFootpadState::Both,
             ));
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(2));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(2));
     assert_eq!(
         state.all_data_payloads().ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::ReverseStop
@@ -2196,7 +2202,7 @@ fn running_enters_high_voltage_pushback_one_volt_above_threshold_like_float_out_
 
 #[test]
 fn bms_cell_over_voltage_enters_immediate_high_voltage_pushback_like_float_out_boy() {
-    let now = TimestampTicks::from_ticks(10_000);
+    let now = SystemInstant::from_ticks(10_000);
     let (_, telemetry, mut state) = running_protective_pushback_fixture(
         SignedRatio::from_ratio_const(0.10),
         Rpm::from_revolutions_per_minute(1_000.0),
@@ -2229,10 +2235,7 @@ fn bms_cell_over_voltage_enters_immediate_high_voltage_pushback_like_float_out_b
         payloads.beep_reason(),
         FloatOutBoyBeepReason::CellHighVoltage
     );
-    assert_eq!(
-        state.high_voltage_ticks.started(),
-        TimestampTicks::from_ticks(0)
-    );
+    assert_eq!(state.high_voltage_ticks, SystemInstant::from_ticks(0));
     assert_eq!(first_beeper_high_tick(&mut state, 12), Some(12));
 }
 
@@ -2259,8 +2262,8 @@ fn bms_connection_fault_uses_high_voltage_angle_and_error_pushback_like_float_ou
         BmsTemperature::from_degrees_celsius(35),
         VescSeconds::from_seconds(6.0),
     );
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
-    let now = TimestampTicks::from_ticks(50_001);
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(0));
+    let now = SystemInstant::from_ticks(50_001);
     state.refresh_bms_runtime_state(now);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -2325,7 +2328,7 @@ fn bms_temperature_faults_use_low_voltage_angle_and_source_reason_order() {
             bms_temperature,
             VescSeconds::ZERO,
         );
-        let now = TimestampTicks::from_ticks(0);
+        let now = SystemInstant::from_ticks(0);
         state.refresh_bms_runtime_state(now);
 
         tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -2365,7 +2368,7 @@ fn bms_cell_under_voltage_bypasses_pack_sag_checks_like_float_out_boy() {
         BmsTemperature::from_degrees_celsius(35),
         VescSeconds::ZERO,
     );
-    let now = TimestampTicks::from_ticks(0);
+    let now = SystemInstant::from_ticks(0);
     state.refresh_bms_runtime_state(now);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
@@ -2397,16 +2400,16 @@ fn ready_bms_connection_alert_uses_strict_fifteen_second_timer_like_float_out_bo
         BmsTemperature::from_degrees_celsius(35),
         VescSeconds::from_seconds(6.0),
     );
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(0));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(50_001));
 
-    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_000));
+    state.refresh_imu_runtime_state(&telemetry.imu(), SystemInstant::from_ticks(150_000));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::BmsConnection,
     );
 
-    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_001));
+    state.refresh_imu_runtime_state(&telemetry.imu(), SystemInstant::from_ticks(150_001));
     assert_eq!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::BmsConnection,
@@ -2431,9 +2434,9 @@ fn ready_bms_connection_alert_schedules_four_short_beeps_like_float_out_boy() {
         BmsTemperature::from_degrees_celsius(35),
         VescSeconds::from_seconds(6.0),
     );
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
-    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_001));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(0));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(50_001));
+    state.refresh_imu_runtime_state(&telemetry.imu(), SystemInstant::from_ticks(150_001));
 
     let changes = collect_beeper_ticks(&mut state, 1..=720);
 
@@ -2458,18 +2461,16 @@ fn ready_bms_cell_balance_alert_requires_disengage_and_alert_delays_like_float_o
         BmsTemperature::from_degrees_celsius(35),
         VescSeconds::ZERO,
     );
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
-    state
-        .disengage_ticks
-        .restart(TimestampTicks::from_ticks(100_000));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(0));
+    state.disengage_ticks = SystemInstant::from_ticks(100_000);
 
-    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_000));
+    state.refresh_imu_runtime_state(&telemetry.imu(), SystemInstant::from_ticks(150_000));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::CellBalance,
     );
 
-    state.refresh_imu_runtime_state(&telemetry.imu(), TimestampTicks::from_ticks(150_001));
+    state.refresh_imu_runtime_state(&telemetry.imu(), SystemInstant::from_ticks(150_001));
     assert_eq!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::CellBalance,
@@ -2482,31 +2483,31 @@ fn ready_idle_nag_waits_for_stable_voltage_and_beeps_every_minute_like_float_out
     enable_beeper(&mut state);
     let imu = telemetry.imu();
 
-    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(18_000_000));
+    state.refresh_imu_runtime_state(&imu, SystemInstant::from_ticks(18_000_000));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
-    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(18_600_000));
+    state.refresh_imu_runtime_state(&imu, SystemInstant::from_ticks(18_600_000));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
-    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(18_600_001));
+    state.refresh_imu_runtime_state(&imu, SystemInstant::from_ticks(18_600_001));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
-    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(19_200_001));
+    state.refresh_imu_runtime_state(&imu, SystemInstant::from_ticks(19_200_001));
     assert_ne!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
     );
 
-    state.refresh_imu_runtime_state(&imu, TimestampTicks::from_ticks(19_200_002));
+    state.refresh_imu_runtime_state(&imu, SystemInstant::from_ticks(19_200_002));
     assert_eq!(
         state.all_data_payloads().beep_reason(),
         FloatOutBoyBeepReason::Idle,
@@ -2523,7 +2524,7 @@ fn running_high_voltage_pushback_uses_strict_half_second_delay_like_float_out_bo
         InputVoltage::new(Voltage::from_volts(78.0)),
     );
 
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(5_000));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(5_000));
     assert_eq!(
         state.all_data_payloads().ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::None,
@@ -2533,7 +2534,7 @@ fn running_high_voltage_pushback_uses_strict_half_second_delay_like_float_out_bo
         FloatOutBoyBeepReason::HighVoltage,
     );
 
-    tick_running_protective_pushback(&mut state, &telemetry, TimestampTicks::from_ticks(5_001));
+    tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(5_001));
     assert_eq!(
         state.all_data_payloads().ride_state().setpoint_adjustment(),
         FloatOutBoySetpointAdjustment::PushbackHighVoltage,
@@ -2565,7 +2566,7 @@ fn running_low_voltage_refreshes_high_voltage_timer_before_every_selection_branc
             FloatOutBoyWheelSlipState::None,
         ),
     ];
-    let now = TimestampTicks::from_ticks(10_000);
+    let now = SystemInstant::from_ticks(10_000);
 
     for (mode, adjustment, wheelslip) in cases {
         let (_, telemetry, mut state) = running_protective_pushback_fixture(
@@ -2581,8 +2582,7 @@ fn running_low_voltage_refreshes_high_voltage_timer_before_every_selection_branc
         // Float Out Boy refreshes this timer before every setpoint-adjustment branch
         // at `third_party/float-out-boy/src/main.c:512-518`.
         assert_eq!(
-            state.high_voltage_ticks.started(),
-            now,
+            state.high_voltage_ticks, now,
             "mode={mode:?}, adjustment={adjustment:?}, wheelslip={wheelslip:?}",
         );
     }
@@ -2735,7 +2735,7 @@ fn engage_reset_preserves_configured_ride_modifier_filters() {
             &firmware.motor(),
             AdcVoltage::new(Voltage::from_volts(3.0)),
             AdcVoltage::new(Voltage::from_volts(3.0)),
-            TimestampTicks::from_ticks(tick * 20),
+            SystemInstant::from_ticks(tick * 20),
         );
     }
 

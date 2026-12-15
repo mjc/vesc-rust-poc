@@ -1,18 +1,19 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
+use vescpkg_rs::TickDuration;
 use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks,
+    Angle, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed, SystemInstant,
     VescSeconds,
 };
 use vescpkg_rs::{
-    FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
-    SmoothSetpointMultiplier, TimerInstant,
+    FirmwareInputs, HighResInstant, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
+    SmoothSetpointMultiplier,
 };
 
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
 const PPM_AGE_TRUNCATION: VescSeconds = VescSeconds::from_seconds(0.001);
 const FRESHNESS_ROUNDING_MARGIN_SECONDS: f32 = 0.000_000_1;
-const REMOTE_MOVE_IDLE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(1.0);
-const REMOTE_COMMAND_MOVE_GRACE: VescSeconds = VescSeconds::from_seconds(2.0);
+const REMOTE_MOVE_IDLE_TIMEOUT: TickDuration = TickDuration::saturating_from_secs(1);
+const REMOTE_COMMAND_MOVE_GRACE: TickDuration = TickDuration::saturating_from_secs(2);
 const REMOTE_COMMAND_DEFAULT_MOVE_SPEED: Speed = Speed::from_kilometers_per_hour(5.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,14 +38,14 @@ enum ControllerInputState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) struct ControllerInputSnapshot {
     state: ControllerInputState,
-    sampled_at: TimerInstant,
+    sampled_at: HighResInstant,
 }
 
 impl ControllerInputSnapshot {
     pub(in crate::package) fn sample(
         source: ControllerInputSource,
         inputs: FirmwareInputs,
-        sampled_at: impl FnMut() -> TimerInstant,
+        sampled_at: impl FnMut() -> HighResInstant,
     ) -> Self {
         Self::sample_with(
             source,
@@ -53,11 +54,11 @@ impl ControllerInputSnapshot {
                 ControllerInputSource::Remote => inputs
                     .remote()
                     .ok()
-                    .map(|remote| (remote.joystick_y().ratio(), remote.age().duration())),
+                    .map(|remote| (remote.joystick_y().ratio(), remote.age())),
                 ControllerInputSource::Ppm => inputs
                     .ppm()
                     .ok()
-                    .map(|ppm| (ppm.value().ratio(), ppm.age().duration())),
+                    .map(|ppm| (ppm.value().ratio(), ppm.age())),
             },
             sampled_at,
         )
@@ -66,7 +67,7 @@ impl ControllerInputSnapshot {
     pub(super) fn sample_with(
         source: ControllerInputSource,
         mut read_input: impl FnMut() -> Option<(SignedRatio, VescSeconds)>,
-        mut sampled_at: impl FnMut() -> TimerInstant,
+        mut sampled_at: impl FnMut() -> HighResInstant,
     ) -> Self {
         // Anchor before the firmware age read. At long uptimes the system
         // timestamp may be derived from f32 seconds and stay unchanged over
@@ -122,7 +123,7 @@ impl ControllerInputSnapshot {
         }
     }
 
-    pub(in crate::package) const fn sampled_at(self) -> TimerInstant {
+    pub(in crate::package) const fn sampled_at(self) -> HighResInstant {
         self.sampled_at
     }
 
@@ -161,8 +162,8 @@ fn advance_remote_move_integral(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PhysicalRemoteInput {
     pub(super) raw: Option<SignedRatio>,
-    pub(super) now: TimestampTicks,
-    pub(super) disengage_epoch: TimestampTicks,
+    pub(super) now: SystemInstant,
+    pub(super) disengage_epoch: SystemInstant,
     pub(super) deadband: Ratio,
     pub(super) inverted: bool,
     pub(super) maximum_move_speed: Speed,
@@ -173,22 +174,20 @@ pub(super) struct PhysicalRemoteInput {
 pub(super) struct RemoteControlState {
     input: SignedRatio,
     tilt_setpoint: SmoothSetpoint,
-    command_epoch: Option<TimestampTicks>,
+    command_epoch: Option<SystemInstant>,
     move_target: Option<Speed>,
     move_integral: MotorTorque,
-    move_idle_epoch: Option<TimestampTicks>,
+    move_idle_epoch: Option<SystemInstant>,
 }
 
-fn move_grace_elapsed(now: TimestampTicks, disengage_epoch: TimestampTicks) -> bool {
-    let elapsed = now.wrapping_duration_since(disengage_epoch).as_ticks();
-    i32::from_ne_bytes(elapsed.to_ne_bytes()) >= 0
-        && vescpkg_rs::timer_older(now, disengage_epoch, REMOTE_COMMAND_MOVE_GRACE)
+fn move_grace_elapsed(now: SystemInstant, disengage_epoch: SystemInstant) -> bool {
+    now.checked_duration_since(disengage_epoch)
+        .is_some_and(|age| age > REMOTE_COMMAND_MOVE_GRACE)
 }
 
-fn remote_command_owns_input(now: TimestampTicks, command_epoch: TimestampTicks) -> bool {
-    let elapsed = now.wrapping_duration_since(command_epoch).as_ticks();
-    i32::from_ne_bytes(elapsed.to_ne_bytes()) < 0
-        || !vescpkg_rs::timer_older(now, command_epoch, REMOTE_INPUT_TIMEOUT)
+fn remote_command_owns_input(now: SystemInstant, command_epoch: SystemInstant) -> bool {
+    now.checked_duration_since(command_epoch)
+        .is_none_or(|age| age <= REMOTE_INPUT_TIMEOUT.saturating_to_ticks())
 }
 
 impl RemoteControlState {
@@ -206,8 +205,8 @@ impl RemoteControlState {
 
     pub(super) fn handle_command(
         &mut self,
-        now: TimestampTicks,
-        disengage_epoch: TimestampTicks,
+        now: SystemInstant,
+        disengage_epoch: SystemInstant,
         maximum_move_speed: Speed,
         payload: &[u8],
     ) -> bool {
@@ -262,10 +261,10 @@ impl RemoteControlState {
         if normalized == 0.0 {
             self.move_target = self
                 .move_idle_epoch
-                .filter(|epoch| !vescpkg_rs::timer_older(now, *epoch, REMOTE_MOVE_IDLE_TIMEOUT))
+                .filter(|epoch| now.wrapping_duration_since(*epoch) <= REMOTE_MOVE_IDLE_TIMEOUT)
                 .map(|_| Speed::ZERO);
         } else if maximum_move_speed > Speed::ZERO
-            && vescpkg_rs::timer_older(now, disengage_epoch, move_grace)
+            && now.wrapping_duration_since(disengage_epoch) > move_grace.saturating_to_ticks()
         {
             self.move_target = Some(remote_move_target(move_input, maximum_move_speed));
             self.move_idle_epoch = Some(now);

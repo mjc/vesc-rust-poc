@@ -3,40 +3,36 @@ use super::{FloatOutBoyPackageState, start, stop, stop_with};
 use crate::{
     package::test_support::default_float_out_boy_config_bytes, protocol::FloatOutBoyAllDataPayloads,
 };
-use vescpkg_rs::prelude::TimestampTicks;
+use vescpkg_rs::TickDuration;
+use vescpkg_rs::prelude::SystemInstant;
 use vescpkg_rs::test_support::{FirmwareTest, is_package_state_installed};
-use vescpkg_rs::timer_older_whole_seconds as float_out_boy_ticks_elapsed;
 
 #[test]
-fn float_out_boy_ticks_elapsed_matches_timer_older_strict_boundary() {
-    let then = TimestampTicks::from_ticks(10_000);
+fn deadline_expires_only_after_the_last_allowed_tick() {
+    let then = SystemInstant::from_ticks(10_000);
 
-    assert!(!float_out_boy_ticks_elapsed(
-        TimestampTicks::from_ticks(20_000),
-        then,
-        1,
-    ));
-    assert!(float_out_boy_ticks_elapsed(
-        TimestampTicks::from_ticks(20_001),
-        then,
-        1,
-    ));
+    assert!(
+        SystemInstant::from_ticks(20_000).wrapping_duration_since(then)
+            <= TickDuration::saturating_from_secs(1)
+    );
+    assert!(
+        SystemInstant::from_ticks(20_001).wrapping_duration_since(then)
+            > TickDuration::saturating_from_secs(1)
+    );
 }
 
 #[test]
-fn float_out_boy_ticks_elapsed_matches_timer_older_across_tick_wrap() {
-    let then = TimestampTicks::from_ticks(u32::MAX - 5_000);
+fn deadline_preserves_the_strict_boundary_across_wrap() {
+    let then = SystemInstant::from_ticks(u32::MAX - 5_000);
 
-    assert!(!float_out_boy_ticks_elapsed(
-        TimestampTicks::from_ticks(4_999),
-        then,
-        1,
-    ));
-    assert!(float_out_boy_ticks_elapsed(
-        TimestampTicks::from_ticks(5_000),
-        then,
-        1,
-    ));
+    assert!(
+        SystemInstant::from_ticks(4_999).wrapping_duration_since(then)
+            <= TickDuration::saturating_from_secs(1)
+    );
+    assert!(
+        SystemInstant::from_ticks(5_000).wrapping_duration_since(then)
+            > TickDuration::saturating_from_secs(1)
+    );
 }
 
 #[test]

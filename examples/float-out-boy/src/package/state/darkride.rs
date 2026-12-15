@@ -3,24 +3,24 @@ use crate::protocol::{
     FloatOutBoyDarkRideState, FloatOutBoyRideState, FloatOutBoyRunState, FloatOutBoyStopCondition,
     FloatOutBoyWheelSlipState,
 };
-use vescpkg_rs::WrappingTimer;
-use vescpkg_rs::prelude::{Angle, Rpm, TimestampTicks, VescSeconds};
+
+use vescpkg_rs::prelude::{Angle, Rpm, SystemInstant, TickDuration};
 
 // C map: darkride roll hysteresis, READY grace/timeout, active runaway ERPM
 // guards, and upright roll guard mirror Refloat
 // `src/main.c:331-361,437-442,796-808,994-1002,1048-1063`.
 const ACTIVATE_ROLL: Angle = Angle::from_degrees(150.0);
 const CLEAR_ROLL: Angle = Angle::from_degrees(120.0);
-const READY_TIMEOUT_SECONDS: u32 = 10;
-const READY_ROLL_GRACE_SECONDS: u32 = 1;
+const READY_TIMEOUT: TickDuration = TickDuration::saturating_from_secs(10);
+const READY_ROLL_GRACE: TickDuration = TickDuration::saturating_from_secs(1);
 const UPSIDE_DOWN_ROLL: Angle = Angle::from_degrees(180.0);
 const TIMED_HIGH_ERPM: Rpm = Rpm::from_revolutions_per_minute(1_000.0);
-const TIMED_HIGH_DELAY: VescSeconds = VescSeconds::from_seconds(0.1);
+const TIMED_HIGH_DELAY: TickDuration = TickDuration::saturating_from_millis(100);
 const HIGH_ERPM: Rpm = Rpm::from_revolutions_per_minute(2_000.0);
-const WHEELSLIP_GRACE: VescSeconds = VescSeconds::from_seconds(1.0);
-const WHEELSLIP_DELAY: VescSeconds = VescSeconds::from_seconds(0.03);
+const WHEELSLIP_GRACE: TickDuration = TickDuration::saturating_from_secs(1);
+const WHEELSLIP_DELAY: TickDuration = TickDuration::saturating_from_millis(30);
 const LOW_ERPM: Rpm = Rpm::from_revolutions_per_minute(300.0);
-const LOW_DELAY: VescSeconds = VescSeconds::from_seconds(0.5);
+const LOW_DELAY: TickDuration = TickDuration::saturating_from_millis(500);
 const UPRIGHT_ROLL_LOWER: Angle = Angle::from_degrees(100.0);
 const UPRIGHT_ROLL_UPPER: Angle = Angle::from_degrees(135.0);
 
@@ -31,7 +31,7 @@ enum DarkRidePhase {
     Enabled,
     ActiveUnstarted,
     Active {
-        fault_ticks: WrappingTimer,
+        fault_ticks: SystemInstant,
     },
 }
 
@@ -48,8 +48,8 @@ impl DarkRide {
         run_state: FloatOutBoyRunState,
         feature_enabled: bool,
         roll_abs: Angle,
-        disengage_ticks: WrappingTimer,
-        now: TimestampTicks,
+        disengage_ticks: SystemInstant,
+        now: SystemInstant,
     ) -> (FloatOutBoyRideState, Option<FloatOutBoyBeeperAlert>) {
         if feature_enabled {
             match ride_state.darkride() {
@@ -71,7 +71,7 @@ impl DarkRide {
         }
 
         let reset_after_disengage = run_state == FloatOutBoyRunState::Ready
-            && disengage_ticks.older_than_secs(now, READY_TIMEOUT_SECONDS);
+            && now.wrapping_duration_since(disengage_ticks) > READY_TIMEOUT;
         if !reset_after_disengage {
             return (ride_state, None);
         }
@@ -102,8 +102,8 @@ impl DarkRide {
         pitch_tolerance: Angle,
         roll_abs: Angle,
         roll_tolerance: Angle,
-        disengage_ticks: WrappingTimer,
-        now: TimestampTicks,
+        disengage_ticks: SystemInstant,
+        now: SystemInstant,
     ) -> bool {
         if !ride_state.darkride().is_active()
             || !imu_settled
@@ -120,7 +120,7 @@ impl DarkRide {
             | FloatOutBoyStopCondition::SwitchFull
             | FloatOutBoyStopCondition::QuickStop => false,
         };
-        if disengage_ticks.older_than_secs(now, READY_ROLL_GRACE_SECONDS) {
+        if now.wrapping_duration_since(disengage_ticks) > READY_ROLL_GRACE {
             (roll_abs - UPSIDE_DOWN_ROLL).abs() < roll_tolerance
         } else {
             !grace_blocked
@@ -134,28 +134,28 @@ impl DarkRide {
         motor_erpm: Rpm,
         wheelslip: FloatOutBoyWheelSlipState,
         can_engage: bool,
-        now: TimestampTicks,
-        fault_switch_ticks: &mut WrappingTimer,
-        fault_angle_roll_ticks: &mut WrappingTimer,
+        now: SystemInstant,
+        fault_switch_ticks: &mut SystemInstant,
+        fault_angle_roll_ticks: &mut SystemInstant,
     ) -> Option<FloatOutBoyStopCondition> {
         if motor_erpm > TIMED_HIGH_ERPM {
             let wheelslip_runaway = wheelslip == FloatOutBoyWheelSlipState::Detected
-                && self.fault_ticks().older_than(now, WHEELSLIP_GRACE)
-                && fault_switch_ticks.older_than(now, WHEELSLIP_DELAY);
-            if fault_switch_ticks.older_than(now, TIMED_HIGH_DELAY)
+                && now.wrapping_duration_since(self.fault_ticks()) > WHEELSLIP_GRACE
+                && now.wrapping_duration_since(*fault_switch_ticks) > WHEELSLIP_DELAY;
+            if now.wrapping_duration_since(*fault_switch_ticks) > TIMED_HIGH_DELAY
                 || motor_erpm > HIGH_ERPM
                 || wheelslip_runaway
             {
                 return Some(FloatOutBoyStopCondition::ReverseStop);
             }
         } else {
-            fault_switch_ticks.restart(now);
+            *fault_switch_ticks = now;
             if motor_erpm > LOW_ERPM {
-                if fault_angle_roll_ticks.older_than(now, LOW_DELAY) {
+                if now.wrapping_duration_since(*fault_angle_roll_ticks) > LOW_DELAY {
                     return Some(FloatOutBoyStopCondition::ReverseStop);
                 }
             } else {
-                fault_angle_roll_ticks.restart(now);
+                *fault_angle_roll_ticks = now;
             }
         }
         if can_engage {
@@ -169,14 +169,12 @@ impl DarkRide {
     pub(super) fn note_running_tick(
         &mut self,
         darkride: FloatOutBoyDarkRideState,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         match (self.phase, darkride.is_active()) {
             (DarkRidePhase::Active { .. }, true) => {}
             (_, true) => {
-                self.phase = DarkRidePhase::Active {
-                    fault_ticks: WrappingTimer::started_at(now),
-                };
+                self.phase = DarkRidePhase::Active { fault_ticks: now };
             }
             (_, false) => {
                 self.phase = DarkRidePhase::Enabled;
@@ -193,11 +191,11 @@ impl DarkRide {
         }
     }
 
-    fn fault_ticks(self) -> WrappingTimer {
+    fn fault_ticks(self) -> SystemInstant {
         match self.phase {
             DarkRidePhase::Active { fault_ticks } => fault_ticks,
             DarkRidePhase::Disabled | DarkRidePhase::Enabled | DarkRidePhase::ActiveUnstarted => {
-                WrappingTimer::default()
+                SystemInstant::default()
             }
         }
     }
@@ -213,9 +211,9 @@ impl DarkRide {
     }
 
     #[cfg(test)]
-    pub(super) fn start_fault_timer_for_test(&mut self, started_at: TimestampTicks) {
+    pub(super) fn start_fault_timer_for_test(&mut self, started_at: SystemInstant) {
         self.phase = DarkRidePhase::Active {
-            fault_ticks: WrappingTimer::started_at(started_at),
+            fault_ticks: started_at,
         };
     }
 }
@@ -250,17 +248,17 @@ mod tests {
 
     #[test]
     fn evaluate_active_fault_enforces_erpm_boundaries() {
-        let timer = |ticks: u32| WrappingTimer::started_at(TimestampTicks::from_ticks(ticks));
+        let timer = SystemInstant::from_ticks;
         let eval = |darkride: DarkRide,
                     rpm: f32,
                     ticks: u32,
-                    switch_ticks: &mut WrappingTimer,
-                    roll_ticks: &mut WrappingTimer| {
+                    switch_ticks: &mut SystemInstant,
+                    roll_ticks: &mut SystemInstant| {
             darkride.evaluate_active_fault(
                 Rpm::from_revolutions_per_minute(rpm),
                 FloatOutBoyWheelSlipState::None,
                 false,
-                TimestampTicks::from_ticks(ticks),
+                SystemInstant::from_ticks(ticks),
                 switch_ticks,
                 roll_ticks,
             )
@@ -315,22 +313,22 @@ mod tests {
 
     #[test]
     fn evaluate_active_fault_enforces_wheelslip_grace_and_delay_boundaries() {
-        let timer = |ticks: u32| WrappingTimer::started_at(TimestampTicks::from_ticks(ticks));
+        let timer = SystemInstant::from_ticks;
         let eval = |darkride: &DarkRide,
                     ticks: u32,
-                    switch_ticks: &mut WrappingTimer,
-                    roll_ticks: &mut WrappingTimer| {
+                    switch_ticks: &mut SystemInstant,
+                    roll_ticks: &mut SystemInstant| {
             darkride.evaluate_active_fault(
                 Rpm::from_revolutions_per_minute(1_000.1),
                 FloatOutBoyWheelSlipState::Detected,
                 false,
-                TimestampTicks::from_ticks(ticks),
+                SystemInstant::from_ticks(ticks),
                 switch_ticks,
                 roll_ticks,
             )
         };
         let mut graced = DarkRide::default();
-        graced.start_fault_timer_for_test(TimestampTicks::from_ticks(0));
+        graced.start_fault_timer_for_test(SystemInstant::from_ticks(0));
         let mut roll_ticks = timer(0);
 
         // Isolate WHEELSLIP_GRACE (1.0 s): switch_ticks already past WHEELSLIP_DELAY (300 ticks).

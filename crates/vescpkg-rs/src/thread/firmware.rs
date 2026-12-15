@@ -34,10 +34,6 @@ impl FirmwareThreads for FirmwareThreadControl {
         self.api.sleep_for(duration);
     }
 
-    fn sleep_for_micros(&self, micros: u64) {
-        self.api.sleep_for_micros(micros);
-    }
-
     fn set_priority(&self, priority: ThreadPriority) -> Result<(), ThreadError> {
         self.api.set_priority(priority)
     }
@@ -357,9 +353,9 @@ pub trait StatelessFirmwareThread: Default {
 
 const RETURNED_THREAD_POLL_INTERVAL: Duration = Duration::from_millis(1);
 // `US2ST` in VESC's ChibiOS uses 32-bit arithmetic at 10 kHz.
-const VESC_CHIBIOS_TICK_HZ: u32 = 10_000;
+const VESC_CHIBIOS_TICK_HZ: u32 = crate::SYSTEM_TICK_RATE_HZ;
 #[cfg(feature = "embedded-hal")]
-pub(super) const VESC_SLEEP_TICK_MICROS: u32 = 1_000_000 / VESC_CHIBIOS_TICK_HZ;
+pub(super) const VESC_SLEEP_TICK_MICROS: u32 = crate::TickDuration::RESOLUTION.subsec_micros();
 pub(super) const VESC_MAX_SAFE_SLEEP_MICROS: u32 = (u32::MAX - 999_999) / VESC_CHIBIOS_TICK_HZ;
 #[cfg(feature = "embedded-hal")]
 pub(super) const VESC_MAX_GUARANTEED_SLEEP_CHUNK_MICROS: u32 =

@@ -4,13 +4,14 @@ use std::fmt;
 
 use keel_protocol::{
     ArmCommand, ArmMode, ConfigReply, ConfigWritePayload, DiagnosticsReply, EquilibriumMode,
-    KeelRequest, PersistenceReply, StatusReply, StatusRequest, TimingReply,
+    KeelRequest, PersistenceReply, PersistenceState, StatusReply, StatusRequest, TimingReply,
 };
+
+use vescpkg_rs_units::SystemInstant;
 
 use crate::cli::ConfigArgs;
 
-/// Maximum challenge age in 10 kHz system ticks (`0.75 s`), matching firmware.
-pub const CHALLENGE_MAX_AGE_TICKS: u32 = 7_500;
+pub use keel_protocol::CHALLENGE_MAX_AGE_TICKS;
 
 /// Transport-independent `KEEL\x02` app-data request/reply exchange.
 pub trait KeelExchange {
@@ -127,39 +128,39 @@ impl Status {
                 "Keel controller is already armed; no disarmed challenge available",
             ));
         }
-        Ok(ChallengeToken {
-            ticks: self.time_ticks,
-        })
+        Ok(ChallengeToken::from_ticks(self.time_ticks))
     }
 }
 
 /// Single-use disarmed arming challenge token issued by `StatusReply`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChallengeToken {
-    ticks: u32,
+    issued_at: SystemInstant,
 }
 
 impl ChallengeToken {
     /// Construct a challenge token directly from its raw tick timestamp.
     #[must_use]
     pub const fn from_ticks(ticks: u32) -> Self {
-        Self { ticks }
+        Self {
+            issued_at: SystemInstant::from_ticks(ticks),
+        }
     }
 
     /// Raw 10 kHz tick timestamp carried by the challenge token.
     #[must_use]
     pub const fn ticks(self) -> u32 {
-        self.ticks
+        self.issued_at.as_ticks()
     }
 
     /// Verify that the challenge token is still within firmware's `0.75 s` window
-    /// relative to `now_ticks` using wrapping 32-bit tick subtraction.
+    /// relative to a reading of the same device clock.
     ///
     /// # Errors
     ///
     /// Returns [`DecodeError`] if the challenge token has expired.
-    pub const fn validate_fresh(self, now_ticks: u32) -> Result<Self, DecodeError> {
-        if now_ticks.wrapping_sub(self.ticks) > CHALLENGE_MAX_AGE_TICKS {
+    pub const fn validate_fresh(self, now: SystemInstant) -> Result<Self, DecodeError> {
+        if now.wrapping_duration_since(self.issued_at).as_ticks() > CHALLENGE_MAX_AGE_TICKS {
             return Err(DecodeError("stale Keel challenge token"));
         }
         Ok(self)
@@ -335,12 +336,46 @@ impl Config {
 /// Decoded EEPROM config persistence status (`KEEL\x02\x0d`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistenceStatus {
-    /// Human-readable persistence state name.
-    pub name: &'static str,
+    /// Typed persistence lifecycle state.
+    pub state: PersistenceState,
     /// Session-local configuration revision.
     pub generation: u32,
     /// Latest revision confirmed stored in EEPROM, if any.
     pub saved_generation: Option<u32>,
+}
+
+impl PersistenceStatus {
+    /// Return the stable lowercase status label reported in CLI output.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        self.state.as_str()
+    }
+}
+
+/// Durability state reported to the operator, including older devices without op 13.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersistenceDurability {
+    /// Firmware returned a validated persistence status.
+    Known(PersistenceStatus),
+    /// Older firmware did not respond to the additive persistence query.
+    Unknown,
+}
+
+impl PersistenceDurability {
+    /// Return `(status_label, generation_text, saved_generation_text)` for display formatting.
+    #[must_use]
+    pub fn display_fields(self) -> (&'static str, String, String) {
+        match self {
+            Self::Known(status) => (
+                status.label(),
+                status.generation.to_string(),
+                status
+                    .saved_generation
+                    .map_or_else(|| "unknown".to_owned(), |value| value.to_string()),
+            ),
+            Self::Unknown => ("unknown", "unknown".to_owned(), "unknown".to_owned()),
+        }
+    }
 }
 
 /// Outcome of querying configuration persistence against firmware.
@@ -779,15 +814,8 @@ pub fn decode_config_persistence(bytes: &[u8]) -> Result<PersistenceStatus, Deco
     if !reply.accepted {
         return Err(DecodeError("Keel rejected persistence status request"));
     }
-    let name = match reply.status {
-        0 => "saved",
-        1 => "pending",
-        2 => "writing",
-        3 => "writing-with-pending",
-        4 => "failed",
-        5 => "unsaved",
-        _ => return Err(DecodeError("invalid Keel persistence state")),
-    };
+    let state = PersistenceState::from_wire_id(reply.status)
+        .ok_or(DecodeError("invalid Keel persistence state"))?;
     if reply.reserved != [0; 47] {
         return Err(DecodeError("invalid Keel persistence reserved bytes"));
     }
@@ -795,7 +823,7 @@ pub fn decode_config_persistence(bytes: &[u8]) -> Result<PersistenceStatus, Deco
         return Err(DecodeError("invalid Keel saved revision"));
     }
     Ok(PersistenceStatus {
-        name,
+        state,
         generation: reply.generation,
         saved_generation: reply.has_saved_generation.then_some(reply.saved_generation),
     })

@@ -72,7 +72,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
     let mut frame = rig.input;
     let mut decision = Decision::Waiting;
     for _ in 0..55 {
-        frame.acquired = frame.acquired.wrapping_add(SystemTicks::from_ticks(20));
+        frame.acquired = frame.acquired.wrapping_add(TickDuration::from_ticks(20));
         decision = worker.solve(
             &Job {
                 frame,
@@ -91,7 +91,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
     }
     frame.pads = Pads::Both;
     for _ in 0..100 {
-        frame.acquired = frame.acquired.wrapping_add(SystemTicks::from_ticks(20));
+        frame.acquired = frame.acquired.wrapping_add(TickDuration::from_ticks(20));
         decision = worker.solve(
             &Job {
                 frame,
@@ -115,7 +115,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
     assert!(!rig.session.is_driving());
 
     rig.session.lifecycle_stop(Stop::Contact, &rig.motor);
-    frame.acquired = frame.acquired.wrapping_add(SystemTicks::from_ticks(20));
+    frame.acquired = frame.acquired.wrapping_add(TickDuration::from_ticks(20));
     let after_stop = worker.solve(
         &Job {
             frame,
@@ -139,7 +139,7 @@ fn ride_stop_before_first_command_resets_rolling_proposals() {
 #[test]
 fn ride_arm_uses_fresh_challenge_and_reports_mode_two() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+    let t = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
     let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
     let mut req = *b"KEEL\x02\x09\0\0\0\0";
     req[6..10].copy_from_slice(&status[8..12]);
@@ -152,7 +152,7 @@ fn ride_arm_uses_fresh_challenge_and_reports_mode_two() {
 #[test]
 fn rolling_mode_accepts_speed_above_handtest_cutoff_and_one_zone_carve() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+    let t = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
     let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
     let mut req = *b"KEEL\x02\x09\0\0\0\0";
     req[6..10].copy_from_slice(&status[8..12]);
@@ -209,7 +209,10 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
     rig.input.sample.speed = Speed::from_meters_per_second(1.);
     rig.run(1, Pads::Both);
     for _ in 0..80 {
-        rig.input.acquired = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(20));
+        rig.input.acquired = rig
+            .input
+            .acquired
+            .wrapping_add(TickDuration::from_ticks(20));
         rig.input.pads = Pads::Both;
         let now = rig.input.acquired;
         rig.session.publish(
@@ -233,7 +236,7 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
         rig.session.finish(
             &job,
             result,
-            now.wrapping_add(SystemTicks::from_ticks(4)),
+            now.wrapping_add(TickDuration::from_ticks(4)),
             VescSeconds::from_seconds(0.0003),
             diagnostics,
             &rig.motor,
@@ -245,7 +248,7 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
         .session
         .packet(
             b"KEEL\x02\x0c",
-            rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5)),
+            rig.input.acquired.wrapping_add(TickDuration::from_ticks(5)),
             &rig.motor,
         )
         .unwrap();
@@ -282,7 +285,7 @@ fn ride_fault_stops_release_the_motor() {
                 let t = rig
                     .input
                     .acquired
-                    .wrapping_add(SystemTicks::from_ticks(101));
+                    .wrapping_add(TickDuration::from_ticks(101));
                 rig.session.watchdog_at(t, &rig.motor);
                 assert_eq!(rig.session.control.stage(), 5);
             }
@@ -294,7 +297,10 @@ fn ride_fault_stops_release_the_motor() {
 }
 
 fn ride_step(rig: &mut Rig, pads: Pads, protection: Protection) {
-    rig.input.acquired = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(20));
+    rig.input.acquired = rig
+        .input
+        .acquired
+        .wrapping_add(TickDuration::from_ticks(20));
     rig.input.pads = pads;
     rig.input.protection = protection;
     let time = rig.input.acquired;
@@ -320,7 +326,7 @@ fn ride_step(rig: &mut Rig, pads: Pads, protection: Protection) {
     rig.session.finish(
         &job,
         result,
-        time.wrapping_add(SystemTicks::from_ticks(4)),
+        time.wrapping_add(TickDuration::from_ticks(4)),
         VescSeconds::from_seconds(0.0003),
         Diagnostics::default(),
         &rig.motor,
@@ -386,11 +392,11 @@ fn ride_boots_armed_never_auto_disarms_and_remounts_after_dismount() {
         ..Rig::default()
     };
     rig.worker = Worker::default();
-    rig.input.acquired = TimestampTicks::from_ticks(300_001);
+    rig.input.acquired = SystemInstant::from_ticks(300_001);
     rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
     assert!(rig.session.is_armed() && rig.session.is_ride() && !rig.session.is_driving());
     rig.session
-        .watchdog_at(TimestampTicks::from_ticks(300_001), &rig.motor);
+        .watchdog_at(SystemInstant::from_ticks(300_001), &rig.motor);
     assert!(rig.session.is_armed() && rig.session.is_ride());
     // A held pad at startup cannot satisfy the released then both-pad mount sequence.
     rig.run(160, Pads::Both);

@@ -48,10 +48,7 @@ fn requested_current_applies_like_float_out_boy_motor_control() {
     // `third_party/float-out-boy/src/motor_control.c:92-99` and `third_party/float-out-boy/src/motor_control.c:121-122`.
     assert_eq!(motor.reset_timeout_count(), 1);
     assert_eq!(motor.current_off_delay_count(), 1);
-    assert_f32_eq!(
-        motor.commanded_current_off_delay().duration().as_seconds(),
-        0.05
-    );
+    assert_f32_eq!(motor.commanded_current_off_delay().as_seconds(), 0.05);
     assert_eq!(motor.current_command_count(), 1);
     assert_f32_eq!(motor.commanded_current().current().as_amps(), 6.25);
     assert!(!state.apply_requested_motor_current(&bindings));
@@ -72,7 +69,7 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
         FloatOutBoyFootpadState::None,
     ));
     let mut state = FloatOutBoyPackageState::new(payloads);
-    let command_time = TimestampTicks::from_ticks(30_001);
+    let command_time = SystemInstant::from_ticks(30_001);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -95,7 +92,7 @@ fn unified_remote_move_drives_the_ready_motor_path_through_typed_torque() {
         Angle::ZERO,
         Angle::ZERO,
         &firmware.motor(),
-        TimestampTicks::from_ticks(30_021),
+        SystemInstant::from_ticks(30_021),
     );
     let expected_current = 6.01 / state.motor_torque_constant().as_newton_meters_per_amp();
 
@@ -131,12 +128,12 @@ fn ready_remote_move_never_interleaves_braking_at_asymmetric_imu_and_main_rates(
     ));
     let mut state = FloatOutBoyPackageState::new(payloads);
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    state.initialize_time_epochs(TimestampTicks::from_ticks(1));
+    state.initialize_time_epochs(SystemInstant::from_ticks(1));
 
     // Send a READY remote move command at 30_001 ticks (past 2 s disengage grace).
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
-        TimestampTicks::from_ticks(30_001),
+        SystemInstant::from_ticks(30_001),
         &firmware.telemetry(),
         &imu,
         &[
@@ -151,7 +148,7 @@ fn ready_remote_move_never_interleaves_braking_at_asymmetric_imu_and_main_rates(
     // drive current and never fall through to parking brake or brake current.
     let imu_sample = crate::package::test_support::stationary_imu_sample(Angle::ZERO);
     for step in 1_u32..=10 {
-        let now = TimestampTicks::from_ticks(30_001 + step * 12);
+        let now = SystemInstant::from_ticks(30_001 + step * 12);
         state.handle_imu_control_sample_with_inputs(
             imu_sample,
             Angle::ZERO,
@@ -178,7 +175,7 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
     assert!(state.apply_motor_control(
         &firmware.motor(),
         FloatOutBoyRunState::Ready,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     ));
 
     let firmware = firmware.with_motor_erpm(50.0);
@@ -186,7 +183,7 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
     assert!(state.apply_motor_control(
         &firmware.motor(),
         FloatOutBoyRunState::Ready,
-        TimestampTicks::from_ticks(10_001),
+        SystemInstant::from_ticks(10_001),
     ));
 
     // Refloat smooths 0 -> 50 ERPM to 5 ERPM before motor control, which
@@ -202,14 +199,14 @@ fn idle_motor_control_uses_smoothed_erpm_for_one_sample_spike_like_refloat() {
     assert!(state.apply_motor_control(
         &firmware.motor(),
         FloatOutBoyRunState::Ready,
-        TimestampTicks::from_ticks(10_021),
+        SystemInstant::from_ticks(10_021),
     ));
     assert_eq!(firmware.duty_command_count(), 2);
 }
 
 #[test]
 fn running_limits_normal_current_from_motor_config_like_float_out_boy_loop() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     for (motor_current, current_limit) in [(1.0_f32, 3.0_f32), (-1.0_f32, -2.0_f32)] {
         let expected_current = current_limit * output_alpha();
         let telemetry = FirmwareTest::new()

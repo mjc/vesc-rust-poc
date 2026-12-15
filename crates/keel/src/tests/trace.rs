@@ -3,7 +3,7 @@ use super::*;
 fn request(r: &mut Rig, op: &[u8]) -> Option<[u8; 64]> {
     r.session.packet(
         op,
-        r.input.acquired.wrapping_add(SystemTicks::from_ticks(6)),
+        r.input.acquired.wrapping_add(TickDuration::from_ticks(6)),
         &r.motor,
     )
 }
@@ -23,7 +23,7 @@ fn signed(b: &[u8], i: usize) -> i16 {
 #[test]
 fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
     let mut r = Rig::default();
-    r.input.acquired = TimestampTicks::from_ticks(u32::MAX - 10_000);
+    r.input.acquired = SystemInstant::from_ticks(u32::MAX - 10_000);
     r.input.sample.rate = AngularVelocity::from_radians_per_second(-0.25);
     r.input.sample.speed = Speed::from_meters_per_second(0.125);
     r.input.sample.iq = Current::from_amps(-1.5);
@@ -78,7 +78,7 @@ fn trace_preserves_contact_edge_and_previous_command_after_logger_stop() {
     let mut r = Rig::engaged();
     let command = r.session.control.issued();
     let mut f = r.input;
-    f.acquired = f.acquired.wrapping_add(SystemTicks::from_ticks(20));
+    f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(20));
     f.pads = Pads::One;
     r.session.publish(
         Reading {
@@ -162,7 +162,7 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
     let rig = Rig::default();
     for index in 0..capacity + 3 {
         let mut frame = rig.input;
-        frame.acquired = TimestampTicks::from_ticks(u32::try_from(index).unwrap());
+        frame.acquired = SystemInstant::from_ticks(u32::try_from(index).unwrap());
         trace.record(
             Reading {
                 frame,
@@ -207,7 +207,7 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
 
     let mut fallback = super::super::trace::Trace::new_with_recorder(None).unwrap();
     let mut frame = rig.input;
-    frame.acquired = TimestampTicks::from_ticks(99);
+    frame.acquired = SystemInstant::from_ticks(99);
     fallback.record(
         Reading {
             frame,

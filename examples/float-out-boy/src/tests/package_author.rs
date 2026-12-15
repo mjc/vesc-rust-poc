@@ -250,7 +250,7 @@ fn package_author_builds_realtime_data_header_without_raw_bit_flags() {
     .with_darkride(FloatOutBoyDarkRideState::Active);
     let recorder = FloatOutBoyDataRecorderFlags::RECORDING | FloatOutBoyDataRecorderFlags::AUTOSTOP;
     let header = FloatOutBoyRealtimeDataHeader::new(
-        TimestampTicks::from_ticks(123_456),
+        SystemInstant::from_ticks(123_456),
         ride_state,
         FloatOutBoyFootpadState::Both,
         FloatOutBoyBeepReason::FirmwareFault,

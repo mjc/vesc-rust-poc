@@ -54,12 +54,12 @@ period, a change greater than three percent updates the filter frequency used
 by dependent runtime filters. Firmware which reports a zero IMU rate starts
 from the Refloat-compatible 620 Hz estimate until measurement settles.
 
-Units:
-
-- system timestamps are wrapping 100 µs ticks;
-- timer differences become `VescSeconds`;
-- rates are `SampleRate`/Hz;
-- main-thread sleep is an integer number of firmware ticks.
+The system clock returns a `SystemInstant` every time it is read. Subtracting
+two readings gives a `TickDuration` in 100 µs ticks, including across rollover.
+The separate high-resolution counter returns a `HighResInstant`. Firmware
+reports elapsed time on that counter in `VescSeconds`. The main thread uses
+its `SampleRate` in hertz to schedule a `core::time::Duration` sleep rounded
+to whole system ticks.
 
 ## Sensor-to-motor data flow
 

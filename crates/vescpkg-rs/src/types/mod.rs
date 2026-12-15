@@ -37,7 +37,6 @@ mod motor;
 mod power;
 mod ratio;
 mod temperature;
-mod time;
 mod version;
 
 pub use adc::{AdcDecodedLevel, AdcVoltage, BrakeLeverLevel, BrakeSwitch};
@@ -107,5 +106,4 @@ pub use temperature::{
     AverageMosfetTemperature, AverageMotorTemperature, MosfetTemperature, MotorTemperature,
     PeakMosfetTemperature, PeakMotorTemperature, TemperatureLimitEnd, TemperatureLimitStart,
 };
-pub use time::{CurrentOffDelay, PpmAge, RemoteAge};
 pub use version::FirmwareVersion;

@@ -4,7 +4,7 @@
     reason = "error variants document failures"
 )]
 
-use crate::types::{JoystickX, JoystickY, PpmAge, PpmInput, RemoteAge};
+use crate::types::{JoystickX, JoystickY, PpmInput};
 use crate::{SignedRatio, VescSeconds};
 #[cfg(not(target_arch = "arm"))]
 use core::sync::atomic::AtomicBool;
@@ -47,7 +47,7 @@ pub struct RemoteInputSnapshot {
     bluetooth_connected: bool,
     bluetooth_z: bool,
     reverse: bool,
-    age: RemoteAge,
+    age: VescSeconds,
 }
 
 impl RemoteInputSnapshot {
@@ -83,7 +83,7 @@ impl RemoteInputSnapshot {
 
     /// Return the age of this remote sample.
     #[must_use]
-    pub const fn age(self) -> RemoteAge {
+    pub const fn age(self) -> VescSeconds {
         self.age
     }
 }
@@ -92,7 +92,7 @@ impl RemoteInputSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PpmSnapshot {
     value: PpmInput,
-    age: PpmAge,
+    age: VescSeconds,
 }
 
 /// Snapshot of the firmware motor-command timeout state.
@@ -125,7 +125,7 @@ impl PpmSnapshot {
 
     /// Return the age of the latest PPM sample.
     #[must_use]
-    pub const fn age(self) -> PpmAge {
+    pub const fn age(self) -> VescSeconds {
         self.age
     }
 }
@@ -210,7 +210,7 @@ impl FirmwareInputs {
             bluetooth_connected: raw.bt_c,
             bluetooth_z: raw.bt_z,
             reverse: raw.is_rev,
-            age: RemoteAge::new(age),
+            age,
         })
     }
 
@@ -222,7 +222,7 @@ impl FirmwareInputs {
         let age = unsafe { crate::ffi::get_ppm_age() }.ok_or(InputError::Unsupported)?;
         Ok(PpmSnapshot {
             value: PpmInput::new(decode_ratio(value)?),
-            age: PpmAge::new(decode_age(age)?),
+            age: decode_age(age)?,
         })
     }
 

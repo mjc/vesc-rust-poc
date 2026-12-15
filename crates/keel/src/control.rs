@@ -1,4 +1,4 @@
-use super::{Current, HANDTEST_CURRENT, Job, Protection, TimestampTicks, WrappingTimer};
+use super::{Current, HANDTEST_CURRENT, Job, Protection, SystemInstant};
 use keel_core::lifecycle::Stop;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ impl ArmedMode {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Command {
-    pub(super) time: TimestampTicks,
+    pub(super) time: SystemInstant,
     pub(super) issued: Current,
 }
 
@@ -39,7 +39,7 @@ pub(super) enum IdleStage {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ControlState {
-    Disarmed { challenge: Option<WrappingTimer> },
+    Disarmed { challenge: Option<SystemInstant> },
     ArmedIdle { mode: ArmedMode, stage: IdleStage },
     Driving { mode: ArmedMode, command: Command },
 }
@@ -191,7 +191,7 @@ impl AuthorizedCurrent {
     pub(super) fn apply(
         self,
         motor: &impl super::Output,
-        time: TimestampTicks,
+        time: SystemInstant,
     ) -> Result<Command, OutputFailed> {
         let issued = self.0;
         motor.apply(self)?;

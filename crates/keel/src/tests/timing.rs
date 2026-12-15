@@ -9,9 +9,9 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
         .packet(b"KEEL\x02\x00", target, &rig.motor)
         .unwrap();
     // A late callback followed by an early one. Both sensor intervals are 2 ms.
-    rig.input.acquired = target.wrapping_add(SystemTicks::from_ticks(3));
+    rig.input.acquired = target.wrapping_add(TickDuration::from_ticks(3));
     rig.run(1, Pads::Released);
-    rig.input.acquired = rig.input.acquired.wrapping_sub(SystemTicks::from_ticks(3));
+    rig.input.acquired = rig.input.acquired.wrapping_sub(TickDuration::from_ticks(3));
     rig.run(1, Pads::Released);
     let bytes = rig
         .session
@@ -27,7 +27,7 @@ fn passive_timing_separates_sensor_interval_from_worker_latency() {
     assert_eq!(word(60), 2000);
     assert_eq!(
         rig.session.challenge_token(),
-        Some(TimestampTicks::from_ticks(u32::from_le_bytes(
+        Some(SystemInstant::from_ticks(u32::from_le_bytes(
             status[8..12].try_into().unwrap()
         )))
     );
@@ -42,10 +42,20 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
         rig.run(60, Pads::Released);
         assert_eq!(rig.session.control.stage(), 2);
         match expected {
-            1 => rig.input.acquired = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(11)),
+            1 => {
+                rig.input.acquired = rig
+                    .input
+                    .acquired
+                    .wrapping_add(TickDuration::from_ticks(11));
+            }
             3 => rig.session.count += 1,
             // Move the next callback to 400 us after the last one.
-            _ => rig.input.acquired = rig.input.acquired.wrapping_sub(SystemTicks::from_ticks(16)),
+            _ => {
+                rig.input.acquired = rig
+                    .input
+                    .acquired
+                    .wrapping_sub(TickDuration::from_ticks(16));
+            }
         }
         rig.run(1, Pads::Released);
         assert!(!rig.session.is_driving());
@@ -66,7 +76,7 @@ fn ready_timing_stop_survives_disarm_until_next_session() {
             .session
             .packet(
                 b"KEEL\x02\x05",
-                rig.input.acquired.wrapping_add(SystemTicks::from_ticks(6)),
+                rig.input.acquired.wrapping_add(TickDuration::from_ticks(6)),
                 &rig.motor,
             )
             .unwrap();
@@ -97,7 +107,7 @@ fn callback_jitter_is_reported_without_interrupting_the_handtest() {
         .session
         .packet(
             b"KEEL\x02\x05",
-            rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5)),
+            rig.input.acquired.wrapping_add(TickDuration::from_ticks(5)),
             &rig.motor,
         )
         .unwrap();
@@ -112,13 +122,13 @@ fn callback_jitter_is_reported_without_interrupting_the_handtest() {
 #[test]
 fn status_pairs_both_angles_with_acquisition_across_clock_wrap() {
     let mut rig = Rig::default();
-    rig.input.acquired = TimestampTicks::from_ticks(u32::MAX - 22);
+    rig.input.acquired = SystemInstant::from_ticks(u32::MAX - 22);
     for (pitch, roll) in [(-0.01_f32, 0.04_f32), (0.012, -0.04)] {
         rig.input.sample.pitch = Angle::from_radians(pitch);
         rig.input.roll = Angle::from_radians(roll);
         rig.run(1, Pads::Released);
         let acquired = rig.input.acquired;
-        let reply = acquired.wrapping_add(SystemTicks::from_ticks(5));
+        let reply = acquired.wrapping_add(TickDuration::from_ticks(5));
         let packet = rig
             .session
             .packet(b"KEEL\x02\x00", reply, &rig.motor)
@@ -139,7 +149,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
     for cause in 0..8 {
         let mut rig = Rig::engaged();
         let s = &mut rig.session;
-        let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+        let t = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
         let old = Job {
             frame: rig.input,
             generation: s.generation,
@@ -153,7 +163,7 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
             fet_temp: Temperature::from_degrees_celsius(25.),
         };
         match cause {
-            0 => s.watchdog_at(t.wrapping_add(SystemTicks::from_ticks(101)), &rig.motor),
+            0 => s.watchdog_at(t.wrapping_add(TickDuration::from_ticks(101)), &rig.motor),
             1 => {
                 s.packet(b"KEEL\x02\x03", t, &rig.motor).unwrap();
             }
@@ -218,12 +228,12 @@ fn stale_or_superseded_solver_output_cannot_reach_the_motor() {
         }
         let (delay_ticks, elapsed) = if superseded {
             (
-                SystemTicks::from_ticks(5),
+                TickDuration::from_ticks(5),
                 VescSeconds::from_seconds(0.0005),
             )
         } else {
             (
-                SystemTicks::from_ticks(16),
+                TickDuration::from_ticks(16),
                 VescSeconds::from_seconds(0.0016),
             )
         };
@@ -262,7 +272,10 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
         mode: ArmedMode::Ride,
         command: rig.session.control.command().unwrap(),
     };
-    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(20));
+    let t = rig
+        .input
+        .acquired
+        .wrapping_add(TickDuration::from_ticks(20));
     let reading = Reading {
         frame: rig.input,
         adc: [Voltage::ZERO; 2],
@@ -283,7 +296,7 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
     let calls = rig.motor.calls.get();
     let mut time = t;
     for expected_faults in [2, 3] {
-        time = time.wrapping_add(SystemTicks::from_ticks(20));
+        time = time.wrapping_add(TickDuration::from_ticks(20));
         rig.session.publish(
             Reading {
                 frame: rig.input,
@@ -342,7 +355,7 @@ fn armed_idle_stop_freezes_trace_with_stop_code() {
             .session
             .packet(
                 b"KEEL\x02\x06",
-                rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5)),
+                rig.input.acquired.wrapping_add(TickDuration::from_ticks(5)),
                 &rig.motor,
             )
             .unwrap();
@@ -354,11 +367,11 @@ fn armed_idle_stop_freezes_trace_with_stop_code() {
 fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
     for (delay_ticks, elapsed) in [
         (
-            SystemTicks::from_ticks(5),
+            TickDuration::from_ticks(5),
             VescSeconds::from_seconds(0.0005),
         ),
         (
-            SystemTicks::from_ticks(20),
+            TickDuration::from_ticks(20),
             VescSeconds::from_seconds(0.002),
         ),
     ] {
@@ -400,8 +413,11 @@ fn superseded_job_while_driving_stops_immediately_with_superseded_cause() {
     }
 }
 
-fn publish_and_take_step(rig: &mut Rig, protection: Protection) -> (Job, TimestampTicks) {
-    rig.input.acquired = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(26));
+fn publish_and_take_step(rig: &mut Rig, protection: Protection) -> (Job, SystemInstant) {
+    rig.input.acquired = rig
+        .input
+        .acquired
+        .wrapping_add(TickDuration::from_ticks(26));
     rig.input.protection = protection;
     let time = rig.input.acquired;
     rig.session.publish(
@@ -438,7 +454,7 @@ fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     let protection = rig.input.protection;
     let (held_job, held_time) = publish_and_take_step(&mut rig, protection);
     let calls_before_hold = rig.motor.calls.get();
-    let delay = SystemTicks::from_ticks(25);
+    let delay = TickDuration::from_ticks(25);
     let elapsed = VescSeconds::from_seconds(0.0025);
     rig.session.finish(
         &held_job,

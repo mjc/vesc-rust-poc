@@ -121,7 +121,7 @@ pub use motion::{
 pub use ratio::{Percent, Ratio, SignedRatio};
 pub use temperature::Temperature;
 pub use time::{
-    Frequency, SYSTEM_TICK_RATE_HZ, SampleRate, SystemTicks, TimestampTicks, VescSeconds,
+    Frequency, SYSTEM_TICK_RATE_HZ, SampleRate, SystemInstant, TickDuration, VescSeconds,
 };
 /// Common package-author imports for typed unit calculations.
 pub mod prelude {
@@ -131,8 +131,8 @@ pub mod prelude {
         FiniteScalarValue, FluxLinkage, Frequency, Height, Inductance, Latitude, Longitude,
         MagneticFluxDensity, NonFiniteValueError, Percent, Power, PropulsionGain,
         PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2,
-        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, TachometerSteps,
-        Temperature, TimestampTicks, Torque, VescSeconds, Voltage,
+        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemInstant, TachometerSteps,
+        Temperature, TickDuration, Torque, VescSeconds, Voltage,
     };
 }
 

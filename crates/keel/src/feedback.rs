@@ -5,8 +5,8 @@ use core::num::NonZeroU32;
 use vescpkg_rs::{
     AudioChannel, Current, FirmwareFault, FirmwareFaultHistory, Frequency, HapticBeatDuration,
     HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Ratio, SampleRate, SampleRateTracker,
-    SampleRateTrackingPolicy, Speed, Temperature, TimestampTicks, VescSeconds, Voltage,
-    WrappingTimer,
+    SampleRateTrackingPolicy, Speed, SystemInstant, Temperature, TickDuration, VescSeconds,
+    Voltage,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +58,7 @@ pub(crate) struct WarningConditions {
 pub(crate) struct HapticFeedback {
     player: HapticPulsePlayer<WarningKind>,
     tone_active: bool,
-    hv_timer: Option<WrappingTimer>,
+    high_voltage_since: Option<SystemInstant>,
 }
 
 impl HapticFeedback {
@@ -66,7 +66,7 @@ impl HapticFeedback {
         Self {
             player: HapticPulsePlayer::new(),
             tone_active: false,
-            hv_timer: None,
+            high_voltage_since: None,
         }
     }
 
@@ -93,7 +93,7 @@ impl HapticFeedback {
     pub(crate) fn select_warning_full(
         &mut self,
         input: WarningConditions,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) -> Option<WarningKind> {
         if input.bms.any() {
             return Some(WarningKind::Voltage);
@@ -108,12 +108,11 @@ impl HapticFeedback {
         let hv_immediate = max_v - 0.5;
         // Update the timer even when a higher-priority drive warning wins.
         let high_voltage = if duty.abs() > 0.05 && volts >= hv_threshold {
-            let timer = self
-                .hv_timer
-                .get_or_insert_with(|| WrappingTimer::started_at(now));
-            volts >= hv_immediate || timer.older_than(now, VescSeconds::from_seconds(0.5))
+            let since = self.high_voltage_since.get_or_insert(now);
+            volts >= hv_immediate
+                || now.wrapping_duration_since(*since) > TickDuration::saturating_from_millis(500)
         } else {
-            self.hv_timer = None;
+            self.high_voltage_since = None;
             false
         };
         let thermal = input.motor_temp.as_degrees_celsius() >= 80.0
@@ -137,7 +136,7 @@ impl HapticFeedback {
         &mut self,
         requested: Option<WarningKind>,
         speed: Speed,
-        now: TimestampTicks,
+        now: SystemInstant,
         audio: vescpkg_rs::FocAudio,
     ) {
         match self.player.update(requested, now, Self::pattern) {
@@ -172,7 +171,7 @@ impl HapticFeedback {
 
     pub(crate) fn silence(&mut self, audio: vescpkg_rs::FocAudio) {
         self.player = HapticPulsePlayer::new();
-        self.hv_timer = None;
+        self.high_voltage_since = None;
         if self.tone_active {
             let _ = audio.stop_tone();
             self.tone_active = false;
@@ -207,7 +206,7 @@ pub(crate) struct RuntimeMonitors {
 }
 
 impl RuntimeMonitors {
-    pub(crate) fn new(now: TimestampTicks, expected_rate: SampleRate) -> Self {
+    pub(crate) fn new(now: SystemInstant, expected_rate: SampleRate) -> Self {
         let hertz = expected_rate.as_hertz();
         let expected_rate = if !hertz.is_finite() || !(50.0..=5000.0).contains(&hertz) {
             SampleRate::from_hertz(500.0)
@@ -220,11 +219,11 @@ impl RuntimeMonitors {
         }
     }
 
-    pub(crate) fn observe_fault(&mut self, fault: FirmwareFault, now: TimestampTicks) {
+    pub(crate) fn observe_fault(&mut self, fault: FirmwareFault, now: SystemInstant) {
         self.faults.update(fault, now, false);
     }
 
-    pub(crate) fn observe_sample(&mut self, now: TimestampTicks, dt_s: f32) {
+    pub(crate) fn observe_sample(&mut self, now: SystemInstant, dt_s: f32) {
         self.sample_rate.update(VescSeconds::from_seconds(dt_s));
         let _ = self.sample_rate.check(false, now, sample_policy());
     }
@@ -236,7 +235,7 @@ impl RuntimeMonitors {
     pub(crate) fn fault_record_count(&self) -> usize {
         let mut count = 0_usize;
         self.faults
-            .for_each_record_since(TimestampTicks::from_ticks(0), |_| {
+            .for_each_record_since(SystemInstant::from_ticks(0), |_| {
                 count = count.saturating_add(1);
                 true
             });

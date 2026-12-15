@@ -3,7 +3,7 @@
 use core::ops::{Div, Mul};
 
 use crate::battery::Energy;
-use crate::time::SystemTicks;
+use crate::time::TickDuration;
 use crate::{scalar_int_unit, scalar_unit};
 
 scalar_unit!(Voltage, from_volts, as_volts, "volts");
@@ -98,10 +98,10 @@ impl Mul<Current> for Resistance {
     }
 }
 
-impl Mul<SystemTicks> for Power {
+impl Mul<TickDuration> for Power {
     type Output = Energy;
 
-    fn mul(self, rhs: SystemTicks) -> Self::Output {
+    fn mul(self, rhs: TickDuration) -> Self::Output {
         Energy::from_joules(self.as_watts() * rhs.as_vesc_seconds().as_seconds())
     }
 }

@@ -1,7 +1,7 @@
 use super::FloatOutBoyPackageState;
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use vescpkg_rs::MotorTelemetry;
-use vescpkg_rs::prelude::{FirmwareFaultWireCode, TimestampTicks};
+use vescpkg_rs::prelude::{FirmwareFaultWireCode, SystemInstant};
 
 pub(in crate::package) const ALERTS_RESPONSE_CAPACITY: usize = 511;
 pub(super) const IMU_TIMEOUT_ALERT_ID: u8 = 2;
@@ -71,8 +71,8 @@ pub(in crate::package) fn encode_alerts_list<const N: usize>(
     buf: &mut [u8; ALERTS_RESPONSE_CAPACITY],
 ) -> usize {
     let since = match payload {
-        [a, b, c, d, ..] => TimestampTicks::from_ticks(u32::from_be_bytes([*a, *b, *c, *d])),
-        _ => TimestampTicks::from_ticks(0),
+        [a, b, c, d, ..] => SystemInstant::from_ticks(u32::from_be_bytes([*a, *b, *c, *d])),
+        _ => SystemInstant::from_ticks(0),
     };
     let mut response = AlertsScratch::new(buf);
     response.push(FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID);
@@ -97,7 +97,7 @@ pub(in crate::package) fn encode_alerts_list<const N: usize>(
         count = count.saturating_add(1);
         true
     };
-    if since == TimestampTicks::from_ticks(0) {
+    if since == SystemInstant::from_ticks(0) {
         // Refloat treats `since == 0` as "all alerts" (`alert.time > 0`). Using
         // `for_each_record` avoids signed wraparound hiding alerts after 2.485 days.
         history.for_each_record(|record| {

@@ -1,4 +1,4 @@
-use vescpkg_rs::prelude::{Frequency, Ratio, SampleRate, TimestampTicks};
+use vescpkg_rs::prelude::{Frequency, Ratio, SampleRate, SystemInstant};
 
 pub(super) type FrequencyTracker = vescpkg_rs::SampleRateTracker;
 
@@ -13,7 +13,7 @@ pub(super) struct FrequencyTrackers {
 
 impl Default for FrequencyTrackers {
     fn default() -> Self {
-        let epoch = TimestampTicks::from_ticks(0);
+        let epoch = SystemInstant::from_ticks(0);
         Self {
             main: FrequencyTracker::new(
                 crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
@@ -32,8 +32,7 @@ pub(super) struct LatencyTracker {
     latency: f32,
     latency_min: f32,
     excess_ms: f32,
-    last_stamp: u32,
-    first: bool,
+    last_stamp: Option<vescpkg_rs::HighResInstant>,
 }
 
 impl Default for LatencyTracker {
@@ -48,8 +47,7 @@ impl LatencyTracker {
             latency: 0.0,
             latency_min: f32::INFINITY,
             excess_ms: 0.0,
-            last_stamp: 0,
-            first: true,
+            last_stamp: None,
         }
     }
 
@@ -60,27 +58,23 @@ impl LatencyTracker {
     pub(super) fn update(
         &mut self,
         imu_ready: bool,
-        timer_now: vescpkg_rs::TimerInstant,
+        timer_now: vescpkg_rs::HighResInstant,
         dt: vescpkg_rs::VescSeconds,
     ) {
         if !imu_ready {
             self.reset();
             return;
         }
-        let now = timer_now.raw_ticks();
-        if self.first {
-            self.first = false;
-            self.last_stamp = now;
+        let Some(previous) = self.last_stamp.replace(timer_now) else {
             return;
-        }
-        let delta = now.wrapping_sub(self.last_stamp);
+        };
+        let delta = timer_now.wrapping_ticks_since(previous);
         #[expect(
             clippy::as_conversions,
             clippy::cast_precision_loss,
             reason = "hardware vcvt.f32.u32 matches C float delta conversion"
         )]
         let interval = (delta as f32) / TIMER_HZ;
-        self.last_stamp = now;
 
         self.latency += interval - dt.as_seconds();
         if self.latency < self.latency_min {

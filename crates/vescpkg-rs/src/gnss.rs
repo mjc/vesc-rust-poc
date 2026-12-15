@@ -4,7 +4,7 @@
     reason = "error variants document failures"
 )]
 
-use crate::{GnssHdop, Height, Latitude, Longitude, Speed, TimestampTicks};
+use crate::{GnssHdop, Height, Latitude, Longitude, Speed, SystemInstant};
 
 /// Failure returned by the GNSS capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,14 +19,14 @@ impl_error!(GnssError {
 });
 
 /// Owned copy of one firmware GNSS record.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GnssSnapshot {
     latitude: Latitude,
     longitude: Longitude,
     altitude: Height,
     speed: Speed,
     hdop: GnssHdop,
-    last_update: TimestampTicks,
+    last_update: SystemInstant,
     milliseconds_today: i32,
     year: i8,
     month: i8,
@@ -41,7 +41,7 @@ impl GnssSnapshot {
             altitude: Height::from_meters(data.height),
             speed: Speed::from_meters_per_second(data.speed),
             hdop: GnssHdop::from_unitless(data.hdop),
-            last_update: TimestampTicks::from_ticks(data.last_update),
+            last_update: SystemInstant::from_ticks(data.last_update),
             milliseconds_today: data.ms_today,
             year: data.yy,
             month: data.mo,
@@ -74,10 +74,20 @@ impl GnssSnapshot {
     pub const fn hdop(self) -> GnssHdop {
         self.hdop
     }
-    /// Return the firmware update timestamp.
+    /// Return the raw firmware update timestamp, including the zero sentinel.
     #[must_use]
-    pub const fn last_update(self) -> TimestampTicks {
+    pub const fn last_update(self) -> SystemInstant {
         self.last_update
+    }
+    /// Return the acquisition time when the GNSS record has an update.
+    /// A zero timestamp is indistinguishable from an uninitialized record,
+    /// even if the update arrived exactly at counter rollover.
+    #[must_use]
+    pub const fn sample_time(self) -> crate::SampleTime {
+        match self.last_update.as_ticks() {
+            0 => crate::SampleTime::Unavailable,
+            _ => crate::SampleTime::Acquired(self.last_update),
+        }
     }
     /// Return milliseconds since midnight in the firmware date record.
     #[must_use]
@@ -135,5 +145,49 @@ impl crate::test_support::FirmwareTest {
     #[must_use]
     pub fn gnss(&self) -> Gnss {
         Gnss::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SampleTime;
+
+    #[test]
+    fn gnss_requires_an_update_before_reporting_acquisition_time() {
+        let mut record = vescpkg_rs_sys::raw::GnssData {
+            lat: 0.0,
+            lon: 0.0,
+            height: 0.0,
+            speed: 0.0,
+            hdop: 0.0,
+            ms_today: 0,
+            yy: 0,
+            mo: 0,
+            dd: 0,
+            last_update: 0,
+        };
+
+        let initial = GnssSnapshot::from_raw(record);
+        assert_eq!(initial.sample_time(), SampleTime::Unavailable);
+        assert_eq!(
+            initial
+                .sample_time()
+                .acquisition_age(SystemInstant::from_ticks(1)),
+            None
+        );
+
+        record.last_update = u32::MAX;
+        let updated = GnssSnapshot::from_raw(record);
+        assert_eq!(
+            updated.sample_time(),
+            SampleTime::Acquired(SystemInstant::from_ticks(u32::MAX))
+        );
+        assert_eq!(
+            updated
+                .sample_time()
+                .acquisition_age(SystemInstant::from_ticks(0)),
+            Some(crate::TickDuration::from_ticks(1))
+        );
     }
 }

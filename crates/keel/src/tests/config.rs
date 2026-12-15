@@ -1,5 +1,69 @@
 use super::*;
 
+fn terminal_status(
+    fw: &vescpkg_rs::test_support::FirmwareTest,
+    package: &vescpkg_rs::test_support::TestPackage<Keel>,
+) -> alloc::string::String {
+    assert!(package.dispatch_terminal(&[c"status"]));
+    let mut buf = [0_u8; 256];
+    let len = fw.copy_last_log(&mut buf);
+    alloc::string::String::from_utf8_lossy(&buf[..len]).into_owned()
+}
+
+fn assert_persistence_and_terminal(
+    fw: &vescpkg_rs::test_support::FirmwareTest,
+    package: &vescpkg_rs::test_support::TestPackage<Keel>,
+    expected_status: ConfigPersistenceStatus,
+    expected_name: &str,
+    expected_revision: u32,
+    expected_saved: Option<u32>,
+) {
+    let reply = package
+        .dispatch_app_data(b"KEEL\x02\x0d")
+        .expect("persistence reply");
+    let bytes = reply.as_bytes().expect("status bytes");
+    assert_eq!(bytes[7], expected_status as u8);
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        expected_revision
+    );
+    assert_eq!(bytes[12], u8::from(expected_saved.is_some()));
+    assert_eq!(
+        u32::from_le_bytes(bytes[13..17].try_into().unwrap()),
+        expected_saved.unwrap_or_default()
+    );
+    let term = terminal_status(fw, package);
+    assert!(
+        term.contains(&alloc::format!(
+            "persistence={expected_name} config_revision={expected_revision}"
+        )),
+        "{term}"
+    );
+    match expected_saved {
+        Some(saved) => assert!(
+            term.contains(&alloc::format!("saved_revision={saved}")),
+            "{term}"
+        ),
+        None => assert!(term.contains("saved_revision=unknown"), "{term}"),
+    }
+}
+
+fn config_write_request(drive_a: f32, charge_a: f32) -> [u8; 56] {
+    let mut request = [0; 56];
+    request[..6].copy_from_slice(b"KEEL\x02\x0b");
+    request[6] = 0;
+    for (index, value) in [
+        0.133_f32, 0.628, 80.0, 0.015, 0.0, drive_a, 35.0, 22.0, charge_a, 45.0, 66.0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        request[8 + index * 4..12 + index * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    request[52..54].copy_from_slice(&15_u16.to_le_bytes());
+    request
+}
+
 #[test]
 fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
     use vescpkg_rs::test_support::FirmwareTest;
@@ -17,16 +81,7 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
     );
     assert!(worker.step().is_some());
 
-    let mut request = [0; 56];
-    request[..6].copy_from_slice(b"KEEL\x02\x0b");
-    request[6] = 0;
-    let values = [
-        0.133_f32, 0.628, 80.0, 0.015, 0.0, 41.0, 35.0, 22.0, 0.0, 45.0, 66.0,
-    ];
-    for (index, value) in values.into_iter().enumerate() {
-        request[8 + index * 4..12 + index * 4].copy_from_slice(&value.to_le_bytes());
-    }
-    request[52..54].copy_from_slice(&15_u16.to_le_bytes());
+    let mut request = config_write_request(41.0, 0.0);
     let accepted_reply = package
         .dispatch_app_data(&request)
         .expect("production app-data callback");
@@ -40,6 +95,15 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
         .expect("second production config edit");
     assert_eq!(second_edit.as_bytes().expect("config reply")[6], 1);
 
+    assert_persistence_and_terminal(
+        &fw,
+        &package,
+        ConfigPersistenceStatus::Pending,
+        "pending",
+        3,
+        None,
+    );
+
     let cached_config = package
         .current_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>()
         .expect("cached custom config");
@@ -49,14 +113,14 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
 
     fw.set_clock_ticks(40);
     assert!(worker.step().is_some());
-    let saved_reply = package
-        .dispatch_app_data(b"KEEL\x02\x0d")
-        .expect("persistence reply");
-    let saved = saved_reply.as_bytes().expect("status bytes");
-    assert_eq!(saved[7], ConfigPersistenceStatus::Saved as u8);
-    assert_eq!(u32::from_le_bytes(saved[8..12].try_into().unwrap()), 3);
-    assert_eq!(saved[12], 1);
-    assert_eq!(u32::from_le_bytes(saved[13..17].try_into().unwrap()), 3);
+    assert_persistence_and_terminal(
+        &fw,
+        &package,
+        ConfigPersistenceStatus::Saved,
+        "saved",
+        3,
+        Some(3),
+    );
 
     request[28..32].copy_from_slice(&43.0_f32.to_le_bytes());
     let third_edit = package
@@ -66,25 +130,25 @@ fn zero_charge_app_data_edit_persists_through_worker_and_package_restart() {
     fw.fail_eeprom_write_after(0);
     fw.set_clock_ticks(60);
     assert!(worker.step().is_some());
-    let failed_reply = package
-        .dispatch_app_data(b"KEEL\x02\x0d")
-        .expect("failed persistence reply");
-    let failed = failed_reply.as_bytes().expect("status bytes");
-    assert_eq!(failed[7], ConfigPersistenceStatus::Failed as u8);
-    assert_eq!(u32::from_le_bytes(failed[8..12].try_into().unwrap()), 4);
-    assert_eq!(failed[12], 1);
-    assert_eq!(u32::from_le_bytes(failed[13..17].try_into().unwrap()), 3);
+    assert_persistence_and_terminal(
+        &fw,
+        &package,
+        ConfigPersistenceStatus::Failed,
+        "failed",
+        4,
+        Some(3),
+    );
 
     fw.set_clock_ticks(80);
     assert!(worker.step().is_some());
-    let retried_reply = package
-        .dispatch_app_data(b"KEEL\x02\x0d")
-        .expect("retried persistence reply");
-    let retried = retried_reply.as_bytes().expect("status bytes");
-    assert_eq!(retried[7], ConfigPersistenceStatus::Saved as u8);
-    assert_eq!(u32::from_le_bytes(retried[8..12].try_into().unwrap()), 4);
-    assert_eq!(retried[12], 1);
-    assert_eq!(u32::from_le_bytes(retried[13..17].try_into().unwrap()), 4);
+    assert_persistence_and_terminal(
+        &fw,
+        &package,
+        ConfigPersistenceStatus::Saved,
+        "saved",
+        4,
+        Some(4),
+    );
 
     let restored =
         fw.with_effects(|effects| config_store::load_or_calibrate(*fw.firmware(), effects));
@@ -135,7 +199,7 @@ fn deferred_eeprom_persist_waits_until_stationary_and_retries_failures() {
 #[test]
 fn config_read_write_is_atomic_and_ram_only() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+    let t = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
     let before = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
     assert_eq!(&before[..7], b"KEEL\x02\x0a\x01");
     let mut req = [0; 56];
@@ -175,7 +239,7 @@ fn config_read_write_is_atomic_and_ram_only() {
     rig.arm();
     rig.run(55, Pads::Released);
     rig.run(85, Pads::Both);
-    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+    let t = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
     let armed = rig.session.packet(b"KEEL\x02\x0a", t, &rig.motor).unwrap();
     assert_eq!(&armed[54..], &[0; 10]);
     let mut write = req;
@@ -242,7 +306,6 @@ fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
     let generation_before = rig.session.generation;
     let revision_before = rig.session.config_revision;
     let challenge_before = rig.session.challenge_token();
-    let timer_before = rig.session.challenge_timer();
     let persistence_revision_before = rig.session.eeprom_persist.requested_revision();
     let persistence_status_before = rig.session.eeprom_persist.status();
 
@@ -268,7 +331,6 @@ fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
     assert_eq!(rig.session.generation, generation_before);
     assert_eq!(rig.session.config_revision, revision_before);
     assert_eq!(rig.session.challenge_token(), challenge_before);
-    assert_eq!(rig.session.challenge_timer(), timer_before);
     assert_eq!(
         rig.session.eeprom_persist.requested_revision(),
         persistence_revision_before
@@ -308,7 +370,6 @@ fn accepted_app_data_edit_updates_settings_image_revision_and_persistence_once()
     assert_eq!(rig.session.generation, generation.wrapping_add(1));
     assert_eq!(rig.session.config_revision, revision.wrapping_add(1));
     assert_eq!(rig.session.challenge_token(), None);
-    assert_eq!(rig.session.challenge_timer(), None);
     assert_eq!(rig.session.settings.drive_a().to_bits(), 54.0_f32.to_bits());
     assert_ne!(
         rig.session.vesc_tool_config.as_bytes(),
@@ -344,7 +405,6 @@ fn app_data_edit_while_driving_is_rejected_without_state_changes() {
     let generation_before = rig.session.generation;
     let revision_before = rig.session.config_revision;
     let challenge_before = rig.session.challenge_token();
-    let timer_before = rig.session.challenge_timer();
     let persistence_revision_before = rig.session.eeprom_persist.requested_revision();
     let persistence_status_before = rig.session.eeprom_persist.status();
     let mut request = [0; 56];
@@ -369,7 +429,6 @@ fn app_data_edit_while_driving_is_rejected_without_state_changes() {
     assert_eq!(rig.session.generation, generation_before);
     assert_eq!(rig.session.config_revision, revision_before);
     assert_eq!(rig.session.challenge_token(), challenge_before);
-    assert_eq!(rig.session.challenge_timer(), timer_before);
     assert_eq!(
         rig.session.eeprom_persist.requested_revision(),
         persistence_revision_before
@@ -415,7 +474,7 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
     let reply = session
         .packet(
             b"KEEL\x02\x0d",
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
             &Recorder::default(),
         )
         .expect("persistence status reply");
@@ -428,7 +487,7 @@ fn configuration_persistence_distinguishes_unsaved_and_saved_revisions() {
 #[test]
 fn config_write_invalidates_challenge_and_reload_resets_defaults() {
     let mut rig = Rig::default();
-    let t = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+    let t = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
     let status = rig.session.packet(b"KEEL\x02\x00", t, &rig.motor).unwrap();
     let mut write = [0; 56];
     write[..6].copy_from_slice(b"KEEL\x02\x0b");
@@ -517,4 +576,108 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
         config.board(),
     );
     assert!(matches!(protection, Protection::Blocked));
+}
+
+#[test]
+fn driving_rejects_app_data_and_custom_config_edits_and_defers_eeprom_write() {
+    use vescpkg_rs::test_support::FirmwareTest;
+
+    let fw = FirmwareTest::new();
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel");
+    let mut worker = package.worker::<Worker>().expect("start worker");
+
+    fw.set_clock_ticks(20);
+    assert!(
+        package
+            .imu_read::<Sample>(pitch_rate_imu_sample())
+            .is_some()
+    );
+    assert!(worker.step().is_some());
+
+    // Queue an idle RAM edit first so persistence is pending before driving begins.
+    let request = config_write_request(41.0, 6.0);
+    assert_eq!(
+        package
+            .dispatch_app_data(&request)
+            .expect("idle config edit")
+            .as_bytes()
+            .expect("reply")[6],
+        1
+    );
+    let writes_before_driving = fw.eeprom_write_count();
+
+    package
+        .with_state_mut(|session| {
+            session.control = ControlState::Driving {
+                mode: ArmedMode::Ride,
+                command: Command {
+                    time: SystemInstant::from_ticks(20),
+                    issued: Current::from_amps(4.0),
+                },
+            };
+        })
+        .expect("enter driving state");
+
+    fw.set_clock_ticks(40);
+    assert!(worker.step().is_some());
+    assert_eq!(fw.eeprom_write_count(), writes_before_driving);
+
+    let mut driving_req = request;
+    driving_req[28..32].copy_from_slice(&49.0_f32.to_le_bytes());
+    let app_reject = package
+        .dispatch_app_data(&driving_req)
+        .expect("driving config reject reply");
+    assert_eq!(app_reject.as_bytes().expect("reply")[6], 0);
+
+    let mut candidate_bytes =
+        package.current_custom_config::<config_store::KeelCustomConfig, { config_store::VESC_TOOL_CONFIG_LEN }>().unwrap();
+    let mut parsed_candidate = config_store::decode_vesc_tool_config(&candidate_bytes).unwrap();
+    parsed_candidate = settings::KeelSettings::parse_stored(
+        parsed_candidate.board().to_raw(),
+        settings::RawElectricalLimits {
+            drive_a: 49.0,
+            brake_a: parsed_candidate.brake_a(),
+            discharge_a: parsed_candidate.discharge_a(),
+            charge_a: parsed_candidate.charge_a(),
+            min_v: parsed_candidate.min_v(),
+            max_v: parsed_candidate.max_v(),
+        },
+        parsed_candidate.resistance_ohm(),
+    )
+    .unwrap();
+    candidate_bytes = config_store::encode_vesc_tool_config(parsed_candidate);
+    assert_eq!(
+        package.dispatch_custom_config_set(&candidate_bytes),
+        Some(false)
+    );
+
+    let still_pending = package
+        .dispatch_app_data(b"KEEL\x02\x0d")
+        .expect("pending persistence while driving");
+    let status = still_pending.as_bytes().expect("bytes");
+    assert_eq!(status[7], ConfigPersistenceStatus::Pending as u8);
+    assert_eq!(u32::from_le_bytes(status[8..12].try_into().unwrap()), 2);
+    assert_eq!(
+        package.with_state(|s| s.settings.drive_a().to_bits()),
+        Some(41.0_f32.to_bits())
+    );
+
+    let stopped = package
+        .dispatch_app_data(b"KEEL\x02\x03")
+        .expect("stop packet accepted");
+    let stop_bytes = stopped.as_bytes().expect("stop reply");
+    assert_eq!(stop_bytes[5], 1);
+    assert_eq!(stop_bytes[6], 0);
+    fw.set_clock_ticks(60);
+    assert!(worker.step().is_some());
+    assert!(fw.eeprom_write_count() > writes_before_driving);
+    let saved = package
+        .dispatch_app_data(b"KEEL\x02\x0d")
+        .expect("saved after stopping");
+    assert_eq!(
+        saved.as_bytes().expect("bytes")[7],
+        ConfigPersistenceStatus::Saved as u8
+    );
 }

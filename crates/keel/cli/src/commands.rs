@@ -6,8 +6,9 @@ use serde_json::json;
 
 use crate::cli::{Command, ConfigArgs, StatusArgs, TimingArgs, TraceArgs};
 use crate::protocol::{
-    Config, PersistenceStatus, decode_config, decode_config_persistence, decode_diagnostics,
-    decode_status, decode_timing, empty_request, encode_config_write, format_status, format_timing,
+    Config, PersistenceDurability, PersistenceReadback, config_persistence_readback, decode_config,
+    decode_diagnostics, decode_status, decode_timing, empty_request, encode_config_write,
+    format_status, format_timing,
 };
 use crate::trace::download_and_save_trace;
 
@@ -104,12 +105,12 @@ pub fn run_config(
 
     if args.json {
         let persistence_json = match persistence {
-            Some(p) => json!({
-                "status": p.name,
+            PersistenceDurability::Known(p) => json!({
+                "status": p.label(),
                 "generation": p.generation,
                 "saved_generation": p.saved_generation,
             }),
-            None => json!({
+            PersistenceDurability::Unknown => json!({
                 "status": "unknown",
                 "generation": serde_json::Value::Null,
                 "saved_generation": serde_json::Value::Null,
@@ -134,15 +135,7 @@ pub fn run_config(
         });
         write_json_line(stdout, &payload)
     } else {
-        let (persistence_name, generation, saved_generation) = match persistence {
-            Some(p) => (
-                p.name,
-                p.generation.to_string(),
-                p.saved_generation
-                    .map_or_else(|| "unknown".to_owned(), |value| value.to_string()),
-            ),
-            None => ("unknown", "unknown".to_owned(), "unknown".to_owned()),
-        };
+        let (persistence_name, generation, saved_generation) = persistence.display_fields();
         writeln!(
             stdout,
             "Keel config: eq_mode={} values={:?} pole_pairs={} persistence={} generation={} saved_generation={}",
@@ -252,12 +245,14 @@ fn write_and_verify_config(exchange: &mut impl KeelExchange, config: Config) -> 
     Ok(())
 }
 
-fn read_persistence(exchange: &mut impl KeelExchange) -> Result<Option<PersistenceStatus>, String> {
+fn read_persistence(exchange: &mut impl KeelExchange) -> Result<PersistenceDurability, String> {
     match exchange.exchange_optional(&empty_request(13))? {
-        Some(reply) => decode_config_persistence(&reply)
-            .map(Some)
-            .map_err(|error| error.to_string()),
-        None => Ok(None),
+        Some(reply) => match config_persistence_readback(Ok(reply)) {
+            PersistenceReadback::Known(status) => Ok(PersistenceDurability::Known(status)),
+            PersistenceReadback::Invalid(error) => Err(error.to_string()),
+            PersistenceReadback::Unavailable => Ok(PersistenceDurability::Unknown),
+        },
+        None => Ok(PersistenceDurability::Unknown),
     }
 }
 

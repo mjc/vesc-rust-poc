@@ -10,7 +10,7 @@ use crate::protocol::{
 };
 use vescpkg_rs::prelude::{
     AmpHoursCharged, AmpHoursDischarged, BatteryLevel, BatteryVoltage, FirmwareFault,
-    FirmwareFaultWireCode, OdometerMeters, SignedRatio, TimestampTicks, TripDistance,
+    FirmwareFaultWireCode, OdometerMeters, SignedRatio, SystemInstant, TripDistance,
     WattHoursCharged, WattHoursDischarged,
 };
 use vescpkg_rs::{DataRecorderFlags, MotorTelemetry};
@@ -39,7 +39,7 @@ impl RealtimeHeaderSnapshot {
     fn into_header(
         self,
         payloads: &FloatOutBoyAllDataPayloads,
-        timestamp: TimestampTicks,
+        timestamp: SystemInstant,
     ) -> FloatOutBoyRealtimeDataHeader {
         FloatOutBoyRealtimeDataHeader::new(
             timestamp,
@@ -234,7 +234,7 @@ pub(in crate::package) fn reply_legacy_realtime_data(
 pub(in crate::package) fn reply_realtime_data(
     mut snapshot: RealtimeDataSnapshot,
     telemetry: RealtimeTelemetrySnapshot,
-    timestamp: TimestampTicks,
+    timestamp: SystemInstant,
     reply: &mut impl FnMut(&[u8]) -> bool,
 ) -> bool {
     snapshot
@@ -264,7 +264,7 @@ pub(in crate::package) fn reply_realtime_selected(
     mut snapshot: RealtimeSelectedSnapshot,
     telemetry: RuntimeAllDataTelemetrySnapshot,
     gnss: Option<vescpkg_rs::GnssSnapshot>,
-    timestamp: TimestampTicks,
+    timestamp: SystemInstant,
     reply: &mut impl FnMut(&[u8]) -> bool,
 ) -> bool {
     telemetry.apply_in_place(&mut snapshot.all_data_payloads);

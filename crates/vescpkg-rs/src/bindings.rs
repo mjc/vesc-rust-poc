@@ -360,17 +360,15 @@ impl AppDataBindings for RealBindings {
         true
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "fallback tick conversion matches ChibiOS 10 kHz systime_t range"
-    )]
     fn system_time_ticks(&self) -> u32 {
         // SAFETY: `system_time_ticks` takes no pointers and reads the
         // firmware's monotonic tick counter through `VESC_IF`, falling back to
         // `system_time()` on pre-6.06 tables where `system_time_ticks` is absent.
-        unsafe { crate::ffi::system_time_ticks() }
-            .unwrap_or_else(|| (self.system_time_seconds() * 10_000.0) as u32)
+        unsafe { crate::ffi::system_time_ticks() }.unwrap_or_else(|| {
+            crate::VescSeconds::from_seconds(self.system_time_seconds())
+                .saturating_to_ticks()
+                .as_ticks()
+        })
     }
 
     fn system_time_seconds(&self) -> f32 {

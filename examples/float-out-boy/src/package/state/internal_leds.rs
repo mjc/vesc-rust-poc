@@ -2,7 +2,7 @@ use crate::leds::{
     FloatOutBoyHardwareLedsConfig, FloatOutBoyLedPin, FloatOutBoyLedRenderer,
     FloatOutBoyLedTravelDirection, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
 };
-use vescpkg_rs::{MotorTelemetry, TimestampTicks};
+use vescpkg_rs::{MotorTelemetry, SystemInstant, TickDuration};
 
 use super::FloatOutBoyPackageState;
 
@@ -17,12 +17,8 @@ mod driver;
 mod hardware;
 
 use driver::FloatOutBoyInternalLedDriver;
-use vescpkg_rs::WrappingTimer;
-use vescpkg_rs::prelude::VescSeconds;
 
-const CONFIRMATION_COOLDOWN: VescSeconds = VescSeconds::from_seconds(0.8);
-// Half the wrapping u32 tick span so out-of-order timestamps cannot masquerade as elapsed time.
-const MAX_FORWARD_CONFIRMATION_TICKS: u32 = 0x7FFF_FFFF;
+const CONFIRMATION_COOLDOWN: TickDuration = TickDuration::saturating_from_millis(800);
 
 #[cfg(not(target_arch = "arm"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,30 +54,29 @@ enum LedRefresh {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ConfirmationCooldown {
     Ready,
-    Active(WrappingTimer),
+    Active(SystemInstant),
 }
 
 impl ConfirmationCooldown {
-    fn from_pending(pending: Option<TimestampTicks>, now: TimestampTicks) -> Self {
+    fn from_pending(pending: Option<SystemInstant>, now: SystemInstant) -> Self {
         let mut cooldown = match pending {
             None => Self::Ready,
-            Some(timestamp) => Self::Active(WrappingTimer::started_at(timestamp)),
+            Some(timestamp) => Self::Active(timestamp),
         };
         cooldown.expire(now);
         cooldown
     }
 
-    fn can_trigger(self, now: TimestampTicks) -> bool {
+    fn can_trigger(self, now: SystemInstant) -> bool {
         match self {
             Self::Ready => true,
-            Self::Active(timer) => {
-                timer.older_than(now, CONFIRMATION_COOLDOWN)
-                    && timer.elapsed(now).as_ticks() <= MAX_FORWARD_CONFIRMATION_TICKS
-            }
+            Self::Active(timer) => now
+                .checked_duration_since(timer)
+                .is_some_and(|elapsed| elapsed > CONFIRMATION_COOLDOWN),
         }
     }
 
-    fn expire(&mut self, now: TimestampTicks) {
+    fn expire(&mut self, now: SystemInstant) {
         if self.can_trigger(now) {
             *self = Self::Ready;
         }
@@ -98,12 +93,11 @@ pub(super) struct FloatOutBoyInternalLedRuntime {
 }
 
 impl FloatOutBoyInternalLedRuntime {
-    fn start_confirmation(&mut self, timestamp: TimestampTicks) {
+    fn start_confirmation(&mut self, timestamp: SystemInstant) {
         if self.confirmation_cooldown.can_trigger(timestamp) {
-            self.confirmation_cooldown =
-                ConfirmationCooldown::Active(WrappingTimer::started_at(timestamp));
+            self.confirmation_cooldown = ConfirmationCooldown::Active(timestamp);
             self.renderer
-                .force_confirmation(timestamp.as_vesc_seconds().as_seconds());
+                .force_confirmation(timestamp.since_wrap().as_vesc_seconds().as_seconds());
         }
     }
 }
@@ -126,7 +120,7 @@ impl FloatOutBoyPackageState {
         self.internal_led_confirmation_cooldown = Some(
             self.internal_led_confirmation_pending
                 .map_or(ConfirmationCooldown::Ready, |timestamp| {
-                    ConfirmationCooldown::Active(WrappingTimer::started_at(timestamp))
+                    ConfirmationCooldown::Active(timestamp)
                 }),
         );
     }
@@ -148,16 +142,15 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    pub(crate) fn start_internal_led_confirmation(&mut self, system_time_ticks: TimestampTicks) {
+    pub(crate) fn start_internal_led_confirmation(&mut self, system_time_ticks: SystemInstant) {
         if self.internal_led_refresh_pending {
             let cooldown_elapsed = self
                 .internal_led_confirmation_cooldown
                 .is_none_or(|cooldown| cooldown.can_trigger(system_time_ticks));
             if cooldown_elapsed {
                 self.internal_led_confirmation_pending = Some(system_time_ticks);
-                self.internal_led_confirmation_cooldown = Some(ConfirmationCooldown::Active(
-                    WrappingTimer::started_at(system_time_ticks),
-                ));
+                self.internal_led_confirmation_cooldown =
+                    Some(ConfirmationCooldown::Active(system_time_ticks));
             }
             return;
         }
@@ -166,9 +159,7 @@ impl FloatOutBoyPackageState {
                 Some(cooldown) => {
                     if cooldown.can_trigger(system_time_ticks) {
                         self.internal_led_confirmation_pending = Some(system_time_ticks);
-                        *cooldown = ConfirmationCooldown::Active(WrappingTimer::started_at(
-                            system_time_ticks,
-                        ));
+                        *cooldown = ConfirmationCooldown::Active(system_time_ticks);
                     }
                 }
                 None => {
@@ -208,7 +199,7 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn prepare_internal_led_tick(
         &mut self,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
     ) -> FloatOutBoyInternalLedTick {
         if let Some(runtime) = self.internal_leds_mut() {
             runtime.confirmation_cooldown.expire(system_time_ticks);
@@ -335,7 +326,7 @@ impl FloatOutBoyPackageState {
             .map(|runtime| runtime.renderer.confirmation_start)
             .or_else(|| {
                 self.internal_led_confirmation_pending
-                    .map(|timestamp| timestamp.as_vesc_seconds().as_seconds())
+                    .map(|timestamp| timestamp.since_wrap().as_vesc_seconds().as_seconds())
             })
     }
 }
@@ -346,8 +337,8 @@ mod tests;
 pub(crate) struct FloatOutBoyInternalLedTick {
     runtime: Option<RuntimeAllocation>,
     refresh: LedRefresh,
-    confirmation: Option<TimestampTicks>,
-    prepared_at: TimestampTicks,
+    confirmation: Option<SystemInstant>,
+    prepared_at: SystemInstant,
     ride_state: crate::protocol::FloatOutBoyRideState,
     footpad: crate::protocol::FloatOutBoyFootpadState,
     pitch: vescpkg_rs::prelude::Angle,

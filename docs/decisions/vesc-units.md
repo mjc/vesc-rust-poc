@@ -26,10 +26,25 @@ conversion belongs in `vesc-protocol`.
 
 - `no_std`, no `alloc` unless proven necessary
 - Default features do not enable `std`, `alloc`, or `uom`
-- Use `fugit` for VESC system tick duration/instant modeling
+- Use `fugit` for `TickDuration`. Keep `SystemInstant` unordered because its counter wraps.
 - Use explicit named accessors; do not add `From<Unit> for f32`
 - No dependency on host-only `cargo-vescpkg`
 - Keep VESC-specific meaning out of the units crate
+
+## Time boundaries
+
+Use `vescpkg_rs::time` for firmware timing. Store a `SystemInstant` to start
+or restart a timer. Compare the elapsed `TickDuration` directly to a budget.
+For a known start, `now.wrapping_duration_since(start)` covers one wrap.
+For events that may arrive out of order, `now.checked_duration_since(start)`
+accepts forward differences shorter than half the counter range.
+
+`Duration::from(ticks)` is exact. `TickDuration::checked_from_duration` rejects
+partial ticks and overflow. Firmware timeout fields use `VescSeconds` and
+explicitly truncate to ticks when compared with a system clock interval.
+High-resolution elapsed time comes from the firmware timer. Host deadlines
+use `std::time::Instant`, and the simulator integrates with `mechanics::Seconds`
+to retain double precision.
 
 ## Status
 

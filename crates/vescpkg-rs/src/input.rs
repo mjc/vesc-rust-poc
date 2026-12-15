@@ -2,19 +2,19 @@
 
 #![allow(deprecated)]
 
-use crate::{JoystickY, PpmAge, PpmInput, RemoteAge, SignedRatio, VescSeconds};
+use crate::{JoystickY, PpmInput, SignedRatio, VescSeconds};
 
 /// Latest UART remote input used by package control loops.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RemoteInput {
     joystick_y: JoystickY,
-    age: RemoteAge,
+    age: VescSeconds,
 }
 
 impl RemoteInput {
     /// Build a typed UART remote sample.
     #[must_use]
-    pub const fn new(joystick_y: JoystickY, age: RemoteAge) -> Self {
+    pub const fn new(joystick_y: JoystickY, age: VescSeconds) -> Self {
         Self { joystick_y, age }
     }
 
@@ -26,7 +26,7 @@ impl RemoteInput {
 
     /// Return the sample age.
     #[must_use]
-    pub const fn age(self) -> RemoteAge {
+    pub const fn age(self) -> VescSeconds {
         self.age
     }
 }
@@ -55,7 +55,7 @@ impl ControllerInput {
 
     /// Return the latest decoded PPM input and its age.
     #[must_use]
-    pub fn ppm(&self) -> (PpmInput, PpmAge) {
+    pub fn ppm(&self) -> (PpmInput, VescSeconds) {
         // C map: Float Out Boy reads these VESC slots in
         // `third_party/float-out-boy/src/remote.c:39-42`.
         // SAFETY: `get_ppm` and `get_ppm_age` take no pointers and read scalar
@@ -64,7 +64,7 @@ impl ControllerInput {
         let (value, age) = input.unwrap_or((0.0, f32::INFINITY));
         (
             PpmInput::new(firmware_ratio(value)),
-            PpmAge::new(VescSeconds::from_seconds(age.max(0.0))),
+            VescSeconds::from_seconds(age.max(0.0)),
         )
     }
 
@@ -87,7 +87,7 @@ impl ControllerInput {
             .map_or((0.0, f32::INFINITY), |remote| (remote.js_y, remote.age_s));
         RemoteInput::new(
             JoystickY::new(firmware_ratio(joystick_y)),
-            RemoteAge::new(VescSeconds::from_seconds(age.max(0.0))),
+            VescSeconds::from_seconds(age.max(0.0)),
         )
     }
 }

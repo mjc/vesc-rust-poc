@@ -3,7 +3,7 @@ use crate::control::{
     OutputFailed,
 };
 use crate::{
-    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks,
+    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemInstant, Temperature, TickDuration,
     VescSeconds, Voltage, config_store, settings, timing, trace,
 };
 use keel_core::lifecycle::{Decision, Frame, Protection, Stop};
@@ -55,27 +55,17 @@ pub struct Session {
     pub(crate) imu_signal: Option<vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum ConfigPersistenceStatus {
-    Saved = 0,
-    Pending = 1,
-    Writing = 2,
-    WritingWithPending = 3,
-    Failed = 4,
-    Unsaved = 5,
+pub(crate) type ConfigPersistenceStatus = keel_protocol::PersistenceState;
+
+pub(crate) struct PendingConfigWrite {
+    settings: settings::KeelSettings,
+    revision: u32,
+    token: vescpkg_rs::WriteToken,
 }
 
-impl ConfigPersistenceStatus {
-    pub(crate) const fn wire_code(self) -> u8 {
-        match self {
-            Self::Saved => 0,
-            Self::Pending => 1,
-            Self::Writing => 2,
-            Self::WritingWithPending => 3,
-            Self::Failed => 4,
-            Self::Unsaved => 5,
-        }
+impl PendingConfigWrite {
+    pub(crate) const fn settings(&self) -> settings::KeelSettings {
+        self.settings
     }
 }
 
@@ -175,16 +165,30 @@ impl Session {
         self.fault_events = fault_events;
     }
 
-    pub(crate) fn record_persistence_result(
+    pub(crate) fn begin_config_save(&mut self) -> Option<PendingConfigWrite> {
+        self.eeprom_persist.retry_failed();
+        match self.eeprom_persist.begin_pending() {
+            vescpkg_rs::BeginWrite::Started {
+                value: (settings, revision),
+                token,
+            } => Some(PendingConfigWrite {
+                settings,
+                revision,
+                token,
+            }),
+            vescpkg_rs::BeginWrite::Blocked(_) => None,
+        }
+    }
+
+    pub(crate) fn finish_config_save(
         &mut self,
-        token: vescpkg_rs::WriteToken,
-        saved_revision: u32,
+        write: PendingConfigWrite,
         outcome: vescpkg_rs::WriteOutcome,
     ) {
-        if self.eeprom_persist.finish(token, outcome).is_ok()
+        if self.eeprom_persist.finish(write.token, outcome).is_ok()
             && outcome == vescpkg_rs::WriteOutcome::Stored
         {
-            self.saved_config_revision = Some(saved_revision);
+            self.saved_config_revision = Some(write.revision);
         }
     }
 
@@ -193,7 +197,7 @@ impl Session {
         reading: Reading,
         fault: vescpkg_rs::FirmwareFault,
         attitude: vescpkg_rs::CentripetalAttitude,
-        now: TimestampTicks,
+        now: SystemInstant,
         motor: &impl Output,
     ) {
         if self.generation != reading.config_generation {
@@ -333,11 +337,11 @@ impl Session {
         self.reset_active_state(ControlState::default());
     }
 
-    pub(crate) fn watchdog_at(&mut self, time: TimestampTicks, motor: &impl Output) {
+    pub(crate) fn watchdog_at(&mut self, time: SystemInstant, motor: &impl Output) {
         let (limit, command) = match self.control {
             ControlState::Disarmed { .. } => return,
-            ControlState::ArmedIdle { .. } => (SystemTicks::from_ticks(30), None),
-            ControlState::Driving { command, .. } => (SystemTicks::from_ticks(100), Some(command)),
+            ControlState::ArmedIdle { .. } => (TickDuration::from_ticks(30), None),
+            ControlState::Driving { command, .. } => (TickDuration::from_ticks(100), Some(command)),
         };
         self.timing.stop = if self
             .reading
@@ -353,14 +357,14 @@ impl Session {
     }
 
     #[cfg(test)]
-    pub(crate) fn publish(&mut self, reading: Reading, time: TimestampTicks, motor: &impl Output) {
+    pub(crate) fn publish(&mut self, reading: Reading, time: SystemInstant, motor: &impl Output) {
         self.publish_at(reading, time, motor);
     }
 
     pub(crate) fn publish_at(
         &mut self,
         reading: Reading,
-        time: TimestampTicks,
+        time: SystemInstant,
         motor: &impl Output,
     ) {
         if reading.config_generation != self.generation {
@@ -397,7 +401,7 @@ impl Session {
         &mut self,
         job: &Job,
         result: Decision,
-        time: TimestampTicks,
+        time: SystemInstant,
         elapsed: VescSeconds,
         diagnostics: Diagnostics,
         motor: &impl Output,
@@ -447,18 +451,18 @@ impl Session {
     fn classify_completion(
         &mut self,
         active: &ActiveJob<'_>,
-        age: SystemTicks,
+        age: TickDuration,
         protection: Protection,
     ) -> Completion {
         let current = active.count() == self.count;
         if !current {
             return Completion::Superseded;
         }
-        if age <= SystemTicks::from_ticks(15) {
+        if age <= TickDuration::from_ticks(15) {
             return Completion::Current;
         }
         if active.motion == Motion::Driving
-            && age <= SystemTicks::from_ticks(80)
+            && age <= TickDuration::from_ticks(80)
             && self.late_timing_faults < 2
         {
             self.late_timing_faults = self.late_timing_faults.saturating_add(1);
@@ -475,7 +479,7 @@ impl Session {
         &mut self,
         active: &ActiveJob<'_>,
         result: Decision,
-        time: TimestampTicks,
+        time: SystemInstant,
         motor: &impl Output,
     ) {
         let mode = active.mode;

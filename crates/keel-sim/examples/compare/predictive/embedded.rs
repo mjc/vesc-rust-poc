@@ -118,7 +118,7 @@ fn bench_pads(k: u32) -> keel_core::lifecycle::Pads {
 )]
 fn run_bench_cadence_case(interval: u16, sign: f64) {
     use keel_core::{
-        SystemTicks, TimestampTicks,
+        SystemInstant, TickDuration,
         lifecycle::{Bench, Decision, Frame, Stop},
     };
     use keel_sim::{
@@ -138,12 +138,12 @@ fn run_bench_cadence_case(interval: u16, sign: f64) {
     let mut mean = 0_f64;
     let mut peak = 0_f64;
     let mut prev = vesc_units::Current::ZERO;
-    let mut time = TimestampTicks::from_ticks(u32::MAX - 3_000);
+    let mut time = SystemInstant::from_ticks(u32::MAX - 3_000);
     let mut currents = Vec::new();
     for k in 0..1300 {
         let us = bench_step_us(k, interval);
         let dt = f64::from(us) * 1e-6;
-        time = time.wrapping_add(SystemTicks::from_ticks(u32::from(us / 100)));
+        time = time.wrapping_add(TickDuration::from_ticks(u32::from(us / 100)));
         let obs = Observation {
             pitch: vesc_units::Angle::from_radians(pitch as f32),
             rate: vesc_units::AngularVelocity::from_radians_per_second(rate as f32),

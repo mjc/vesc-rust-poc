@@ -37,7 +37,7 @@ fn configure_ready_imu(firmware: &FirmwareTest, roll: Angle) {
 
 #[test]
 fn app_data_ready_uses_configured_startup_tolerances_like_float_out_boy() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::ZERO);
     let imu = telemetry.imu();
@@ -78,7 +78,7 @@ fn app_data_ready_uses_configured_startup_tolerances_like_float_out_boy() {
 
 #[test]
 fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new().with_motor_erpm(1200.0);
     configure_ready_imu(&telemetry, Angle::ZERO);
     let imu = telemetry.imu();
@@ -118,7 +118,7 @@ fn app_data_ready_pushstart_uses_wide_pitch_gate_like_float_out_boy() {
 
 #[test]
 fn app_data_ready_pushstart_reverse_stop_blocks_negative_erpm_like_float_out_boy() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new().with_motor_erpm(-1200.0);
     configure_ready_imu(&telemetry, Angle::ZERO);
     let imu = telemetry.imu();
@@ -157,7 +157,7 @@ fn app_data_ready_pushstart_reverse_stop_blocks_negative_erpm_like_float_out_boy
 
 #[test]
 fn app_data_ready_normal_both_footpads_engages_like_float_out_boy_start_conditions() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
@@ -192,7 +192,7 @@ fn app_data_ready_normal_both_footpads_engages_like_float_out_boy_start_conditio
 
 #[test]
 fn config_persistence_in_progress_blocks_ready_engagement() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
@@ -223,7 +223,7 @@ fn config_persistence_in_progress_blocks_ready_engagement() {
 
 #[test]
 fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
@@ -232,10 +232,8 @@ fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat()
         Angle::from_degrees(0.05),
     ));
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_radians(0.05)));
-    state.initialize_frequency_tracking(
-        SampleRate::from_hertz(832.0),
-        TimestampTicks::from_ticks(0),
-    );
+    state
+        .initialize_frequency_tracking(SampleRate::from_hertz(832.0), SystemInstant::from_ticks(0));
     configure_startup_click(&mut state, WireByte::new(6));
 
     assert!(tick_float_out_boy_state_and_handle_packet(
@@ -267,7 +265,7 @@ fn ready_engage_plays_the_configured_three_transition_motor_click_like_refloat()
 
 #[test]
 fn app_data_ready_flywheel_without_footpads_engages_like_float_out_boy_can_engage() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
@@ -305,7 +303,7 @@ fn app_data_ready_flywheel_without_footpads_engages_like_float_out_boy_can_engag
 
 #[test]
 fn app_data_ready_flywheel_pressed_footpad_stops_flywheel_like_upstream_fix() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::ZERO);
     let imu = telemetry.imu();
@@ -345,7 +343,7 @@ fn app_data_ready_flywheel_pressed_footpad_stops_flywheel_like_upstream_fix() {
 
 #[test]
 fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
@@ -390,7 +388,7 @@ fn app_data_ready_single_footpad_engages_when_dual_switch_config_is_set() {
 
 #[test]
 fn app_data_ready_single_footpad_default_config_does_not_engage_like_float_out_boy_can_engage() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();
@@ -429,7 +427,7 @@ fn app_data_ready_single_footpad_default_config_does_not_engage_like_float_out_b
 
 #[test]
 fn app_data_ready_simple_start_single_footpad_engages_after_disengage_grace_like_float_out_boy() {
-    let lifecycle = TimestampTicks::from_ticks(20_001);
+    let lifecycle = SystemInstant::from_ticks(20_001);
     let telemetry = FirmwareTest::new();
     configure_ready_imu(&telemetry, Angle::from_radians(0.1));
     let imu = telemetry.imu();

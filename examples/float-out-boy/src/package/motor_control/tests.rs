@@ -2,7 +2,7 @@
 
 use super::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
 use vescpkg_rs::MotorCurrent;
-use vescpkg_rs::prelude::{Current, Frequency, Rpm, SampleRate, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{Current, Frequency, Rpm, SampleRate, SystemInstant, VescSeconds};
 use vescpkg_rs::test_support::FirmwareTest;
 
 #[test]
@@ -20,7 +20,7 @@ fn shared_motor_control_owns_requested_current_and_idle_parking_brake() {
     assert_eq!(firmware.reset_timeout_count(), 1);
     assert_eq!(firmware.current_off_delay_count(), 1);
     assert_eq!(
-        firmware.commanded_current_off_delay().duration(),
+        firmware.commanded_current_off_delay(),
         VescSeconds::from_seconds(0.05)
     );
     assert_f32_eq!(firmware.commanded_current().current().as_amps(), 5.0);
@@ -29,7 +29,7 @@ fn shared_motor_control_owns_requested_current_and_idle_parking_brake() {
         &firmware.motor(),
         MotorControlRunState::Idle,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(5_000),
+        SystemInstant::from_ticks(5_000),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
@@ -45,7 +45,7 @@ fn shared_motor_control_sets_zero_once_while_disabled() {
         &firmware.motor(),
         MotorControlRunState::Disabled,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
@@ -55,7 +55,7 @@ fn shared_motor_control_sets_zero_once_while_disabled() {
         &firmware.motor(),
         MotorControlRunState::Disabled,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
@@ -72,7 +72,7 @@ fn shared_motor_control_holds_above_10_erpm_and_does_not_reset_expired_timer_on_
         &firmware.motor(),
         MotorControlRunState::Idle,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(20_000),
+        SystemInstant::from_ticks(20_000),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
@@ -86,7 +86,7 @@ fn shared_motor_control_holds_above_10_erpm_and_does_not_reset_expired_timer_on_
         &firmware.motor(),
         MotorControlRunState::Idle,
         Rpm::from_revolutions_per_minute(15.0),
-        TimestampTicks::from_ticks(20_100),
+        SystemInstant::from_ticks(20_100),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
@@ -109,7 +109,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
             &firmware.motor(),
             MotorControlRunState::Running,
             Rpm::ZERO,
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
             ParkingBrakeMode::IDLE,
             MotorCurrent::new(Current::from_amps(50.0)),
         ));
@@ -121,7 +121,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
         &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
@@ -133,7 +133,7 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
         &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(50.0)),
     ));
@@ -150,7 +150,7 @@ fn shared_motor_control_saturates_an_empty_tone_counter() {
         &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::ZERO),
     ));
@@ -172,7 +172,7 @@ fn shared_motor_control_keeps_high_frequency_tones_alive() {
         &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::ZERO,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         ParkingBrakeMode::NEVER,
         MotorCurrent::new(Current::ZERO),
     ));
@@ -222,7 +222,7 @@ fn shared_motor_control_stops_tone_on_invalid_frequency_rate_or_intensity() {
             &firmware.motor(),
             MotorControlRunState::Running,
             Rpm::ZERO,
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
             ParkingBrakeMode::NEVER,
             MotorCurrent::new(Current::ZERO),
         ));
@@ -251,7 +251,7 @@ fn shared_motor_control_clamps_post_tone_drive_without_clipping_braking() {
         &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::from_revolutions_per_minute(1_500.0),
-        TimestampTicks::from_ticks(100),
+        SystemInstant::from_ticks(100),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(5.0)),
         Some(bounds),
@@ -265,7 +265,7 @@ fn shared_motor_control_clamps_post_tone_drive_without_clipping_braking() {
         &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::from_revolutions_per_minute(1_500.0),
-        TimestampTicks::from_ticks(102),
+        SystemInstant::from_ticks(102),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(5.0)),
         Some(bounds),
@@ -309,7 +309,7 @@ fn motor_current_bounds_reject_invalid_intervals_and_clamp_non_finite_requests()
         &firmware.motor(),
         MotorControlRunState::Running,
         Rpm::from_revolutions_per_minute(1_500.0),
-        TimestampTicks::from_ticks(104),
+        SystemInstant::from_ticks(104),
         ParkingBrakeMode::IDLE,
         MotorCurrent::new(Current::from_amps(5.0)),
         Some(bounds),

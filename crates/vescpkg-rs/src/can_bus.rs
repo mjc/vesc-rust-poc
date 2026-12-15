@@ -6,12 +6,13 @@
 
 use crate::types::{
     AdcVoltage, AmpHoursCharged, AmpHoursDischarged, BrakeCurrent, BrakeCurrentRelative,
-    CanControllerId, CanExtendedId, CanPayloadLen, CanStandardId, CurrentOffDelay, CurrentRelative,
-    DutyCycle, ElectricalSpeed, InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent,
-    MotorTemperature, PidPosition, PpmInput, WattHoursCharged, WattHoursDischarged,
+    CanControllerId, CanExtendedId, CanPayloadLen, CanStandardId, CurrentRelative, DutyCycle,
+    ElectricalSpeed, InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent, MotorTemperature,
+    PidPosition, PpmInput, WattHoursCharged, WattHoursDischarged,
 };
 use crate::units::{
-    Angle, Charge, Current, Energy, Rpm, SignedRatio, SystemTicks, TachometerSteps, TimestampTicks,
+    Angle, Charge, Current, Energy, Rpm, SignedRatio, SystemInstant, TachometerSteps, TickDuration,
+    VescSeconds,
 };
 #[cfg(not(target_arch = "arm"))]
 use core::sync::atomic::AtomicBool;
@@ -153,11 +154,11 @@ impl core::error::Error for CanError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CanStatusHeader {
     controller: CanControllerId,
-    received_at: TimestampTicks,
+    received_at: SystemInstant,
 }
 
 impl CanStatusHeader {
-    const fn new(controller: CanControllerId, received_at: TimestampTicks) -> Self {
+    const fn new(controller: CanControllerId, received_at: SystemInstant) -> Self {
         Self {
             controller,
             received_at,
@@ -171,19 +172,19 @@ macro_rules! impl_can_status_header {
             impl $status {
                 /// Return the firmware timestamp associated with this record.
                 #[must_use]
-                pub const fn received_at(self) -> TimestampTicks {
+                pub const fn received_at(self) -> SystemInstant {
                     self.header.received_at
                 }
 
                 /// Return the wrapping age of this snapshot at a current firmware tick.
                 #[must_use]
-                pub const fn age_at(self, now: TimestampTicks) -> SystemTicks {
+                pub const fn age_at(self, now: SystemInstant) -> TickDuration {
                     now.wrapping_duration_since(self.header.received_at)
                 }
 
                 /// Return whether this snapshot is older than the supplied tick budget.
                 #[must_use]
-                pub fn is_stale(self, now: TimestampTicks, max_age: SystemTicks) -> bool {
+                pub fn is_stale(self, now: SystemInstant, max_age: TickDuration) -> bool {
                     self.age_at(now) > max_age
                 }
 
@@ -710,10 +711,10 @@ impl CanBus {
         &self,
         controller: CanControllerId,
         current: CurrentRelative,
-        delay: CurrentOffDelay,
+        delay: VescSeconds,
     ) -> Result<(), CanError> {
         let ratio = current.ratio().as_ratio();
-        let delay_seconds = delay.duration().as_seconds();
+        let delay_seconds = delay.as_seconds();
         ensure_finite(ratio)?;
         ensure_finite(delay_seconds)?;
         // SAFETY: `controller`, `ratio`, and `delay_seconds` are validated scalars.
@@ -754,10 +755,10 @@ impl CanBus {
         &self,
         controller: CanControllerId,
         current: MotorCurrent,
-        delay: CurrentOffDelay,
+        delay: VescSeconds,
     ) -> Result<(), CanError> {
         let amps = current.current().as_amps();
-        let delay_seconds = delay.duration().as_seconds();
+        let delay_seconds = delay.as_seconds();
         ensure_finite(amps)?;
         ensure_finite(delay_seconds)?;
         // SAFETY: `controller`, `amps`, and `delay_seconds` are validated scalars.
@@ -783,7 +784,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus {
-            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
+            header: CanStatusHeader::new(controller, SystemInstant::from_ticks(raw.rx_time)),
             electrical_speed: ElectricalSpeed::new(Rpm::from_revolutions_per_minute(raw.rpm)),
             motor_current: MotorCurrent::new(Current::from_amps(raw.current)),
             duty_cycle: DutyCycle::new(SignedRatio::from_ratio(raw.duty).ok()?),
@@ -796,7 +797,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_2_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_2_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus2 {
-            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
+            header: CanStatusHeader::new(controller, SystemInstant::from_ticks(raw.rx_time)),
             amp_hours_discharged: AmpHoursDischarged::new(Charge::from_amp_hours(raw.amp_hours)),
             amp_hours_charged: AmpHoursCharged::new(Charge::from_amp_hours(raw.amp_hours_charged)),
         })
@@ -808,7 +809,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_3_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_3_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus3 {
-            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
+            header: CanStatusHeader::new(controller, SystemInstant::from_ticks(raw.rx_time)),
             watt_hours_discharged: WattHoursDischarged::new(Energy::from_watt_hours(
                 raw.watt_hours,
             )),
@@ -824,7 +825,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_4_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_4_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus4 {
-            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
+            header: CanStatusHeader::new(controller, SystemInstant::from_ticks(raw.rx_time)),
             fet_temperature: MosfetTemperature::new(crate::Temperature::from_degrees_celsius(
                 raw.temp_fet,
             )),
@@ -842,7 +843,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_5_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_5_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus5 {
-            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
+            header: CanStatusHeader::new(controller, SystemInstant::from_ticks(raw.rx_time)),
             input_voltage: InputVoltage::new(crate::Voltage::from_volts(raw.v_in)),
             tachometer: TachometerSteps::from_steps(raw.tacho_value),
         })
@@ -854,7 +855,7 @@ impl CanBus {
         // SAFETY: `can_status_msg_6_id` takes a scalar controller ID and copies the status record.
         let raw = unsafe { crate::ffi::can_get_status_msg_6_id(i32::from(controller.as_u8())) }?;
         Some(CanStatus6 {
-            header: CanStatusHeader::new(controller, TimestampTicks::from_ticks(raw.rx_time)),
+            header: CanStatusHeader::new(controller, SystemInstant::from_ticks(raw.rx_time)),
             adc_1: AdcVoltage::new(crate::Voltage::from_volts(raw.adc_1)),
             adc_2: AdcVoltage::new(crate::Voltage::from_volts(raw.adc_2)),
             adc_3: AdcVoltage::new(crate::Voltage::from_volts(raw.adc_3)),
@@ -894,7 +895,7 @@ impl CanRemoteMotor<'_> {
     pub fn set_current_off_delay(
         &self,
         current: MotorCurrent,
-        delay: CurrentOffDelay,
+        delay: VescSeconds,
     ) -> Result<(), CanError> {
         self.bus
             .set_current_off_delay(self.controller, current, delay)
@@ -904,7 +905,7 @@ impl CanRemoteMotor<'_> {
     pub fn set_current_relative_off_delay(
         &self,
         current: CurrentRelative,
-        delay: CurrentOffDelay,
+        delay: VescSeconds,
     ) -> Result<(), CanError> {
         self.bus
             .set_current_relative_off_delay(self.controller, current, delay)

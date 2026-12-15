@@ -28,7 +28,7 @@ fn duty_pushback_starts_the_scaled_warning_tone_like_float_out_boy() {
         FloatOutBoyConfigImage::defaults().haptic(),
         duty_input(),
         &mut motor_control,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         SampleRate::from_hertz(832.0),
     ) {
         command.apply(firmware.audio());
@@ -85,7 +85,7 @@ fn warning_pattern_stops_on_the_odd_beat_and_restarts_on_the_next_even_beat() {
             config.haptic(),
             duty_input(),
             &mut motor_control,
-            TimestampTicks::from_ticks(tick),
+            SystemInstant::from_ticks(tick),
             SampleRate::from_hertz(832.0),
         ) {
             command.apply(firmware.audio());
@@ -128,7 +128,7 @@ fn fatal_alert_uses_the_error_tone_before_pushback_selection() {
         FloatOutBoyConfigImage::defaults().haptic(),
         input,
         &mut motor_control,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         SampleRate::from_hertz(832.0),
     ) {
         command.apply(firmware.audio());
@@ -148,7 +148,7 @@ fn handtest_stops_an_active_haptic_tone() {
         config.haptic(),
         duty_input(),
         &mut motor_control,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         SampleRate::from_hertz(832.0),
     ) {
         command.apply(firmware.audio());
@@ -160,7 +160,7 @@ fn handtest_stops_an_active_haptic_tone() {
         config.haptic(),
         handtest,
         &mut motor_control,
-        TimestampTicks::from_ticks(1),
+        SystemInstant::from_ticks(1),
         SampleRate::from_hertz(832.0),
     ) {
         command.apply(firmware.audio());
@@ -189,7 +189,7 @@ fn configured_current_saturation_starts_the_continuous_warning() {
         config.haptic(),
         input,
         &mut motor_control,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         SampleRate::from_hertz(832.0),
     ) {
         command.apply(firmware.audio());
@@ -227,7 +227,7 @@ fn full_current_threshold_triggers_when_filtered_current_exceeds_limit() {
         config.haptic(),
         input,
         &mut motor_control,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         SampleRate::from_hertz(832.0),
     ) {
         command.apply(firmware.audio());

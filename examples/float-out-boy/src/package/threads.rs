@@ -6,7 +6,7 @@
 use super::state::FloatOutBoyPackageState;
 use super::state::snapshot_motor_config;
 use core::time::Duration;
-use vescpkg_rs::prelude::{TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{SystemInstant, VescSeconds};
 use vescpkg_rs::{
     AdcVoltage, AnalogPin, DigitalPin, FirmwareThreads, FixedRateLoopTiming, Imu, MotorOutput,
     MotorTelemetry, OdometerMeters, ReadToken, ThreadPriority,
@@ -60,7 +60,7 @@ fn prepare_float_out_boy_main_thread_tick(
     imu: &impl Imu,
     motor: &impl MotorOutput,
     footpads: (AdcVoltage, AdcVoltage),
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     elapsed: VescSeconds,
 ) -> FloatOutBoyMainThreadPrepare {
     // C map: `float_out_boy_thd` refreshes runtime inputs, executes state/control
@@ -110,7 +110,7 @@ fn finish_float_out_boy_main_thread_tick(
 /// `third_party/float-out-boy/src/main.c:1131-1155`.
 pub(crate) fn prepare_float_out_boy_aux_thread_tick(
     state: &mut FloatOutBoyPackageState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> super::state::FloatOutBoyInternalLedTick {
     let running = state.all_data_payloads().ride_state().run_state()
         == crate::protocol::FloatOutBoyRunState::Running;
@@ -162,7 +162,7 @@ enum MainThreadTickOutcome {
         Option<super::state::FloatOutBoyHapticAudioCommand>,
     ),
     Pending {
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
         prepared: FloatOutBoyMainThreadPrepare,
     },
 }
@@ -179,7 +179,7 @@ struct MainThreadStateTickInputs<'a, I: Imu + ?Sized, M: MotorOutput + ?Sized> {
 fn prepare_main_thread_state_tick(
     state: &mut FloatOutBoyPackageState,
     inputs: &MainThreadStateTickInputs<'_, impl Imu, impl MotorOutput>,
-    now: impl FnOnce() -> TimestampTicks,
+    now: impl FnOnce() -> SystemInstant,
     input_elapsed: impl FnOnce() -> VescSeconds,
 ) -> MainThreadTickOutcome {
     // Read time after reacquiring state so callbacks that committed during
@@ -212,7 +212,7 @@ fn prepare_main_thread_state_tick(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn finish_pending_main_thread_tick(
     ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     mut prepared: FloatOutBoyMainThreadPrepare,
 ) -> Option<FloatOutBoyMainThreadTick> {
     if let Some(token) = prepared.config_read_token.take() {
@@ -252,7 +252,7 @@ fn finish_pending_main_thread_tick(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn run_main_thread_startup_config(
     ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
-    startup_time: TimestampTicks,
+    startup_time: SystemInstant,
 ) -> bool {
     let loaded = ctx.with_effects(super::state::load_persisted_config);
     ctx.with_state_mut(|state| {
@@ -284,7 +284,7 @@ fn run_main_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackag
 
 pub(crate) struct FloatOutBoyMainWorker {
     timing: FixedRateLoopTiming,
-    loop_timer: vescpkg_rs::TimerInstant,
+    loop_timer: vescpkg_rs::HighResInstant,
 }
 
 impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
@@ -296,7 +296,7 @@ impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
             timing: FixedRateLoopTiming::from_sample_rate(
                 crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
             ),
-            loop_timer: ctx.firmware().clock().timer_now(),
+            loop_timer: ctx.firmware().clock().high_res_now(),
         })
     }
 
@@ -306,8 +306,8 @@ impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
 
     fn step(&mut self, ctx: &mut vescpkg_rs::ThreadContext<Self::State>) -> Option<Duration> {
         let firmware = ctx.firmware();
-        let elapsed = firmware.clock().timer_elapsed_since(self.loop_timer);
-        self.loop_timer = firmware.clock().timer_now();
+        let elapsed = firmware.clock().high_res_elapsed_since(self.loop_timer);
+        self.loop_timer = firmware.clock().high_res_now();
         // C map: Float Out Boy `footpad_sensor_update` reads ADC1/ADC2 at
         // `third_party/float-out-boy/src/footpad_sensor.c:28-31`; VESC
         // defines those enum slots at `third_party/vesc/lispBM/c_libs/vesc_c_if.h:219-220`.
@@ -321,7 +321,7 @@ impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
                 let firmware_inputs = firmware.inputs();
                 let input =
                     super::state::ControllerInputSnapshot::sample(source, firmware_inputs, || {
-                        firmware.clock().timer_now()
+                        firmware.clock().high_res_now()
                     });
                 let imu = firmware.imu();
                 let motor = firmware.motor();
@@ -337,7 +337,7 @@ impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
                             elapsed,
                         },
                         || firmware.clock().now(),
-                        || firmware.clock().timer_elapsed_since(input.sampled_at()),
+                        || firmware.clock().high_res_elapsed_since(input.sampled_at()),
                     )
                 });
 
@@ -367,8 +367,11 @@ impl vescpkg_rs::Worker for FloatOutBoyMainWorker {
             let _ = ctx.firmware().gpio().write_digital(DigitalPin::PPM, level);
         }
         Some(
-            self.timing
-                .sleep_after_work(ctx.firmware().clock().timer_elapsed_since(self.loop_timer)),
+            self.timing.sleep_after_work(
+                ctx.firmware()
+                    .clock()
+                    .high_res_elapsed_since(self.loop_timer),
+            ),
         )
     }
 }
@@ -400,7 +403,7 @@ fn run_aux_thread_startup(ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackage
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn run_aux_led_step(
     ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     current_time: f32,
     changed_imu_sample_rate: Option<vescpkg_rs::prelude::SampleRate>,
 ) {
@@ -430,7 +433,7 @@ fn run_aux_led_step(
 fn run_aux_housekeeping_step(
     ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
     odometer: OdometerMeters,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) {
     use super::state::{AuxBackupOutcome, AuxHousekeepingPlan, AuxMotorConfigRefresh};
 

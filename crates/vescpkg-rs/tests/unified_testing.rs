@@ -23,13 +23,13 @@ fn advance_us_accumulates_fractional_ticks_and_wraps_both_clocks() {
     fw.advance_us(50);
     let clock = fw.clock();
     assert_eq!(clock.now().as_ticks(), 1);
-    assert_eq!(clock.timer_now().raw_ticks(), 100);
+    assert_eq!(clock.high_res_now().as_ticks(), 100);
 
     fw.set_clock_ticks(u32::MAX);
     fw.set_timer_ticks(u32::MAX);
     fw.advance_us(200);
     assert_eq!(clock.now().as_ticks(), 1);
-    assert_eq!(clock.timer_now().raw_ticks(), 199);
+    assert_eq!(clock.high_res_now().as_ticks(), 199);
 
     fw.set_clock_ticks(10);
     fw.advance_us(50);

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome, SystemTicks};
+use vescpkg_rs::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome, TickDuration};
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -96,7 +96,7 @@ fn semaphore_can_be_shared_across_threads_and_exposes_wait_signal_reset() {
 
     semaphore.wait();
     assert_eq!(
-        semaphore.wait_timeout(SystemTicks::from_ticks(25)),
+        semaphore.wait_timeout(TickDuration::from_ticks(25)),
         SemaphoreWaitOutcome::Signaled
     );
     semaphore.reset();
@@ -130,7 +130,7 @@ fn synchronization_creation_and_timed_wait_failures_are_reported() {
     let semaphore = FirmwareSemaphore::new().expect("fake firmware creates a semaphore");
     firmware.fail_semaphore_timeout();
     assert_eq!(
-        semaphore.wait_timeout(SystemTicks::from_ticks(5)),
+        semaphore.wait_timeout(TickDuration::from_ticks(5)),
         SemaphoreWaitOutcome::TimedOut
     );
 }

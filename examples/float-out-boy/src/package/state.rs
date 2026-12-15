@@ -13,15 +13,16 @@ use crate::protocol::{
     FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::BmsSample;
+use vescpkg_rs::TickDuration;
 use vescpkg_rs::prelude::AdcVoltage;
 use vescpkg_rs::prelude::OdometerMeters;
 use vescpkg_rs::prelude::{
     Angle, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent, MotorTemperature,
-    Ratio, Rpm, TimestampTicks, VescSeconds,
+    Ratio, Rpm, SystemInstant, VescSeconds,
 };
 #[cfg(test)]
 use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
-use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, ReadToken, WrappingTimer};
+use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, ReadToken};
 
 mod alerts;
 #[cfg(test)]
@@ -115,21 +116,21 @@ use transition::{
 // C map: `aux_thd` stores backup data after more than 200 m while not running
 // at `third_party/float-out-boy/src/main.c:1142-1146`.
 const FLOAT_OUT_BOY_AUX_BACKUP_DISTANCE_METERS: u64 = 200;
-const AUX_BACKUP_RETRY_COOLDOWN_SECONDS: u32 = 5;
+const AUX_BACKUP_RETRY_COOLDOWN: TickDuration = TickDuration::saturating_from_secs(5);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum AuxBackupCooldown {
     #[default]
     Ready,
-    CoolingDown(WrappingTimer),
+    CoolingDown(SystemInstant),
 }
 
 impl AuxBackupCooldown {
-    fn is_ready(self, now: TimestampTicks) -> bool {
+    fn is_ready(self, now: SystemInstant) -> bool {
         match self {
             Self::Ready => true,
             Self::CoolingDown(timer) => {
-                timer.older_than_secs(now, AUX_BACKUP_RETRY_COOLDOWN_SECONDS)
+                now.wrapping_duration_since(timer) > AUX_BACKUP_RETRY_COOLDOWN
             }
         }
     }
@@ -155,7 +156,7 @@ impl AuxBackupOutcome {
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::package) struct PendingAuxBackup {
     odometer: OdometerMeters,
-    now: TimestampTicks,
+    now: SystemInstant,
 }
 
 /// Scheduled work for one auxiliary housekeeping step.
@@ -193,18 +194,18 @@ impl AuxBackupState {
                 .saturating_add(FLOAT_OUT_BOY_AUX_BACKUP_DISTANCE_METERS)
     }
 
-    fn is_due(&self, odometer: OdometerMeters, now: TimestampTicks) -> bool {
+    fn is_due(&self, odometer: OdometerMeters, now: SystemInstant) -> bool {
         self.threshold_crossed(odometer) && self.cooldown.is_ready(now)
     }
 
-    fn record(&mut self, odometer: OdometerMeters, outcome: AuxBackupOutcome, now: TimestampTicks) {
+    fn record(&mut self, odometer: OdometerMeters, outcome: AuxBackupOutcome, now: SystemInstant) {
         match outcome {
             AuxBackupOutcome::Stored => {
                 self.odometer = odometer;
                 self.cooldown = AuxBackupCooldown::Ready;
             }
             AuxBackupOutcome::Failed => {
-                self.cooldown = AuxBackupCooldown::CoolingDown(WrappingTimer::started_at(now));
+                self.cooldown = AuxBackupCooldown::CoolingDown(now);
             }
         }
     }
@@ -242,81 +243,85 @@ impl Default for KonamiRuntime {
 /// Delay timers gating RUNNING stop conditions and post-stop dirty landings.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FaultTimers {
-    pub(super) switch: WrappingTimer,
-    pub(super) switch_half: WrappingTimer,
-    pub(super) angle_pitch: WrappingTimer,
-    pub(super) angle_roll: WrappingTimer,
+    pub(super) switch: SystemInstant,
+    pub(super) switch_half: SystemInstant,
+    pub(super) angle_pitch: SystemInstant,
+    pub(super) angle_roll: SystemInstant,
 }
 
 impl FaultTimers {
     /// Restart all fault delay timers together when engaging RUNNING.
-    pub(super) fn reset_on_engage(&mut self, now: TimestampTicks) {
-        self.switch.restart(now);
-        self.switch_half.restart(now);
-        self.angle_pitch.restart(now);
-        self.angle_roll.restart(now);
+    pub(super) fn reset_on_engage(&mut self, now: SystemInstant) {
+        self.switch = now;
+        self.switch_half = now;
+        self.angle_pitch = now;
+        self.angle_roll = now;
     }
 
     /// Refresh the dirty-landing pitch window when stopping upright on full switch.
     pub(super) fn record_stop(
         &mut self,
-        now: TimestampTicks,
+        now: SystemInstant,
         stop_condition: Option<FloatOutBoyStopCondition>,
         darkride_active: bool,
     ) {
         if stop_condition == Some(FloatOutBoyStopCondition::SwitchFull) && !darkride_active {
-            self.angle_pitch.restart(now);
+            self.angle_pitch = now;
         }
     }
 
     /// Return whether an upright full-switch stop is still within the 1 s dirty-landing window.
     pub(super) fn dirty_landing_window_open(
         self,
-        now: TimestampTicks,
+        now: SystemInstant,
         stop_condition: FloatOutBoyStopCondition,
     ) -> bool {
         stop_condition == FloatOutBoyStopCondition::SwitchFull
-            && !self.angle_pitch.older_than_secs(now, 1)
+            && now.wrapping_duration_since(self.angle_pitch)
+                <= TickDuration::saturating_from_secs(1)
     }
 }
 
 const IMU_TIMEOUT: vescpkg_rs::VescSeconds = vescpkg_rs::VescSeconds::from_seconds(0.1);
-const IMU_RECOVERY_GRACE: vescpkg_rs::VescSeconds = vescpkg_rs::VescSeconds::from_seconds(0.2);
+const IMU_RECOVERY_GRACE: TickDuration = TickDuration::saturating_from_millis(200);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ImuTimeoutTracker {
     enabled: bool,
-    data_ticks: WrappingTimer,
-    timeout_ticks: WrappingTimer,
+    data_ticks: SystemInstant,
+    timeout_ticks: SystemInstant,
     timed_out: bool,
 }
 
 impl ImuTimeoutTracker {
-    pub(super) fn init(&mut self, now: TimestampTicks) {
+    pub(super) fn init(&mut self, now: SystemInstant) {
         self.enabled = true;
-        self.data_ticks.restart(now);
-        self.timeout_ticks.restart(now);
+        self.data_ticks = now;
+        self.timeout_ticks = now;
         self.timed_out = false;
     }
 
-    pub(super) fn record_sample(&mut self, now: TimestampTicks) {
+    pub(super) fn record_sample(&mut self, now: SystemInstant) {
         self.enabled = true;
-        self.data_ticks.restart(now);
+        self.data_ticks = now;
     }
 
-    pub(super) fn check(&mut self, now: TimestampTicks) -> bool {
+    pub(super) fn check(&mut self, now: SystemInstant) -> bool {
         if !self.enabled {
             return false;
         }
-        self.timed_out = self.data_ticks.older_than(now, IMU_TIMEOUT);
+        self.timed_out =
+            now.wrapping_duration_since(self.data_ticks) > IMU_TIMEOUT.saturating_to_ticks();
         if self.timed_out {
-            self.timeout_ticks.restart(now);
+            self.timeout_ticks = now;
         }
         self.timed_out
     }
 
-    pub(super) fn data_settled(self, now: TimestampTicks) -> bool {
-        !self.enabled || (!self.timed_out && self.timeout_ticks.older_than(now, IMU_RECOVERY_GRACE))
+    pub(super) fn data_settled(self, now: SystemInstant) -> bool {
+        !self.enabled
+            || (!self.timed_out
+                && now.wrapping_duration_since(self.timeout_ticks) > IMU_RECOVERY_GRACE)
     }
 }
 
@@ -381,24 +386,24 @@ pub struct FloatOutBoyPackageState {
     remote_control: RemoteControlState,
     runtime_board_setpoint: vescpkg_rs::prelude::Angle,
     ride_modifiers: RideModifierState,
-    charging_ticks: WrappingTimer,
-    engage_ticks: WrappingTimer,
-    disengage_ticks: WrappingTimer,
-    pub(in crate::package) idle_ticks: WrappingTimer,
-    nag_ticks: WrappingTimer,
+    charging_ticks: SystemInstant,
+    engage_ticks: SystemInstant,
+    disengage_ticks: SystemInstant,
+    pub(in crate::package) idle_ticks: SystemInstant,
+    nag_ticks: SystemInstant,
     idle_voltage: BatteryVoltage,
     faults: FaultTimers,
-    high_voltage_ticks: WrappingTimer,
-    wheelslip_ticks: WrappingTimer,
+    high_voltage_ticks: SystemInstant,
+    wheelslip_ticks: SystemInstant,
     darkride: DarkRide,
     motor_duty_raw: Ratio,
     mosfet_temperature: MosfetTemperature,
     motor_temperature: MotorTemperature,
     aux_backup: AuxBackupState,
-    aux_motor_config_refresh_ticks: WrappingTimer,
+    aux_motor_config_refresh_ticks: SystemInstant,
     internal_leds: Option<internal_leds::RuntimeAllocation>,
     internal_led_refresh_pending: bool,
-    internal_led_confirmation_pending: Option<TimestampTicks>,
+    internal_led_confirmation_pending: Option<SystemInstant>,
     internal_led_confirmation_cooldown: Option<internal_leds::ConfirmationCooldown>,
     internal_led_config_pending: Option<crate::leds::FloatOutBoyLedsConfig>,
     internal_led_tick: Option<bool>,
@@ -463,21 +468,21 @@ impl FloatOutBoyPackageState {
             remote_control: RemoteControlState::default(),
             runtime_board_setpoint: Angle::default(),
             ride_modifiers: RideModifierState::default(),
-            charging_ticks: WrappingTimer::default(),
-            engage_ticks: WrappingTimer::default(),
-            disengage_ticks: WrappingTimer::default(),
-            idle_ticks: WrappingTimer::default(),
-            nag_ticks: WrappingTimer::default(),
+            charging_ticks: SystemInstant::default(),
+            engage_ticks: SystemInstant::default(),
+            disengage_ticks: SystemInstant::default(),
+            idle_ticks: SystemInstant::default(),
+            nag_ticks: SystemInstant::default(),
             idle_voltage: BatteryVoltage::default(),
             faults: FaultTimers::default(),
-            high_voltage_ticks: WrappingTimer::default(),
-            wheelslip_ticks: WrappingTimer::default(),
+            high_voltage_ticks: SystemInstant::default(),
+            wheelslip_ticks: SystemInstant::default(),
             darkride: DarkRide::default(),
             motor_duty_raw: Ratio::default(),
             mosfet_temperature: MosfetTemperature::default(),
             motor_temperature: MotorTemperature::default(),
             aux_backup: AuxBackupState::default(),
-            aux_motor_config_refresh_ticks: WrappingTimer::default(),
+            aux_motor_config_refresh_ticks: SystemInstant::default(),
             internal_leds: Option::default(),
             internal_led_refresh_pending: false,
             internal_led_confirmation_pending: Option::default(),
@@ -521,7 +526,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn refresh_controller_input(
         &mut self,
         sample: remote_control::ControllerInputSnapshot,
-        now: TimestampTicks,
+        now: SystemInstant,
         elapsed_since_sample: VescSeconds,
     ) {
         // C map: cutoff `remote_input` gives command input priority for 0.5 s,
@@ -543,7 +548,7 @@ impl FloatOutBoyPackageState {
             .refresh_physical_input(remote_control::PhysicalRemoteInput {
                 raw,
                 now,
-                disengage_epoch: self.disengage_ticks.started(),
+                disengage_epoch: self.disengage_ticks,
                 deadband: config.input_tilt_deadband(),
                 inverted: config.input_tilt_inverted(),
                 maximum_move_speed: config.remote().max_move_speed(),
@@ -588,7 +593,7 @@ impl FloatOutBoyPackageState {
             && self.aux_backup.threshold_crossed(odometer)
     }
 
-    fn aux_backup_attempt_due(&self, odometer: OdometerMeters, now: TimestampTicks) -> bool {
+    fn aux_backup_attempt_due(&self, odometer: OdometerMeters, now: SystemInstant) -> bool {
         self.all_data_payloads.ride_state().run_state() != FloatOutBoyRunState::Running
             && self.aux_backup.is_due(odometer, now)
     }
@@ -597,7 +602,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn plan_aux_housekeeping(
         &self,
         odometer: OdometerMeters,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) -> AuxHousekeepingPlan {
         if self.aux_backup_attempt_due(odometer, now) {
             AuxHousekeepingPlan::AttemptBackup(PendingAuxBackup { odometer, now })
@@ -630,7 +635,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         odometer: OdometerMeters,
         outcome: AuxBackupOutcome,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         self.aux_backup.record(odometer, outcome, now);
         #[cfg(test)]
@@ -640,18 +645,18 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    pub(crate) fn aux_motor_config_refresh_due(&self, now: TimestampTicks) -> bool {
-        self.aux_motor_config_refresh_ticks
-            .older_than(now, vescpkg_rs::VescSeconds::from_seconds(0.5))
+    pub(crate) fn aux_motor_config_refresh_due(&self, now: SystemInstant) -> bool {
+        now.wrapping_duration_since(self.aux_motor_config_refresh_ticks)
+            > TickDuration::saturating_from_millis(500)
     }
 
     pub(in crate::package) fn finish_aux_motor_config_refresh(
         &mut self,
         config: MotorConfigSnapshot,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         self.motor_config = config;
-        self.aux_motor_config_refresh_ticks.restart(now);
+        self.aux_motor_config_refresh_ticks = now;
     }
 
     #[cfg(test)]
@@ -680,7 +685,7 @@ impl FloatOutBoyPackageState {
         self.beeper.off(false);
     }
 
-    pub(crate) fn tick_beeper_at(&mut self, now: TimestampTicks) -> Option<FloatOutBoyBeeperLevel> {
+    pub(crate) fn tick_beeper_at(&mut self, now: SystemInstant) -> Option<FloatOutBoyBeeperLevel> {
         self.beeper.tick_at(now)
     }
 
@@ -723,7 +728,7 @@ impl FloatOutBoyPackageState {
     /// C map: `bms_update` runs immediately before state logic at
     /// `third_party/float-out-boy/src/main.c:824-831`.
     #[cfg_attr(target_arch = "arm", inline(never))]
-    pub(crate) fn refresh_bms_runtime_state(&mut self, system_time_ticks: TimestampTicks) {
+    pub(crate) fn refresh_bms_runtime_state(&mut self, system_time_ticks: SystemInstant) {
         self.bms.refresh(
             self.serialized_config.bms().monitoring_config(),
             system_time_ticks,
@@ -787,7 +792,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         motor: &impl MotorOutput,
         run_state: FloatOutBoyRunState,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
     ) -> bool {
         // Upstream `motor_control_configure` copies brake and parking config at
         // `third_party/float-out-boy/src/motor_control.c:36-40`; this Rust state keeps
@@ -812,7 +817,7 @@ impl FloatOutBoyPackageState {
     pub(crate) fn update_imu_latency(
         &mut self,
         imu_ready: bool,
-        timer_now: vescpkg_rs::TimerInstant,
+        timer_now: vescpkg_rs::HighResInstant,
         dt: vescpkg_rs::VescSeconds,
     ) {
         self.latency_tracker.update(imu_ready, timer_now, dt);
@@ -831,7 +836,7 @@ impl FloatOutBoyPackageState {
         sample: ImuReadSample,
         imu: &impl Imu,
         motor: &impl MotorOutput,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         self.handle_imu_control_sample_with_inputs(sample, imu.pitch(), imu.roll(), motor, now);
     }
@@ -842,7 +847,7 @@ impl FloatOutBoyPackageState {
         imu_pitch: Angle,
         imu_roll: Angle,
         motor: &impl MotorOutput,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         self.imu_timeout.record_sample(now);
         self.update_balance_filter(sample);
@@ -914,7 +919,7 @@ impl FloatOutBoyPackageState {
     pub(crate) fn initialize_frequency_tracking(
         &mut self,
         imu_frequency: vescpkg_rs::prelude::SampleRate,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         self.frequency_trackers.main = frequency_tracker::FrequencyTracker::new(
             crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
@@ -935,7 +940,7 @@ impl FloatOutBoyPackageState {
     pub(crate) fn recalibrate_imu_frequency(
         &mut self,
         configured: vescpkg_rs::prelude::SampleRate,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) {
         self.frequency_trackers
             .imu
@@ -957,7 +962,7 @@ impl FloatOutBoyPackageState {
         );
     }
 
-    pub(crate) fn check_frequency_tracking(&mut self, running: bool, now: TimestampTicks) {
+    pub(crate) fn check_frequency_tracking(&mut self, running: bool, now: SystemInstant) {
         if let Some(frequency) =
             self.frequency_trackers
                 .main
@@ -976,7 +981,7 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    pub(crate) fn initialize_imu_timeout(&mut self, now: TimestampTicks) {
+    pub(crate) fn initialize_imu_timeout(&mut self, now: SystemInstant) {
         self.imu_timeout.init(now);
     }
 
@@ -996,7 +1001,7 @@ impl FloatOutBoyPackageState {
         }
     }
 
-    fn check_imu_timeout(&mut self, motor: &impl MotorOutput, now: TimestampTicks) {
+    fn check_imu_timeout(&mut self, motor: &impl MotorOutput, now: SystemInstant) {
         let timed_out = self.imu_timeout.check(now);
         if timed_out {
             let ride_state = self.all_data_payloads.ride_state();
@@ -1007,7 +1012,7 @@ impl FloatOutBoyPackageState {
                         .with_stop_condition(FloatOutBoyStopCondition::ImuTimeout)
                         .with_wheelslip(FloatOutBoyWheelSlipState::None),
                 );
-                self.disengage_ticks.restart(now);
+                self.disengage_ticks = now;
                 self.trigger_data_recorder(false);
             }
             let run_state = self.all_data_payloads.ride_state().run_state();
@@ -1050,42 +1055,42 @@ impl FloatOutBoyPackageState {
         self.lcm.hardware_mode()
     }
 
-    pub(super) fn refresh_idle_epoch(&mut self, now: TimestampTicks) {
-        self.idle_ticks.restart(now);
+    pub(super) fn refresh_idle_epoch(&mut self, now: SystemInstant) {
+        self.idle_ticks = now;
     }
 
-    pub(super) fn refresh_running_epochs(&mut self, now: TimestampTicks) {
+    pub(super) fn refresh_running_epochs(&mut self, now: SystemInstant) {
         self.deferred_config_persistence.retry_failed();
-        self.disengage_ticks.restart(now);
+        self.disengage_ticks = now;
         self.refresh_idle_epoch(now);
     }
 
-    pub(super) fn initialize_time_epochs(&mut self, now: TimestampTicks) {
+    pub(super) fn initialize_time_epochs(&mut self, now: SystemInstant) {
         // Refloat fixed its 1.2.1 tick/second mismatch in `f727e1d` so the
         // startup disengage epoch is actually one minute old.
-        self.engage_ticks.restart(now);
-        self.disengage_ticks.expire_whole_seconds(now, 60);
-        self.idle_ticks.restart(now);
+        self.engage_ticks = now;
+        self.disengage_ticks = now.wrapping_sub(TickDuration::saturating_from_secs(60));
+        self.idle_ticks = now;
         self.bms.initialize_start_epoch(now);
         self.beeper.sync_clock(now);
     }
 
-    pub(super) fn record_engage(&mut self, now: TimestampTicks) {
+    pub(super) fn record_engage(&mut self, now: SystemInstant) {
         self.play_motor_click();
-        self.engage_ticks.restart(now);
+        self.engage_ticks = now;
         self.faults.reset_on_engage(now);
         self.trigger_data_recorder(true);
     }
 
     pub(super) fn record_fault_stop(
         &mut self,
-        now: TimestampTicks,
+        now: SystemInstant,
         stop_condition: Option<FloatOutBoyStopCondition>,
         darkride_active: bool,
         flywheel_footpad_pressed: bool,
     ) {
         self.play_motor_click();
-        self.disengage_ticks.restart(now);
+        self.disengage_ticks = now;
         self.trigger_data_recorder(false);
         self.faults
             .record_stop(now, stop_condition, darkride_active);
@@ -1156,7 +1161,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         telemetry: &impl MotorTelemetry,
         imu: &impl Imu,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
     ) {
         self.refresh_config_runtime_state();
         self.refresh_motor_runtime_state(telemetry);
@@ -1176,7 +1181,7 @@ impl FloatOutBoyPackageState {
         motor: &impl MotorOutput,
         footpad_adc1: AdcVoltage,
         footpad_adc2: AdcVoltage,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
     ) -> Option<ReadToken> {
         if !self.motor_config.initialized {
             let settings = vescpkg_rs::test_support::with_firmware_effects(|effects| {
@@ -1207,7 +1212,7 @@ impl FloatOutBoyPackageState {
         imu: &impl Imu,
         motor: &impl MotorOutput,
         footpads: (AdcVoltage, AdcVoltage),
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
         elapsed: vescpkg_rs::prelude::VescSeconds,
     ) -> (Option<ReadToken>, Option<HapticAudioCommand>) {
         self.frequency_trackers.main.update(elapsed);
@@ -1246,7 +1251,7 @@ impl FloatOutBoyPackageState {
     fn refresh_konami_runtime_state(
         &mut self,
         current_pitch: Angle,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
     ) -> Option<ReadToken> {
         let ride_state = self.all_data_payloads.ride_state();
         if ride_state.run_state() != FloatOutBoyRunState::Ready {
@@ -1297,10 +1302,10 @@ impl FloatOutBoyPackageState {
         config_read
     }
 
-    pub(super) fn handle_remote_command(&mut self, now: TimestampTicks, payload: &[u8]) -> bool {
+    pub(super) fn handle_remote_command(&mut self, now: SystemInstant, payload: &[u8]) -> bool {
         self.remote_control.handle_command(
             now,
-            self.disengage_ticks.started(),
+            self.disengage_ticks,
             self.serialized_config.remote().max_move_speed(),
             payload,
         )
@@ -1333,7 +1338,7 @@ impl FloatOutBoyPackageState {
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn refresh_haptic_runtime_state(
         &mut self,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
     ) -> Option<HapticAudioCommand> {
         let config = &self.serialized_config;
         let payloads = &self.all_data_payloads;
@@ -1405,7 +1410,7 @@ impl FloatOutBoyPackageState {
     fn refresh_imu_runtime_state(
         &mut self,
         imu: &impl Imu,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
     ) -> bool {
         let snapshot = imu_runtime::ImuRuntimeSnapshot::sample(imu);
         self.refresh_imu_runtime_state_elapsed(
@@ -1419,14 +1424,14 @@ impl FloatOutBoyPackageState {
     fn refresh_imu_runtime_state_elapsed(
         &mut self,
         imu: &ImuRuntimeSnapshot,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
         elapsed: vescpkg_rs::prelude::VescSeconds,
     ) -> bool {
         imu_runtime::refresh(self, imu, system_time_ticks, elapsed)
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
-    fn refresh_charging_runtime_state(&mut self, system_time_ticks: TimestampTicks) {
+    fn refresh_charging_runtime_state(&mut self, system_time_ticks: SystemInstant) {
         charging::timeout(
             &mut self.all_data_payloads,
             system_time_ticks,
@@ -1436,11 +1441,11 @@ impl FloatOutBoyPackageState {
 
     pub(super) fn handle_charging_state_command(
         &mut self,
-        now: TimestampTicks,
+        now: SystemInstant,
         payload: &[u8],
     ) -> bool {
         if charging::handle_command(&mut self.all_data_payloads, payload) {
-            self.charging_ticks.restart(now);
+            self.charging_ticks = now;
             true
         } else {
             false
@@ -1485,34 +1490,34 @@ mod fault_timer_tests {
     #[test]
     fn fault_timers_reset_all_on_engage_and_gate_dirty_landing_window() {
         let mut timers = FaultTimers::default();
-        let engage_at = TimestampTicks::from_ticks(20_000);
+        let engage_at = SystemInstant::from_ticks(20_000);
         timers.reset_on_engage(engage_at);
-        assert_eq!(timers.switch.started(), engage_at);
-        assert_eq!(timers.switch_half.started(), engage_at);
-        assert_eq!(timers.angle_pitch.started(), engage_at);
-        assert_eq!(timers.angle_roll.started(), engage_at);
+        assert_eq!(timers.switch, engage_at);
+        assert_eq!(timers.switch_half, engage_at);
+        assert_eq!(timers.angle_pitch, engage_at);
+        assert_eq!(timers.angle_roll, engage_at);
 
-        let darkride_stop = TimestampTicks::from_ticks(30_000);
+        let darkride_stop = SystemInstant::from_ticks(30_000);
         timers.record_stop(
             darkride_stop,
             Some(FloatOutBoyStopCondition::SwitchFull),
             true,
         );
-        assert_eq!(timers.angle_pitch.started(), engage_at);
+        assert_eq!(timers.angle_pitch, engage_at);
 
-        let upright_stop = TimestampTicks::from_ticks(40_000);
+        let upright_stop = SystemInstant::from_ticks(40_000);
         timers.record_stop(
             upright_stop,
             Some(FloatOutBoyStopCondition::SwitchFull),
             false,
         );
-        assert_eq!(timers.angle_pitch.started(), upright_stop);
+        assert_eq!(timers.angle_pitch, upright_stop);
         assert!(timers.dirty_landing_window_open(
-            TimestampTicks::from_ticks(50_000),
+            SystemInstant::from_ticks(50_000),
             FloatOutBoyStopCondition::SwitchFull,
         ));
         assert!(!timers.dirty_landing_window_open(
-            TimestampTicks::from_ticks(50_001),
+            SystemInstant::from_ticks(50_001),
             FloatOutBoyStopCondition::SwitchFull,
         ));
     }

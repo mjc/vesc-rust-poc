@@ -5,15 +5,15 @@
 use vescpkg_rs::{
     ActiveMotor, ActiveMotorError, AmpHoursCharged, AmpHoursDischarged, Angle,
     AverageMosfetTemperature, AverageMotorTemperature, BatteryCellCount, BatteryLevel,
-    BrakeCurrent, BrakeCurrentRelative, Charge, Current, CurrentOffDelay, CurrentRelative,
-    DCurrent, DirectionalMotorCurrent, Distance, DutyCycle, DutyCycleLimit, ElectricalSpeed,
-    Energy, EnergyCounterReset, FirmwareFault, FirmwareFaultId, FirmwareFaultWireCode,
-    HandbrakeCurrent, HandbrakeRelative, InputCurrent, InputError, MosfetTemperature,
-    MotorCommandError, MotorCommandSession, MotorCurrent, MotorCurrentLimit, MotorReleaseOutcome,
-    MotorSelection, MotorSessionError, MotorTemperature, OdometerMeters, OpenLoopCurrent,
-    OpenLoopPhase, PackageStart, PackageStartError, PeakMosfetTemperature, PeakMotorTemperature,
-    PidPosition, PidPositionOffsetPersistence, PwmCallbackError, Ratio, Rpm, SignedRatio,
-    SignedTripDistance, Speed, StatefulPackageStart, TachometerReset, TachometerSteps, Temperature,
+    BrakeCurrent, BrakeCurrentRelative, Charge, Current, CurrentRelative, DCurrent,
+    DirectionalMotorCurrent, Distance, DutyCycle, DutyCycleLimit, ElectricalSpeed, Energy,
+    EnergyCounterReset, FirmwareFault, FirmwareFaultId, FirmwareFaultWireCode, HandbrakeCurrent,
+    HandbrakeRelative, InputCurrent, InputError, MosfetTemperature, MotorCommandError,
+    MotorCommandSession, MotorCurrent, MotorCurrentLimit, MotorReleaseOutcome, MotorSelection,
+    MotorSessionError, MotorTemperature, OdometerMeters, OpenLoopCurrent, OpenLoopPhase,
+    PackageStart, PackageStartError, PeakMosfetTemperature, PeakMotorTemperature, PidPosition,
+    PidPositionOffsetPersistence, PwmCallbackError, Ratio, Rpm, SignedRatio, SignedTripDistance,
+    Speed, StatefulPackageStart, TachometerReset, TachometerSteps, Temperature,
     TemperatureLimitEnd, TemperatureLimitStart, TotalMotorCurrent, TripDistance, VehicleSpeed,
     VescIfPresence, VescPackage, VescSeconds, WattHoursRemaining,
 };
@@ -454,9 +454,7 @@ fn motor_control_rejects_non_finite_commands_before_ffi() {
         Err(vescpkg_rs::MotorCommandError::NonFinite)
     );
     assert_eq!(
-        motor.set_current_off_delay(CurrentOffDelay::new(VescSeconds::from_seconds(
-            f32::INFINITY,
-        ))),
+        motor.set_current_off_delay(VescSeconds::from_seconds(f32::INFINITY,)),
         Err(vescpkg_rs::MotorCommandError::NonFinite)
     );
     assert_eq!(
@@ -501,7 +499,7 @@ fn motor_output_preserves_typed_command_forwarding() {
     firmware.motor().reset_timeout();
     firmware
         .motor()
-        .set_current_off_delay(CurrentOffDelay::new(VescSeconds::from_seconds(0.05)))
+        .set_current_off_delay(VescSeconds::from_seconds(0.05))
         .unwrap();
     firmware
         .motor()
@@ -517,13 +515,7 @@ fn motor_output_preserves_typed_command_forwarding() {
 
     assert_eq!(firmware.reset_timeout_count(), 1);
     assert_eq!(firmware.current_off_delay_count(), 1);
-    assert_eq!(
-        firmware
-            .commanded_current_off_delay()
-            .duration()
-            .as_seconds(),
-        0.05
-    );
+    assert_eq!(firmware.commanded_current_off_delay().as_seconds(), 0.05);
     assert_eq!(firmware.current_command_count(), 1);
     assert_eq!(firmware.commanded_current().current().as_amps(), 8.0);
     assert_eq!(firmware.duty_command_count(), 1);
@@ -786,7 +778,7 @@ fn motor_session_commands_and_consuming_end_verify_live_ownership() {
 
     session.reset_timeout().expect("reset timeout");
     session
-        .set_current_off_delay(CurrentOffDelay::new(VescSeconds::from_seconds(0.05)))
+        .set_current_off_delay(VescSeconds::from_seconds(0.05))
         .expect("off delay");
     session
         .set_current(MotorCurrent::new(Current::from_amps(6.5)))

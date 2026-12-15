@@ -5,17 +5,17 @@
 //! allocation-free in the package image.
 
 use crate::protocol::FloatOutBoyFootpadState;
-use vescpkg_rs::WrappingTimer;
-use vescpkg_rs::prelude::{Angle, TimestampTicks, VescSeconds};
 
-const STEP_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.15);
-const SEQUENCE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
+use vescpkg_rs::prelude::{Angle, SystemInstant, TickDuration};
+
+const STEP_TIMEOUT: TickDuration = TickDuration::saturating_from_millis(150);
+const SEQUENCE_TIMEOUT: TickDuration = TickDuration::saturating_from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FloatOutBoyKonami {
     sequence: &'static [FloatOutBoyFootpadState],
     state: usize,
-    timer: WrappingTimer,
+    timer: SystemInstant,
 }
 
 impl FloatOutBoyKonami {
@@ -23,7 +23,7 @@ impl FloatOutBoyKonami {
         Self {
             sequence,
             state: 0,
-            timer: WrappingTimer::started_at(TimestampTicks::from_ticks(0)),
+            timer: SystemInstant::from_ticks(0),
         }
     }
 
@@ -60,23 +60,23 @@ impl FloatOutBoyKonami {
         ])
     }
 
-    pub(super) fn check(&mut self, footpad: FloatOutBoyFootpadState, now: TimestampTicks) -> bool {
+    pub(super) fn check(&mut self, footpad: FloatOutBoyFootpadState, now: SystemInstant) -> bool {
         if self.sequence.is_empty() {
             return false;
         }
-        if self.state > 0 && self.timer.older_than(now, SEQUENCE_TIMEOUT) {
+        if self.state > 0 && now.wrapping_duration_since(self.timer) > SEQUENCE_TIMEOUT {
             self.reset();
             return false;
         }
 
         if self.sequence.get(self.state).copied() == Some(footpad) {
-            if self.timer.older_than(now, STEP_TIMEOUT) {
+            if now.wrapping_duration_since(self.timer) > STEP_TIMEOUT {
                 self.state = self.state.saturating_add(1);
                 if self.state == self.sequence.len() {
                     self.reset();
                     return true;
                 }
-                self.timer.restart(now);
+                self.timer = now;
             }
         } else if self.state > 0
             && self
@@ -96,7 +96,7 @@ impl FloatOutBoyKonami {
         &mut self,
         pitch: Angle,
         footpad: FloatOutBoyFootpadState,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) -> bool {
         // C gates the Flywheel sequence to 75 < current IMU pitch < 105 at
         // `third_party/float-out-boy/src/main.c:947-953`.

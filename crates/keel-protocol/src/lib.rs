@@ -8,6 +8,9 @@
 
 mod wire_types;
 
+/// Inclusive validity window of a status challenge, in 100 µs system ticks.
+pub const CHALLENGE_MAX_AGE_TICKS: u32 = 7_500;
+
 pub use wire_types::{
     ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, KeelRequest, PersistenceReply,
     StatusReply, StatusRequest, TimingReply, TracePageHeader, TraceRow, TraceSummaryReply,
@@ -20,6 +23,41 @@ vesc_protocol::wire_enum! {
         Physical = 0,
         /// Integral-load equilibrium estimate.
         Integral = 1,
+    }
+}
+
+vesc_protocol::wire_enum! {
+    /// Persistence lifecycle state reported by `KEEL\x02\x0d` and terminal status.
+    pub enum PersistenceState {
+        /// Active RAM configuration matches the latest confirmed EEPROM image.
+        Saved = 0,
+        /// Configuration edit accepted in RAM and queued for EEPROM persistence.
+        Pending = 1,
+        /// Background worker is currently writing an EEPROM image.
+        Writing = 2,
+        /// Newer RAM edit is queued while an older revision is being written.
+        WritingWithPending = 3,
+        /// Most recent EEPROM write attempt failed.
+        Failed = 4,
+        /// Active RAM configuration has no confirmed persisted EEPROM image.
+        Unsaved = 5,
+    }
+}
+
+// Bare-metal packages cannot relocate the string table in a flat image.
+#[cfg(not(target_os = "none"))]
+impl PersistenceState {
+    /// Return the stable lowercase label used in host CLI output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Saved => "saved",
+            Self::Pending => "pending",
+            Self::Writing => "writing",
+            Self::WritingWithPending => "writing-with-pending",
+            Self::Failed => "failed",
+            Self::Unsaved => "unsaved",
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 use core::ops::{Div, Mul};
 
 use crate::electrical::Current;
-use crate::time::{Frequency, SampleRate, SystemTicks, VescSeconds};
+use crate::time::{Frequency, SampleRate, TickDuration, VescSeconds};
 use crate::{scalar_int_unit, scalar_unit};
 
 /// Standard gravity in `m/s^2` used for `g <-> m/s^2` acceleration conversions.
@@ -178,10 +178,10 @@ impl Speed {
     }
 }
 
-impl Mul<SystemTicks> for Speed {
+impl Mul<TickDuration> for Speed {
     type Output = Distance;
 
-    fn mul(self, rhs: SystemTicks) -> Self::Output {
+    fn mul(self, rhs: TickDuration) -> Self::Output {
         Distance::from_meters(self.as_meters_per_second() * rhs.as_vesc_seconds().as_seconds())
     }
 }
@@ -202,10 +202,10 @@ impl Mul<Speed> for VescSeconds {
     }
 }
 
-impl Div<SystemTicks> for Distance {
+impl Div<TickDuration> for Distance {
     type Output = Speed;
 
-    fn div(self, rhs: SystemTicks) -> Self::Output {
+    fn div(self, rhs: TickDuration) -> Self::Output {
         Speed::from_meters_per_second(self.as_meters() / rhs.as_vesc_seconds().as_seconds())
     }
 }
