@@ -45,12 +45,6 @@ impl<'a> Replay<'a> {
     }
 
     fn select_controller(&mut self, decide: Option<fn(Observation) -> Current>) {
-        // The first callback has no previous observation. Its watchdog advances
-        // the generation, so install the controller only after that transition.
-        let boot = self.package.with_state(|s| s.generation).unwrap();
-        self.sample(false);
-        self.step();
-        assert_ne!(self.package.with_state(|s| s.generation), Some(boot));
         let (generation, params) = self
             .package
             .with_state(|s| (s.generation, s.settings.board()))
@@ -143,9 +137,6 @@ fn registered_worker_matches_standalone_rolling_through_current_reversal() {
     let fw = firmware();
     let package = fw.start_package::<Keel>().unwrap();
     let mut replay = Replay::start(&fw, &package, Plot::Off);
-    // Let the boot watchdog invalidate the initial capture before starting the comparison.
-    replay.sample(false);
-    replay.step();
     let board = package.with_state(|s| s.settings.board()).unwrap();
     let mut reference = keel_core::lifecycle::Rolling::with_params(board);
     let mut positive = false;

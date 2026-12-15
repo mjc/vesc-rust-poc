@@ -176,6 +176,46 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
 }
 
 #[test]
+fn ride_boot_waits_for_the_first_sample_then_enforces_acquisition_age() {
+    use vescpkg_rs::test_support::FirmwareTest;
+    use vescpkg_rs::{InputVoltage, Voltage};
+
+    let fw = FirmwareTest::new().with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)));
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut worker = package.worker::<Worker>().unwrap();
+    let timing = || {
+        let reply = package.dispatch_app_data(b"KEEL\x02\x05").unwrap();
+        let bytes = reply.as_bytes().unwrap();
+        (bytes[6], bytes[7])
+    };
+
+    fw.set_clock_ticks(10_000);
+    assert!(worker.step().is_some());
+    assert_eq!(timing(), (1, 0));
+    fw.set_clock_ticks(10_020);
+    package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+    let job = package
+        .with_state_mut(|session| {
+            assert!(!session.trace.frozen());
+            worker
+                .inner_mut()
+                .take(session, fw.clock().now(), &fw.motor())
+        })
+        .flatten()
+        .expect("the first valid sample reaches the worker");
+    assert_eq!(job.count, 1);
+    assert_eq!(job.mode, Some(ArmedMode::Ride));
+    fw.set_clock_ticks(10_050);
+    assert_eq!(timing(), (1, 0));
+    fw.set_clock_ticks(10_051);
+    assert_eq!(timing(), (1, 1));
+    assert_eq!(fw.current_command_count(), 0);
+    assert!(package.stop());
+}
+
+#[test]
 fn callback_overrun_hands_the_latest_complete_reading_to_the_worker() {
     use vescpkg_rs::test_support::FirmwareTest;
     use vescpkg_rs::{InputVoltage, Voltage};

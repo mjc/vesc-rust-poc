@@ -360,14 +360,20 @@ impl Session {
     }
 
     pub(crate) fn watchdog_at(&mut self, time: SystemInstant, motor: &impl Output) {
+        let reading = self.reading();
         let (limit, command) = match self.control {
             ControlState::Disarmed { .. } => return,
+            // Boot starts in Waiting. The worker and panel can poll before
+            // the first IMU publication, which itself runs this check.
+            ControlState::ArmedIdle {
+                stage: IdleStage::Waiting,
+                ..
+            } if reading.is_none() => return,
             ControlState::ArmedIdle { .. } => (TickDuration::from_ticks(30), None),
             ControlState::Driving { command, .. } => (TickDuration::from_ticks(100), Some(command)),
         };
-        self.timing.stop = if self
-            .reading()
-            .is_none_or(|reading| time.wrapping_duration_since(reading.frame.acquired) > limit)
+        self.timing.stop = if reading
+            .is_none_or(|sample| time.wrapping_duration_since(sample.frame.acquired) > limit)
         {
             timing::Cause::Acquisition
         } else if command.is_some_and(|cmd| time.wrapping_duration_since(cmd.time) > limit) {
