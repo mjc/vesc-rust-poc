@@ -8,6 +8,8 @@
 use keel_core::ride::{BoardParams, BoardParamsError, EquilibriumMode, RawBoardParams};
 use vescpkg_rs::{Current, Distance, FirmwareSettings, Resistance, Voltage};
 
+include!(concat!(env!("OUT_DIR"), "/keel_settings.rs"));
+
 /// Reason why a raw configuration payload could not be parsed into [`KeelSettings`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConfigParseError {
@@ -74,12 +76,12 @@ pub(crate) struct ElectricalLimits {
 impl ElectricalLimits {
     /// Conservative Pint-class default electrical limits.
     pub(crate) const DEFAULT: Self = Self {
-        drive: Current::from_amps(55.0),
-        brake: Current::from_amps(35.0),
-        discharge: Current::from_amps(22.0),
-        charge: Current::from_amps(6.0),
-        min_voltage: Voltage::from_volts(45.0),
-        max_voltage: Voltage::from_volts(66.0),
+        drive: Current::from_amps(SETTING_DEFAULT_DRIVE_A),
+        brake: Current::from_amps(SETTING_DEFAULT_BRAKE_A),
+        discharge: Current::from_amps(SETTING_DEFAULT_DISCHARGE_A),
+        charge: Current::from_amps(SETTING_DEFAULT_CHARGE_A),
+        min_voltage: Voltage::from_volts(SETTING_DEFAULT_MIN_V),
+        max_voltage: Voltage::from_volts(SETTING_DEFAULT_MAX_V),
     };
 
     #[must_use]
@@ -298,7 +300,7 @@ pub(crate) struct MotorResistance(Resistance);
 
 impl MotorResistance {
     /// Default fallback motor phase resistance (`50 mOhm`).
-    pub(crate) const DEFAULT: Self = Self(Resistance::from_ohms(0.05));
+    pub(crate) const DEFAULT: Self = Self(Resistance::from_ohms(SETTING_DEFAULT_RESISTANCE_OHM));
 
     #[must_use]
     pub(crate) const fn resistance(self) -> Resistance {
@@ -338,7 +340,21 @@ impl Default for KeelSettings {
 impl KeelSettings {
     /// Compile-time default Keel configuration.
     pub(crate) const DEFAULT: Self = Self {
-        board: BoardParams::pint(),
+        board: match BoardParams::parse(RawBoardParams {
+            radius_m: SETTING_DEFAULT_RADIUS_M,
+            kt_nm_per_a: SETTING_DEFAULT_KT_NM_PER_A,
+            mass_kg: SETTING_DEFAULT_MASS_KG,
+            wheel_inertia_kg_m2: SETTING_DEFAULT_WHEEL_INERTIA_KG_M2,
+            pole_pairs: SETTING_DEFAULT_POLE_PAIRS,
+            posture_gain_deg_per_grade: SETTING_DEFAULT_POSTURE_GAIN_DEG_PER_GRADE,
+            mode: match Self::parse_equilibrium_mode(SETTING_DEFAULT_EQUILIBRIUM_MODE) {
+                Ok(mode) => mode,
+                Err(_) => panic!("invalid Keel settings declaration equilibrium mode default"),
+            },
+        }) {
+            Ok(board) => board,
+            Err(_) => panic!("invalid Keel settings declaration board defaults"),
+        },
         electrical: ElectricalLimits::DEFAULT,
         resistance: MotorResistance::DEFAULT,
     };

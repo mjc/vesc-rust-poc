@@ -1,0 +1,18 @@
+# Host-side source for VESC Tool field order, metadata, wire offsets, signature, and defaults.
+# Columns: name|label|type|default|min|max|step|suffix|enum_names|signature|wire|group.
+# `signature` is VESC Tool's historical signature suffix; `wire` is the serialized primitive.
+# Use empty columns for fields that do not have numeric bounds or enum labels.
+equilibrium_mode|Equilibrium Mode|4|0|||||Physical,Integral|40PhysicalIntegral|u8|Board Geometry & Motor
+pole_pairs|Pole Pairs|2|15|4|60|1|||23|u16|Board Geometry & Motor
+radius_m|Wheel Radius|1|0.1325|0.05|0.5|0.001|m||19|f32|Board Geometry & Motor
+kt_nm_per_a|Motor Torque Constant|1|0.62775|0.1|3|0.001|Nm/A||19|f32|Board Geometry & Motor
+mass_kg|Board Mass|1|80.28585|5|200|0.1|kg||19|f32|Board Geometry & Motor
+wheel_inertia_kg_m2|Wheel Inertia|1|0.06|0.001|1|0.001|kg m2||19|f32|Board Geometry & Motor
+posture_gain_deg_per_grade|Posture Gain|1|0|0|30|0.1|deg/grade||19|f32|Board Geometry & Motor
+drive_a|Drive Current|1|55|1|200|1|A||19|f32|Electrical Limits
+brake_a|Brake Current|1|35|1|200|1|A||19|f32|Electrical Limits
+discharge_a|Discharge Current|1|22|1|200|1|A||19|f32|Electrical Limits
+charge_a|Charge Current|1|6|0|200|0.5|A||19|f32|Electrical Limits
+min_v|Minimum Voltage|1|45|1|150|0.1|V||19|f32|Electrical Limits
+max_v|Maximum Voltage|1|66|1|150|0.1|V||19|f32|Electrical Limits
+resistance_ohm|Motor Resistance|1|0.05|0.005|0.5|0.001|Ohm||19|f32|Board Geometry & Motor

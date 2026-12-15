@@ -3,7 +3,19 @@
 
 use super::settings::{
     ConfigParseError, KeelSettings, LoadedSettings, RawElectricalLimits, SettingsSource,
+    VESC_TOOL_FLOAT_COUNT, VESC_TOOL_OFFSET_BRAKE_A, VESC_TOOL_OFFSET_CHARGE_A,
+    VESC_TOOL_OFFSET_DISCHARGE_A, VESC_TOOL_OFFSET_DRIVE_A, VESC_TOOL_OFFSET_EQUILIBRIUM_MODE,
+    VESC_TOOL_OFFSET_KT_NM_PER_A, VESC_TOOL_OFFSET_MASS_KG, VESC_TOOL_OFFSET_MAX_V,
+    VESC_TOOL_OFFSET_MIN_V, VESC_TOOL_OFFSET_POLE_PAIRS,
+    VESC_TOOL_OFFSET_POSTURE_GAIN_DEG_PER_GRADE, VESC_TOOL_OFFSET_RADIUS_M,
+    VESC_TOOL_OFFSET_RESISTANCE_OHM, VESC_TOOL_OFFSET_WHEEL_INERTIA_KG_M2, VESC_TOOL_SIGNATURE,
 };
+
+pub(crate) const VESC_TOOL_CONFIG_LEN: usize = super::settings::VESC_TOOL_CONFIG_LEN;
+const _: () = assert!(
+    VESC_TOOL_FLOAT_COUNT == 12 && VESC_TOOL_CONFIG_LEN == 55,
+    "update the Keel Tool codec when its fields or encoded length change"
+);
 use keel_core::ride::RawBoardParams;
 use vescpkg_rs::{
     ConfigBytes, ConfigXml, EepromWordOffset, Firmware, FirmwareEffects, StatefulCallbackContext,
@@ -11,9 +23,7 @@ use vescpkg_rs::{
 };
 
 const IMAGE_LEN: usize = 64;
-pub(crate) const VESC_TOOL_CONFIG_LEN: usize = 55;
 const KEEL_EEPROM_START: EepromWordOffset = EepromWordOffset::from_index(112);
-const VESC_TOOL_SIGNATURE_INPUT: &[u8] = b"equilibrium_mode40PhysicalIntegralpole_pairs23radius_m19kt_nm_per_a19mass_kg19wheel_inertia_kg_m219posture_gain_deg_per_grade19drive_a19brake_a19discharge_a19charge_a19min_v19max_v19resistance_ohm19";
 
 #[derive(Clone, Copy)]
 pub(crate) struct VescToolConfigBytes(pub(crate) [u8; VESC_TOOL_CONFIG_LEN]);
@@ -30,7 +40,6 @@ impl Default for VescToolConfigBytes {
     }
 }
 
-const VESC_TOOL_SIGNATURE: u32 = crc32c(VESC_TOOL_SIGNATURE_INPUT);
 pub(crate) const VESC_TOOL_DEFAULT_CONFIG: [u8; VESC_TOOL_CONFIG_LEN] =
     encode_vesc_tool_config(KeelSettings::DEFAULT);
 
@@ -38,19 +47,40 @@ pub(crate) const fn encode_vesc_tool_config(settings: KeelSettings) -> [u8; VESC
     let board = settings.board();
     let mut bytes = [0; VESC_TOOL_CONFIG_LEN];
     write_u32_be(&mut bytes, 0, VESC_TOOL_SIGNATURE);
-    write_byte(&mut bytes, 4, board.mode().wire_code());
-    write_u16_be(&mut bytes, 5, board.pole_pairs());
+    write_byte(
+        &mut bytes,
+        VESC_TOOL_OFFSET_EQUILIBRIUM_MODE,
+        board.mode().wire_code(),
+    );
+    write_u16_be(&mut bytes, VESC_TOOL_OFFSET_POLE_PAIRS, board.pole_pairs());
     let values = config_floats(settings);
-    let mut offset = 7_usize;
-    let mut remaining: &[f32] = &values;
-    while let Some((&value, tail)) = remaining.split_first() {
+    let offsets = [
+        VESC_TOOL_OFFSET_RADIUS_M,
+        VESC_TOOL_OFFSET_KT_NM_PER_A,
+        VESC_TOOL_OFFSET_MASS_KG,
+        VESC_TOOL_OFFSET_WHEEL_INERTIA_KG_M2,
+        VESC_TOOL_OFFSET_POSTURE_GAIN_DEG_PER_GRADE,
+        VESC_TOOL_OFFSET_DRIVE_A,
+        VESC_TOOL_OFFSET_BRAKE_A,
+        VESC_TOOL_OFFSET_DISCHARGE_A,
+        VESC_TOOL_OFFSET_CHARGE_A,
+        VESC_TOOL_OFFSET_MIN_V,
+        VESC_TOOL_OFFSET_MAX_V,
+        VESC_TOOL_OFFSET_RESISTANCE_OHM,
+    ];
+    let mut remaining_values: &[f32] = &values;
+    let mut remaining_offsets: &[usize] = &offsets;
+    while let (Some((&value, value_tail)), Some((&offset, offset_tail))) = (
+        remaining_values.split_first(),
+        remaining_offsets.split_first(),
+    ) {
         write_u32_be(
             &mut bytes,
             offset,
             vesc_protocol::buffer::float32_auto_bits(value),
         );
-        offset = offset.saturating_add(4);
-        remaining = tail;
+        remaining_values = value_tail;
+        remaining_offsets = offset_tail;
     }
     bytes
 }
@@ -65,17 +95,32 @@ pub(crate) fn decode_vesc_tool_config(
     if u32::from_be_bytes(sig_bytes) != VESC_TOOL_SIGNATURE {
         return Err(ConfigParseError::InvalidSignature);
     }
-    let mode_byte = *bytes.get(4).ok_or(ConfigParseError::InvalidLength)?;
+    let mode_byte = *bytes
+        .get(VESC_TOOL_OFFSET_EQUILIBRIUM_MODE)
+        .ok_or(ConfigParseError::InvalidLength)?;
     let mode = KeelSettings::parse_equilibrium_mode(mode_byte)?;
     let pole_bytes: [u8; 2] = bytes
-        .get(5..7)
+        .get(VESC_TOOL_OFFSET_POLE_PAIRS..VESC_TOOL_OFFSET_POLE_PAIRS + 2)
         .and_then(|slice| slice.try_into().ok())
         .ok_or(ConfigParseError::InvalidLength)?;
     let pole_pairs = u16::from_be_bytes(pole_bytes);
-    let mut idx = 7;
     let mut values = [0.0_f32; 12];
-    for value in &mut values {
-        *value = vesc_protocol::buffer::read_float32_auto(bytes, &mut idx)
+    for (value, offset) in values.iter_mut().zip([
+        VESC_TOOL_OFFSET_RADIUS_M,
+        VESC_TOOL_OFFSET_KT_NM_PER_A,
+        VESC_TOOL_OFFSET_MASS_KG,
+        VESC_TOOL_OFFSET_WHEEL_INERTIA_KG_M2,
+        VESC_TOOL_OFFSET_POSTURE_GAIN_DEG_PER_GRADE,
+        VESC_TOOL_OFFSET_DRIVE_A,
+        VESC_TOOL_OFFSET_BRAKE_A,
+        VESC_TOOL_OFFSET_DISCHARGE_A,
+        VESC_TOOL_OFFSET_CHARGE_A,
+        VESC_TOOL_OFFSET_MIN_V,
+        VESC_TOOL_OFFSET_MAX_V,
+        VESC_TOOL_OFFSET_RESISTANCE_OHM,
+    ]) {
+        let mut index = offset;
+        *value = vesc_protocol::buffer::read_float32_auto(bytes, &mut index)
             .ok_or(ConfigParseError::TruncatedFloat)?;
     }
     let [
@@ -284,7 +329,7 @@ impl StatefulCustomConfigCallback<VESC_TOOL_CONFIG_LEN> for KeelCustomConfig {
     }
 
     fn config_xml() -> ConfigXml<'static> {
-        ConfigXml::new(include_bytes!("config_xml.dat"))
+        ConfigXml::new(include_bytes!(concat!(env!("OUT_DIR"), "/config_xml.dat")))
     }
 }
 
@@ -334,10 +379,6 @@ const fn crc32_with_poly(bytes: &[u8], poly: u32, limit: usize) -> u32 {
 
 const fn crc32(bytes: &[u8]) -> u32 {
     crc32_with_poly(bytes, 0xedb8_8320, bytes.len())
-}
-
-const fn crc32c(bytes: &[u8]) -> u32 {
-    crc32_with_poly(bytes, 0x82f6_3b78, bytes.len())
 }
 
 const fn write_bytes_at<const N: usize>(bytes: &mut [u8; N], index: usize, encoded: &[u8]) {
