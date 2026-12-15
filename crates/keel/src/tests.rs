@@ -191,6 +191,7 @@ mod config;
 mod fault_replay;
 mod handtest;
 mod readiness;
+mod replay;
 mod ride;
 mod timing;
 mod trace;

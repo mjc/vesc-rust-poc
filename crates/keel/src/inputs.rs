@@ -496,19 +496,22 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
+        let start = fw.clock().high_res_now();
         let generation = ctx.with_state(|session| session.generation);
         let captured = Reading::capture(fw, sample);
         ctx.with_state_mut(|session| {
-            if session.generation != generation {
-                return;
+            if session.generation == generation {
+                let reading = captured.assess(
+                    &session.settings,
+                    session.control.mode(),
+                    generation,
+                    &mut session.attitude,
+                );
+                session.publish_imu_sample(reading, fw.clock().now(), &fw.motor());
             }
-            let reading = captured.assess(
-                &session.settings,
-                session.control.mode(),
-                generation,
-                &mut session.attitude,
-            );
-            session.publish_imu_sample(reading, fw.clock().now(), &fw.motor());
+            session
+                .timing
+                .record_callback(fw.clock().high_res_elapsed_since(start));
         });
     }
 }

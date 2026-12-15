@@ -823,6 +823,11 @@ impl FirmwareTest {
         crate::test_ffi::set_timer_ticks(ticks);
     }
 
+    /// Advance both fake clocks once during the next vehicle speed read.
+    pub fn delay_next_speed_read_us(&self, micros: u32) {
+        crate::test_ffi::delay_next_speed_read(micros);
+    }
+
     /// Advance the fake system clock and microsecond timer together.
     pub fn advance_us(&self, micros: u64) {
         crate::test_ffi::advance_us(micros);

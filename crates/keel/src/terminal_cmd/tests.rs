@@ -4,7 +4,7 @@ use vescpkg_rs::{Current, Resistance, VescSeconds, Voltage};
 
 #[test]
 fn formats_status_fields() {
-    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+    let mut log = vescpkg_rs::FirmwareLog::<320>::new();
     format_status_line(
         &mut log,
         Status {
@@ -20,19 +20,20 @@ fn formats_status_fields() {
             config_revision: 0,
             saved_config_revision: Some(0),
             max_work: VescSeconds::from_seconds(0.0012),
+            max_callback: VescSeconds::from_seconds(0.0007),
         },
         None,
         None,
     );
     assert_eq!(
         log.as_bytes(),
-        b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 saved_revision=0 max_work_us=1200"
+        b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 saved_revision=0 max_work_us=1200 max_callback_us=700"
     );
 }
 
 #[test]
 fn formats_named_fault_and_abi_revision() {
-    let mut log = vescpkg_rs::FirmwareLog::<192>::new();
+    let mut log = vescpkg_rs::FirmwareLog::<320>::new();
     format_status_line(
         &mut log,
         Status {
@@ -48,6 +49,7 @@ fn formats_named_fault_and_abi_revision() {
             config_revision: 0,
             saved_config_revision: None,
             max_work: VescSeconds::ZERO,
+            max_callback: VescSeconds::ZERO,
         },
         Some("OVER_VOLTAGE"),
         Some(123),
@@ -180,6 +182,7 @@ fn formats_all_persistence_states_including_failed_and_unknown_saved_revision() 
                 config_revision: revision,
                 saved_config_revision,
                 max_work: VescSeconds::ZERO,
+                max_callback: VescSeconds::ZERO,
             },
             None,
             None,

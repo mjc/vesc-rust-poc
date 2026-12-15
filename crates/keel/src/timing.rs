@@ -40,6 +40,7 @@ impl Cause {
 #[derive(Default)]
 pub(super) struct Timing {
     pub stop: Cause,
+    pub max_callback: vescpkg_rs::VescSeconds,
     max_callback_gap: TickDuration,
     max_period_error_us: u32,
     period_errors: u32,
@@ -57,6 +58,12 @@ pub(super) struct Timing {
 }
 
 impl Timing {
+    pub fn record_callback(&mut self, elapsed: vescpkg_rs::VescSeconds) {
+        if elapsed > self.max_callback {
+            self.max_callback = elapsed;
+        }
+    }
+
     pub fn acquire(&mut self, last: SystemInstant, frame: &Frame) {
         let gap = frame.acquired.wrapping_duration_since(last);
         let period_us = frame.sample.dt.as_seconds() * 1e6;

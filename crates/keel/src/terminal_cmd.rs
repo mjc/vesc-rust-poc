@@ -44,6 +44,7 @@ struct Status {
     config_revision: u32,
     saved_config_revision: Option<u32>,
     max_work: VescSeconds,
+    max_callback: VescSeconds,
 }
 
 #[derive(Clone, Copy)]
@@ -64,7 +65,7 @@ impl StatefulTerminalHandler for KeelTerminal {
     fn run(ctx: &mut StatefulCallbackContext<'_, Self::State>, mut args: TerminalArgs<'_>) {
         let arg = args.next();
         let subarg = args.next();
-        let mut log = FirmwareLog::<256>::new();
+        let mut log = FirmwareLog::<320>::new();
         match parse_command(arg, subarg) {
             Command::Status => {
                 let snapshot = ctx.with_state(|s| Status {
@@ -80,6 +81,7 @@ impl StatefulTerminalHandler for KeelTerminal {
                     config_revision: s.config_revision,
                     saved_config_revision: s.saved_config_revision,
                     max_work: s.max_work,
+                    max_callback: s.timing.max_callback,
                 });
                 let fw = ctx.firmware();
                 let telemetry = fw.telemetry();
@@ -177,7 +179,8 @@ fn format_status_line<const N: usize>(
     log.write_u32(s.observed_hz);
     log.write_bytes(b" active_fault_code=");
     log.write_u8_decimal(s.active_fault_code);
-    if let Some(description) = fault_desc {
+    // Reserve space for the counters even with a long firmware fault name.
+    if let Some(description) = fault_desc.filter(|name| name.len() <= 36) {
         log.write_bytes(b"(");
         log.write_bytes(description.as_bytes());
         log.write_bytes(b")");
@@ -210,6 +213,10 @@ fn format_status_line<const N: usize>(
     log.write_bytes(b" max_work_us=");
     log.write_u32(vesc_protocol::buffer::saturating_trunc_f32_to_u32(
         s.max_work.as_seconds() * 1e6,
+    ));
+    log.write_bytes(b" max_callback_us=");
+    log.write_u32(vesc_protocol::buffer::saturating_trunc_f32_to_u32(
+        s.max_callback.as_seconds() * 1e6,
     ));
 }
 
