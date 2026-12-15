@@ -223,6 +223,18 @@ impl From<DeviceTarget> for LoopbackTarget {
     }
 }
 
+impl From<&DeviceTarget> for LoopbackTarget {
+    fn from(target: &DeviceTarget) -> Self {
+        target.clone().into_loopback_target()
+    }
+}
+
+impl From<&LoopbackTarget> for LoopbackTarget {
+    fn from(target: &LoopbackTarget) -> Self {
+        target.clone()
+    }
+}
+
 /// Shared CLI flags for selecting a VESC BLE or USB serial device.
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
@@ -311,6 +323,22 @@ mod tests {
             })
             .into_loopback_target(),
             LoopbackTarget::named_and_addressed("VESC BLE UART", "AA:BB")
+        );
+    }
+
+    #[test]
+    fn session_opening_accepts_typed_target_and_reports_selected_serial_route() {
+        let target = DeviceTarget::SerialPort("/vescpkg-client-missing-test-device".to_owned());
+        let mut stages = Vec::new();
+        let error = crate::session::open_vesc_session_with_status(&target, None, &mut |stage| {
+            stages.push(stage.to_owned());
+        })
+        .expect_err("missing serial path should fail during connect");
+
+        assert_eq!(error.step(), crate::VescClientFailure::Connect);
+        assert_eq!(
+            stages,
+            ["Opening serial port (/vescpkg-client-missing-test-device)"]
         );
     }
 

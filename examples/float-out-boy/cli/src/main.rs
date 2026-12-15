@@ -265,7 +265,7 @@ fn run_log(args: LogArgs) -> ExitCode {
         eprintln!("FOB log failed: --samples must be greater than zero");
         return ExitCode::FAILURE;
     }
-    let target = match args.device.try_into_loopback_target() {
+    let target = match args.device.try_into_target() {
         Ok(target) => target,
         Err(error) => {
             eprintln!("FOB log failed: {error}");

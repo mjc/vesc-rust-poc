@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 
-use crate::loopback::LoopbackTarget;
 use crate::package_transport::{
     DiscoveredDevice, DiscoveryTransport, FirmwareVersionInfo, VescClientError, VescClientFailure,
     discover_devices, open_vesc_session,
 };
+use vescpkg_client::{BleSelector, DeviceTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum ScanOutputFormat {
@@ -122,10 +122,17 @@ fn device_json(device: &DiscoveredDevice, probe: Option<&FirmwareProbe>) -> serd
 fn probe_firmware(device: &DiscoveredDevice) -> FirmwareProbe {
     let target = match device.transport() {
         DiscoveryTransport::Ble => device.name().map_or_else(
-            || LoopbackTarget::addressed(device.address_or_path()),
-            |name| LoopbackTarget::named_and_addressed(name, device.address_or_path()),
+            || DeviceTarget::Ble(BleSelector::Address(device.address_or_path().to_owned())),
+            |name| {
+                DeviceTarget::Ble(BleSelector::NameAndAddress {
+                    name: name.to_owned(),
+                    address: device.address_or_path().to_owned(),
+                })
+            },
         ),
-        DiscoveryTransport::UsbSerial => LoopbackTarget::serial_port(device.address_or_path()),
+        DiscoveryTransport::UsbSerial => {
+            DeviceTarget::SerialPort(device.address_or_path().to_owned())
+        }
     };
     let mut session = match open_vesc_session(&target) {
         Ok(session) => session,

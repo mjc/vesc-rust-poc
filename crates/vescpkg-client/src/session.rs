@@ -237,12 +237,15 @@ impl SessionLink {
     }
 }
 
-/// Opens a reusable VESC session for the selected BLE or USB serial target.
+/// Opens a VESC session for a typed [`crate::target::DeviceTarget`] or legacy [`LoopbackTarget`].
 ///
 /// # Errors
 ///
 /// Returns [`VescClientError`] when discovery, connection, or BLE service setup fails.
-pub fn open_vesc_session(target: &LoopbackTarget) -> Result<VescSession, VescClientError> {
+pub fn open_vesc_session<T>(target: T) -> Result<VescSession, VescClientError>
+where
+    T: Into<LoopbackTarget>,
+{
     open_vesc_session_with_status(target, None, &mut |_| {})
 }
 
@@ -250,23 +253,30 @@ pub fn open_vesc_session(target: &LoopbackTarget) -> Result<VescSession, VescCli
 ///
 /// # Errors
 ///
+/// `target` accepts either a typed [`crate::target::DeviceTarget`] or a legacy
+/// [`LoopbackTarget`].
+///
 /// Returns [`VescClientError`] when discovery, connection, or BLE service setup fails.
-pub fn open_vesc_session_with_status(
-    target: &LoopbackTarget,
+pub fn open_vesc_session_with_status<T>(
+    target: T,
     expected_peripheral_id: Option<&PeripheralId>,
     on_stage: &mut dyn FnMut(&str),
-) -> Result<VescSession, VescClientError> {
+) -> Result<VescSession, VescClientError>
+where
+    T: Into<LoopbackTarget>,
+{
+    let target = target.into();
     if target.is_serial() {
         on_stage(&format!(
             "Opening serial port ({})",
             target.progress_label()
         ));
-        return open_serial_port_session(target);
+        return open_serial_port_session(&target);
     }
 
     let runtime = shared_ble_runtime()?;
     runtime.block_on(open_ble_session(
-        target,
+        &target,
         expected_peripheral_id,
         runtime.handle().clone(),
         on_stage,

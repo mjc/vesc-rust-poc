@@ -49,7 +49,7 @@ impl SessionTransport {
     /// Returns a human-readable error if device flags conflict or opening the
     /// session fails.
     pub fn open(device: &DeviceArgs) -> Result<Self, String> {
-        let target = device.clone().try_into_loopback_target()?;
+        let target = device.clone().try_into_target()?;
         let session = open_vesc_session(&target).map_err(|error| error.to_string())?;
         Ok(Self::new(session))
     }
