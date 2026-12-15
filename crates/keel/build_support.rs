@@ -45,18 +45,19 @@ impl Field {
         if width == 0 || self.signature.is_empty() {
             return Err(format!("{}: missing wire signature metadata", self.name));
         }
-        if self.xml_type == 1 || self.xml_type == 2 {
-            let default = self.default.parse::<f64>().map_err(|_| {
-                format!("{}: invalid numeric default `{}`", self.name, self.default)
-            })?;
+        if self.xml_type == 1 {
+            let default = self
+                .default
+                .parse::<f32>()
+                .map_err(|_| format!("{}: invalid f32 default `{}`", self.name, self.default))?;
             let minimum = self
                 .min
-                .parse::<f64>()
-                .map_err(|_| format!("{}: invalid minimum", self.name))?;
+                .parse::<f32>()
+                .map_err(|_| format!("{}: invalid f32 minimum", self.name))?;
             let maximum = self
                 .max
-                .parse::<f64>()
-                .map_err(|_| format!("{}: invalid maximum", self.name))?;
+                .parse::<f32>()
+                .map_err(|_| format!("{}: invalid f32 maximum", self.name))?;
             if !(default.is_finite()
                 && minimum.is_finite()
                 && maximum.is_finite()
@@ -64,20 +65,47 @@ impl Field {
                 && default <= maximum)
             {
                 return Err(format!(
-                    "{}: default {} must be finite and within {}..={}",
+                    "{}: f32 default {} must be finite and within {}..={}",
                     self.name, self.default, self.min, self.max
                 ));
             }
-            if self.step.parse::<f64>().is_err() {
-                return Err(format!("{}: invalid step", self.name));
+            let step = self
+                .step
+                .parse::<f32>()
+                .map_err(|_| format!("{}: invalid f32 step", self.name))?;
+            if !(step.is_finite() && step > 0.0) {
+                return Err(format!("{}: step must be a positive finite f32", self.name));
+            }
+        } else if self.xml_type == 2 {
+            let default = self
+                .default
+                .parse::<u16>()
+                .map_err(|_| format!("{}: invalid u16 default `{}`", self.name, self.default))?;
+            let minimum = self
+                .min
+                .parse::<u16>()
+                .map_err(|_| format!("{}: invalid u16 minimum", self.name))?;
+            let maximum = self
+                .max
+                .parse::<u16>()
+                .map_err(|_| format!("{}: invalid u16 maximum", self.name))?;
+            let step = self
+                .step
+                .parse::<u16>()
+                .map_err(|_| format!("{}: invalid u16 step", self.name))?;
+            if !(minimum <= default && default <= maximum && step > 0) {
+                return Err(format!(
+                    "{}: u16 default {} must be within {}..={} with a positive step",
+                    self.name, self.default, self.min, self.max
+                ));
             }
         } else if self.xml_type == 4 {
             let enum_values = self.enum_names.split(',').collect::<Vec<_>>();
             let code = self
                 .default
-                .parse::<usize>()
-                .map_err(|_| format!("{}: enum default must be an index", self.name))?;
-            if enum_values.get(code).is_none() {
+                .parse::<u8>()
+                .map_err(|_| format!("{}: enum default must be a u8 index", self.name))?;
+            if enum_values.get(usize::from(code)).is_none() {
                 return Err(format!(
                     "{}: enum default index {} has no enum name",
                     self.name, code
@@ -146,6 +174,29 @@ fn signature_input(fields: &[Field]) -> String {
         let _ = write!(input, "{}{}", field.name, field.signature);
     }
     input
+}
+
+fn validate_voltage_defaults(fields: &[Field]) -> Result<(), String> {
+    let minimum = fields
+        .iter()
+        .find(|field| field.name == "min_v")
+        .ok_or_else(|| "settings declaration is missing `min_v`".to_owned())?
+        .default
+        .parse::<f32>()
+        .map_err(|_| "`min_v` default must be an f32".to_owned())?;
+    let maximum = fields
+        .iter()
+        .find(|field| field.name == "max_v")
+        .ok_or_else(|| "settings declaration is missing `max_v`".to_owned())?
+        .default
+        .parse::<f32>()
+        .map_err(|_| "`max_v` default must be an f32".to_owned())?;
+    if minimum >= maximum {
+        return Err(format!(
+            "`min_v` default {minimum} must be less than `max_v` default {maximum}"
+        ));
+    }
+    Ok(())
 }
 
 fn crc32c(bytes: &[u8]) -> u32 {
@@ -310,6 +361,7 @@ fn rust_constants(fields: &[Field], input: &str) -> String {
 
 pub fn generate(input: &str) -> Result<(String, String, Vec<u8>), String> {
     let fields = parse_fields(input)?;
+    validate_voltage_defaults(&fields)?;
     let signature = signature_input(&fields);
     let source = xml(&fields);
     let constants = rust_constants(&fields, &signature);
@@ -347,5 +399,31 @@ mod tests {
         assert!(error.contains("charge_a"));
         assert!(error.contains("201"));
         assert!(error.contains("0..=200"));
+    }
+
+    #[test]
+    fn invalid_wire_defaults_and_voltage_spans_are_rejected_by_field() {
+        let source = include_str!("config.schema");
+        let fractional_poles = source.replace(
+            "pole_pairs|Pole Pairs|2|15|4|60",
+            "pole_pairs|Pole Pairs|2|15.5|4|60",
+        );
+        let error = generate(&fractional_poles).expect_err("fractional u16 default rejected");
+        assert!(error.contains("pole_pairs"));
+        assert!(error.contains("u16 default"));
+
+        let unrepresentable_float = source.replace(
+            "radius_m|Wheel Radius|1|0.1325",
+            "radius_m|Wheel Radius|1|1e100",
+        );
+        let error = generate(&unrepresentable_float).expect_err("non-finite f32 default rejected");
+        assert!(error.contains("radius_m"));
+        assert!(error.contains("finite"));
+
+        let invalid_voltage_span =
+            source.replace("min_v|Minimum Voltage|1|45", "min_v|Minimum Voltage|1|70");
+        let error = generate(&invalid_voltage_span).expect_err("invalid default span rejected");
+        assert!(error.contains("min_v"));
+        assert!(error.contains("max_v"));
     }
 }

@@ -73,6 +73,11 @@ pub(crate) struct ElectricalLimits {
     max_voltage: Voltage,
 }
 
+const _: () = assert!(
+    SETTING_DEFAULT_MIN_V < SETTING_DEFAULT_MAX_V,
+    "min_v default must be less than max_v default"
+);
+
 impl ElectricalLimits {
     /// Conservative Pint-class default electrical limits.
     pub(crate) const DEFAULT: Self = Self {
@@ -507,7 +512,7 @@ impl KeelSettings {
     /// Derive a proven-valid [`KeelSettings`] from VESC `FirmwareSettings`, falling
     /// back per field to [`Self::DEFAULT`] when firmware values are absent or invalid.
     pub(crate) fn calibrate_from_firmware(settings: FirmwareSettings) -> Self {
-        let mut board = BoardParams::pint().to_raw();
+        let mut board = Self::DEFAULT.board().to_raw();
         let radius = settings.wheel_diameter().scaled_by(0.5);
         if (Distance::from_meters(0.05)..=Distance::from_meters(0.50)).contains(&radius) {
             board.radius_m = radius.as_meters();
@@ -524,7 +529,7 @@ impl KeelSettings {
         if (0.1..=3.0).contains(&kt) {
             board.kt_nm_per_a = kt;
         }
-        let board = BoardParams::parse(board).unwrap_or(BoardParams::pint());
+        let board = BoardParams::parse(board).unwrap_or(Self::DEFAULT.board());
 
         let resistance = MotorResistance::parse_resistance(settings.foc_motor_resistance())
             .unwrap_or(MotorResistance::DEFAULT);
