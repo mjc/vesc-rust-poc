@@ -82,6 +82,35 @@ fn parse_args_builds_typed_package_options() {
 }
 
 #[test]
+fn parse_args_builds_package_check_with_cargo_build_options() {
+    let Command::Check(args) = parse_args([
+        "cargo-vescpkg",
+        "check",
+        "-p",
+        "minimal-package",
+        "--manifest-path",
+        "packages/minimal/Cargo.toml",
+        "--features",
+        "feature-a,feature-b",
+        "--compression",
+        "fast",
+    ])
+    .expect("parse check command") else {
+        panic!("expected check command");
+    };
+
+    assert_eq!(args.package, "minimal-package");
+    assert_eq!(
+        args.manifest_path,
+        Some(PathBuf::from("packages/minimal/Cargo.toml"))
+    );
+    assert_eq!(args.features.as_deref(), Some("feature-a,feature-b"));
+    assert_eq!(args.target, "thumbv7em-none-eabihf");
+    assert_eq!(args.profile, "release");
+    assert_eq!(args.compression, PackageCompression::Fast);
+}
+
+#[test]
 fn parse_args_builds_host_only_package_inspection() {
     let command = parse_args([
         "cargo-vescpkg",

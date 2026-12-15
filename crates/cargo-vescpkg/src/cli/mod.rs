@@ -37,6 +37,8 @@ enum Command {
     Extensions(ExtensionsArgs),
     /// Discover nearby VESC BLE and USB serial devices.
     Scan(discovery::ScanArgs),
+    /// Compile, audit, assemble, and validate a package artifact.
+    Check(BuildArgs),
     Build(BuildArgs),
     #[command(name = "elf-audit")]
     ElfAudit(ElfAuditArgs),
@@ -352,6 +354,7 @@ fn run_command(command: Command) -> ExitCode {
     match command {
         Command::Extensions(args) => extensions::run_discovery(args.json),
         Command::Scan(args) => discovery::run_scan(args),
+        Command::Check(args) => packages::run_check(args),
         Command::Build(args) => packages::run_build(args),
         Command::ElfAudit(args) => packages::run_elf_audit(&args),
         Command::SizeReport(args) => packages::run_size_report(args),

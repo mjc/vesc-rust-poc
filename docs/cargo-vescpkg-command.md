@@ -46,6 +46,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 
 | Command | Classification | What it does |
 | --- | --- | --- |
+| `check` | read-only on the controller; host validation and output only | Run the package build pipeline, including native compilation, ELF audits, asset assembly, and archive validation; print the generated archive path |
 | `extensions` | read-only host diagnostics | List `vescpkg-*` companions found on `PATH`, including the active executable, shadowed copies, and non-executable files; use `--json` for structured output |
 | `scan` | read-only | Discover nearby VESC BLE and USB serial devices; defaults to a 3-second scan and supports human, JSON, and JSONL output. `--probe-firmware` opts into connecting to every discovered device to query firmware identity |
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
@@ -89,12 +90,17 @@ matching target in the current Cargo workspace.
 ## Host-only build
 
 ```console
+cargo run -p cargo-vescpkg -- check -p vesc-example-loopback
 cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
 cargo run -p cargo-vescpkg -- inspect target/vescpkg/vesc-example-loopback/vesc-example-loopback.vescpkg
 cargo run -p cargo-vescpkg -- inspect target/vescpkg/vesc-example-loopback/vesc-example-loopback.vescpkg --json
 cargo run -p cargo-vescpkg -- new sample-package
 cargo run -p cargo-vescpkg -- init existing-package --name existing-package
 ```
+
+`check` uses the same package selection and build options as `build`. It runs
+the full artifact pipeline and writes the validated `.vescpkg` and staged
+assets under Cargo's target directory, then prints the archive path.
 
 `new` creates a new directory; `init` adds the scaffold to an existing directory and refuses to overwrite `Cargo.toml`, `build.rs`, `src/main.rs`, or `package/README.md`. Both commands use the SDK checkout that built `cargo-vescpkg` when available. Pass `--sdk-path <checkout>` when the checkout is elsewhere. The generated manifest uses relative path dependencies to that checkout and includes the release profile required by the VESC linker and flat-image audit.
 

@@ -92,6 +92,20 @@ pub(super) fn run_build(args: BuildArgs) -> ExitCode {
     }
 }
 
+pub(super) fn run_check(args: BuildArgs) -> ExitCode {
+    let plan = PackageBuildPlan::from_build_args(args);
+    match build_package(&plan) {
+        Ok(path) => {
+            println!("Package check passed: {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("cargo vescpkg check failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub(super) fn run_inspect(args: InspectArgs) -> ExitCode {
     let package = match package_install::read_package_from_path(&args.package) {
         Ok(package) => package,
