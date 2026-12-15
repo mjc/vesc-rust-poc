@@ -1,0 +1,13 @@
+[package]
+name = "keel-trace"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Shared Keel trace recording model and CSV codec."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+keel-protocol = { path = "../keel-protocol" }

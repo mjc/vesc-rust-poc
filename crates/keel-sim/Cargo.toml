@@ -18,6 +18,7 @@ name = "turns"
 test = true
 
 [dependencies]
+keel-trace = { path = "../keel-trace" }
 vescpkg-rs-units = { path = "../vescpkg-rs-units", features = ["std"] }
 
 [dev-dependencies]

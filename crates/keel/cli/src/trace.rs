@@ -3,84 +3,13 @@
 //! Decodes `KEEL\x02\x06` / `KEEL\x02\x07` snapshots via `keel_protocol` wire
 //! definitions using the exact fixed-point scales emitted by `crates/keel/src/trace.rs`.
 
-use std::io::Write;
 use std::path::Path;
 
-use keel_protocol::{KeelRequest, TracePageHeader, TraceRow as WireTraceRow, TraceSummaryReply};
+use keel_protocol::{KeelRequest, TracePageHeader, TraceSummaryReply};
+use keel_trace::write_trace_csv as write_shared_trace_csv;
+pub use keel_trace::{DecodedTraceRow, TraceSnapshot, decode_trace_row};
 
 use crate::protocol::{DecodeError, KeelExchange, empty_request};
-
-const PITCH_COUNTS_PER_RAD: f32 = 10_000.0;
-const RATE_COUNTS_PER_RAD_S: f32 = 1_000.0;
-const SPEED_COUNTS_PER_MPS: f32 = 1_000.0;
-const CURRENT_COUNTS_PER_AMP: f32 = 200.0;
-const ADC_COUNTS_PER_VOLT: f32 = 1_000.0;
-const MICROS_PER_SECOND: f32 = 1_000_000.0;
-
-/// One decoded 24-byte Keel trace row in physical SI/VESC units.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DecodedTraceRow {
-    /// Acquisition timestamp in 10 kHz system ticks.
-    pub time_ticks: u32,
-    /// Sample period in seconds.
-    pub dt_s: f32,
-    /// Age of previous issued command in ticks, or `None` when absent (`u16::MAX`).
-    pub cmd_age_ticks: Option<u16>,
-    /// Pitch angle in radians.
-    pub pitch_rad: f32,
-    /// Pitch angular rate in rad/s.
-    pub rate_rad_s: f32,
-    /// Wheel linear speed in m/s.
-    pub speed_mps: f32,
-    /// Electrical RPM.
-    pub erpm: f32,
-    /// Measured motor phase current in amps.
-    pub iq_a: f32,
-    /// Previous issued motor current command in amps.
-    pub cmd_a: f32,
-    /// Left footpad ADC voltage in volts.
-    pub adc0_v: f32,
-    /// Right footpad ADC voltage in volts.
-    pub adc1_v: f32,
-}
-
-/// Complete, validated Keel trace snapshot downloaded from firmware.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TraceSnapshot {
-    /// Snapshot identifier assigned by firmware when frozen.
-    pub id: u32,
-    /// Total number of rows in the snapshot.
-    pub count: usize,
-    /// Whether the snapshot was frozen due to a stop condition.
-    pub stopped: bool,
-    /// Firmware stop code, or `0` when passive.
-    pub stop_reason: u8,
-    /// Decoded trace rows ordered oldest-first.
-    pub rows: Vec<DecodedTraceRow>,
-}
-
-/// Decode one 24-byte `keel_protocol::TraceRow` using exact firmware quantization scales.
-///
-/// # Errors
-///
-/// Returns [`DecodeError`] when `bytes.len() != TraceRow::WIRE_LEN`.
-pub fn decode_trace_row(bytes: &[u8]) -> Result<DecodedTraceRow, DecodeError> {
-    let row = WireTraceRow::decode(bytes)
-        .ok_or_else(|| DecodeError::new("invalid Keel trace row length"))?;
-    Ok(DecodedTraceRow {
-        time_ticks: row.time_ticks,
-        dt_s: f32::from(row.period_us) / MICROS_PER_SECOND,
-        cmd_age_ticks: (row.command_age_ticks != u16::MAX).then_some(row.command_age_ticks),
-        pitch_rad: f32::from(row.pitch) / PITCH_COUNTS_PER_RAD,
-        rate_rad_s: f32::from(row.rate) / RATE_COUNTS_PER_RAD_S,
-        speed_mps: f32::from(row.speed) / SPEED_COUNTS_PER_MPS,
-        erpm: f32::from(row.erpm),
-        iq_a: f32::from(row.iq) / CURRENT_COUNTS_PER_AMP,
-        cmd_a: f32::from(row.amps) / CURRENT_COUNTS_PER_AMP,
-        adc0_v: f32::from(row.adc0) / ADC_COUNTS_PER_VOLT,
-        adc1_v: f32::from(row.adc1) / ADC_COUNTS_PER_VOLT,
-    })
-}
 
 /// Decode and validate a 64-byte trace summary or page reply (`KEEL\x02\x06`).
 ///
@@ -175,7 +104,7 @@ pub fn download_trace_snapshot(exchange: &mut impl KeelExchange) -> Result<Trace
 
         let valid_in_page = total.saturating_sub(index).min(2);
         for raw in page.rows.chunks_exact(24).take(valid_in_page) {
-            rows.push(decode_trace_row(raw)?);
+            rows.push(decode_trace_row(raw).map_err(|error| error.to_string())?);
         }
     }
 
@@ -208,37 +137,11 @@ pub fn resume_trace(exchange: &mut impl KeelExchange, id: u32) -> Result<(), Str
 /// # Errors
 ///
 /// Returns an error if writing or flushing fails.
-pub fn write_trace_csv(out: &mut impl Write, snapshot: &TraceSnapshot) -> Result<(), String> {
-    writeln!(
-        out,
-        "# snapshot_id={} count={} stop_stage={} stop_reason={}",
-        snapshot.id, snapshot.count, snapshot.stopped, snapshot.stop_reason
-    )
-    .map_err(|e| e.to_string())?;
-    writeln!(
-        out,
-        "time_ticks,dt_s,cmd_age_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v"
-    )
-    .map_err(|e| e.to_string())?;
-    for row in &snapshot.rows {
-        writeln!(
-            out,
-            "{},{:.6},{},{:.6},{:.6},{:.6},{:.3},{:.3},{:.3},{:.3},{:.3}",
-            row.time_ticks,
-            row.dt_s,
-            row.cmd_age_ticks.map_or(String::new(), |v| v.to_string()),
-            row.pitch_rad,
-            row.rate_rad_s,
-            row.speed_mps,
-            row.erpm,
-            row.iq_a,
-            row.cmd_a,
-            row.adc0_v,
-            row.adc1_v
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    out.flush().map_err(|e| e.to_string())
+pub fn write_trace_csv(
+    out: &mut impl std::io::Write,
+    snapshot: &TraceSnapshot,
+) -> Result<(), String> {
+    write_shared_trace_csv(out, snapshot).map_err(|error| error.to_string())
 }
 
 /// Write a validated [`TraceSnapshot`] to `path` on disk.

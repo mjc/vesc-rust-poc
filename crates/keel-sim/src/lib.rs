@@ -7,6 +7,7 @@
 
 pub mod dynamics;
 pub mod integrator;
+pub mod recording;
 pub mod state;
 pub mod terrain;
 pub mod timing;

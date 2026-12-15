@@ -722,7 +722,15 @@ name = "keel-sim"
 version = "0.1.0"
 dependencies = [
  "keel-core",
+ "keel-trace",
  "vescpkg-rs-units",
+]
+
+[[package]]
+name = "keel-trace"
+version = "0.1.0"
+dependencies = [
+ "keel-protocol",
 ]
 
 [[package]]
@@ -1544,6 +1552,7 @@ dependencies = [
  "cargo-vescpkg",
  "clap",
  "keel-protocol",
+ "keel-trace",
  "serde_json",
  "tempfile",
  "vescpkg-client",
