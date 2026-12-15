@@ -180,7 +180,12 @@ fn parse_args_builds_a_typed_custom_app_data_probe() {
         panic!("expected custom app-data command");
     };
     assert_eq!(args.payload, [101, 0, 2]);
-    assert_eq!(args.device.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.device.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -196,7 +201,12 @@ fn parse_args_builds_a_read_only_custom_config_probe() {
     let Command::CustomConfig(args) = command else {
         panic!("expected custom-config command");
     };
-    assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -207,7 +217,12 @@ fn parse_args_builds_a_fixed_audio_beep_probe() {
     let Command::AudioBeep(args) = command else {
         panic!("expected audio-beep command");
     };
-    assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -218,7 +233,12 @@ fn parse_args_builds_a_read_only_lisp_stats_probe() {
     let Command::LispStats(args) = command else {
         panic!("expected Lisp stats command");
     };
-    assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -234,7 +254,12 @@ fn parse_args_builds_a_read_only_firmware_values_probe() {
     let Command::FirmwareValues(args) = command else {
         panic!("expected firmware values command");
     };
-    assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -247,7 +272,12 @@ fn parse_args_builds_a_read_only_firmware_imu_probe() {
     };
     assert_eq!(args.set_live, None);
     assert!(!args.store);
-    assert_eq!(args.device.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.device.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -667,6 +697,27 @@ fn device_args_parse_to_explicit_routes() {
     assert_eq!(loopback_target.address(), Some("AA:BB"));
     assert!(loopback_target.requires_name_and_address());
 
+    let Command::Probe(name_only) = parse_args(["cargo-vescpkg", "loopback", "--device", "VESC"])
+        .expect("parse BLE name route")
+    else {
+        panic!("expected loopback command");
+    };
+    assert_eq!(
+        name_only.try_into_target(),
+        Ok(DeviceTarget::Ble(BleSelector::Name("VESC".to_owned())))
+    );
+
+    let Command::Probe(address_only) =
+        parse_args(["cargo-vescpkg", "loopback", "--address", "AA:BB"])
+            .expect("parse BLE address route")
+    else {
+        panic!("expected loopback command");
+    };
+    assert_eq!(
+        address_only.try_into_target(),
+        Ok(DeviceTarget::Ble(BleSelector::Address("AA:BB".to_owned())))
+    );
+
     let Command::Probe(port) = parse_args(["cargo-vescpkg", "loopback", "--port", "/dev/ttyUSB0"])
         .expect("parse serial route")
     else {
@@ -696,34 +747,17 @@ fn device_args_parse_to_explicit_routes() {
         auto.try_into_target().expect("valid auto route"),
         DeviceTarget::Auto
     );
-
-    let name_only = super::DeviceArgs {
-        device_name: Some("VESC".to_owned()),
-        address: None,
-        port: None,
-        usb: false,
-    };
-    assert_eq!(
-        name_only.try_into_target(),
-        Ok(DeviceTarget::Ble(BleSelector::Name("VESC".to_owned())))
+    assert!(
+        parse_args([
+            "cargo-vescpkg",
+            "loopback",
+            "--device",
+            "VESC",
+            "--port",
+            "/dev/tty",
+        ])
+        .is_err()
     );
-    let address_only = super::DeviceArgs {
-        device_name: None,
-        address: Some("AA:BB".to_owned()),
-        port: None,
-        usb: false,
-    };
-    assert_eq!(
-        address_only.try_into_target(),
-        Ok(DeviceTarget::Ble(BleSelector::Address("AA:BB".to_owned())))
-    );
-    let conflicting = super::DeviceArgs {
-        device_name: Some("VESC".to_owned()),
-        address: None,
-        port: Some("/dev/tty".to_owned()),
-        usb: false,
-    };
-    assert!(conflicting.try_into_target().is_err());
 }
 
 #[test]

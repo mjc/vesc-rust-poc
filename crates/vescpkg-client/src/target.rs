@@ -229,16 +229,16 @@ impl From<DeviceTarget> for LoopbackTarget {
 pub struct DeviceArgs {
     /// BLE device name to match during scan.
     #[arg(long = "device", conflicts_with_all = ["port", "usb"])]
-    device_name: Option<String>,
+    pub device_name: Option<String>,
     /// BLE device address to match during scan.
     #[arg(long, conflicts_with_all = ["port", "usb"])]
-    address: Option<String>,
+    pub address: Option<String>,
     /// Serial device path to open directly instead of BLE.
     #[arg(long, value_name = "PATH", conflicts_with_all = ["device_name", "address", "usb"])]
-    port: Option<String>,
+    pub port: Option<String>,
     /// Auto-detect an attached USB VESC serial port.
     #[arg(long, conflicts_with_all = ["device_name", "address", "port"])]
-    usb: bool,
+    pub usb: bool,
 }
 
 #[cfg(feature = "cli")]

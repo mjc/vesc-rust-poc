@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use vescpkg_client::DeviceArgs;
+#[cfg(test)]
+use vescpkg_client::{BleSelector, DeviceTarget};
 
 use crate::package_format::PackageCompression;
 
@@ -91,79 +94,6 @@ struct BuildArgs {
     /// Compression strategy for `.vescpkg` and QML `qCompress` payloads.
     #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
     compression: PackageCompression,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct DeviceArgs {
-    #[arg(long = "device", conflicts_with_all = ["port", "usb"])]
-    device_name: Option<String>,
-    #[arg(long, conflicts_with_all = ["port", "usb"])]
-    address: Option<String>,
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["device_name", "address", "usb"])]
-    port: Option<String>,
-    #[arg(long, conflicts_with_all = ["device_name", "address", "port"])]
-    usb: bool,
-}
-
-/// A device route selected once from the shared CLI flags.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum DeviceTarget {
-    Auto,
-    Usb,
-    SerialPort(String),
-    Ble(BleSelector),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum BleSelector {
-    Name(String),
-    Address(String),
-    NameAndAddress { name: String, address: String },
-}
-
-impl DeviceArgs {
-    pub(super) fn try_into_target(self) -> Result<DeviceTarget, String> {
-        match (self.port, self.usb, self.device_name, self.address) {
-            (Some(port), false, None, None) => Ok(DeviceTarget::SerialPort(port)),
-            (None, true, None, None) => Ok(DeviceTarget::Usb),
-            (None, false, None, None) => Ok(DeviceTarget::Auto),
-            (None, false, Some(name), Some(address)) => {
-                Ok(DeviceTarget::Ble(BleSelector::NameAndAddress {
-                    name,
-                    address,
-                }))
-            }
-            (None, false, Some(name), None) => Ok(DeviceTarget::Ble(BleSelector::Name(name))),
-            (None, false, None, Some(address)) => {
-                Ok(DeviceTarget::Ble(BleSelector::Address(address)))
-            }
-            _ => Err("device route flags cannot be combined".to_owned()),
-        }
-    }
-
-    fn try_into_loopback_target(self) -> Result<crate::loopback::LoopbackTarget, String> {
-        self.try_into_target()
-            .map(DeviceTarget::into_loopback_target)
-    }
-}
-
-impl DeviceTarget {
-    pub(super) fn into_loopback_target(self) -> crate::loopback::LoopbackTarget {
-        match self {
-            Self::Auto => crate::loopback::LoopbackTarget::default(),
-            Self::Usb => crate::loopback::LoopbackTarget::usb(),
-            Self::SerialPort(path) => crate::loopback::LoopbackTarget::serial_port(path),
-            Self::Ble(selector) => match selector {
-                BleSelector::Name(name) => crate::loopback::LoopbackTarget::named(name),
-                BleSelector::Address(address) => {
-                    crate::loopback::LoopbackTarget::addressed(address)
-                }
-                BleSelector::NameAndAddress { name, address } => {
-                    crate::loopback::LoopbackTarget::named_and_addressed(name, address)
-                }
-            },
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
