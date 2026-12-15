@@ -52,6 +52,8 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
 | `inspect` | read-only on the controller; host validation only | Validate a `.vescpkg` archive and summarize its name, description, Lisp payload size, and QML metadata; use `--json` for structured output |
+| `new` | host-only | Create a minimal native Rust VESC package in a new directory |
+| `init` | host-only | Add the minimal native Rust VESC package scaffold to an existing directory without overwriting files |
 | `package-pack` | read-only on the controller; host output only | Pack an external `pkgdesc.qml` descriptor and its Lisp, QML, markdown, and native assets into a `.vescpkg` archive |
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
@@ -90,7 +92,11 @@ matching target in the current Cargo workspace.
 cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
 cargo run -p cargo-vescpkg -- inspect target/vescpkg/vesc-example-loopback/vesc-example-loopback.vescpkg
 cargo run -p cargo-vescpkg -- inspect target/vescpkg/vesc-example-loopback/vesc-example-loopback.vescpkg --json
+cargo run -p cargo-vescpkg -- new sample-package
+cargo run -p cargo-vescpkg -- init existing-package --name existing-package
 ```
+
+`new` creates a new directory; `init` adds the scaffold to an existing directory and refuses to overwrite `Cargo.toml`, `build.rs`, `src/main.rs`, or `package/README.md`. Both commands use the SDK checkout that built `cargo-vescpkg` when available. Pass `--sdk-path <checkout>` when the checkout is elsewhere. The generated manifest uses relative path dependencies to that checkout and includes the release profile required by the VESC linker and flat-image audit.
 
 Build options:
 

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use super::init::{InitArgs, NewArgs};
 use super::{
     BuildArgs, Command, DeployArgs, DeviceArgs, InspectArgs, PackageCompression, PackageEraseArgs,
     PackageInstallArgs, PackagePackArgs, discovery::ScanOutputFormat, parse_args,
@@ -94,6 +95,49 @@ fn parse_args_builds_host_only_package_inspection() {
     };
     assert_eq!(package, PathBuf::from("release/package.vescpkg"));
     assert!(json);
+}
+
+#[test]
+fn parse_args_supports_new_and_init_package_commands() {
+    let Command::New(NewArgs {
+        name,
+        path,
+        sdk_path,
+    }) = parse_args([
+        "cargo-vescpkg",
+        "new",
+        "my-package",
+        "--path",
+        "packages/my-package",
+        "--sdk-path",
+        "../vesc-rust-poc",
+    ])
+    .expect("parse new command")
+    else {
+        panic!("expected new command");
+    };
+    assert_eq!(name, "my-package");
+    assert_eq!(path, Some(PathBuf::from("packages/my-package")));
+    assert_eq!(sdk_path, Some(PathBuf::from("../vesc-rust-poc")));
+
+    let Command::Init(InitArgs {
+        path,
+        name,
+        sdk_path,
+    }) = parse_args([
+        "cargo-vescpkg",
+        "init",
+        "existing-dir",
+        "--name",
+        "existing-package",
+    ])
+    .expect("parse init command")
+    else {
+        panic!("expected init command");
+    };
+    assert_eq!(path, Some(PathBuf::from("existing-dir")));
+    assert_eq!(name.as_deref(), Some("existing-package"));
+    assert_eq!(sdk_path, None);
 }
 
 #[test]

@@ -11,6 +11,7 @@ use crate::package_format::PackageCompression;
 
 mod discovery;
 mod extensions;
+mod init;
 mod packages;
 mod probes;
 mod qml;
@@ -43,6 +44,10 @@ enum Command {
     SizeReport(SizeReportArgs),
     /// Validate and summarize a `.vescpkg` archive without connecting to a device.
     Inspect(InspectArgs),
+    /// Create a new Rust VESC package from the minimal native template.
+    New(init::NewArgs),
+    /// Initialize the minimal native VESC package in an existing directory.
+    Init(init::InitArgs),
     #[command(name = "package-pack")]
     PackagePack(PackagePackArgs),
     AudioBeep(DeviceArgs),
@@ -351,6 +356,8 @@ fn run_command(command: Command) -> ExitCode {
         Command::ElfAudit(args) => packages::run_elf_audit(&args),
         Command::SizeReport(args) => packages::run_size_report(args),
         Command::Inspect(args) => packages::run_inspect(args),
+        Command::New(args) => init::run_new(args),
+        Command::Init(args) => init::run_init(args),
         Command::PackagePack(command) => packages::run_package_pack(&command),
         Command::AudioBeep(command) => probes::run_audio_beep(command),
         Command::Probe(command) => probes::run_probe(command),
