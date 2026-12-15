@@ -249,7 +249,7 @@ pub(super) fn run_size_report(args: SizeReportArgs) -> ExitCode {
                         return ExitCode::from(1);
                     }
                 };
-                let plan = PackageBuildPlan::from_selection(
+                let plan = PackageBuildPlan::from_size_report_selection(
                     package,
                     manifest_path,
                     target,
@@ -336,6 +336,24 @@ impl PackageBuildPlan {
             args.profile.clone(),
             None,
             crate::package_format::PackageCompression::Fast,
+        )
+    }
+
+    fn from_size_report_selection(
+        package: String,
+        manifest_path: Option<PathBuf>,
+        target: String,
+        profile: String,
+        features: Option<String>,
+        compression: crate::package_format::PackageCompression,
+    ) -> Self {
+        Self::from_selection(
+            package,
+            manifest_path,
+            target,
+            profile,
+            features,
+            compression,
         )
     }
 

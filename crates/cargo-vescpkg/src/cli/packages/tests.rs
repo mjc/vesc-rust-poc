@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::package_format::PackageCompression;
 
 use super::PackageBuildPlan;
-use crate::cli::{BuildArgs, ElfAuditArgs};
+use crate::cli::{BuildArgs, Command, ElfAuditArgs, SizeReportInput};
 
 fn selected_args() -> BuildArgs {
     BuildArgs {
@@ -21,13 +21,46 @@ fn build_deploy_control_loop_deploy_and_size_report_share_the_build_selection() 
     let build = PackageBuildPlan::from_build_args(selected_args());
     let deploy = PackageBuildPlan::from_build_args(selected_args());
     let control_loop_deploy = PackageBuildPlan::from_build_args(selected_args());
-    let size_report = PackageBuildPlan::from_selection(
-        "vesc-rust-poc".to_owned(),
-        Some(PathBuf::from("Cargo.toml")),
-        "thumbv7em-none-eabihf".to_owned(),
-        "release".to_owned(),
-        Some("feature-a,feature-b".to_owned()),
-        PackageCompression::Fast,
+    let Command::SizeReport(args) = super::super::parse_args([
+        "cargo-vescpkg",
+        "size-report",
+        "-p",
+        "vesc-rust-poc",
+        "--manifest-path",
+        "Cargo.toml",
+        "--target",
+        "thumbv7em-none-eabihf",
+        "--profile",
+        "release",
+        "--features",
+        "feature-a,feature-b",
+        "--compression",
+        "fast",
+        "--build",
+    ])
+    .expect("parse size-report selection") else {
+        panic!("expected size-report command");
+    };
+    let compression = args.compression;
+    let SizeReportInput::PackageBuild {
+        package,
+        manifest_path,
+        target,
+        profile,
+        features,
+        build: should_build,
+    } = args.try_into_input().expect("valid size-report selection")
+    else {
+        panic!("expected Cargo package selection");
+    };
+    assert!(should_build);
+    let size_report = PackageBuildPlan::from_size_report_selection(
+        package,
+        manifest_path,
+        target,
+        profile,
+        features,
+        compression,
     );
 
     assert_eq!(build, deploy);
