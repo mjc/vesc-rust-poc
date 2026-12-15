@@ -128,11 +128,15 @@ struct ElfAuditArgs {
     #[arg(short = 'p', long, default_value = "vesc-example-float-out-boy")]
     package: String,
     #[arg(long)]
+    manifest_path: Option<PathBuf>,
+    #[arg(long)]
     elf: Option<PathBuf>,
     #[arg(long, default_value = "thumbv7em-none-eabihf")]
     target: String,
     #[arg(long, default_value = "release")]
     profile: String,
+    #[arg(long)]
+    features: Option<String>,
     #[arg(long)]
     no_builtins: bool,
     #[arg(long)]

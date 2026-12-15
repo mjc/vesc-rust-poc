@@ -76,9 +76,11 @@ fn build_deploy_control_loop_deploy_and_size_report_share_the_build_selection() 
 fn elf_audit_uses_the_shared_package_selection_plan() {
     let audit = ElfAuditArgs {
         package: "vesc-rust-poc".to_owned(),
+        manifest_path: Some(PathBuf::from("tools/Cargo.toml")),
         elf: None,
         target: "thumbv7em-none-eabihf".to_owned(),
         profile: "release".to_owned(),
+        features: Some("feature-a,feature-b".to_owned()),
         no_builtins: true,
         deny_panic: true,
     };
@@ -89,8 +91,8 @@ fn elf_audit_uses_the_shared_package_selection_plan() {
     assert_eq!(options.package, audit.package);
     assert_eq!(options.target, audit.target);
     assert_eq!(options.profile, audit.profile);
-    assert_eq!(options.manifest_path, None);
-    assert_eq!(options.features, None);
+    assert_eq!(options.manifest_path, audit.manifest_path);
+    assert_eq!(options.features, audit.features);
 }
 
 #[test]
@@ -162,7 +164,7 @@ fn invalid_package_resolution_fails_without_device_access() {
 }
 
 #[test]
-fn inspect_json_reports_decoded_package_payloads_and_qml_mode() {
+fn inspect_reports_decoded_package_payloads_and_description() {
     use crate::package_format::{VescPackageInput, build_vesc_package};
 
     let root = tempfile::tempdir().expect("temporary package directory");
@@ -200,4 +202,8 @@ fn inspect_json_reports_decoded_package_payloads_and_qml_mode() {
     assert!(report["lisp_data_bytes"].as_u64().unwrap_or_default() > 0);
     assert_eq!(report["qml"]["fullscreen"], true);
     assert_eq!(report["qml"]["source_bytes"], "Item {}".len());
+
+    let text = super::package_inspection_text(&package, &path);
+    assert!(text.contains("Description: Fixture description\n"));
+    assert!(text.contains("QML: 7 bytes (fullscreen)\n"));
 }

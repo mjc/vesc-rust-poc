@@ -129,24 +129,35 @@ pub(super) fn run_inspect(args: InspectArgs) -> ExitCode {
             }
         }
     } else {
-        let qml = package.qml_app_ui.as_ref();
-        println!("Package: {}", package.name);
-        println!("Path: {}", path.display());
-        println!("Lisp data: {} bytes", package.lisp_data.len());
-        match qml {
-            Some(qml) => println!(
-                "QML: {} bytes ({})",
-                qml.source().len(),
-                if qml.is_fullscreen() {
-                    "fullscreen"
-                } else {
-                    "embedded"
-                }
-            ),
-            None => println!("QML: none"),
-        }
+        print!("{}", package_inspection_text(&package, &path));
     }
     ExitCode::SUCCESS
+}
+
+fn package_inspection_text(
+    package: &package_install::VescPackage,
+    path: &std::path::Path,
+) -> String {
+    let mut report = format!(
+        "Package: {}\nDescription: {}\nPath: {}\nLisp data: {} bytes\n",
+        package.name,
+        package.description_md,
+        path.display(),
+        package.lisp_data.len()
+    );
+    match package.qml_app_ui.as_ref() {
+        Some(qml) => {
+            use std::fmt::Write as _;
+            let mode = if qml.is_fullscreen() {
+                "fullscreen"
+            } else {
+                "embedded"
+            };
+            let _ = writeln!(report, "QML: {} bytes ({mode})", qml.source().len());
+        }
+        None => report.push_str("QML: none\n"),
+    }
+    report
 }
 
 fn package_inspection_json(
@@ -287,10 +298,10 @@ impl PackageBuildPlan {
     fn from_audit_args(args: &ElfAuditArgs) -> Self {
         Self::from_selection(
             args.package.clone(),
-            None,
+            args.manifest_path.clone(),
             args.target.clone(),
             args.profile.clone(),
-            None,
+            args.features.clone(),
             crate::package_format::PackageCompression::Fast,
         )
     }
@@ -475,14 +486,7 @@ impl PackageBuildPlan {
         deny_panic: bool,
     ) -> Result<PathBuf, build::BuildError> {
         let options = self.cargo_options()?;
-        build::audit_built_package_elf(
-            root,
-            &options.package,
-            &options.target,
-            &options.profile,
-            audit_builtins,
-            deny_panic,
-        )
+        build::audit_built_package_elf(root, options, audit_builtins, deny_panic)
     }
 }
 

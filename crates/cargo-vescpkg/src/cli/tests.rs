@@ -240,6 +240,10 @@ fn parse_args_supports_elf_audit_options() {
         "elf-audit",
         "-p",
         "vesc-example-float-out-boy",
+        "--manifest-path",
+        "tools/Cargo.toml",
+        "--features",
+        "feature-a,feature-b",
         "--no-builtins",
         "--deny-panic",
     ])
@@ -249,6 +253,8 @@ fn parse_args_supports_elf_audit_options() {
         panic!("expected elf-audit command");
     };
     assert_eq!(args.package, "vesc-example-float-out-boy");
+    assert_eq!(args.manifest_path, Some("tools/Cargo.toml".into()));
+    assert_eq!(args.features.as_deref(), Some("feature-a,feature-b"));
     assert!(args.no_builtins);
     assert!(args.deny_panic);
     assert!(args.elf.is_none());

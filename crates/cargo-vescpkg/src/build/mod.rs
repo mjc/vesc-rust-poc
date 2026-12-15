@@ -650,25 +650,15 @@ fn parse_vescpkg_metadata(package: &Value) -> Result<VescPackageMetadata, BuildE
 #[cfg(feature = "cli")]
 pub(crate) fn audit_built_package_elf(
     root: &Path,
-    package_name: &str,
-    target: &str,
-    profile: &str,
+    options: &BuildOptions,
     audit_builtins: Option<bool>,
     deny_panic: bool,
 ) -> Result<PathBuf, BuildError> {
-    validate_target(target)?;
-    let options = BuildOptions {
-        package: package_name.to_owned(),
-        manifest_path: None,
-        target: target.to_owned(),
-        profile: profile.to_owned(),
-        features: None,
-        compression: PackageCompression::Fast,
-    };
-    let metadata = cargo_metadata(root, &options)?;
-    let package = select_package(&metadata, package_name)?;
+    validate_target(&options.target)?;
+    let metadata = cargo_metadata(root, options)?;
+    let package = select_package(&metadata, &options.package)?;
     let target_dir = metadata_target_dir(&metadata)?;
-    let profile_dir = match profile {
+    let profile_dir = match options.profile.as_str() {
         "dev" | "test" => "debug",
         "bench" => "release",
         other => other,
@@ -677,7 +667,7 @@ pub(crate) fn audit_built_package_elf(
         PayloadKind::Binary => package.target_name.clone(),
         PayloadKind::Staticlib => format!("lib{}.elf", package.target_name.replace('-', "_")),
     };
-    let relative_elf = Path::new(target).join(profile_dir).join(elf_name);
+    let relative_elf = Path::new(&options.target).join(profile_dir).join(elf_name);
     let package_slug = package_slug(&package.display_name);
     let artifact_name = format!("{package_slug}-{}", package.version);
     let output_dir = target_dir.join("vescpkg").join(&artifact_name);
@@ -685,8 +675,8 @@ pub(crate) fn audit_built_package_elf(
         &target_dir,
         &relative_elf,
         &output_dir,
-        &package.name,
-        &options,
+        &options.package,
+        options,
     );
     crate::elf_audit::audit_elf_path(&elf_path, package.audit_options(audit_builtins, deny_panic))?;
     Ok(elf_path)
