@@ -261,6 +261,53 @@ fn parse_args_supports_elf_audit_options() {
 }
 
 #[test]
+fn parse_args_requires_explicit_watch_auto_install_and_accepts_run_actions() {
+    let Command::Watch(watch) = parse_args([
+        "cargo-vescpkg",
+        "watch",
+        "-p",
+        "example-package",
+        "--poll-interval-ms",
+        "250",
+    ])
+    .expect("parse build-only watch") else {
+        panic!("expected watch command");
+    };
+    assert!(!watch.auto_install);
+    assert_eq!(watch.poll_interval_ms.get(), 250);
+
+    let Command::Watch(auto_install) = parse_args([
+        "cargo-vescpkg",
+        "watch",
+        "-p",
+        "example-package",
+        "--auto-install",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse auto-install watch") else {
+        panic!("expected watch command");
+    };
+    assert!(auto_install.auto_install);
+
+    let Command::Run(start) =
+        parse_args(["cargo-vescpkg", "run", "start", "--device", "VESC BLE UART"])
+            .expect("parse explicit package start")
+    else {
+        panic!("expected run command");
+    };
+    assert_eq!(start.action, super::LispRunAction::Start);
+
+    let Command::Run(stop) =
+        parse_args(["cargo-vescpkg", "run", "stop", "--device", "VESC BLE UART"])
+            .expect("parse explicit package stop")
+    else {
+        panic!("expected run command");
+    };
+    assert_eq!(stop.action, super::LispRunAction::Stop);
+}
+
+#[test]
 fn parse_args_builds_a_typed_custom_app_data_probe() {
     let command = parse_args([
         "cargo-vescpkg",

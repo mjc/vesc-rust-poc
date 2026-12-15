@@ -471,20 +471,91 @@ fn cargo_program() -> OsString {
 
 #[cfg(feature = "cli")]
 fn cargo_metadata(root: &Path, options: &BuildOptions) -> Result<Value, BuildError> {
-    run_cargo_metadata(root, options.manifest_path.as_deref(), true)
+    run_cargo_metadata(
+        root,
+        options.manifest_path.as_deref(),
+        true,
+        options.features.as_deref(),
+    )
+}
+
+/// Finds local Cargo package roots that can affect one selected package build.
+#[cfg(feature = "cli")]
+pub(crate) fn package_watch_roots(
+    root: &Path,
+    options: &BuildOptions,
+) -> Result<Vec<PathBuf>, BuildError> {
+    let metadata = run_cargo_metadata(
+        root,
+        options.manifest_path.as_deref(),
+        false,
+        options.features.as_deref(),
+    )?;
+    let package = select_package(&metadata, &options.package)?;
+    let mut package_ids = std::collections::BTreeSet::from([package.id]);
+    let mut pending = package_ids.iter().cloned().collect::<Vec<_>>();
+    while let Some(id) = pending.pop() {
+        if let Some(dependencies) = metadata["resolve"]["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|node| node["id"].as_str() == Some(&id)))
+            .and_then(|node| node["deps"].as_array())
+        {
+            for dependency in dependencies {
+                let Some(dependency_id) = dependency["pkg"].as_str() else {
+                    continue;
+                };
+                let dependency_id = dependency_id.to_owned();
+                if package_ids.insert(dependency_id.clone()) {
+                    pending.push(dependency_id);
+                }
+            }
+        }
+    }
+
+    let mut roots = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| {
+            package["source"].is_null()
+                && package["id"]
+                    .as_str()
+                    .is_some_and(|id| package_ids.contains(id))
+        })
+        .filter_map(|package| package["manifest_path"].as_str())
+        .filter_map(|manifest| Path::new(manifest).parent().map(Path::to_path_buf))
+        .collect::<Vec<_>>();
+    if let Some(workspace_root) = metadata["workspace_root"].as_str() {
+        let workspace_root = PathBuf::from(workspace_root);
+        roots.push(workspace_root.join("Cargo.toml"));
+        for input in ["Cargo.lock", ".cargo"] {
+            let path = workspace_root.join(input);
+            if path.exists() {
+                roots.push(path);
+            }
+        }
+    } else {
+        return Err(BuildError(
+            "Cargo metadata has no workspace root".to_owned(),
+        ));
+    }
+    roots.sort();
+    roots.dedup();
+    Ok(roots)
 }
 
 pub(crate) fn cargo_metadata_with_deps(
     root: &Path,
     manifest_path: Option<&Path>,
 ) -> Result<Value, BuildError> {
-    run_cargo_metadata(root, manifest_path, false)
+    run_cargo_metadata(root, manifest_path, false, None)
 }
 
 fn run_cargo_metadata(
     root: &Path,
     manifest_path: Option<&Path>,
     no_deps: bool,
+    features: Option<&str>,
 ) -> Result<Value, BuildError> {
     let mut command = Command::new(cargo_program());
     command.current_dir(root).arg("metadata");
@@ -498,6 +569,9 @@ fn run_cargo_metadata(
             path.to_str()
                 .ok_or_else(|| BuildError("manifest path is not valid UTF-8".to_owned()))?,
         ]);
+    }
+    if let Some(features) = features {
+        command.args(["--features", features]);
     }
     let output = command_output(&mut command)?;
     serde_json::from_slice(&output.stdout)

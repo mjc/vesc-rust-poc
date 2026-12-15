@@ -52,6 +52,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
+| `watch` | host build; package-mutating only with `--auto-install` | Build and validate on startup and after package input changes; install each successful archive only when explicitly enabled |
 | `inspect` | read-only on the controller; host validation only | Validate a `.vescpkg` archive and summarize its name, description, Lisp payload size, and QML metadata; use `--json` for structured output |
 | `new` | host-only | Create a minimal native Rust VESC package in a new directory |
 | `init` | host-only | Add the minimal native Rust VESC package scaffold to an existing directory without overwriting files |
@@ -68,6 +69,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `control-loop` | read-only, package-specific | Probe the no-actuation control-loop package and report progress/timing |
 | `control-loop-deploy` | package-mutating | Build and install a package, then run the control-loop probe |
 | `package-install` | package-mutating | Decode, validate, and install an existing `.vescpkg` file |
+| `run` | package-mutating | Explicitly start or stop the installed LispBM package and require a positive firmware acknowledgement |
 | `erase-package` | package-mutating | Stop and erase installed package data |
 | `deploy` | package-mutating | Build the selected Cargo package and install the resulting artifact |
 
@@ -284,6 +286,35 @@ cargo run -p cargo-vescpkg -- deploy -p vesc-example-loopback --device "VESC BLE
 
 > **Warning:** `deploy` performs the same controller mutation as
 > `package-install` after building the selected package.
+
+Start or stop an installed package without uploading it again:
+
+```console
+cargo run -p cargo-vescpkg -- run start --device "VESC BLE UART"
+cargo run -p cargo-vescpkg -- run stop --device "VESC BLE UART"
+```
+
+Both actions require a positive `COMM_LISP_SET_RUNNING` acknowledgement.
+
+Build whenever package inputs change:
+
+```console
+cargo run -p cargo-vescpkg -- watch -p vesc-example-loopback
+```
+
+`watch` builds and validates once at startup, then after the selected package's
+files or local path dependencies change. It also watches the workspace manifest,
+lockfile, and Cargo configuration. It excludes `.git`, `target`, `.direnv`, and
+`node_modules` from input scans. By default it only writes validated archives
+under Cargo's target directory. Pass `--auto-install --device "VESC BLE UART"` to install after
+each successful build; failed builds are never installed. Select
+`--poll-interval-ms` to change the 500 ms default. Installation uses the same
+progress, `--skip-qml`, and compression options as `deploy`.
+
+If an installation fails after device operations begin, package data may be
+partial. Reconnect and rerun `package-install` with the complete archive. If
+the normal firmware preflight cannot complete, `erase-package --no-preflight`
+uses a best-effort stop and erase path before reinstalling.
 
 Build, install, then run the no-actuation control-loop probe:
 

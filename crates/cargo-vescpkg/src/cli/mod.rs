@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use vescpkg_client::DeviceArgs;
 #[cfg(test)]
 use vescpkg_client::{BleSelector, DeviceTarget};
@@ -44,6 +44,8 @@ enum Command {
     ElfAudit(ElfAuditArgs),
     #[command(name = "size-report")]
     SizeReport(SizeReportArgs),
+    /// Rebuild a Cargo package after its inputs change.
+    Watch(WatchArgs),
     /// Validate and summarize a `.vescpkg` archive without connecting to a device.
     Inspect(InspectArgs),
     /// Create a new Rust VESC package from the minimal native template.
@@ -76,8 +78,44 @@ enum Command {
     #[command(name = "control-loop-deploy")]
     ControlLoopDeploy(DeployArgs),
     PackageInstall(PackageInstallArgs),
+    /// Explicitly start or stop the installed LispBM package.
+    Run(PackageRunArgs),
     ErasePackage(PackageEraseArgs),
     Deploy(DeployArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum LispRunAction {
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct PackageRunArgs {
+    /// Start or stop the installed package.
+    action: LispRunAction,
+    #[command(flatten)]
+    device: DeviceArgs,
+    #[arg(long)]
+    plain_progress: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct WatchArgs {
+    #[command(flatten)]
+    build: BuildArgs,
+    #[command(flatten)]
+    device: DeviceArgs,
+    /// Install each successfully rebuilt package on the selected VESC.
+    #[arg(long)]
+    auto_install: bool,
+    #[arg(long, default_value = "500")]
+    /// Poll interval used while watching package inputs, in milliseconds.
+    poll_interval_ms: NonZeroU16,
+    #[arg(long)]
+    skip_qml: bool,
+    #[arg(long)]
+    plain_progress: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -362,6 +400,7 @@ fn run_command(command: Command) -> ExitCode {
         Command::Build(args) => packages::run_build(args),
         Command::ElfAudit(args) => packages::run_elf_audit(&args),
         Command::SizeReport(args) => packages::run_size_report(args),
+        Command::Watch(args) => packages::run_watch(args),
         Command::Inspect(args) => packages::run_inspect(args),
         Command::New(args) => init::run_new(args),
         Command::Init(args) => init::run_init(args),
@@ -398,6 +437,7 @@ fn run_command(command: Command) -> ExitCode {
         Command::ControlLoopDeploy(command) => packages::run_control_loop_deploy(command),
         Command::Deploy(command) => packages::run_deploy(command),
         Command::PackageInstall(command) => packages::run_package_install(command),
+        Command::Run(command) => packages::run_package_run(command),
         Command::ErasePackage(command) => packages::run_package_erase(command),
     }
 }

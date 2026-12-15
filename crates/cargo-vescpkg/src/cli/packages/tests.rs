@@ -152,6 +152,92 @@ fn explicit_size_report_artifacts_resolve_through_package_plan() {
 }
 
 #[test]
+fn watch_auto_install_is_opt_in_and_follows_a_successful_build() {
+    use std::cell::Cell;
+
+    let installed = Cell::new(false);
+    let archive = PathBuf::from("target/package.vescpkg");
+    let result = super::build_then_maybe_install(
+        false,
+        || Ok(archive.clone()),
+        |_| {
+            installed.set(true);
+            Ok(())
+        },
+    )
+    .expect("build-only watch cycle");
+    assert_eq!(result, archive);
+    assert!(!installed.get());
+
+    let built = Cell::new(false);
+    let installed_path = std::cell::RefCell::new(None);
+    let result = super::build_then_maybe_install(
+        true,
+        || {
+            built.set(true);
+            Ok(archive.clone())
+        },
+        |path| {
+            assert!(built.get());
+            *installed_path.borrow_mut() = Some(path.to_path_buf());
+            Ok(())
+        },
+    )
+    .expect("auto-install watch cycle");
+    assert_eq!(result, archive);
+    assert_eq!(*installed_path.borrow(), Some(archive));
+}
+
+#[test]
+fn watch_does_not_install_when_build_fails() {
+    use std::cell::Cell;
+
+    let installed = Cell::new(false);
+    let result = super::build_then_maybe_install(
+        true,
+        || Err("native build failed".to_owned()),
+        |_| {
+            installed.set(true);
+            Ok(())
+        },
+    );
+    assert_eq!(
+        result,
+        Err(super::WatchCycleError::Build(
+            "native build failed".to_owned()
+        ))
+    );
+    assert!(!installed.get());
+}
+
+#[test]
+fn watch_snapshot_tracks_package_inputs_and_ignores_generated_targets() {
+    let root = tempfile::tempdir().expect("watch workspace");
+    let source = root.path().join("src/main.rs");
+    let generated = root.path().join("target/generated.bin");
+    std::fs::create_dir_all(source.parent().expect("source parent")).expect("source directory");
+    std::fs::create_dir_all(generated.parent().expect("target parent")).expect("target directory");
+    std::fs::write(&source, "fn main() {}\n").expect("source file");
+
+    let before =
+        super::InputSnapshot::capture(&[root.path().to_path_buf()]).expect("initial snapshot");
+    std::fs::write(&generated, "build artifact").expect("generated file");
+    let with_target = super::InputSnapshot::capture(&[root.path().to_path_buf()])
+        .expect("snapshot excludes target");
+    assert_eq!(before, with_target);
+
+    std::fs::write(&source, "fn main() { println!(\"changed\"); }\n").expect("updated source");
+    let after =
+        super::InputSnapshot::capture(&[root.path().to_path_buf()]).expect("updated snapshot");
+    assert_ne!(with_target, after);
+
+    std::fs::remove_file(&source).expect("remove source input");
+    let removed = super::InputSnapshot::capture(&[root.path().to_path_buf()])
+        .expect("removed input snapshot");
+    assert_ne!(after, removed);
+}
+
+#[test]
 fn invalid_package_resolution_fails_without_device_access() {
     let mut args = selected_args();
     args.package = "package-that-does-not-exist".to_owned();

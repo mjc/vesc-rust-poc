@@ -811,11 +811,14 @@ fn serial_transport_preflight_and_chunked_install_work_over_in_memory_stream() {
     let report = crate::package_install::install_package(&package, &transport)
         .expect("install package over mock serial stream");
     assert!(!report.steps.is_empty());
+    transport
+        .set_lisp_running_checked(false)
+        .expect("explicit stop requires and receives a positive ACK");
     transport.close();
 
     let (qml_written, lisp_written, running_states) = device.join().expect("fake device");
     assert!(lisp_written.ends_with(&lisp_source));
-    assert_eq!(running_states, vec![1]);
+    assert_eq!(running_states, vec![1, 0]);
     assert!(!qml_written.is_empty());
 }
 

@@ -198,6 +198,18 @@ impl BtlePackageInstallTransport {
         )
     }
 
+    /// Starts or stops Lisp and requires a positive firmware acknowledgement.
+    pub fn set_lisp_running_checked(&self, running: bool) -> Result<(), PackageInstallError> {
+        let message = if running {
+            "Starting Lisp"
+        } else {
+            "Stopping Lisp"
+        };
+        self.with_spinner(message, || {
+            self.with_session(|session| session.lisp_set_running(running).map_err(map_client_error))
+        })
+    }
+
     /// Disconnects the active session, if one is open.
     pub fn close(&self) {
         self.close_session();

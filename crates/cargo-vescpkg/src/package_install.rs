@@ -359,6 +359,17 @@ pub fn install_over_ble_with_options(
     )
 }
 
+/// Opens a preflighted BLE session and starts or stops the installed Lisp package.
+pub fn set_lisp_running_over_ble_with_options(
+    target: LoopbackTarget,
+    running: bool,
+    plain_progress: bool,
+) -> Result<(), PackageInstallError> {
+    with_open_transport(target, OpenMode::Preflight, plain_progress, |transport| {
+        transport.set_lisp_running_checked(running)
+    })
+}
+
 /// Opens BLE, erases the installed package, and closes the transport.
 ///
 /// # Errors

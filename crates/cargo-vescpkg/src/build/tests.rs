@@ -2,7 +2,7 @@ use super::{
     BuildOptions, PackageCompression, PackageMetadata, PayloadKind, VESC_TARGET,
     VESCPKG_IN_BUILD_SCRIPT_ENV, build_package_bytes, cargo_build_command,
     cargo_build_command_with_target_dir, cargo_message_artifacts, command_failure_message,
-    package_elf_path, package_slug, select_package, stage_generated_assets,
+    package_elf_path, package_slug, package_watch_roots, select_package, stage_generated_assets,
     staged_artifacts_match_stamp, sync_staged_directory, validate_descriptor_fullscreen,
     validate_target, write_build_stamp,
 };
@@ -30,6 +30,27 @@ fn rejects_non_vesc_build_targets() {
 #[test]
 fn accepts_the_vesc_build_target() {
     assert!(validate_target("thumbv7em-none-eabihf").is_ok());
+}
+
+#[test]
+fn package_watch_roots_include_workspace_metadata_and_selected_local_crate() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.join("../..");
+    let expected_workspace = root.canonicalize().expect("workspace root");
+    let expected_package = manifest_dir.canonicalize().expect("package root");
+    let options = BuildOptions {
+        package: "cargo-vescpkg".to_owned(),
+        manifest_path: None,
+        target: VESC_TARGET.to_owned(),
+        profile: "release".to_owned(),
+        features: None,
+        compression: PackageCompression::Fast,
+    };
+
+    let roots = package_watch_roots(&root, &options).expect("Cargo watch roots");
+
+    assert!(roots.contains(&expected_workspace.join("Cargo.toml")));
+    assert!(roots.contains(&expected_package));
 }
 
 #[test]

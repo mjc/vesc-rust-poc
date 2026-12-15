@@ -1,9 +1,14 @@
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use super::{
-    BuildArgs, DeployArgs, ElfAuditArgs, InspectArgs, PackageEraseArgs, PackageInstallArgs,
-    PackagePackArgs, SizeReportArgs, SizeReportInput,
+    BuildArgs, DeployArgs, ElfAuditArgs, InspectArgs, LispRunAction, PackageEraseArgs,
+    PackageInstallArgs, PackagePackArgs, PackageRunArgs, SizeReportArgs, SizeReportInput,
+    WatchArgs,
 };
 use crate::{build, deploy, elf_audit, package_format, package_install, size_report};
 
@@ -564,6 +569,243 @@ fn run_package_install_with_target(
             ExitCode::from(1)
         }
     }
+}
+
+pub(super) fn run_package_run(command: PackageRunArgs) -> ExitCode {
+    let target = match command.device.try_into_loopback_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("package run failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let running = match command.action {
+        LispRunAction::Start => true,
+        LispRunAction::Stop => false,
+    };
+    match package_install::set_lisp_running_over_ble_with_options(
+        target,
+        running,
+        command.plain_progress,
+    ) {
+        Ok(()) => {
+            println!("Package {}", if running { "started" } else { "stopped" });
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("package run failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub(super) fn run_watch(args: WatchArgs) -> ExitCode {
+    let WatchArgs {
+        build,
+        device,
+        auto_install,
+        poll_interval_ms,
+        skip_qml,
+        plain_progress,
+    } = args;
+    let plan = PackageBuildPlan::from_build_args(build);
+    let root = match std::env::current_dir() {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("watch failed to resolve current directory: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let roots = match plan
+        .cargo_options()
+        .and_then(|options| build::package_watch_roots(&root, options))
+    {
+        Ok(roots) => roots,
+        Err(error) => {
+            eprintln!("watch failed to resolve package inputs: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let target = if auto_install {
+        match device.try_into_loopback_target() {
+            Ok(target) => Some(target),
+            Err(error) => {
+                eprintln!("watch --auto-install requires a valid device target: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    let options = plan
+        .cargo_options()
+        .expect("watch package plan is Cargo-backed");
+    let install_options = package_install::PackageInstallOptions {
+        skip_qml,
+        compression: options.compression,
+        plain_progress,
+    };
+    let mut snapshot = match InputSnapshot::capture(&roots) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("watch failed to inspect package inputs: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    eprintln!("watch: building selected package");
+    report_watch_cycle(run_watch_cycle(
+        &plan,
+        &root,
+        auto_install,
+        target.as_ref(),
+        install_options,
+    ));
+
+    let poll_interval = Duration::from_millis(u64::from(poll_interval_ms.get()));
+    loop {
+        thread::sleep(poll_interval);
+        let observed = match InputSnapshot::capture(&roots) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                eprintln!("watch failed to inspect package inputs: {error}");
+                continue;
+            }
+        };
+        if observed == snapshot {
+            continue;
+        }
+
+        let mut stable = observed;
+        loop {
+            thread::sleep(poll_interval);
+            match InputSnapshot::capture(&roots) {
+                Ok(next) if next == stable => break,
+                Ok(next) => stable = next,
+                Err(error) => {
+                    eprintln!("watch failed to inspect package inputs: {error}");
+                    stable = snapshot.clone();
+                    break;
+                }
+            }
+        }
+        if stable == snapshot {
+            continue;
+        }
+        snapshot = stable;
+        eprintln!("watch: package inputs changed; rebuilding selected package");
+        report_watch_cycle(run_watch_cycle(
+            &plan,
+            &root,
+            auto_install,
+            target.as_ref(),
+            install_options,
+        ));
+    }
+}
+
+fn run_watch_cycle(
+    plan: &PackageBuildPlan,
+    root: &std::path::Path,
+    auto_install: bool,
+    target: Option<&crate::loopback::LoopbackTarget>,
+    options: package_install::PackageInstallOptions,
+) -> Result<PathBuf, WatchCycleError> {
+    let build = || plan.build(root);
+    let install = |path: &std::path::Path| {
+        let target = target.expect("auto-install target is resolved before watch cycle");
+        package_install::install_over_ble_with_options(path, target.clone(), options)
+            .map(|report| eprintln!("watch: installed {}", report.package_name))
+            .map_err(|error| error.to_string())
+    };
+    build_then_maybe_install(auto_install, build, install)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WatchCycleError {
+    Build(String),
+    Install(String),
+}
+
+fn build_then_maybe_install(
+    auto_install: bool,
+    build: impl FnOnce() -> Result<PathBuf, String>,
+    install: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> Result<PathBuf, WatchCycleError> {
+    let package_path = build().map_err(WatchCycleError::Build)?;
+    if auto_install {
+        install(&package_path).map_err(WatchCycleError::Install)?;
+    }
+    Ok(package_path)
+}
+
+fn report_watch_cycle(result: Result<PathBuf, WatchCycleError>) {
+    match result {
+        Ok(path) => eprintln!("watch: validated package ready at {}", path.display()),
+        Err(WatchCycleError::Build(error)) => {
+            eprintln!("watch: build failed; not installing until inputs change: {error}");
+        }
+        Err(WatchCycleError::Install(error)) => {
+            eprintln!("watch: install failed; will not retry until inputs change: {error}");
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InputSnapshot(BTreeMap<PathBuf, InputStamp>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InputStamp {
+    length: u64,
+    modified: SystemTime,
+}
+
+impl InputSnapshot {
+    fn capture(roots: &[PathBuf]) -> std::io::Result<Self> {
+        let mut files = BTreeMap::new();
+        for root in roots {
+            collect_package_inputs(root, &mut files)?;
+        }
+        Ok(Self(files))
+    }
+}
+
+fn collect_package_inputs(
+    path: &std::path::Path,
+    files: &mut BTreeMap<PathBuf, InputStamp>,
+) -> std::io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    if metadata.is_dir() {
+        let name = path.file_name().and_then(|name| name.to_str());
+        let is_generated = match name {
+            Some("target" | ".git" | ".direnv" | "node_modules") => true,
+            Some(_) | None => false,
+        };
+        if is_generated {
+            return Ok(());
+        }
+        let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(std::fs::DirEntry::path);
+        for entry in entries {
+            collect_package_inputs(&entry.path(), files)?;
+        }
+    } else if metadata.is_file() {
+        files.insert(
+            path.to_path_buf(),
+            InputStamp {
+                length: metadata.len(),
+                modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            },
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn run_package_erase(command: PackageEraseArgs) -> ExitCode {
