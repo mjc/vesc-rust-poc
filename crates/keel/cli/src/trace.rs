@@ -132,7 +132,7 @@ pub fn resume_trace(exchange: &mut impl KeelExchange, id: u32) -> Result<(), Str
     validate_resume_ack(&ack, id).map_err(String::from)
 }
 
-/// Write a validated [`TraceSnapshot`] to any [`Write`] sink using canonical CSV columns.
+/// Write a validated [`TraceSnapshot`] to any [`std::io::Write`] sink using canonical CSV columns.
 ///
 /// # Errors
 ///
