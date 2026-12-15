@@ -370,7 +370,11 @@ impl CapturedReading {
         generation: u32,
         observer: &mut CentripetalAttitude,
     ) -> Reading {
-        let attitude = self.inertial.attitude(self.firmware_imu, observer);
+        let attitude = if self.ready {
+            self.inertial.attitude(self.firmware_imu, observer)
+        } else {
+            self.inertial.diagnostic(self.firmware_imu, observer)
+        };
         let [ax, ay, az] = self.inertial.accel_g;
         let accel_g2 = ax * ax + ay * ay + az * az;
         let raw = RawElectrical {

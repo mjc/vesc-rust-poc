@@ -336,22 +336,22 @@ fn rust_constants(fields: &[Field], input: &str) -> String {
             "pub(crate) const VESC_TOOL_OFFSET_{ident}: usize = {offset};"
         );
         if field.wire == "f32" {
+            let default = field.default.parse::<f32>().expect("validated f32 default");
             let _ = writeln!(
                 output,
-                "pub(crate) const SETTING_DEFAULT_{ident}: f32 = {}_f32;",
-                field.default
+                "pub(crate) const SETTING_DEFAULT_{ident}: f32 = {default:?}_f32;"
             );
         } else if field.wire == "u16" {
+            let default = field.default.parse::<u16>().expect("validated u16 default");
             let _ = writeln!(
                 output,
-                "pub(crate) const SETTING_DEFAULT_{ident}: u16 = {}_u16;",
-                field.default
+                "pub(crate) const SETTING_DEFAULT_{ident}: u16 = {default}_u16;"
             );
         } else {
+            let default = field.default.parse::<u8>().expect("validated u8 default");
             let _ = writeln!(
                 output,
-                "pub(crate) const SETTING_DEFAULT_{ident}: u8 = {}_u8;",
-                field.default
+                "pub(crate) const SETTING_DEFAULT_{ident}: u8 = {default}_u8;"
             );
         }
         offset += field.wire_width().expect("validated");
@@ -425,5 +425,28 @@ mod tests {
         let error = generate(&invalid_voltage_span).expect_err("invalid default span rejected");
         assert!(error.contains("min_v"));
         assert!(error.contains("max_v"));
+    }
+
+    #[test]
+    fn rust_constants_emit_canonical_numeric_literals() {
+        let source = include_str!("config.schema")
+            .replace(
+                "radius_m|Wheel Radius|1|0.1325",
+                "radius_m|Wheel Radius|1|.1325",
+            )
+            .replace(
+                "pole_pairs|Pole Pairs|2|15|4|60",
+                "pole_pairs|Pole Pairs|2|+15|4|60",
+            )
+            .replace(
+                "equilibrium_mode|Equilibrium Mode|4|0|",
+                "equilibrium_mode|Equilibrium Mode|4|+0|",
+            );
+
+        let (_, rust, _) = generate(&source).expect("valid alternate numeric spellings");
+
+        assert!(rust.contains("SETTING_DEFAULT_RADIUS_M: f32 = 0.1325_f32;"));
+        assert!(rust.contains("SETTING_DEFAULT_POLE_PAIRS: u16 = 15_u16;"));
+        assert!(rust.contains("SETTING_DEFAULT_EQUILIBRIUM_MODE: u8 = 0_u8;"));
     }
 }

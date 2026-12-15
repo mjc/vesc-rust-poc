@@ -178,12 +178,16 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
 #[test]
 fn callback_overrun_hands_the_latest_complete_reading_to_the_worker() {
     use vescpkg_rs::test_support::FirmwareTest;
+    use vescpkg_rs::{InputVoltage, Voltage};
 
-    let fw = FirmwareTest::new();
+    let fw = FirmwareTest::new().with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)));
     fw.set_imu_ready(true);
     fw.set_analog_voltages(0.0, 0.0);
     let package = fw.start_package::<Keel>().expect("start Keel package");
     let mut worker = package.worker::<Worker>().expect("start Keel worker");
+    package
+        .with_state_mut(|session| session.control = ControlState::Disarmed { challenge: None })
+        .unwrap();
 
     for ticks in [20, 40, 60] {
         fw.set_clock_ticks(ticks);
@@ -199,7 +203,16 @@ fn callback_overrun_hands_the_latest_complete_reading_to_the_worker() {
     assert_eq!(latest.frame.acquired.as_ticks(), 60);
     assert_eq!(sequence, 3);
 
-    assert!(worker.step().is_some());
+    let job = package
+        .with_state_mut(|session| {
+            worker
+                .inner_mut()
+                .take(session, fw.clock().now(), &fw.motor())
+        })
+        .flatten()
+        .expect("latest overrun sample becomes a worker job");
+    assert_eq!(job.frame.acquired.as_ticks(), 60);
+    assert_eq!(job.count, sequence);
     assert_eq!(worker.inner().last, sequence);
     assert!(package.stop());
 }
