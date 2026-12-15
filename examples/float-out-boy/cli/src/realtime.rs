@@ -46,11 +46,13 @@ impl Report {
 /// # Errors
 ///
 /// Returns an error for connection, protocol response, or disconnect failures.
-pub fn capture(
-    target: &LoopbackTarget,
-    sample_count: usize,
-    interval: Duration,
-) -> Result<Report, String> {
+///
+/// `target` accepts a typed [`vescpkg_client::DeviceTarget`] or a legacy
+/// [`LoopbackTarget`].
+pub fn capture<T>(target: T, sample_count: usize, interval: Duration) -> Result<Report, String>
+where
+    T: Into<LoopbackTarget>,
+{
     if sample_count == 0 {
         return Err("sample count must be greater than zero".to_owned());
     }

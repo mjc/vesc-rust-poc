@@ -128,6 +128,26 @@ fn parses_lisp_stats_reply_from_vesc_layout() {
 }
 
 #[test]
+fn package_transport_error_preserves_client_failure_stage() {
+    let mapped = super::map_client_error(vescpkg_client::VescClientError::new(
+        VescClientFailure::ReplyTimeout,
+        "timed out waiting for firmware reply",
+    ));
+
+    assert_eq!(
+        mapped,
+        super::PackageInstallError::Client {
+            stage: VescClientFailure::ReplyTimeout,
+            detail: "timed out waiting for firmware reply".to_owned(),
+        }
+    );
+    assert_eq!(
+        mapped.to_string(),
+        "device reply timeout: timed out waiting for firmware reply"
+    );
+}
+
+#[test]
 fn parses_firmware_imu_settings_from_app_config() {
     let mut response = vec![0; 1 + APP_CONFIG_IMU_AHRS_OFFSET_7_0 + 12];
     response[0] = COMM_GET_APPCONF;
@@ -791,11 +811,14 @@ fn serial_transport_preflight_and_chunked_install_work_over_in_memory_stream() {
     let report = crate::package_install::install_package(&package, &transport)
         .expect("install package over mock serial stream");
     assert!(!report.steps.is_empty());
+    transport
+        .set_lisp_running_checked(false)
+        .expect("explicit stop requires and receives a positive ACK");
     transport.close();
 
     let (qml_written, lisp_written, running_states) = device.join().expect("fake device");
     assert!(lisp_written.ends_with(&lisp_source));
-    assert_eq!(running_states, vec![1]);
+    assert_eq!(running_states, vec![1, 0]);
     assert!(!qml_written.is_empty());
 }
 

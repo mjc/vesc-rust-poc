@@ -2,12 +2,16 @@ use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use vescpkg_client::DeviceArgs;
+#[cfg(test)]
+use vescpkg_client::{BleSelector, DeviceTarget};
 
 use crate::package_format::PackageCompression;
 
 mod discovery;
 mod extensions;
+mod init;
 mod packages;
 mod probes;
 mod qml;
@@ -33,18 +37,28 @@ enum Command {
     Extensions(ExtensionsArgs),
     /// Discover nearby VESC BLE and USB serial devices.
     Scan(discovery::ScanArgs),
+    /// Compile, audit, assemble, and validate a package artifact.
+    Check(BuildArgs),
     Build(BuildArgs),
     #[command(name = "elf-audit")]
     ElfAudit(ElfAuditArgs),
     #[command(name = "size-report")]
     SizeReport(SizeReportArgs),
+    /// Rebuild a Cargo package after its inputs change.
+    Watch(WatchArgs),
+    /// Validate and summarize a `.vescpkg` archive without connecting to a device.
+    Inspect(InspectArgs),
+    /// Create a new Rust VESC package from the minimal native template.
+    New(init::NewArgs),
+    /// Initialize the minimal native VESC package in an existing directory.
+    Init(init::InitArgs),
     #[command(name = "package-pack")]
     PackagePack(PackagePackArgs),
     AudioBeep(DeviceArgs),
     #[command(name = "loopback")]
     Probe(DeviceArgs),
     CustomAppData(CustomAppDataArgs),
-    CustomConfig(DeviceArgs),
+    CustomConfig(CustomConfigArgs),
     FirmwareValues(DeviceArgs),
     /// Stream read-only firmware IMU and wheel observations to a new CSV.
     MotionLog {
@@ -63,9 +77,143 @@ enum Command {
     ControlLoopProbe(DeviceArgs),
     #[command(name = "control-loop-deploy")]
     ControlLoopDeploy(DeployArgs),
+    Device(DeviceCliArgs),
     PackageInstall(PackageInstallArgs),
+    /// Explicitly start or stop the installed LispBM package.
+    Run(PackageRunArgs),
     ErasePackage(PackageEraseArgs),
     Deploy(DeployArgs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum LispRunAction {
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct PackageRunArgs {
+    /// Start or stop the installed package.
+    action: LispRunAction,
+    #[command(flatten)]
+    device: DeviceArgs,
+    #[arg(long)]
+    plain_progress: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceCliArgs {
+    #[command(subcommand)]
+    command: DeviceCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceCommand {
+    Config(DeviceConfigArgs),
+    Firmware(DeviceFirmwareArgs),
+    Message(DeviceMessageArgs),
+    Qml(DeviceQmlArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceFirmwareArgs {
+    #[command(subcommand)]
+    command: DeviceFirmwareCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceFirmwareCommand {
+    /// Read hardware name, firmware version, and the reported controller UUID.
+    Identity(DeviceArgs),
+    /// Read odometer and uptime from firmware setup values.
+    Values(DeviceArgs),
+    /// Read LispBM runtime statistics.
+    LispStats(DeviceArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceConfigArgs {
+    #[command(subcommand)]
+    command: DeviceConfigCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceConfigCommand {
+    Imu(FirmwareImuArgs),
+    Custom(DeviceCustomConfigArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceCustomConfigArgs {
+    #[command(subcommand)]
+    command: DeviceCustomConfigCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceCustomConfigCommand {
+    /// Read raw bytes from an indexed firmware custom configuration.
+    Read(CustomConfigArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceMessageArgs {
+    #[command(subcommand)]
+    command: DeviceMessageCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceMessageCommand {
+    /// Send package-defined payload bytes to the installed package app-data handler.
+    AppData(CustomAppDataArgs),
+    /// Send one raw VESC command and wait for a matching reply; command effects are firmware-defined.
+    Raw(RawMessageArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct RawMessageArgs {
+    /// Raw VESC command byte.
+    #[arg(long)]
+    command: u8,
+    /// Raw command payload bytes as decimal values, comma separated (maximum 511 bytes).
+    #[arg(long, value_delimiter = ',', num_args = 1.., value_parser = clap::value_parser!(u8))]
+    payload: Vec<u8>,
+    /// Expected reply command byte; defaults to --command.
+    #[arg(long)]
+    reply_command: Option<u8>,
+    /// Reply wait timeout in milliseconds (1–60000). Requests are never retried.
+    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u16).range(1..=60000))]
+    timeout_ms: u16,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceQmlArgs {
+    #[command(subcommand)]
+    command: DeviceQmlCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceQmlCommand {
+    Read(QmlReadArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct WatchArgs {
+    #[command(flatten)]
+    build: BuildArgs,
+    #[command(flatten)]
+    device: DeviceArgs,
+    /// Install each successfully rebuilt package on the selected VESC.
+    #[arg(long)]
+    auto_install: bool,
+    #[arg(long, default_value = "500")]
+    /// Poll interval used while watching package inputs, in milliseconds.
+    poll_interval_ms: NonZeroU16,
+    #[arg(long)]
+    skip_qml: bool,
+    #[arg(long)]
+    plain_progress: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -94,82 +242,22 @@ struct BuildArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct DeviceArgs {
-    #[arg(long = "device", conflicts_with_all = ["port", "usb"])]
-    device_name: Option<String>,
-    #[arg(long, conflicts_with_all = ["port", "usb"])]
-    address: Option<String>,
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["device_name", "address", "usb"])]
-    port: Option<String>,
-    #[arg(long, conflicts_with_all = ["device_name", "address", "port"])]
-    usb: bool,
-}
-
-/// A device route selected once from the shared CLI flags.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum DeviceTarget {
-    Auto,
-    Usb,
-    SerialPort(String),
-    Ble(BleSelector),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum BleSelector {
-    Name(String),
-    Address(String),
-    NameAndAddress { name: String, address: String },
-}
-
-impl DeviceArgs {
-    pub(super) fn try_into_target(self) -> Result<DeviceTarget, String> {
-        match (self.port, self.usb, self.device_name, self.address) {
-            (Some(port), false, None, None) => Ok(DeviceTarget::SerialPort(port)),
-            (None, true, None, None) => Ok(DeviceTarget::Usb),
-            (None, false, None, None) => Ok(DeviceTarget::Auto),
-            (None, false, Some(name), Some(address)) => {
-                Ok(DeviceTarget::Ble(BleSelector::NameAndAddress {
-                    name,
-                    address,
-                }))
-            }
-            (None, false, Some(name), None) => Ok(DeviceTarget::Ble(BleSelector::Name(name))),
-            (None, false, None, Some(address)) => {
-                Ok(DeviceTarget::Ble(BleSelector::Address(address)))
-            }
-            _ => Err("device route flags cannot be combined".to_owned()),
-        }
-    }
-
-    fn try_into_loopback_target(self) -> Result<crate::loopback::LoopbackTarget, String> {
-        self.try_into_target()
-            .map(DeviceTarget::into_loopback_target)
-    }
-}
-
-impl DeviceTarget {
-    pub(super) fn into_loopback_target(self) -> crate::loopback::LoopbackTarget {
-        match self {
-            Self::Auto => crate::loopback::LoopbackTarget::default(),
-            Self::Usb => crate::loopback::LoopbackTarget::usb(),
-            Self::SerialPort(path) => crate::loopback::LoopbackTarget::serial_port(path),
-            Self::Ble(selector) => match selector {
-                BleSelector::Name(name) => crate::loopback::LoopbackTarget::named(name),
-                BleSelector::Address(address) => {
-                    crate::loopback::LoopbackTarget::addressed(address)
-                }
-                BleSelector::NameAndAddress { name, address } => {
-                    crate::loopback::LoopbackTarget::named_and_addressed(name, address)
-                }
-            },
-        }
-    }
+struct CustomAppDataArgs {
+    /// Bytes passed to the installed package; their meaning is package-defined.
+    #[arg(value_delimiter = ',', num_args = 1..)]
+    payload: Vec<u8>,
+    #[command(flatten)]
+    device: DeviceArgs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct CustomAppDataArgs {
-    #[arg(value_delimiter = ',', num_args = 1..)]
-    payload: Vec<u8>,
+struct CustomConfigArgs {
+    /// Custom configuration index to read.
+    #[arg(long, default_value_t = 0)]
+    index: u8,
+    /// Atomically replace this file with the exact response bytes; existing files are overwritten.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
     #[command(flatten)]
     device: DeviceArgs,
 }
@@ -189,11 +277,15 @@ struct ElfAuditArgs {
     #[arg(short = 'p', long, default_value = "vesc-example-float-out-boy")]
     package: String,
     #[arg(long)]
+    manifest_path: Option<PathBuf>,
+    #[arg(long)]
     elf: Option<PathBuf>,
     #[arg(long, default_value = "thumbv7em-none-eabihf")]
     target: String,
     #[arg(long, default_value = "release")]
     profile: String,
+    #[arg(long)]
+    features: Option<String>,
     #[arg(long)]
     no_builtins: bool,
     #[arg(long)]
@@ -233,6 +325,15 @@ struct SizeReportArgs {
     /// Compression strategy for `--build` archives and QML `qCompress` measurement.
     #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
     compression: PackageCompression,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct InspectArgs {
+    /// Package archive to inspect.
+    package: PathBuf,
+    /// Emit machine-readable JSON instead of human-readable text.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,7 +488,7 @@ where
     match Cli::try_parse_from(args.iter()) {
         Ok(cli) => run_command(cli.command),
         Err(error) if error.kind() == clap::error::ErrorKind::InvalidSubcommand => {
-            let Some(name) = first_subcommand_token(&args) else {
+            let Some(name) = legacy_dispatch_name(&args) else {
                 return print_clap_error(error);
             };
             let forwarded_args = args
@@ -406,9 +507,14 @@ fn run_command(command: Command) -> ExitCode {
     match command {
         Command::Extensions(args) => extensions::run_discovery(args.json),
         Command::Scan(args) => discovery::run_scan(args),
+        Command::Check(args) => packages::run_check(args),
         Command::Build(args) => packages::run_build(args),
         Command::ElfAudit(args) => packages::run_elf_audit(&args),
         Command::SizeReport(args) => packages::run_size_report(args),
+        Command::Watch(args) => packages::run_watch(args),
+        Command::Inspect(args) => packages::run_inspect(args),
+        Command::New(args) => init::run_new(args),
+        Command::Init(args) => init::run_init(args),
         Command::PackagePack(command) => packages::run_package_pack(&command),
         Command::AudioBeep(command) => probes::run_audio_beep(command),
         Command::Probe(command) => probes::run_probe(command),
@@ -440,8 +546,29 @@ fn run_command(command: Command) -> ExitCode {
         Command::QmlRead(command) => qml::run_qml_read(&command),
         Command::ControlLoopProbe(command) => probes::run_control_loop_probe(command),
         Command::ControlLoopDeploy(command) => packages::run_control_loop_deploy(command),
+        Command::Device(command) => match command.command {
+            DeviceCommand::Config(config) => match config.command {
+                DeviceConfigCommand::Imu(args) => probes::run_firmware_imu(args),
+                DeviceConfigCommand::Custom(config) => match config.command {
+                    DeviceCustomConfigCommand::Read(args) => probes::run_custom_config(args),
+                },
+            },
+            DeviceCommand::Firmware(firmware) => match firmware.command {
+                DeviceFirmwareCommand::Identity(args) => probes::run_firmware_identity(args),
+                DeviceFirmwareCommand::Values(args) => probes::run_firmware_values(args),
+                DeviceFirmwareCommand::LispStats(args) => probes::run_lisp_stats(args),
+            },
+            DeviceCommand::Message(message) => match message.command {
+                DeviceMessageCommand::AppData(args) => probes::run_custom_app_data(args),
+                DeviceMessageCommand::Raw(args) => probes::run_raw_message(args),
+            },
+            DeviceCommand::Qml(qml) => match qml.command {
+                DeviceQmlCommand::Read(args) => qml::run_qml_read(&args),
+            },
+        },
         Command::Deploy(command) => packages::run_deploy(command),
         Command::PackageInstall(command) => packages::run_package_install(command),
+        Command::Run(command) => packages::run_package_run(command),
         Command::ErasePackage(command) => packages::run_package_erase(command),
     }
 }
@@ -481,4 +608,14 @@ fn first_subcommand_token(args: &[std::ffi::OsString]) -> Option<&std::ffi::OsSt
         .skip(1)
         .find(|arg| !arg.to_string_lossy().starts_with('-'))
         .map(std::ffi::OsString::as_os_str)
+}
+
+fn legacy_dispatch_name(args: &[std::ffi::OsString]) -> Option<&std::ffi::OsStr> {
+    let name = first_subcommand_token(args)?;
+    let mut command = <Cli as clap::CommandFactory>::command();
+    command.build();
+    command
+        .find_subcommand(name.to_str()?)
+        .is_none()
+        .then_some(name)
 }

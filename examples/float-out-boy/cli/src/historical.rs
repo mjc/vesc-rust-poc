@@ -195,7 +195,7 @@ pub(super) fn run(command: super::HistoricalCommand) -> ExitCode {
 }
 
 fn open(device: DeviceArgs) -> Result<VescSession, String> {
-    let target = device.try_into_loopback_target()?;
+    let target = device.try_into_target()?;
     open_vesc_session(&target).map_err(|error| error.to_string())
 }
 

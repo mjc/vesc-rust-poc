@@ -48,8 +48,11 @@ Its outputs remain inside the ignored Cargo target tree.
 `deploy` is build plus install. `package-install` begins at an existing archive.
 Both validate the complete package before opening BLE, then stop LispBM,
 replace package data, restore QML/native assets, and restart the installed
-program. `loopback` and `control-loop` are separate probes of already installed
-packages.
+program. `run start` and `run stop` change the installed program's state
+separately and require a positive firmware acknowledgement. `watch` rebuilds
+and validates after Cargo package inputs change; it installs only when the
+operator passes `--auto-install`. `loopback` and `control-loop` are separate
+probes of already installed packages.
 
 The full command list, selectors, side-effect classifications, and mutation
 warnings live in the

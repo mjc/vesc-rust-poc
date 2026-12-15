@@ -178,7 +178,7 @@ struct ParsedReloc {
 }
 
 /// Options controlling section, `.got`, and builtin-symbol enforcement.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AuditOptions {
     pub(crate) audit_builtins: bool,
     pub(crate) strict_writable_and_got: bool,

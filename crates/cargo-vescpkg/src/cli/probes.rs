@@ -1,26 +1,120 @@
+use std::io;
+use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
-use super::{CustomAppDataArgs, DeviceArgs, FirmwareImuArgs};
+use tempfile::NamedTempFile;
+
+use super::{CustomAppDataArgs, CustomConfigArgs, DeviceArgs, FirmwareImuArgs, RawMessageArgs};
 use crate::{deploy, loopback, package_transport};
 
-pub(super) fn run_custom_config(command: DeviceArgs) -> ExitCode {
-    let target = match command.try_into_loopback_target() {
+pub(super) fn run_custom_config(command: CustomConfigArgs) -> ExitCode {
+    let target = match command.device.try_into_target() {
         Ok(target) => target,
         Err(error) => {
             eprintln!("custom config failed: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match deploy::run_custom_config_probe(target) {
+    match deploy::run_custom_config_probe(target, command.index) {
         Ok(config) => {
-            println!("custom config: {config:02x?}");
-            ExitCode::SUCCESS
+            if let Some(path) = command.output {
+                match write_custom_config_export(&path, &config) {
+                    Ok(()) => {
+                        println!(
+                            "custom config index {}: wrote {} bytes to {}",
+                            command.index,
+                            config.len(),
+                            path.display()
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "custom config failed: could not write {}: {error}",
+                            path.display()
+                        );
+                        ExitCode::FAILURE
+                    }
+                }
+            } else if command.index == 0 {
+                println!("custom config: {config:02x?}");
+                ExitCode::SUCCESS
+            } else {
+                println!("custom config index {}: {config:02x?}", command.index);
+                ExitCode::SUCCESS
+            }
         }
         Err(error) => {
             eprintln!("custom config failed: {error}");
             ExitCode::from(1)
         }
     }
+}
+
+pub(super) fn run_raw_message(command: RawMessageArgs) -> ExitCode {
+    const MAX_RAW_PACKET_LEN: usize = 512;
+    if command.payload.len() + 1 > MAX_RAW_PACKET_LEN {
+        eprintln!(
+            "raw message failed: command plus payload must fit the 512-byte VESC packet limit"
+        );
+        return ExitCode::FAILURE;
+    }
+    let target = match command.device.try_into_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("raw message failed before sending: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let reply_command = command.reply_command.unwrap_or(command.command);
+    match deploy::run_raw_message_probe(
+        target,
+        command.command,
+        &command.payload,
+        reply_command,
+        std::time::Duration::from_millis(u64::from(command.timeout_ms)),
+    ) {
+        Ok(reply) => {
+            let payload = reply.get(1..).unwrap_or_default();
+            let hex = payload
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            println!("raw message reply command={reply_command} payload={hex}");
+            ExitCode::SUCCESS
+        }
+        Err(error) if error.step() == package_transport::VescClientFailure::Disconnect => {
+            eprintln!("raw message reply received, but disconnect failed: {error}");
+            ExitCode::FAILURE
+        }
+        Err(error)
+            if matches!(
+                error.step(),
+                package_transport::VescClientFailure::Write
+                    | package_transport::VescClientFailure::ReplyTimeout
+                    | package_transport::VescClientFailure::ProtocolDecode
+            ) =>
+        {
+            eprintln!("raw message failed; device outcome is unknown: {error}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("raw message failed before request completion: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn write_custom_config_export(path: &Path, config: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut output = NamedTempFile::new_in(parent)?;
+    output.write_all(config)?;
+    output.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 pub(super) fn run_lisp_stats(command: DeviceArgs) -> ExitCode {
@@ -46,6 +140,40 @@ pub(super) fn run_lisp_stats(command: DeviceArgs) -> ExitCode {
         Err(error) => {
             eprintln!("lisp stats failed: {error}");
             ExitCode::from(1)
+        }
+    }
+}
+
+pub(super) fn run_firmware_identity(command: DeviceArgs) -> ExitCode {
+    let target = match command.try_into_target() {
+        Ok(target) => target,
+        Err(error) => {
+            eprintln!("firmware identity failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match deploy::run_firmware_identity_probe(target) {
+        Ok(info) => {
+            let hardware_name = info
+                .hw_name()
+                .chars()
+                .flat_map(char::escape_debug)
+                .collect::<String>();
+            let uuid = info
+                .uuid()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            println!(
+                "firmware identity: {hardware_name} {}.{} controller_uuid={uuid}",
+                info.major(),
+                info.minor()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("firmware identity failed: {error}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -79,20 +207,22 @@ pub(super) fn run_firmware_values(command: DeviceArgs) -> ExitCode {
 }
 
 pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
+    let updated = command.set_live.is_some();
     let settings = command
         .set_live
         .map(|values| package_transport::FirmwareImuSettings::new(values[0], values[1], values[2]));
     let target = match command.device.try_into_loopback_target() {
         Ok(target) => target,
         Err(error) => {
-            eprintln!("firmware IMU read failed: {error}");
+            eprintln!("firmware IMU target failed: {error}");
             return ExitCode::FAILURE;
         }
     };
     match deploy::run_firmware_imu_probe(target, settings, command.store) {
         Ok(settings) => {
+            let outcome = firmware_imu_outcome(updated, command.store);
             println!(
-                "firmware IMU: mahony-kp={} mahony-ki={} acceleration-confidence-decay={}",
+                "firmware IMU {outcome}: mahony-kp={} mahony-ki={} acceleration-confidence-decay={}",
                 settings.mahony_kp(),
                 settings.mahony_ki(),
                 settings.acceleration_confidence_decay(),
@@ -100,9 +230,19 @@ pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("firmware IMU read failed: {error}");
+            eprintln!("firmware IMU operation failed: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+const fn firmware_imu_outcome(updated: bool, store: bool) -> &'static str {
+    if !updated {
+        "read only"
+    } else if store {
+        "store request acknowledged; live readback matches"
+    } else {
+        "accepted in RAM"
     }
 }
 

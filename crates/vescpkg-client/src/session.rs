@@ -138,7 +138,7 @@ impl FirmwareVersionInfo {
         self.version
     }
 
-    /// Returns the firmware UUID bytes.
+    /// Returns the controller UUID bytes reported by firmware.
     #[must_use]
     pub fn uuid(&self) -> &[u8] {
         &self.uuid
@@ -237,12 +237,15 @@ impl SessionLink {
     }
 }
 
-/// Opens a reusable VESC session for the selected BLE or USB serial target.
+/// Opens a VESC session for a typed [`crate::target::DeviceTarget`] or legacy [`LoopbackTarget`].
 ///
 /// # Errors
 ///
 /// Returns [`VescClientError`] when discovery, connection, or BLE service setup fails.
-pub fn open_vesc_session(target: &LoopbackTarget) -> Result<VescSession, VescClientError> {
+pub fn open_vesc_session<T>(target: T) -> Result<VescSession, VescClientError>
+where
+    T: Into<LoopbackTarget>,
+{
     open_vesc_session_with_status(target, None, &mut |_| {})
 }
 
@@ -250,23 +253,30 @@ pub fn open_vesc_session(target: &LoopbackTarget) -> Result<VescSession, VescCli
 ///
 /// # Errors
 ///
+/// `target` accepts either a typed [`crate::target::DeviceTarget`] or a legacy
+/// [`LoopbackTarget`].
+///
 /// Returns [`VescClientError`] when discovery, connection, or BLE service setup fails.
-pub fn open_vesc_session_with_status(
-    target: &LoopbackTarget,
+pub fn open_vesc_session_with_status<T>(
+    target: T,
     expected_peripheral_id: Option<&PeripheralId>,
     on_stage: &mut dyn FnMut(&str),
-) -> Result<VescSession, VescClientError> {
+) -> Result<VescSession, VescClientError>
+where
+    T: Into<LoopbackTarget>,
+{
+    let target = target.into();
     if target.is_serial() {
         on_stage(&format!(
             "Opening serial port ({})",
             target.progress_label()
         ));
-        return open_serial_port_session(target);
+        return open_serial_port_session(&target);
     }
 
     let runtime = shared_ble_runtime()?;
     runtime.block_on(open_ble_session(
-        target,
+        &target,
         expected_peripheral_id,
         runtime.handle().clone(),
         on_stage,
@@ -531,6 +541,28 @@ impl VescSession {
             .map_err(|outcome| match outcome {
                 RetryOutcome::Fatal(error) | RetryOutcome::Retryable(error) => error,
             })
+    }
+
+    /// Sends one raw VESC command and waits for a reply command without retrying.
+    ///
+    /// The caller owns the command payload and response interpretation. Any queued or partial
+    /// packet state is cleared before sending so an older reply cannot satisfy this exchange.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VescClientError`] when packet encoding, writing, waiting, or frame decoding
+    /// fails. After a write attempt, a failure does not prove that the firmware ignored the
+    /// command; callers should report the operation outcome as unknown and must not retry blindly.
+    pub fn raw_command_exchange(
+        &mut self,
+        command: u8,
+        payload: &[u8],
+        expected_reply_command: u8,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, VescClientError> {
+        self.clear_packet_state();
+        self.send_command_bytes(command, payload)?;
+        self.receive_command_packet(expected_reply_command, timeout)
     }
 
     /// Queries and decodes firmware identity using `COMM_FW_VERSION`.

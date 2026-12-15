@@ -11,9 +11,10 @@ pub use control_loop::{
     ControlLoopProbeError, ControlLoopProbeReport, ControlLoopTimingStats, run_control_loop_probe,
 };
 pub use probes::{
-    CustomAppDataProbeReport, FirmwareValuesProbeReport, run_custom_app_data_probe,
-    run_custom_config_probe, run_firmware_imu_probe, run_firmware_values_probe,
-    run_lisp_stats_probe, run_loopback_probe,
+    CustomAppDataProbeReport, FirmwareImuProbeError, FirmwareValuesProbeReport,
+    run_custom_app_data_probe, run_custom_config_probe, run_firmware_identity_probe,
+    run_firmware_imu_probe, run_firmware_values_probe, run_lisp_stats_probe, run_loopback_probe,
+    run_raw_message_probe,
 };
 pub use qml::{QmlAppPayload, QmlReadProbeReport, extract_qml_tab_title, run_qml_read_probe};
 

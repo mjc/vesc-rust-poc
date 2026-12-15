@@ -207,7 +207,10 @@ impl QmlAppMetadata {
 }
 
 fn map_client_error(error: VescClientError) -> PackageInstallError {
-    PackageInstallError::Device(error.detail().to_owned())
+    PackageInstallError::Client {
+        stage: error.step(),
+        detail: error.detail().to_owned(),
+    }
 }
 
 fn spinner_style() -> ProgressStyle {

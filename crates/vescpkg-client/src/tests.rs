@@ -201,6 +201,7 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
                 let Some(command) = packet.first().copied() else {
                     continue;
                 };
+                let custom_config_index = packet.get(1).copied().unwrap_or_default();
                 if command == COMM_LISP_GET_STATS {
                     self.tx
                         .send(
@@ -217,7 +218,16 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
                     }
                     COMM_LISP_SET_RUNNING => vec![command, 1],
                     COMM_LISP_ERASE_CODE => vec![command, 0],
-                    COMM_GET_CUSTOM_CONFIG => vec![command, 2, 0xaa, 0x55],
+                    COMM_GET_CUSTOM_CONFIG => vec![
+                        command,
+                        if custom_config_index == 3 {
+                            2
+                        } else {
+                            custom_config_index
+                        },
+                        0xaa,
+                        0x55,
+                    ],
                     COMM_CUSTOM_APP_DATA => vec![command, 0x12, 0x34],
                     other => panic!("unexpected host client command: {other}"),
                 };
@@ -252,6 +262,12 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
     session.lisp_set_running(true).expect("positive Lisp ACK");
     assert_eq!(
         session
+            .custom_config_bytes(0)
+            .expect("default custom-config index"),
+        [0xaa, 0x55]
+    );
+    assert_eq!(
+        session
             .custom_config_bytes(2)
             .expect("matching custom-config index"),
         [0xaa, 0x55]
@@ -272,7 +288,7 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
 }
 
 #[test]
-fn in_memory_serial_session_firmware_confirm_and_app_data_round_trip() {
+fn in_memory_serial_session_firmware_identity_confirm_and_app_data_round_trip() {
     let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
     let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
 
@@ -295,6 +311,11 @@ fn in_memory_serial_session_firmware_confirm_and_app_data_round_trip() {
                         reply.extend_from_slice(&packet[1..]);
                         let _ = dev_to_host_tx.send(encode_packet(&reply).expect("encode"));
                     }
+                    Some(0xc8) => {
+                        let mut reply = vec![0xc9, 0xaa];
+                        reply.extend_from_slice(&packet[1..]);
+                        let _ = dev_to_host_tx.send(encode_packet(&reply).expect("encode"));
+                    }
                     other => panic!("unexpected packet command: {other:?}"),
                 }
             }
@@ -314,15 +335,49 @@ fn in_memory_serial_session_firmware_confirm_and_app_data_round_trip() {
     assert_eq!(session.transport_chunk_summary(), "USB serial");
     assert!(session.cached_firmware_version().is_none());
 
-    let fw = session.confirm_fw_version().expect("fw confirm");
+    let fw = session.firmware_version().expect("fw identity query");
     assert_eq!(fw.version(), FirmwareVersion::new(7, 0));
     assert_eq!(session.cached_firmware_version(), Some(&fw));
+    let confirmed_fw = session.confirm_fw_version().expect("fw confirm");
+    assert_eq!(confirmed_fw.version(), FirmwareVersion::new(7, 0));
+    assert_eq!(
+        session
+            .raw_command_exchange(0xc8, &[1, 2], 0xc9, Duration::from_millis(100))
+            .expect("raw command exchange"),
+        vec![0xc9, 0xaa, 1, 2]
+    );
     assert_eq!(
         session.app_data_exchange(&[1, 2]).expect("app data"),
         vec![0xde, 0xad, 1, 2]
     );
     session.disconnect().expect("close session");
 
+    assert_eq!(device.join().expect("fake device"), 2);
+}
+
+#[test]
+fn raw_command_timeout_does_not_retry_the_request() {
+    let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
+    let (_dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
+
+    let device = thread::spawn(move || {
+        let mut decoder = PacketDecoder::default();
+        let mut requests = 0;
+        while let Ok(bytes) = host_to_dev_rx.recv() {
+            requests += decoder.push(&bytes).expect("host wire packet").len();
+        }
+        requests
+    });
+
+    let mut session = VescSession::from_stream(
+        Box::new(ChannelReader::new(dev_to_host_rx, Duration::from_millis(2))),
+        Box::new(ChannelWriter { tx: host_to_dev_tx }),
+    );
+    let error = session
+        .raw_command_exchange(0xc8, &[1], 0xc9, Duration::from_millis(5))
+        .expect_err("missing raw reply must time out");
+    assert_eq!(error.step(), VescClientFailure::ReplyTimeout);
+    session.disconnect().expect("close serial session");
     assert_eq!(device.join().expect("fake device"), 1);
 }
 

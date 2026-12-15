@@ -1,14 +1,18 @@
 use std::path::PathBuf;
 
+use clap::Parser;
+
+use super::init::{InitArgs, NewArgs};
 use super::{
-    BuildArgs, Command, DeployArgs, DeviceArgs, PackageCompression, PackageEraseArgs,
+    BuildArgs, Command, DeployArgs, DeviceArgs, InspectArgs, PackageCompression, PackageEraseArgs,
     PackageInstallArgs, PackagePackArgs, discovery::ScanOutputFormat, parse_args,
 };
 
 #[test]
 fn command_reference_inventories_every_clap_subcommand() {
     let reference = include_str!("../../../../docs/cargo-vescpkg-command.md");
-    let cmd = <super::Cli as clap::CommandFactory>::command();
+    let mut cmd = <super::Cli as clap::CommandFactory>::command();
+    cmd.build();
     let subcommands: Vec<_> = cmd
         .get_subcommands()
         .filter(|sub| sub.get_name() != "help")
@@ -21,6 +25,38 @@ fn command_reference_inventories_every_clap_subcommand() {
             reference.contains(&row),
             "command reference is missing `{row}`"
         );
+        assert_nested_leaf_commands_are_documented(sub, name, reference);
+    }
+}
+
+fn assert_nested_leaf_commands_are_documented(
+    command: &clap::Command,
+    parent_path: &str,
+    reference: &str,
+) {
+    let subcommands: Vec<_> = command
+        .get_subcommands()
+        .filter(|sub| sub.get_name() != "help")
+        .collect();
+    if subcommands.is_empty() {
+        return;
+    }
+
+    for subcommand in subcommands {
+        let path = format!("{parent_path} {}", subcommand.get_name());
+        let children: Vec<_> = subcommand
+            .get_subcommands()
+            .filter(|sub| sub.get_name() != "help")
+            .collect();
+        if children.is_empty() {
+            let row = format!("| `{path}` |");
+            assert!(
+                reference.contains(&row),
+                "command reference is missing `{row}`"
+            );
+        } else {
+            assert_nested_leaf_commands_are_documented(subcommand, &path, reference);
+        }
     }
 }
 
@@ -78,6 +114,94 @@ fn parse_args_builds_typed_package_options() {
         panic!("expected build command");
     };
     assert_eq!(fast_args.compression, PackageCompression::Fast);
+}
+
+#[test]
+fn parse_args_builds_package_check_with_cargo_build_options() {
+    let Command::Check(args) = parse_args([
+        "cargo-vescpkg",
+        "check",
+        "-p",
+        "minimal-package",
+        "--manifest-path",
+        "packages/minimal/Cargo.toml",
+        "--features",
+        "feature-a,feature-b",
+        "--compression",
+        "fast",
+    ])
+    .expect("parse check command") else {
+        panic!("expected check command");
+    };
+
+    assert_eq!(args.package, "minimal-package");
+    assert_eq!(
+        args.manifest_path,
+        Some(PathBuf::from("packages/minimal/Cargo.toml"))
+    );
+    assert_eq!(args.features.as_deref(), Some("feature-a,feature-b"));
+    assert_eq!(args.target, "thumbv7em-none-eabihf");
+    assert_eq!(args.profile, "release");
+    assert_eq!(args.compression, PackageCompression::Fast);
+}
+
+#[test]
+fn parse_args_builds_host_only_package_inspection() {
+    let command = parse_args([
+        "cargo-vescpkg",
+        "inspect",
+        "release/package.vescpkg",
+        "--json",
+    ])
+    .expect("parse inspect command");
+    let Command::Inspect(InspectArgs { package, json }) = command else {
+        panic!("expected inspect command");
+    };
+    assert_eq!(package, PathBuf::from("release/package.vescpkg"));
+    assert!(json);
+}
+
+#[test]
+fn parse_args_supports_new_and_init_package_commands() {
+    let Command::New(NewArgs {
+        name,
+        path,
+        sdk_path,
+    }) = parse_args([
+        "cargo-vescpkg",
+        "new",
+        "my-package",
+        "--path",
+        "packages/my-package",
+        "--sdk-path",
+        "../vesc-rust-poc",
+    ])
+    .expect("parse new command")
+    else {
+        panic!("expected new command");
+    };
+    assert_eq!(name, "my-package");
+    assert_eq!(path, Some(PathBuf::from("packages/my-package")));
+    assert_eq!(sdk_path, Some(PathBuf::from("../vesc-rust-poc")));
+
+    let Command::Init(InitArgs {
+        path,
+        name,
+        sdk_path,
+    }) = parse_args([
+        "cargo-vescpkg",
+        "init",
+        "existing-dir",
+        "--name",
+        "existing-package",
+    ])
+    .expect("parse init command")
+    else {
+        panic!("expected init command");
+    };
+    assert_eq!(path, Some(PathBuf::from("existing-dir")));
+    assert_eq!(name.as_deref(), Some("existing-package"));
+    assert_eq!(sdk_path, None);
 }
 
 #[test]
@@ -151,6 +275,10 @@ fn parse_args_supports_elf_audit_options() {
         "elf-audit",
         "-p",
         "vesc-example-float-out-boy",
+        "--manifest-path",
+        "tools/Cargo.toml",
+        "--features",
+        "feature-a,feature-b",
         "--no-builtins",
         "--deny-panic",
     ])
@@ -160,9 +288,58 @@ fn parse_args_supports_elf_audit_options() {
         panic!("expected elf-audit command");
     };
     assert_eq!(args.package, "vesc-example-float-out-boy");
+    assert_eq!(args.manifest_path, Some("tools/Cargo.toml".into()));
+    assert_eq!(args.features.as_deref(), Some("feature-a,feature-b"));
     assert!(args.no_builtins);
     assert!(args.deny_panic);
     assert!(args.elf.is_none());
+}
+
+#[test]
+fn parse_args_requires_explicit_watch_auto_install_and_accepts_run_actions() {
+    let Command::Watch(watch) = parse_args([
+        "cargo-vescpkg",
+        "watch",
+        "-p",
+        "example-package",
+        "--poll-interval-ms",
+        "250",
+    ])
+    .expect("parse build-only watch") else {
+        panic!("expected watch command");
+    };
+    assert!(!watch.auto_install);
+    assert_eq!(watch.poll_interval_ms.get(), 250);
+
+    let Command::Watch(auto_install) = parse_args([
+        "cargo-vescpkg",
+        "watch",
+        "-p",
+        "example-package",
+        "--auto-install",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse auto-install watch") else {
+        panic!("expected watch command");
+    };
+    assert!(auto_install.auto_install);
+
+    let Command::Run(start) =
+        parse_args(["cargo-vescpkg", "run", "start", "--device", "VESC BLE UART"])
+            .expect("parse explicit package start")
+    else {
+        panic!("expected run command");
+    };
+    assert_eq!(start.action, super::LispRunAction::Start);
+
+    let Command::Run(stop) =
+        parse_args(["cargo-vescpkg", "run", "stop", "--device", "VESC BLE UART"])
+            .expect("parse explicit package stop")
+    else {
+        panic!("expected run command");
+    };
+    assert_eq!(stop.action, super::LispRunAction::Stop);
 }
 
 #[test]
@@ -180,7 +357,56 @@ fn parse_args_builds_a_typed_custom_app_data_probe() {
         panic!("expected custom app-data command");
     };
     assert_eq!(args.payload, [101, 0, 2]);
-    assert_eq!(args.device.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.device.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn parse_args_groups_package_app_data_and_keeps_flat_compatibility_command() {
+    let grouped = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "message",
+        "app-data",
+        "101,0,2",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse grouped package app-data message");
+    let Command::Device(device) = grouped else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Message(message) = device.command else {
+        panic!("expected device message command");
+    };
+    let super::DeviceMessageCommand::AppData(args) = message.command else {
+        panic!("expected app-data message command");
+    };
+    assert_eq!(args.payload, [101, 0, 2]);
+    let grouped_target = args.device.try_into_target();
+    assert_eq!(
+        grouped_target,
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+
+    let Command::CustomAppData(legacy) = parse_args([
+        "cargo-vescpkg",
+        "custom-app-data",
+        "101,0,2",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse legacy custom-app-data command") else {
+        panic!("expected legacy CustomAppData command");
+    };
+    assert_eq!(legacy.payload, args.payload);
+    assert_eq!(legacy.device.try_into_target(), grouped_target);
 }
 
 #[test]
@@ -196,7 +422,103 @@ fn parse_args_builds_a_read_only_custom_config_probe() {
     let Command::CustomConfig(args) = command else {
         panic!("expected custom-config command");
     };
-    assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(args.index, 0);
+    assert_eq!(args.output, None);
+    assert_eq!(
+        args.device.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+
+    let Command::CustomConfig(indexed) = parse_args([
+        "cargo-vescpkg",
+        "custom-config",
+        "--index",
+        "7",
+        "--output",
+        "config-7.bin",
+        "--usb",
+    ])
+    .expect("parse indexed custom-config export") else {
+        panic!("expected custom-config command");
+    };
+    assert_eq!(indexed.index, 7);
+    assert_eq!(
+        indexed.output.as_deref(),
+        Some(std::path::Path::new("config-7.bin"))
+    );
+    assert_eq!(
+        indexed.device.try_into_target(),
+        Ok(super::DeviceTarget::Usb)
+    );
+}
+
+#[test]
+fn parse_args_groups_custom_config_read_and_preserves_flat_alias() {
+    let grouped = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "config",
+        "custom",
+        "read",
+        "--index",
+        "7",
+        "-o",
+        "config-7.bin",
+        "--usb",
+    ])
+    .expect("parse grouped custom config read");
+    let Command::Device(device) = grouped else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Config(config) = device.command else {
+        panic!("expected device config command");
+    };
+    let super::DeviceConfigCommand::Custom(custom) = config.command else {
+        panic!("expected custom config command");
+    };
+    let super::DeviceCustomConfigCommand::Read(args) = custom.command;
+    assert_eq!(args.index, 7);
+    assert_eq!(
+        args.output.as_deref(),
+        Some(std::path::Path::new("config-7.bin"))
+    );
+    let grouped_target = args.device.try_into_target();
+    assert_eq!(grouped_target, Ok(super::DeviceTarget::Usb));
+
+    let Command::CustomConfig(legacy) = parse_args([
+        "cargo-vescpkg",
+        "custom-config",
+        "--index",
+        "7",
+        "-o",
+        "config-7.bin",
+        "--usb",
+    ])
+    .expect("parse legacy custom-config command") else {
+        panic!("expected legacy CustomConfig command");
+    };
+    assert_eq!(legacy.index, args.index);
+    assert_eq!(legacy.output, args.output);
+    assert_eq!(legacy.device.try_into_target(), grouped_target);
+}
+
+#[test]
+fn custom_config_help_and_reference_describe_atomic_output_replacement() {
+    let mut cli = <super::Cli as clap::CommandFactory>::command();
+    cli.build();
+    let help = cli
+        .find_subcommand_mut("custom-config")
+        .expect("custom-config subcommand")
+        .render_help()
+        .to_string();
+    let reference = include_str!("../../../../docs/cargo-vescpkg-command.md");
+
+    assert!(help.contains("-o, --output <OUTPUT>"), "{help}");
+    assert!(help.contains("existing files are overwritten"), "{help}");
+    assert!(reference.contains("`-o, --output <PATH>`"));
+    assert!(reference.contains("atomically replaces an existing destination"));
 }
 
 #[test]
@@ -207,7 +529,12 @@ fn parse_args_builds_a_fixed_audio_beep_probe() {
     let Command::AudioBeep(args) = command else {
         panic!("expected audio-beep command");
     };
-    assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -218,7 +545,12 @@ fn parse_args_builds_a_read_only_lisp_stats_probe() {
     let Command::LispStats(args) = command else {
         panic!("expected Lisp stats command");
     };
-    assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
 }
 
 #[test]
@@ -234,7 +566,145 @@ fn parse_args_builds_a_read_only_firmware_values_probe() {
     let Command::FirmwareValues(args) = command else {
         panic!("expected firmware values command");
     };
-    assert_eq!(args.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn parse_args_groups_firmware_identity_values_and_lisp_stats() {
+    let identity = parse_args(["cargo-vescpkg", "device", "firmware", "identity", "--usb"])
+        .expect("parse grouped firmware identity");
+    let Command::Device(device) = identity else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Firmware(firmware) = device.command else {
+        panic!("expected device firmware command");
+    };
+    let super::DeviceFirmwareCommand::Identity(args) = firmware.command else {
+        panic!("expected firmware identity command");
+    };
+    assert_eq!(args.try_into_target(), Ok(super::DeviceTarget::Usb));
+
+    let values = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "firmware",
+        "values",
+        "--port",
+        "/dev/ttyUSB0",
+    ])
+    .expect("parse grouped firmware values");
+    let Command::Device(device) = values else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Firmware(firmware) = device.command else {
+        panic!("expected device firmware command");
+    };
+    let super::DeviceFirmwareCommand::Values(args) = firmware.command else {
+        panic!("expected firmware values command");
+    };
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::SerialPort("/dev/ttyUSB0".to_owned()))
+    );
+
+    let stats = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "firmware",
+        "lisp-stats",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse grouped Lisp stats");
+    let Command::Device(device) = stats else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Firmware(firmware) = device.command else {
+        panic!("expected device firmware command");
+    };
+    let super::DeviceFirmwareCommand::LispStats(args) = firmware.command else {
+        panic!("expected Lisp stats command");
+    };
+    assert_eq!(
+        args.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn parse_args_builds_explicit_raw_message_exchange() {
+    let command = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "message",
+        "raw",
+        "--command",
+        "201",
+        "--payload",
+        "1,2,255",
+        "--reply-command",
+        "202",
+        "--timeout-ms",
+        "750",
+        "--usb",
+    ])
+    .expect("parse raw message exchange");
+    let Command::Device(device) = command else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Message(message) = device.command else {
+        panic!("expected device message command");
+    };
+    let super::DeviceMessageCommand::Raw(args) = message.command else {
+        panic!("expected raw message command");
+    };
+    assert_eq!(args.command, 201);
+    assert_eq!(args.payload, [1, 2, 255]);
+    assert_eq!(args.reply_command, Some(202));
+    assert_eq!(args.timeout_ms, 750);
+    assert_eq!(args.device.try_into_target(), Ok(super::DeviceTarget::Usb));
+
+    assert!(
+        parse_args([
+            "cargo-vescpkg",
+            "device",
+            "message",
+            "raw",
+            "--command",
+            "1",
+            "--timeout-ms",
+            "0",
+            "--usb",
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn firmware_identity_help_names_the_controller_uuid() {
+    let mut cli = <super::Cli as clap::CommandFactory>::command();
+    cli.build();
+    let help = cli
+        .find_subcommand_mut("device")
+        .expect("device command")
+        .find_subcommand_mut("firmware")
+        .expect("firmware command")
+        .find_subcommand_mut("identity")
+        .expect("identity command")
+        .render_help()
+        .to_string();
+    let reference = include_str!("../../../../docs/cargo-vescpkg-command.md");
+
+    assert!(help.contains("controller UUID"), "{help}");
+    assert!(!help.contains("firmware UUID"), "{help}");
+    assert!(reference.contains("and controller UUID"));
 }
 
 #[test]
@@ -247,7 +717,114 @@ fn parse_args_builds_a_read_only_firmware_imu_probe() {
     };
     assert_eq!(args.set_live, None);
     assert!(!args.store);
-    assert_eq!(args.device.device_name.as_deref(), Some("VESC BLE UART"));
+    assert_eq!(
+        args.device.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn parse_args_exposes_firmware_imu_under_device_config_and_keeps_legacy_name() {
+    let grouped = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "config",
+        "imu",
+        "--set-live",
+        "0.4",
+        "0.0",
+        "0.1",
+        "--store",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse grouped firmware IMU config");
+    let Command::Device(device) = grouped else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Config(config) = device.command else {
+        panic!("expected device config command");
+    };
+    let super::DeviceConfigCommand::Imu(args) = config.command else {
+        panic!("expected device config IMU command");
+    };
+    assert_eq!(args.set_live, Some(vec![0.4, 0.0, 0.1]));
+    assert!(args.store);
+    assert_eq!(
+        args.device.try_into_target(),
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+
+    let legacy = parse_args([
+        "cargo-vescpkg",
+        "firmware-imu",
+        "--set-live",
+        "0.4",
+        "0.0",
+        "0.1",
+        "--store",
+    ])
+    .expect("parse legacy firmware IMU command");
+    let Command::FirmwareImu(legacy_args) = legacy else {
+        panic!("expected legacy firmware IMU command");
+    };
+    assert_eq!(legacy_args.set_live, Some(vec![0.4, 0.0, 0.1]));
+    assert!(legacy_args.store);
+}
+
+#[test]
+fn parse_args_groups_qml_read_under_device_and_preserves_legacy_alias() {
+    let grouped = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "qml",
+        "read",
+        "--vescpkg",
+        "firmware-ui.vescpkg",
+        "--output",
+        "firmware-ui.qml",
+        "--usb",
+    ])
+    .expect("parse grouped QML read");
+    let Command::Device(device) = grouped else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Qml(qml) = device.command else {
+        panic!("expected device qml command");
+    };
+    let super::DeviceQmlCommand::Read(args) = qml.command;
+    assert_eq!(
+        args.vescpkg.as_deref(),
+        Some(std::path::Path::new("firmware-ui.vescpkg"))
+    );
+    assert_eq!(
+        args.output.as_deref(),
+        Some(std::path::Path::new("firmware-ui.qml"))
+    );
+    assert_eq!(args.device.try_into_target(), Ok(super::DeviceTarget::Usb));
+
+    let Command::QmlRead(legacy) = parse_args([
+        "cargo-vescpkg",
+        "qml-read",
+        "--vescpkg",
+        "firmware-ui.vescpkg",
+        "--usb",
+    ])
+    .expect("parse legacy qml-read alias") else {
+        panic!("expected legacy QmlRead command");
+    };
+    assert_eq!(
+        legacy.vescpkg.as_deref(),
+        Some(std::path::Path::new("firmware-ui.vescpkg"))
+    );
+    assert_eq!(
+        legacy.device.try_into_target(),
+        Ok(super::DeviceTarget::Usb)
+    );
 }
 
 #[test]
@@ -401,6 +978,53 @@ fn parse_args_uses_clap_errors_for_invalid_commands() {
             .kind(),
         clap::error::ErrorKind::UnknownArgument
     );
+}
+
+#[test]
+fn legacy_companion_fallback_only_accepts_unknown_top_level_commands() {
+    let built_in_nested_error =
+        ["cargo-vescpkg", "device", "config", "imuu"].map(std::ffi::OsString::from);
+    let nested_error = super::Cli::try_parse_from(built_in_nested_error.iter())
+        .expect_err("misspelled nested command is a Clap error");
+    assert_eq!(
+        nested_error.kind(),
+        clap::error::ErrorKind::InvalidSubcommand
+    );
+    assert_eq!(
+        super::legacy_dispatch_name(&built_in_nested_error),
+        None,
+        "a typo below the built-in device command must stay a Clap error"
+    );
+
+    let unknown_top_level = ["cargo-vescpkg", "keel-status"].map(std::ffi::OsString::from);
+    let top_level_error = super::Cli::try_parse_from(unknown_top_level.iter())
+        .expect_err("unknown top-level companion command is an invalid subcommand");
+    assert_eq!(
+        top_level_error.kind(),
+        clap::error::ErrorKind::InvalidSubcommand
+    );
+    assert_eq!(
+        super::legacy_dispatch_name(&unknown_top_level),
+        Some(std::ffi::OsStr::new("keel-status"))
+    );
+
+    for args in [
+        ["cargo-vescpkg", "help", "device", "config", "imuu"].as_slice(),
+        ["cargo-vescpkg", "help", "bogus"].as_slice(),
+    ] {
+        let args = args
+            .iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>();
+        let error = super::Cli::try_parse_from(args.iter())
+            .expect_err("invalid generated-help target is a Clap error");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+        assert_eq!(
+            super::legacy_dispatch_name(&args),
+            None,
+            "generated help must not be treated as a companion command"
+        );
+    }
 }
 
 #[test]
@@ -667,6 +1291,27 @@ fn device_args_parse_to_explicit_routes() {
     assert_eq!(loopback_target.address(), Some("AA:BB"));
     assert!(loopback_target.requires_name_and_address());
 
+    let Command::Probe(name_only) = parse_args(["cargo-vescpkg", "loopback", "--device", "VESC"])
+        .expect("parse BLE name route")
+    else {
+        panic!("expected loopback command");
+    };
+    assert_eq!(
+        name_only.try_into_target(),
+        Ok(DeviceTarget::Ble(BleSelector::Name("VESC".to_owned())))
+    );
+
+    let Command::Probe(address_only) =
+        parse_args(["cargo-vescpkg", "loopback", "--address", "AA:BB"])
+            .expect("parse BLE address route")
+    else {
+        panic!("expected loopback command");
+    };
+    assert_eq!(
+        address_only.try_into_target(),
+        Ok(DeviceTarget::Ble(BleSelector::Address("AA:BB".to_owned())))
+    );
+
     let Command::Probe(port) = parse_args(["cargo-vescpkg", "loopback", "--port", "/dev/ttyUSB0"])
         .expect("parse serial route")
     else {
@@ -696,34 +1341,17 @@ fn device_args_parse_to_explicit_routes() {
         auto.try_into_target().expect("valid auto route"),
         DeviceTarget::Auto
     );
-
-    let name_only = super::DeviceArgs {
-        device_name: Some("VESC".to_owned()),
-        address: None,
-        port: None,
-        usb: false,
-    };
-    assert_eq!(
-        name_only.try_into_target(),
-        Ok(DeviceTarget::Ble(BleSelector::Name("VESC".to_owned())))
+    assert!(
+        parse_args([
+            "cargo-vescpkg",
+            "loopback",
+            "--device",
+            "VESC",
+            "--port",
+            "/dev/tty",
+        ])
+        .is_err()
     );
-    let address_only = super::DeviceArgs {
-        device_name: None,
-        address: Some("AA:BB".to_owned()),
-        port: None,
-        usb: false,
-    };
-    assert_eq!(
-        address_only.try_into_target(),
-        Ok(DeviceTarget::Ble(BleSelector::Address("AA:BB".to_owned())))
-    );
-    let conflicting = super::DeviceArgs {
-        device_name: Some("VESC".to_owned()),
-        address: None,
-        port: Some("/dev/tty".to_owned()),
-        usb: false,
-    };
-    assert!(conflicting.try_into_target().is_err());
 }
 
 #[test]
