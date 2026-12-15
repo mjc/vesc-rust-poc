@@ -66,7 +66,10 @@ fn build_deploy_control_loop_deploy_and_size_report_share_the_build_selection() 
     assert_eq!(build, deploy);
     assert_eq!(build, control_loop_deploy);
     assert_eq!(build, size_report);
-    assert_eq!(build.compression(), PackageCompression::Fast);
+    assert_eq!(
+        build.cargo_options().expect("Cargo build plan").compression,
+        PackageCompression::Fast
+    );
 }
 
 #[test]
@@ -81,12 +84,69 @@ fn elf_audit_uses_the_shared_package_selection_plan() {
     };
 
     let plan = PackageBuildPlan::from_audit_args(&audit);
+    let options = plan.cargo_options().expect("Cargo audit plan");
 
-    assert_eq!(plan.options.package, audit.package);
-    assert_eq!(plan.options.target, audit.target);
-    assert_eq!(plan.options.profile, audit.profile);
-    assert_eq!(plan.options.manifest_path, None);
-    assert_eq!(plan.options.features, None);
+    assert_eq!(options.package, audit.package);
+    assert_eq!(options.target, audit.target);
+    assert_eq!(options.profile, audit.profile);
+    assert_eq!(options.manifest_path, None);
+    assert_eq!(options.features, None);
+}
+
+#[test]
+fn explicit_size_report_artifacts_resolve_through_package_plan() {
+    use crate::cli::ExplicitArtifacts;
+    use crate::size_report::VescpkgInput;
+
+    let expected_archive = PathBuf::from("device.vescpkg");
+    let compare = PathBuf::from("upstream.vescpkg");
+    let cases = [
+        (
+            ExplicitArtifacts::Elf(PathBuf::from("device.elf")),
+            Some(PathBuf::from("device.elf")),
+            VescpkgInput::None,
+        ),
+        (
+            ExplicitArtifacts::Vescpkg(expected_archive.clone()),
+            None,
+            VescpkgInput::Required(expected_archive.clone()),
+        ),
+        (
+            ExplicitArtifacts::ElfAndVescpkg {
+                elf: PathBuf::from("device.elf"),
+                vescpkg: expected_archive.clone(),
+            },
+            Some(PathBuf::from("device.elf")),
+            VescpkgInput::Required(expected_archive),
+        ),
+    ];
+
+    for (artifacts, elf_path, vescpkg) in cases {
+        let (plan, build_first) = PackageBuildPlan::from_size_report_input(
+            SizeReportInput::Explicit {
+                package: "explicit-input".to_owned(),
+                artifacts,
+            },
+            PackageCompression::Fast,
+        );
+        assert!(!build_first);
+
+        let request = plan
+            .size_report_request(
+                None,
+                build_first,
+                Some(compare.clone()),
+                12,
+                PackageCompression::Fast,
+            )
+            .expect("explicit artifact report request");
+
+        assert_eq!(request.elf_path, elf_path);
+        assert_eq!(request.vescpkg, vescpkg);
+        assert_eq!(request.compare_vescpkg_path, Some(compare.clone()));
+        assert_eq!(request.top_symbols_limit, 12);
+        assert_eq!(request.compression, PackageCompression::Fast);
+    }
 }
 
 #[test]
@@ -129,7 +189,9 @@ fn inspect_json_reports_decoded_package_payloads_and_qml_mode() {
     .expect("build fixture package");
     let path = root.path().join("inspect.vescpkg");
     std::fs::write(&path, archive).expect("write fixture package");
-    let package = crate::package_install::read_package_from_path(&path).expect("decode package");
+    let plan = PackageBuildPlan::from_inspect_archive(path.clone());
+    let (inspected_path, package) = plan.inspect_archive().expect("inspect archive");
+    assert_eq!(inspected_path, path);
 
     let report = super::package_inspection_json(&package, &path);
 
