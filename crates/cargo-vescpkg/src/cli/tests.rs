@@ -333,6 +333,48 @@ fn parse_args_builds_a_typed_custom_app_data_probe() {
 }
 
 #[test]
+fn parse_args_groups_package_app_data_and_keeps_flat_compatibility_command() {
+    let grouped = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "message",
+        "app-data",
+        "101,0,2",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse grouped package app-data message");
+    let Command::Device(device) = grouped else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Message(message) = device.command else {
+        panic!("expected device message command");
+    };
+    let super::DeviceMessageCommand::AppData(args) = message.command;
+    assert_eq!(args.payload, [101, 0, 2]);
+    let grouped_target = args.device.try_into_target();
+    assert_eq!(
+        grouped_target,
+        Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
+            "VESC BLE UART".to_owned()
+        )))
+    );
+
+    let Command::CustomAppData(legacy) = parse_args([
+        "cargo-vescpkg",
+        "custom-app-data",
+        "101,0,2",
+        "--device",
+        "VESC BLE UART",
+    ])
+    .expect("parse legacy custom-app-data command") else {
+        panic!("expected legacy CustomAppData command");
+    };
+    assert_eq!(legacy.payload, args.payload);
+    assert_eq!(legacy.device.try_into_target(), grouped_target);
+}
+
+#[test]
 fn parse_args_builds_a_read_only_custom_config_probe() {
     let command = parse_args([
         "cargo-vescpkg",

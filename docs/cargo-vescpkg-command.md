@@ -59,11 +59,12 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `package-pack` | read-only on the controller; host output only | Pack an external `pkgdesc.qml` descriptor and its Lisp, QML, markdown, and native assets into a `.vescpkg` archive |
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
-| `custom-app-data` | package-specific | Send decimal payload bytes to the installed package and wait for app-data |
+| `device message app-data` | package-specific | Send package-defined decimal bytes to the installed package app-data handler; payload meaning and side effects depend on that package |
+| `custom-app-data` | compatibility alias | Same installed-package app-data exchange as `device message app-data` |
 | `custom-config` | read-only | Fetch raw custom-config bytes (index defaults to 0); print hex or write exact bytes with `--output` |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings, and `device qml read` inspects the installed QML app |
+| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings, `device message app-data` sends package-defined bytes, and `device qml read` inspects the installed QML app |
 | `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or request storage of the firmware app config |
 | `device qml read` | read-only | Read QML app metadata and bytes, verify decompression, and optionally dump or compare the UI |
 | `firmware-imu` | compatibility alias | Same firmware IMU config operation in the existing flat command form |
@@ -226,14 +227,17 @@ $ cargo run -p cargo-vescpkg -- audio-beep --device "VESC BLE UART"
 > package; install the loopback package first and restore the prior package
 > afterward.
 
-## Package-specific app-data
+## Package-specific app-data message
 
-`custom-app-data` accepts one or more decimal bytes. Include the package ID and
-command byte expected by the installed package:
+`device message app-data` accepts one or more decimal bytes. Include the package
+ID and command byte expected by the installed package:
 
 ```console
+cargo run -p cargo-vescpkg -- device message app-data 101,0,2,0 --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- custom-app-data 101,0,2,0 --device "Floatwheel PintV"
 ```
+
+`custom-app-data` remains a compatibility alias with the same payload format.
 
 The example above is a read-only Float Out Boy info query. Other payloads can
 change runtime tuning, persist configuration, control lights, or request motor

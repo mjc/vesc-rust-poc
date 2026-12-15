@@ -110,6 +110,7 @@ struct DeviceCliArgs {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceCommand {
     Config(DeviceConfigArgs),
+    Message(DeviceMessageArgs),
     Qml(DeviceQmlArgs),
 }
 
@@ -122,6 +123,18 @@ struct DeviceConfigArgs {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceConfigCommand {
     Imu(FirmwareImuArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceMessageArgs {
+    #[command(subcommand)]
+    command: DeviceMessageCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceMessageCommand {
+    /// Send package-defined payload bytes to the installed package app-data handler.
+    AppData(CustomAppDataArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Args)]
@@ -180,6 +193,7 @@ struct BuildArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct CustomAppDataArgs {
+    /// Bytes passed to the installed package; their meaning is package-defined.
     #[arg(value_delimiter = ',', num_args = 1..)]
     payload: Vec<u8>,
     #[command(flatten)]
@@ -485,6 +499,9 @@ fn run_command(command: Command) -> ExitCode {
         Command::Device(command) => match command.command {
             DeviceCommand::Config(config) => match config.command {
                 DeviceConfigCommand::Imu(args) => probes::run_firmware_imu(args),
+            },
+            DeviceCommand::Message(message) => match message.command {
+                DeviceMessageCommand::AppData(args) => probes::run_custom_app_data(args),
             },
             DeviceCommand::Qml(qml) => match qml.command {
                 DeviceQmlCommand::Read(args) => qml::run_qml_read(&args),
