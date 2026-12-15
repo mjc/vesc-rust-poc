@@ -1,10 +1,13 @@
 use crate::cli::{Command, parse_args};
 
 #[test]
-fn firmware_imu_outcome_distinguishes_live_acceptance_from_persistent_save() {
+fn firmware_imu_outcome_distinguishes_ram_acceptance_from_store_ack() {
     assert_eq!(super::firmware_imu_outcome(false, false), "read only");
     assert_eq!(super::firmware_imu_outcome(true, false), "accepted in RAM");
-    assert_eq!(super::firmware_imu_outcome(true, true), "saved to EEPROM");
+    assert_eq!(
+        super::firmware_imu_outcome(true, true),
+        "store request acknowledged; live readback matches"
+    );
 }
 
 #[test]

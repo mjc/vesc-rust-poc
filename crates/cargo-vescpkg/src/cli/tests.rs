@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use clap::Parser;
+
 use super::init::{InitArgs, NewArgs};
 use super::{
     BuildArgs, Command, DeployArgs, DeviceArgs, InspectArgs, PackageCompression, PackageEraseArgs,
@@ -619,6 +621,35 @@ fn parse_args_uses_clap_errors_for_invalid_commands() {
             .expect_err("unknown argument")
             .kind(),
         clap::error::ErrorKind::UnknownArgument
+    );
+}
+
+#[test]
+fn legacy_companion_fallback_only_accepts_unknown_top_level_commands() {
+    let built_in_nested_error =
+        ["cargo-vescpkg", "device", "config", "imuu"].map(std::ffi::OsString::from);
+    let nested_error = super::Cli::try_parse_from(built_in_nested_error.iter())
+        .expect_err("misspelled nested command is a Clap error");
+    assert_eq!(
+        nested_error.kind(),
+        clap::error::ErrorKind::InvalidSubcommand
+    );
+    assert_eq!(
+        super::legacy_dispatch_name(&built_in_nested_error),
+        None,
+        "a typo below the built-in device command must stay a Clap error"
+    );
+
+    let unknown_top_level = ["cargo-vescpkg", "keel-status"].map(std::ffi::OsString::from);
+    let top_level_error = super::Cli::try_parse_from(unknown_top_level.iter())
+        .expect_err("unknown top-level companion command is an invalid subcommand");
+    assert_eq!(
+        top_level_error.kind(),
+        clap::error::ErrorKind::InvalidSubcommand
+    );
+    assert_eq!(
+        super::legacy_dispatch_name(&unknown_top_level),
+        Some(std::ffi::OsStr::new("keel-status"))
     );
 }
 

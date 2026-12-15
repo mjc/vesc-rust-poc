@@ -64,7 +64,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
 | `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings |
-| `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or save them to EEPROM |
+| `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or request storage of the firmware app config |
 | `firmware-imu` | compatibility alias | Same firmware IMU config operation in the existing flat command form |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
 | `qml-read` | read-only | Read `COMM_FW_VERSION` QML/`hwConfCrc` metadata and `COMM_GET_QML_UI_APP`, verify `qUncompress`, and optionally dump (`-o`) or compare (`--vescpkg`) |
@@ -260,10 +260,13 @@ cargo run -p cargo-vescpkg -- firmware-imu --set-live 0.2 0.0 0.1 --store --devi
 
 The command first reads the complete application configuration, replaces the
 three IMU fields, writes the live or stored configuration through the matching
-firmware command, then reads the values back. A successful live update reports
-`accepted in RAM`; `--store` reports `saved to EEPROM`. Both outcomes are
-reported only after the firmware acknowledgement and readback succeed. Reads
-without `--set-live` report `read only`.
+firmware command, then reads the values back and compares all three float32
+values with the request. A successful live update reports `accepted in RAM`;
+`--store` reports `store request acknowledged; live readback matches`. The
+store response and live readback do not independently prove that values were
+durably committed to EEPROM or flash. Reads without `--set-live` report
+`read only`. If an update exchange or its readback fails, the command reports
+that the device state may have changed and exits unsuccessfully.
 
 ## Install, deploy, and erase
 

@@ -86,7 +86,7 @@ pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
     let target = match command.device.try_into_loopback_target() {
         Ok(target) => target,
         Err(error) => {
-            eprintln!("firmware IMU read failed: {error}");
+            eprintln!("firmware IMU target failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -102,7 +102,7 @@ pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("firmware IMU read failed: {error}");
+            eprintln!("firmware IMU operation failed: {error}");
             ExitCode::from(1)
         }
     }
@@ -112,7 +112,7 @@ const fn firmware_imu_outcome(updated: bool, store: bool) -> &'static str {
     if !updated {
         "read only"
     } else if store {
-        "saved to EEPROM"
+        "store request acknowledged; live readback matches"
     } else {
         "accepted in RAM"
     }

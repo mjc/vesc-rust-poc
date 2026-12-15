@@ -6,6 +6,7 @@ use vesc_protocol::ble_loopback::LoopbackPacket;
 
 use super::DeployError;
 use crate::loopback::{LoopbackReport, LoopbackTarget, LoopbackTransportError};
+use crate::package_install::PackageInstallError;
 use crate::package_transport::{
     BtlePackageInstallTransport, FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion,
     LispStats, VescClientError, VescSession,
@@ -19,6 +20,57 @@ pub(super) const CUSTOM_APP_DATA_RESPONSE_TIMEOUT: Duration = Duration::from_sec
 const LISP_STATS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 const FIRMWARE_IMU_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 const FIRMWARE_VALUES_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Failure while reading or updating firmware IMU settings.
+#[derive(Debug)]
+pub enum FirmwareImuProbeError {
+    /// Opening the device or completing firmware preflight failed.
+    Connect(PackageInstallError),
+    /// A read-only app-config query or decode failed.
+    Read(PackageInstallError),
+    /// The read-modify-write exchange failed; the device state may have changed.
+    Update(PackageInstallError),
+    /// The post-update readback failed after the update request may have been accepted.
+    PostUpdateReadback(PackageInstallError),
+    /// The live values returned by the device differ from the requested float32 values.
+    ReadbackMismatch {
+        /// Values requested by the CLI.
+        requested: FirmwareImuSettings,
+        /// Values returned by the device after the update.
+        actual: FirmwareImuSettings,
+    },
+}
+
+impl std::fmt::Display for FirmwareImuProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connect(error) => write!(f, "connect or firmware preflight failed: {error}"),
+            Self::Read(error) => write!(f, "firmware IMU read failed: {error}"),
+            Self::Update(error) => {
+                write!(
+                    f,
+                    "firmware IMU update failed; device state may have changed: {error}"
+                )
+            }
+            Self::PostUpdateReadback(error) => write!(
+                f,
+                "firmware IMU update may have succeeded, but post-update readback failed: {error}"
+            ),
+            Self::ReadbackMismatch { requested, actual } => write!(
+                f,
+                "firmware IMU update readback mismatch: requested kp={}, ki={}, decay={}; got kp={}, ki={}, decay={}",
+                requested.mahony_kp(),
+                requested.mahony_ki(),
+                requested.acceleration_confidence_decay(),
+                actual.mahony_kp(),
+                actual.mahony_ki(),
+                actual.acceleration_confidence_decay(),
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FirmwareImuProbeError {}
 
 /// Opens BLE and runs the standard package app-data loopback sequence.
 ///
@@ -153,32 +205,52 @@ pub fn run_lisp_stats_probe(target: LoopbackTarget) -> Result<LispStats, DeployE
 ///
 /// # Errors
 ///
-/// Returns an error when BLE, firmware preflight, transport, or app-config decoding fails.
+/// Returns an error when connection, app-config read/update, or post-update verification fails.
 pub fn run_firmware_imu_probe(
     target: LoopbackTarget,
     set_live: Option<FirmwareImuSettings>,
     store: bool,
-) -> Result<FirmwareImuSettings, DeployError> {
-    let transport = BtlePackageInstallTransport::new().map_err(DeployError::Transport)?;
-    transport.open(target).map_err(DeployError::Transport)?;
+) -> Result<FirmwareImuSettings, FirmwareImuProbeError> {
+    let transport = BtlePackageInstallTransport::new().map_err(FirmwareImuProbeError::Connect)?;
+    transport
+        .open(target)
+        .map_err(FirmwareImuProbeError::Connect)?;
     let result = (|| {
-        if let Some(settings) = set_live {
+        if let Some(requested) = set_live {
             if store {
                 transport
-                    .store_firmware_imu_settings(settings, FIRMWARE_IMU_RESPONSE_TIMEOUT)
-                    .map_err(DeployError::Transport)?;
+                    .store_firmware_imu_settings(requested, FIRMWARE_IMU_RESPONSE_TIMEOUT)
+                    .map_err(FirmwareImuProbeError::Update)?;
             } else {
                 transport
-                    .set_firmware_imu_settings_live(settings, FIRMWARE_IMU_RESPONSE_TIMEOUT)
-                    .map_err(DeployError::Transport)?;
+                    .set_firmware_imu_settings_live(requested, FIRMWARE_IMU_RESPONSE_TIMEOUT)
+                    .map_err(FirmwareImuProbeError::Update)?;
             }
+            let actual = transport
+                .firmware_imu_settings(FIRMWARE_IMU_RESPONSE_TIMEOUT)
+                .map_err(FirmwareImuProbeError::PostUpdateReadback)?;
+            verify_firmware_imu_readback(requested, actual)?;
+            Ok(actual)
+        } else {
+            transport
+                .firmware_imu_settings(FIRMWARE_IMU_RESPONSE_TIMEOUT)
+                .map_err(FirmwareImuProbeError::Read)
         }
-        transport
-            .firmware_imu_settings(FIRMWARE_IMU_RESPONSE_TIMEOUT)
-            .map_err(DeployError::Transport)
     })();
     transport.close();
     result
+}
+
+fn verify_firmware_imu_readback(
+    requested: FirmwareImuSettings,
+    actual: FirmwareImuSettings,
+) -> Result<(), FirmwareImuProbeError> {
+    // Both values are float32, which is also the precision of the app-config wire fields.
+    if actual == requested {
+        Ok(())
+    } else {
+        Err(FirmwareImuProbeError::ReadbackMismatch { requested, actual })
+    }
 }
 
 /// One custom app-data response and its preflight firmware identity.
@@ -295,4 +367,41 @@ fn hex_snippet(bytes: &[u8], max_bytes: usize) -> String {
 
 fn map_client_device_error(error: VescClientError) -> LoopbackTransportError {
     LoopbackTransportError::Device(error.detail().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FirmwareImuProbeError, verify_firmware_imu_readback};
+    use crate::package_transport::FirmwareImuSettings;
+
+    #[test]
+    fn firmware_imu_readback_accepts_exact_float32_round_trip() {
+        let requested =
+            FirmwareImuSettings::new(f32::from_bits(0x3dcccccd), f32::from_bits(0x3ecccccd), 0.0);
+        let read_back =
+            FirmwareImuSettings::new(f32::from_bits(0x3dcccccd), f32::from_bits(0x3ecccccd), 0.0);
+        assert!(verify_firmware_imu_readback(requested, read_back).is_ok());
+    }
+
+    #[test]
+    fn firmware_imu_readback_rejects_a_clamped_value() {
+        let requested = FirmwareImuSettings::new(0.1, 0.4, 0.0);
+        let read_back = FirmwareImuSettings::new(0.1, 0.2, 0.0);
+        assert!(matches!(
+            verify_firmware_imu_readback(requested, read_back),
+            Err(FirmwareImuProbeError::ReadbackMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn firmware_imu_update_errors_disclose_uncertain_device_state() {
+        use crate::package_install::PackageInstallError;
+
+        let update = FirmwareImuProbeError::Update(PackageInstallError::Device("timeout".into()));
+        assert!(update.to_string().contains("device state may have changed"));
+        let readback = FirmwareImuProbeError::PostUpdateReadback(PackageInstallError::Device(
+            "reply timeout".into(),
+        ));
+        assert!(readback.to_string().contains("update may have succeeded"));
+    }
 }

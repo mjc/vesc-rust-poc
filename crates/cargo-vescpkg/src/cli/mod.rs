@@ -400,7 +400,7 @@ where
     match Cli::try_parse_from(args.iter()) {
         Ok(cli) => run_command(cli.command),
         Err(error) if error.kind() == clap::error::ErrorKind::InvalidSubcommand => {
-            let Some(name) = first_subcommand_token(&args) else {
+            let Some(name) = legacy_dispatch_name(&args) else {
                 return print_clap_error(error);
             };
             let forwarded_args = args
@@ -505,4 +505,13 @@ fn first_subcommand_token(args: &[std::ffi::OsString]) -> Option<&std::ffi::OsSt
         .skip(1)
         .find(|arg| !arg.to_string_lossy().starts_with('-'))
         .map(std::ffi::OsString::as_os_str)
+}
+
+fn legacy_dispatch_name(args: &[std::ffi::OsString]) -> Option<&std::ffi::OsStr> {
+    let name = first_subcommand_token(args)?;
+    let command = <Cli as clap::CommandFactory>::command();
+    command
+        .find_subcommand(name.to_str()?)
+        .is_none()
+        .then_some(name)
 }
