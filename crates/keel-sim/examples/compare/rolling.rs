@@ -2,7 +2,7 @@
 //! heel lift. The synthetic rider alone knows the desired speed.
 use super::trail_feel::{Preset as TrailPreset, TrailFeel};
 use keel_core::{
-    TimestampTicks,
+    SystemInstant,
     balance::Observation,
     lifecycle::{
         Decision, Electrical, Envelope, Frame, Pads, Protection, RawElectrical, RawEnvelope,
@@ -813,7 +813,7 @@ fn capture(
         },
         vertical: vesc_units::Acceleration::from_meters_per_second_squared(vertical as f32),
         roll: vesc_units::Angle::ZERO,
-        acquired: TimestampTicks::from_ticks(tick * 20),
+        acquired: SystemInstant::from_ticks(tick * 20),
         pads,
         protection,
     };
@@ -1062,10 +1062,10 @@ fn run_configured<const S: usize, const M: usize>(
             frame
         };
         if S > 2 {
-            input.acquired = TimestampTicks::from_ticks(tick.saturating_sub(2) * 20);
+            input.acquired = SystemInstant::from_ticks(tick.saturating_sub(2) * 20);
         }
         let (request, modifiers) =
-            match session.tick(input, TimestampTicks::from_ticks(tick * 20), margin) {
+            match session.tick(input, SystemInstant::from_ticks(tick * 20), margin) {
                 // The same contact lifecycle and instantaneous actuator limits apply
                 // to both. Each controller receives only its own delayed measurements.
                 Decision::Request(a) => dispatch_controller(

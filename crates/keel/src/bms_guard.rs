@@ -2,7 +2,7 @@
 
 use vescpkg_rs::{
     BmsFaults, BmsMonitoring, BmsPolicy, BmsSample, BmsTemperature, BmsTemperaturePolicy,
-    BmsThresholds, ExtensionDescriptor, LispArgs, LispValue, StatefulLbmExtension, TimestampTicks,
+    BmsThresholds, ExtensionDescriptor, LispArgs, LispValue, StatefulLbmExtension, SystemInstant,
     VescSeconds, Voltage,
 };
 
@@ -170,13 +170,13 @@ impl BmsGuard {
 
     /// Enable monitoring before a sample arrives, for systems requiring BMS presence.
     #[cfg(test)]
-    pub(crate) fn enable(&mut self, now: TimestampTicks) {
+    pub(crate) fn enable(&mut self, now: SystemInstant) {
         self.monitoring.enable(policy());
         self.monitoring.initialize_start_epoch(now);
         self.has_sample = false;
     }
 
-    pub(crate) fn record_sample(&mut self, sample: BmsSample, now: TimestampTicks) {
+    pub(crate) fn record_sample(&mut self, sample: BmsSample, now: SystemInstant) {
         if self.monitoring.monitor().is_none() {
             self.monitoring.enable(policy());
             self.monitoring.initialize_start_epoch(now);
@@ -185,7 +185,7 @@ impl BmsGuard {
         self.has_sample = true;
     }
 
-    pub(crate) fn refresh(&mut self, now: TimestampTicks) -> BmsStatus {
+    pub(crate) fn refresh(&mut self, now: SystemInstant) -> BmsStatus {
         if self.monitoring.monitor().is_none() {
             return BmsStatus::default();
         }

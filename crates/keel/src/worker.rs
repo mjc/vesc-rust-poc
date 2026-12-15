@@ -1,7 +1,7 @@
 use crate::control::{ArmedMode, ControlState};
 use crate::session::{Diagnostics, Job, Output, Reading, Session};
 use crate::{
-    TimestampTicks, bms_guard, config_store, feedback, leds, rt_plot, terminal_cmd, timing,
+    SystemInstant, bms_guard, config_store, feedback, leds, rt_plot, terminal_cmd, timing,
 };
 use keel_core::lifecycle::{Decision, Handtest, Rolling, Stop};
 use vescpkg_rs::{Firmware, Ratio, Speed, Voltage};
@@ -80,7 +80,7 @@ impl Worker {
     pub(crate) fn take(
         &mut self,
         state: &mut Session,
-        time: TimestampTicks,
+        time: SystemInstant,
         motor: &impl Output,
     ) -> Option<Job> {
         state.watchdog_at(time, motor);
@@ -122,7 +122,7 @@ impl Worker {
         })
     }
 
-    pub(crate) fn solve(&mut self, job: &Job, time: TimestampTicks) -> Decision {
+    pub(crate) fn solve(&mut self, job: &Job, time: SystemInstant) -> Decision {
         if self.generation != job.generation {
             self.bench = Handtest::with_params(job.settings.board());
             self.rolling = None;
@@ -179,9 +179,9 @@ impl Worker {
         let events = u32::try_from(monitors.fault_record_count()).unwrap_or(u32::MAX);
 
         let solution = job.as_ref().map(|job| {
-            let start = fw.clock().timer_now();
+            let start = fw.clock().high_res_now();
             let result = self.solve(job, fw.clock().now());
-            let elapsed = fw.clock().timer_elapsed_since(start);
+            let elapsed = fw.clock().high_res_elapsed_since(start);
             (job, result, elapsed, self.diagnostics(job))
         });
         self.live_output = ctx.with_state_mut(|session| {
@@ -322,7 +322,7 @@ impl vescpkg_rs::Worker for Worker {
         if let Some(sem) = &self.imu_signal
             && ctx.with_state(|session| session.reading.is_none() || session.count == self.last)?
         {
-            let _ = sem.wait_timeout(vescpkg_rs::SystemTicks::from_ticks(15));
+            let _ = sem.wait_timeout(vescpkg_rs::TickDuration::from_ticks(15));
         }
         self.process_job(ctx, fw)?;
         let plot_enabled = ctx.with_state(|session| session.plot_enabled)?;

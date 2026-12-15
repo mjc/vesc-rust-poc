@@ -19,7 +19,7 @@ fn empty_sequence_never_completes() {
 
     assert!(!konami.check(
         FloatOutBoyFootpadState::Both,
-        TimestampTicks::from_ticks(u32::MAX)
+        SystemInstant::from_ticks(u32::MAX)
     ));
     assert_eq!(konami.state, 0);
 }
@@ -27,22 +27,22 @@ fn empty_sequence_never_completes() {
 #[test]
 fn sequence_requires_source_timing_and_completes_once() {
     let mut konami = FloatOutBoyKonami::new(SEQUENCE);
-    assert!(!konami.check(FloatOutBoyFootpadState::Left, TimestampTicks::from_ticks(0)));
+    assert!(!konami.check(FloatOutBoyFootpadState::Left, SystemInstant::from_ticks(0)));
     assert!(!konami.check(
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(1_501)
+        SystemInstant::from_ticks(1_501)
     ));
     assert!(!konami.check(
         FloatOutBoyFootpadState::None,
-        TimestampTicks::from_ticks(3_002)
+        SystemInstant::from_ticks(3_002)
     ));
     assert!(konami.check(
         FloatOutBoyFootpadState::Right,
-        TimestampTicks::from_ticks(4_503)
+        SystemInstant::from_ticks(4_503)
     ));
     assert!(!konami.check(
         FloatOutBoyFootpadState::Right,
-        TimestampTicks::from_ticks(6_004)
+        SystemInstant::from_ticks(6_004)
     ));
 }
 
@@ -51,23 +51,23 @@ fn wrong_state_resets_but_repeated_previous_state_is_held() {
     let mut konami = FloatOutBoyKonami::new(SEQUENCE);
     assert!(!konami.check(
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(1_501)
+        SystemInstant::from_ticks(1_501)
     ));
     assert!(!konami.check(
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(2_000)
+        SystemInstant::from_ticks(2_000)
     ));
     assert!(!konami.check(
         FloatOutBoyFootpadState::Right,
-        TimestampTicks::from_ticks(3_501)
+        SystemInstant::from_ticks(3_501)
     ));
     assert!(!konami.check(
         FloatOutBoyFootpadState::None,
-        TimestampTicks::from_ticks(5_002)
+        SystemInstant::from_ticks(5_002)
     ));
     assert!(!konami.check(
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(6_503)
+        SystemInstant::from_ticks(6_503)
     ));
 }
 
@@ -76,15 +76,15 @@ fn incomplete_sequence_expires_after_half_second() {
     let mut konami = FloatOutBoyKonami::new(SEQUENCE);
     assert!(!konami.check(
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(1_501)
+        SystemInstant::from_ticks(1_501)
     ));
     assert!(!konami.check(
         FloatOutBoyFootpadState::None,
-        TimestampTicks::from_ticks(7_502)
+        SystemInstant::from_ticks(7_502)
     ));
     assert!(!konami.check(
         FloatOutBoyFootpadState::Right,
-        TimestampTicks::from_ticks(9_003)
+        SystemInstant::from_ticks(9_003)
     ));
 }
 
@@ -95,17 +95,17 @@ fn flywheel_pitch_gate_is_strict_at_both_float_out_boy_boundaries() {
     assert!(!konami.check_flywheel(
         Angle::from_degrees(75.0),
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(1_501),
+        SystemInstant::from_ticks(1_501),
     ));
     assert!(konami.check_flywheel(
         Angle::from_degrees(75.1),
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(3_002),
+        SystemInstant::from_ticks(3_002),
     ));
     assert!(!konami.check_flywheel(
         Angle::from_degrees(105.0),
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(4_503),
+        SystemInstant::from_ticks(4_503),
     ));
 }
 
@@ -142,24 +142,24 @@ fn konami_matches_refloat_c_timing_and_timeout_model_across_swept_steps() {
     let mut early = FloatOutBoyKonami::new(SEQUENCE);
     assert!(!early.check(
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(2_000)
+        SystemInstant::from_ticks(2_000)
     ));
     // Next step arrives after only 50 ms (500 ticks): must NOT reset state to 0.
     assert!(!early.check(
         FloatOutBoyFootpadState::None,
-        TimestampTicks::from_ticks(2_500)
+        SystemInstant::from_ticks(2_500)
     ));
     assert_eq!(early.state, 1);
     // Holding None past 150 ms (1501 ticks from 2000) advances to state 2.
     assert!(!early.check(
         FloatOutBoyFootpadState::None,
-        TimestampTicks::from_ticks(3_501)
+        SystemInstant::from_ticks(3_501)
     ));
     assert_eq!(early.state, 2);
     // Timeout returns false immediately even when the expired tick matches sequence[0].
     assert!(!early.check(
         FloatOutBoyFootpadState::Left,
-        TimestampTicks::from_ticks(9_000)
+        SystemInstant::from_ticks(9_000)
     ));
     assert_eq!(early.state, 0);
 
@@ -181,7 +181,7 @@ fn konami_matches_refloat_c_timing_and_timeout_model_across_swept_steps() {
         let fp = states[((lcg >> 24) as usize) % states.len()];
         let dt = deltas[((lcg >> 16) as usize) % deltas.len()];
         now = now.wrapping_add(dt);
-        let actual = konami.check(fp, TimestampTicks::from_ticks(now));
+        let actual = konami.check(fp, SystemInstant::from_ticks(now));
         let expected = refloat_step(konami.sequence, &mut ref_state, &mut ref_timer, fp, now);
         assert_eq!(actual, expected, "fp={fp:?} now={now}");
         assert_eq!(konami.state, ref_state, "fp={fp:?} now={now}");

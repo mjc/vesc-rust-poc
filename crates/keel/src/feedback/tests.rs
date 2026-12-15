@@ -1,7 +1,7 @@
 use super::*;
 use vescpkg_rs::{
     Angle, AngularVelocity, Current, FilteredSlew, FilteredSlewConfig, FilteredSlewMultiplier,
-    FirmwareFault, Ratio, SampleRate, Temperature, TimestampTicks, VescSeconds, Voltage,
+    FirmwareFault, Ratio, SampleRate, SystemInstant, Temperature, VescSeconds, Voltage,
     test_support::FirmwareTest,
 };
 
@@ -49,7 +49,7 @@ fn select(
             current_limit: Current::from_amps(20.0),
             bms: BmsWarningFlags::none(),
         },
-        TimestampTicks::from_ticks(now),
+        SystemInstant::from_ticks(now),
     )
 }
 
@@ -79,7 +79,7 @@ fn select_full(
             current_limit: Current::from_amps(20.0),
             bms,
         },
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     )
 }
 
@@ -238,7 +238,7 @@ fn haptic_warning_selection_covers_duty_and_contact() {
                 current_limit: Current::from_amps(20.0),
                 bms: BmsWarningFlags::none(),
             },
-            TimestampTicks::from_ticks(0)
+            SystemInstant::from_ticks(0)
         ),
         Some(WarningKind::Duty)
     );
@@ -257,7 +257,7 @@ fn haptic_warning_selection_covers_duty_and_contact() {
                 current_limit: Current::from_amps(20.0),
                 bms: BmsWarningFlags::none(),
             },
-            TimestampTicks::from_ticks(1)
+            SystemInstant::from_ticks(1)
         ),
         Some(WarningKind::OneSided)
     );
@@ -282,18 +282,18 @@ fn drive_warning_priority_keeps_duty_ahead_of_contact_thermal_and_voltage() {
             current_limit: Current::from_amps(20.0),
             bms: BmsWarningFlags::none(),
         },
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     );
     assert_eq!(warning, Some(WarningKind::Duty));
 }
 
 #[test]
 fn runtime_monitors_track_fault_edges_and_sample_rate() {
-    let t0 = TimestampTicks::from_ticks(10);
+    let t0 = SystemInstant::from_ticks(10);
     let mut monitors = RuntimeMonitors::new(t0, SampleRate::from_hertz(500.0));
     monitors.observe_fault(FirmwareFault::Unknown, t0);
     assert_eq!(monitors.active_fault_code(), 0);
     assert_eq!(monitors.fault_record_count(), 1);
-    monitors.observe_sample(TimestampTicks::from_ticks(20), 0.002);
+    monitors.observe_sample(SystemInstant::from_ticks(20), 0.002);
     assert!((monitors.observed_hz() - 500.0).abs() < 1.0);
 }

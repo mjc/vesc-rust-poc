@@ -2,7 +2,7 @@
 //! continuously. Rolling contact has its own mount and dismount policy.
 use crate::balance::{Bounds, Controller, Observation};
 use crate::ride::Ride;
-use crate::{SystemTicks, TimestampTicks};
+use crate::{SystemInstant, TickDuration};
 use vescpkg_rs_units::{Acceleration, Angle, AngularVelocity, Current, Speed, VescSeconds};
 
 /// Independent left and right zones after sensor validation.
@@ -41,7 +41,7 @@ pub struct Frame {
     /// Roll angle.
     pub roll: Angle,
     /// Time of the oldest observation on the wrapping 10 kHz system tick clock.
-    pub acquired: TimestampTicks,
+    pub acquired: SystemInstant,
     /// Both footpad zones sampled at acquisition.
     pub pads: Pads,
     /// Current authority for this frame.
@@ -104,9 +104,9 @@ impl ValidPads {
 enum Phase {
     #[default]
     Locked,
-    Releasing(TimestampTicks),
+    Releasing(SystemInstant),
     Ready,
-    Settling(TimestampTicks),
+    Settling(SystemInstant),
     Engaged,
 }
 
@@ -124,14 +124,14 @@ enum UnengagedAttitude {
 
 // The rig delays measurements by two 2 ms steps. Losing a callback
 // is a separate failure even if the next acquisition looks fresh.
-const MAX_AGE: SystemTicks = SystemTicks::from_ticks(40);
-const MIN_GAP: SystemTicks = SystemTicks::from_ticks(5);
-const MAX_GAP: SystemTicks = SystemTicks::from_ticks(30);
+const MAX_AGE: TickDuration = TickDuration::from_ticks(40);
+const MIN_GAP: TickDuration = TickDuration::from_ticks(5);
+const MAX_GAP: TickDuration = TickDuration::from_ticks(30);
 pub(super) const MAX_RATE_RAD_S: f32 = 12.0;
 pub(super) const MAX_IQ: Current = Current::from_amps(150.0);
 const MAX_ISSUED: Current = Current::from_amps(60.0);
-const RELEASE_HOLD: SystemTicks = SystemTicks::from_ticks(1_000);
-const SETTLE_HOLD: SystemTicks = SystemTicks::from_ticks(1_500);
+const RELEASE_HOLD: TickDuration = TickDuration::from_ticks(1_000);
+const SETTLE_HOLD: TickDuration = TickDuration::from_ticks(1_500);
 const ENGAGED_MAX_PITCH_RAD: f32 = 0.20;
 const ENGAGED_MAX_ROLL_RAD: f32 = 0.15;
 const ENGAGED_MAX_SPEED: Speed = Speed::from_meters_per_second(1.5);
@@ -146,13 +146,13 @@ struct ValidatedFixtureFrame {
     pads: ValidPads,
     sample: Observation,
     roll: Angle,
-    acquired: TimestampTicks,
+    acquired: SystemInstant,
 }
 
 fn parse_fresh_timestamp(
-    now: TimestampTicks,
-    acquired: TimestampTicks,
-) -> Result<TimestampTicks, Stop> {
+    now: SystemInstant,
+    acquired: SystemInstant,
+) -> Result<SystemInstant, Stop> {
     if now.wrapping_duration_since(acquired) <= MAX_AGE {
         Ok(acquired)
     } else {
@@ -169,8 +169,8 @@ fn parse_imu_period(dt: VescSeconds) -> Result<VescSeconds, Stop> {
 }
 
 fn parse_sample_gap(
-    last_acquired: Option<TimestampTicks>,
-    acquired: TimestampTicks,
+    last_acquired: Option<SystemInstant>,
+    acquired: SystemInstant,
 ) -> Result<(), Stop> {
     match last_acquired {
         Some(last) if !(MIN_GAP..=MAX_GAP).contains(&acquired.wrapping_duration_since(last)) => {
@@ -251,8 +251,8 @@ pub const IMU_PERIOD: core::ops::RangeInclusive<VescSeconds> =
 #[derive(Default)]
 pub struct Fixture<C> {
     phase: Phase,
-    last_acquired: Option<TimestampTicks>,
-    last_arrival: Option<TimestampTicks>,
+    last_acquired: Option<SystemInstant>,
+    last_arrival: Option<SystemInstant>,
     controller: C,
 }
 
@@ -264,7 +264,7 @@ pub type Handtest = Fixture<Ride>;
 impl Bench {
     /// Consume each acquisition at most once. The simulator supplies the
     /// previous issued current. Inhibition discards all queued predictions.
-    pub fn tick(&mut self, f: Frame, now: TimestampTicks, issued: Current) -> Decision {
+    pub fn tick(&mut self, f: Frame, now: SystemInstant, issued: Current) -> Decision {
         self.tick_with(f, now, issued, Controller::update)
     }
 }
@@ -280,7 +280,7 @@ impl Handtest {
     }
 
     /// Apply the same contact and freshness checks as the rolling fixture.
-    pub fn tick(&mut self, f: Frame, now: TimestampTicks, issued: Current) -> Decision {
+    pub fn tick(&mut self, f: Frame, now: SystemInstant, issued: Current) -> Decision {
         let controller = self.controller.cleared();
         let decision = self.tick_with(f, now, issued, |feedback, s, _, bounds| {
             feedback.update(s, f.vertical, Self::limit(bounds))
@@ -323,7 +323,7 @@ impl<C: Default> Fixture<C> {
     fn tick_with(
         &mut self,
         f: Frame,
-        now: TimestampTicks,
+        now: SystemInstant,
         issued: Current,
         solve: impl FnOnce(&mut C, Observation, Current, Bounds) -> Option<Current>,
     ) -> Decision {
@@ -339,7 +339,7 @@ impl<C: Default> Fixture<C> {
     fn acquire(
         &mut self,
         f: Frame,
-        now: TimestampTicks,
+        now: SystemInstant,
         issued: Current,
     ) -> Result<ValidatedFixtureFrame, Stop> {
         let acquired = parse_fresh_timestamp(now, f.acquired)?;
@@ -379,7 +379,7 @@ impl<C: Default> Fixture<C> {
     fn advance(
         &mut self,
         f: Frame,
-        now: TimestampTicks,
+        now: SystemInstant,
         issued: Current,
         solve: impl FnOnce(&mut C, Observation, Current, Bounds) -> Option<Current>,
     ) -> Result<Decision, Stop> {
@@ -430,8 +430,8 @@ impl<C: Default> Fixture<C> {
     fn advance_release(
         &mut self,
         pads: ValidPads,
-        time: TimestampTicks,
-        since: TimestampTicks,
+        time: SystemInstant,
+        since: SystemInstant,
     ) -> Decision {
         if pads != ValidPads::Released {
             self.phase = Phase::Locked;
@@ -448,7 +448,7 @@ impl<C: Default> Fixture<C> {
     fn advance_settling(
         &mut self,
         frame: ValidatedFixtureFrame,
-        since: TimestampTicks,
+        since: SystemInstant,
         solve: impl FnOnce(&mut C, Observation, Current, Bounds) -> Option<Current>,
     ) -> Result<Decision, Stop> {
         if frame.pads != ValidPads::Both {
@@ -486,7 +486,7 @@ pub use protection::{
 impl<C: Default> Fixture<C> {
     /// Check from the independent recorder clock, even if callbacks stop.
     /// A resumed stream must pass the full release sequence.
-    pub fn expire(&mut self, now: TimestampTicks) -> Option<Stop> {
+    pub fn expire(&mut self, now: SystemInstant) -> Option<Stop> {
         if self
             .last_arrival
             .is_some_and(|last| now.wrapping_duration_since(last) > MAX_GAP)

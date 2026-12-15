@@ -11,7 +11,7 @@ use super::{
 };
 use vescpkg_rs::prelude::{
     Angle, BatteryCurrent, DirectionalMotorCurrent, FirmwareFaultWireCode, MosfetTemperature,
-    MotorCurrent, MotorTemperature, SampleRate, SignedRatio, TimestampTicks, VescSeconds,
+    MotorCurrent, MotorTemperature, SampleRate, SignedRatio, SystemInstant, VescSeconds,
 };
 use vescpkg_rs::protocol_buffer::flag_if;
 
@@ -317,7 +317,7 @@ vescpkg_rs::typed_field_groups! {
 /// `third_party/float-out-boy/src/main.c:1912-1941`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FloatOutBoyRealtimeDataHeader {
-    timestamp: TimestampTicks,
+    timestamp: SystemInstant,
     ride_state: FloatOutBoyRideState,
     footpad_state: FloatOutBoyFootpadState,
     beep_reason: FloatOutBoyBeepReason,
@@ -329,7 +329,7 @@ impl FloatOutBoyRealtimeDataHeader {
     /// Build the typed realtime-data header state.
     #[must_use]
     pub const fn new(
-        timestamp: TimestampTicks,
+        timestamp: SystemInstant,
         ride_state: FloatOutBoyRideState,
         footpad_state: FloatOutBoyFootpadState,
         beep_reason: FloatOutBoyBeepReason,
@@ -353,7 +353,7 @@ impl FloatOutBoyRealtimeDataHeader {
 
     vescpkg_rs::const_field_getters! {
         /// Return the typed VESC system timestamp.
-        pub fn timestamp -> TimestampTicks = timestamp;
+        pub fn timestamp -> SystemInstant = timestamp;
     }
 
     /// Return the Float Out Boy `v1.2.1` realtime data mask byte.

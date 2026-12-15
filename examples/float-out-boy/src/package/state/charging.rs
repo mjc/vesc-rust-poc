@@ -1,5 +1,5 @@
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyChargingState};
-use vescpkg_rs::prelude::TimestampTicks;
+use vescpkg_rs::prelude::SystemInstant;
 use vescpkg_rs::prelude::{BatteryCurrent, BatteryVoltage, Current, Voltage};
 use vescpkg_rs::{VescMessage, WrappingTimer};
 
@@ -45,7 +45,7 @@ pub(super) fn handle_command(payloads: &mut FloatOutBoyAllDataPayloads, payload:
 
 pub(super) fn timeout(
     payloads: &mut FloatOutBoyAllDataPayloads,
-    now: TimestampTicks,
+    now: SystemInstant,
     last_update: WrappingTimer,
 ) {
     let ride_state = payloads.ride_state();

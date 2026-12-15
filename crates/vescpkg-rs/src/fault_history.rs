@@ -1,4 +1,4 @@
-use crate::{FirmwareFault, FirmwareFaultWireCode, RingCursor, TimestampTicks};
+use crate::{FirmwareFault, FirmwareFaultWireCode, RingCursor, SystemInstant};
 
 /// Primary alert identifier used for firmware faults in [`FirmwareFaultHistory`].
 pub const FIRMWARE_FAULT_ALERT_ID: u8 = 1;
@@ -7,7 +7,7 @@ pub const FIRMWARE_FAULT_ALERT_ID: u8 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirmwareFaultRecord {
     /// Firmware timestamp at which the transition was observed.
-    pub timestamp: TimestampTicks,
+    pub timestamp: SystemInstant,
     /// Alert stream identifier (`1` for firmware faults).
     pub id: u8,
     /// Whether this record activates or clears an alert.
@@ -50,7 +50,7 @@ impl<const N: usize> FirmwareFaultHistory<N> {
     pub fn update(
         &mut self,
         fault: FirmwareFault,
-        timestamp: TimestampTicks,
+        timestamp: SystemInstant,
         persistent_fatal: bool,
     ) {
         let (active, code) = fault.active_and_wire_code();
@@ -83,7 +83,7 @@ impl<const N: usize> FirmwareFaultHistory<N> {
     }
 
     /// Update one named alert bit (2..=32; ID 1 is reserved for firmware faults) and retain chronological transitions.
-    pub fn record_alert(&mut self, id: u8, active: bool, timestamp: TimestampTicks) {
+    pub fn record_alert(&mut self, id: u8, active: bool, timestamp: SystemInstant) {
         let mask = alert_mask(id);
         if id <= FIRMWARE_FAULT_ALERT_ID || mask == 0 {
             return;
@@ -164,7 +164,7 @@ impl<const N: usize> FirmwareFaultHistory<N> {
     /// Visit retained records newer than `since`, oldest first.
     pub fn for_each_record_since(
         &self,
-        since: TimestampTicks,
+        since: SystemInstant,
         mut visit: impl FnMut(FirmwareFaultRecord) -> bool,
     ) {
         self.for_each_record(|record| !record.timestamp.is_after(since) || visit(record));
@@ -184,12 +184,12 @@ impl<const N: usize> FirmwareFaultHistory<N> {
 #[cfg(test)]
 mod tests {
     use super::{FirmwareFaultHistory, FirmwareFaultRecord};
-    use crate::{FirmwareFault, FirmwareFaultId, TimestampTicks};
+    use crate::{FirmwareFault, FirmwareFaultId, SystemInstant};
     use std::vec::Vec;
 
     fn records<const N: usize>(history: &FirmwareFaultHistory<N>) -> Vec<FirmwareFaultRecord> {
         let mut records = Vec::new();
-        history.for_each_record_since(TimestampTicks::from_ticks(0), |record| {
+        history.for_each_record_since(SystemInstant::from_ticks(0), |record| {
             records.push(record);
             true
         });
@@ -201,10 +201,10 @@ mod tests {
         let mut history = FirmwareFaultHistory::<4>::default();
         let first = FirmwareFault::Active(FirmwareFaultId::AbsoluteOverCurrent);
         let second = FirmwareFault::Active(FirmwareFaultId::OverTemperatureMotor);
-        history.update(first, TimestampTicks::from_ticks(1), true);
-        history.update(first, TimestampTicks::from_ticks(2), true);
-        history.update(second, TimestampTicks::from_ticks(3), true);
-        history.update(FirmwareFault::None, TimestampTicks::from_ticks(4), true);
+        history.update(first, SystemInstant::from_ticks(1), true);
+        history.update(first, SystemInstant::from_ticks(2), true);
+        history.update(second, SystemInstant::from_ticks(3), true);
+        history.update(FirmwareFault::None, SystemInstant::from_ticks(4), true);
 
         let records = records(&history);
         assert_eq!(records.len(), 3);
@@ -225,12 +225,12 @@ mod tests {
         .enumerate()
         {
             let timestamp = u32::try_from(tick + 1).expect("three ticks fit");
-            history.update(fault, TimestampTicks::from_ticks(timestamp), true);
+            history.update(fault, SystemInstant::from_ticks(timestamp), true);
         }
         let records = records(&history);
         assert_eq!(records.len(), 2);
-        assert_eq!(records[0].timestamp, TimestampTicks::from_ticks(2));
-        assert_eq!(records[1].timestamp, TimestampTicks::from_ticks(3));
+        assert_eq!(records[0].timestamp, SystemInstant::from_ticks(2));
+        assert_eq!(records[1].timestamp, SystemInstant::from_ticks(3));
     }
 
     #[test]
@@ -238,10 +238,10 @@ mod tests {
         let mut history = FirmwareFaultHistory::<0>::default();
         history.update(
             FirmwareFault::Active(FirmwareFaultId::AbsoluteOverCurrent),
-            TimestampTicks::from_ticks(1),
+            SystemInstant::from_ticks(1),
             true,
         );
-        history.update(FirmwareFault::None, TimestampTicks::from_ticks(2), true);
+        history.update(FirmwareFault::None, SystemInstant::from_ticks(2), true);
         assert!(history.fatal_error());
         history.clear_fatal();
         assert!(!history.fatal_error());
@@ -251,22 +251,22 @@ mod tests {
     #[test]
     fn named_alerts_interleave_chronologically_and_update_mask() {
         let mut history = FirmwareFaultHistory::<4>::default();
-        history.record_alert(1, true, TimestampTicks::from_ticks(5));
+        history.record_alert(1, true, SystemInstant::from_ticks(5));
         assert_eq!(history.active_alert_mask(), 0);
         assert!(!history.firmware_fault_active());
 
         history.update(
             FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet),
-            TimestampTicks::from_ticks(10),
+            SystemInstant::from_ticks(10),
             false,
         );
-        history.record_alert(2, true, TimestampTicks::from_ticks(20));
-        history.record_alert(2, true, TimestampTicks::from_ticks(25));
+        history.record_alert(2, true, SystemInstant::from_ticks(20));
+        history.record_alert(2, true, SystemInstant::from_ticks(25));
         assert_eq!(history.active_alert_mask(), 0b11);
         assert!(history.is_alert_active(1));
         assert!(history.is_alert_active(2));
 
-        history.record_alert(2, false, TimestampTicks::from_ticks(30));
+        history.record_alert(2, false, SystemInstant::from_ticks(30));
         assert_eq!(history.active_alert_mask(), 0b01);
 
         let recorded = records(&history);
@@ -281,16 +281,16 @@ mod tests {
         let mut history = FirmwareFaultHistory::<2>::default();
         history.update(
             FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet),
-            TimestampTicks::from_ticks(1),
+            SystemInstant::from_ticks(1),
             false,
         );
-        history.record_alert(2, true, TimestampTicks::from_ticks(2));
+        history.record_alert(2, true, SystemInstant::from_ticks(2));
         let baseline_mask = history.active_alert_mask();
         let baseline_records = records(&history);
 
         for invalid_id in [0, 1, 33, u8::MAX] {
-            history.record_alert(invalid_id, true, TimestampTicks::from_ticks(10));
-            history.record_alert(invalid_id, false, TimestampTicks::from_ticks(11));
+            history.record_alert(invalid_id, true, SystemInstant::from_ticks(10));
+            history.record_alert(invalid_id, false, SystemInstant::from_ticks(11));
         }
 
         assert_eq!(history.active_alert_mask(), baseline_mask);
@@ -300,41 +300,41 @@ mod tests {
     #[test]
     fn for_each_record_since_handles_32_bit_timestamp_rollover() {
         let mut history = FirmwareFaultHistory::<4>::default();
-        history.record_alert(2, true, TimestampTicks::from_ticks(u32::MAX - 5));
-        history.record_alert(2, false, TimestampTicks::from_ticks(u32::MAX));
-        history.record_alert(3, true, TimestampTicks::from_ticks(0));
-        history.record_alert(3, false, TimestampTicks::from_ticks(5));
+        history.record_alert(2, true, SystemInstant::from_ticks(u32::MAX - 5));
+        history.record_alert(2, false, SystemInstant::from_ticks(u32::MAX));
+        history.record_alert(3, true, SystemInstant::from_ticks(0));
+        history.record_alert(3, false, SystemInstant::from_ticks(5));
 
         let mut after_pre_wrap = Vec::new();
-        history.for_each_record_since(TimestampTicks::from_ticks(u32::MAX - 2), |record| {
+        history.for_each_record_since(SystemInstant::from_ticks(u32::MAX - 2), |record| {
             after_pre_wrap.push(record.timestamp);
             true
         });
         assert_eq!(
             after_pre_wrap,
             [
-                TimestampTicks::from_ticks(u32::MAX),
-                TimestampTicks::from_ticks(0),
-                TimestampTicks::from_ticks(5),
+                SystemInstant::from_ticks(u32::MAX),
+                SystemInstant::from_ticks(0),
+                SystemInstant::from_ticks(5),
             ]
         );
 
         let mut after_max = Vec::new();
-        history.for_each_record_since(TimestampTicks::from_ticks(u32::MAX), |record| {
+        history.for_each_record_since(SystemInstant::from_ticks(u32::MAX), |record| {
             after_max.push(record.timestamp);
             true
         });
         assert_eq!(
             after_max,
-            [TimestampTicks::from_ticks(0), TimestampTicks::from_ticks(5)]
+            [SystemInstant::from_ticks(0), SystemInstant::from_ticks(5)]
         );
 
         let mut after_zero = Vec::new();
-        history.for_each_record_since(TimestampTicks::from_ticks(0), |record| {
+        history.for_each_record_since(SystemInstant::from_ticks(0), |record| {
             after_zero.push(record.timestamp);
             true
         });
-        assert_eq!(after_zero, [TimestampTicks::from_ticks(5)]);
+        assert_eq!(after_zero, [SystemInstant::from_ticks(5)]);
 
         let mut all_records = Vec::new();
         history.for_each_record(|record| {
@@ -344,10 +344,10 @@ mod tests {
         assert_eq!(
             all_records,
             [
-                TimestampTicks::from_ticks(u32::MAX - 5),
-                TimestampTicks::from_ticks(u32::MAX),
-                TimestampTicks::from_ticks(0),
-                TimestampTicks::from_ticks(5),
+                SystemInstant::from_ticks(u32::MAX - 5),
+                SystemInstant::from_ticks(u32::MAX),
+                SystemInstant::from_ticks(0),
+                SystemInstant::from_ticks(5),
             ]
         );
     }

@@ -7,7 +7,7 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyMode,
     FloatOutBoyRunState,
 };
-use vescpkg_rs::prelude::{AdcVoltage, Angle, TimestampTicks};
+use vescpkg_rs::prelude::{AdcVoltage, Angle, SystemInstant};
 use vescpkg_rs::test_support::FirmwareTest;
 
 fn handle_packet(
@@ -109,7 +109,7 @@ fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
         0,
         123,
     ];
-    let mut now = || TimestampTicks::from_ticks(10_000);
+    let mut now = || SystemInstant::from_ticks(10_000);
     let mut discard = |_bytes: &[u8]| true;
     assert!(state.dispatch_app_data_packet(
         &telemetry.telemetry(),
@@ -124,7 +124,7 @@ fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
         &telemetry.motor(),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         AdcVoltage::new(Voltage::from_volts(2.5)),
-        TimestampTicks::from_ticks(60_000),
+        SystemInstant::from_ticks(60_000),
     );
     let ride_state = state.all_data_payloads().ride_state();
     assert_eq!(ride_state.charging(), FloatOutBoyChargingState::Charging);
@@ -136,7 +136,7 @@ fn charging_times_out_after_five_seconds_and_allows_ready_to_engage() {
         &telemetry.motor(),
         AdcVoltage::new(Voltage::from_volts(2.5)),
         AdcVoltage::new(Voltage::from_volts(2.5)),
-        TimestampTicks::from_ticks(60_001),
+        SystemInstant::from_ticks(60_001),
     );
     let ride_state = state.all_data_payloads().ride_state();
     assert_eq!(ride_state.charging(), FloatOutBoyChargingState::NotCharging);

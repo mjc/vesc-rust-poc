@@ -25,7 +25,7 @@ impl AppDataHandler for LoopbackAppData {
             Ok(None) => {}
             Err(_) => return,
         }
-        let now_ms = u64::from(firmware.clock().now().as_millis());
+        let now_ms = u64::from(firmware.clock().now().since_wrap().as_millis());
         if let Ok((bytes, response_len)) = handle_loopback_frame(packet.as_bytes(), now_ms) {
             let _ = reply.write_prefix(&bytes, response_len);
         }

@@ -11,11 +11,11 @@ use crate::protocol::{
 };
 use std::vec::Vec;
 use vescpkg_rs::test_support::{FirmwareTest, TestCallbackContext};
-use vescpkg_rs::{AppDataPacket, Energy, SignedRatio, TimestampTicks};
+use vescpkg_rs::{AppDataPacket, Energy, SignedRatio, SystemInstant};
 
 fn handle_packet(
     state: &mut FloatOutBoyPackageState,
-    now: TimestampTicks,
+    now: SystemInstant,
     sent: &mut Vec<Vec<u8>>,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     packet: AppDataPacket<'_>,
@@ -68,7 +68,7 @@ fn app_data_callback_logs_exact_truncated_header_lengths_before_dispatch() {
 
 #[test]
 fn handler_rejects_empty_and_sends_valid_packets() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let mut sent = Vec::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
 
@@ -102,7 +102,7 @@ fn handler_rejects_empty_and_sends_valid_packets() {
 
 #[test]
 fn app_data_callback_dispatches_legacy_realtime_data_like_float_out_boy() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let mut sent = Vec::new();
     let telemetry = FirmwareTest::new();
     let payloads = sample_all_data_payloads();
@@ -129,7 +129,7 @@ fn app_data_callback_dispatches_legacy_realtime_data_like_float_out_boy() {
 
 #[test]
 fn app_data_callback_rejects_malformed_legacy_realtime_data_requests() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let mut sent = Vec::new();
     let telemetry = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
@@ -158,7 +158,7 @@ fn app_data_callback_routes_unified_remote_without_reply_and_rejects_removed_rc_
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     ));
-    let now = TimestampTicks::from_ticks(30_001);
+    let now = SystemInstant::from_ticks(30_001);
     let command = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
         FloatOutBoyAppDataCommand::Remote.id(),
@@ -190,7 +190,7 @@ fn app_data_callback_routes_unified_remote_without_reply_and_rejects_removed_rc_
 
 #[test]
 fn app_data_callback_dispatches_without_main_loop_refresh_like_float_out_boy() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let mut sent = Vec::new();
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
@@ -243,7 +243,7 @@ fn assert_real_config_save_context(firmware: &FirmwareTest) {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     ));
-    state.initialize_time_epochs(TimestampTicks::from_ticks(0));
+    state.initialize_time_epochs(SystemInstant::from_ticks(0));
     let expected = *state.serialized_config();
 
     let _ = TestCallbackContext::new(&mut state).app_data::<FloatOutBoyAppData>(&[
@@ -410,7 +410,7 @@ fn tune_application_uses_one_state_phase() {
     for packet in packets {
         assert!(handle_packet(
             &mut expected,
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
             &mut sent,
             &firmware.telemetry(),
             AppDataPacket::from_bytes(packet),
@@ -440,7 +440,7 @@ fn app_data_callback_encodes_alerts_list_in_single_state_phase() {
     state.refresh_runtime_state(
         &firmware.telemetry(),
         &firmware.imu(),
-        TimestampTicks::from_ticks(42),
+        SystemInstant::from_ticks(42),
     );
     let mut expected_state = state.clone();
     let mut expected_sent = Vec::new();
@@ -450,7 +450,7 @@ fn app_data_callback_encodes_alerts_list_in_single_state_phase() {
     ];
     assert!(handle_packet(
         &mut expected_state,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         &mut expected_sent,
         &firmware.telemetry(),
         AppDataPacket::from_bytes(&request),
@@ -473,7 +473,7 @@ fn assert_query_callback_cases(
         let mut expected_sent = Vec::new();
         assert!(handle_packet(
             expected,
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
             &mut expected_sent,
             telemetry,
             AppDataPacket::from_bytes(packet),
@@ -583,7 +583,7 @@ fn lcm_app_data_callbacks_preserve_wire_bytes_with_minimal_state_phases() {
     state.set_lcm_hardware_mode_for_test(crate::leds::FloatOutBoyLedMode::External);
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(0),
+        &mut || SystemInstant::from_ticks(0),
         &mut |_| true,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -714,7 +714,7 @@ fn data_recorder_callback_preserves_header_and_paged_data() {
     let _ = context.app_data::<FloatOutBoyAppData>(&enable);
     for timestamp in 1..=24 {
         context.context_mut().with_state_mut(|state| {
-            state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
+            state.sample_data_recorder(SystemInstant::from_ticks(timestamp));
         });
     }
     enable[4] = 0;

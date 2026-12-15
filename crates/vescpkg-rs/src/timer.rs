@@ -3,7 +3,7 @@
 use core::num::NonZeroU32;
 use core::time::Duration;
 
-use crate::{SYSTEM_TICK_RATE_HZ, SampleRate, SystemTicks, TimestampTicks, VescSeconds};
+use crate::{SYSTEM_TICK_RATE_HZ, SampleRate, SystemInstant, TickDuration, VescSeconds};
 
 /// System-tick timing for a fixed-rate package loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +27,7 @@ impl FixedRateLoopTiming {
     /// Return the nominal sleep duration before accounting for loop work.
     #[must_use]
     pub fn nominal_sleep(self) -> Duration {
-        Duration::from(SystemTicks::from_ticks(self.nominal_ticks.get()))
+        Duration::from(TickDuration::from_ticks(self.nominal_ticks.get()))
     }
 
     /// Return the remaining sleep after rounding work time to system ticks.
@@ -40,7 +40,7 @@ impl FixedRateLoopTiming {
         }
         let work_ticks =
             crate::protocol_buffer::saturating_trunc_f32_to_u32(elapsed * tick_rate + 0.5);
-        Duration::from(SystemTicks::from_ticks(
+        Duration::from(TickDuration::from_ticks(
             self.nominal_ticks.get().saturating_sub(work_ticks).max(1),
         ))
     }
@@ -53,67 +53,67 @@ const _: () = {
 /// A restartable timer backed by the wrapping VESC system clock.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct WrappingTimer(TimestampTicks);
+pub struct WrappingTimer(SystemInstant);
 
 impl WrappingTimer {
     /// Start a timer at one VESC system-clock timestamp.
     #[must_use]
-    pub const fn started_at(started: TimestampTicks) -> Self {
+    pub const fn started_at(started: SystemInstant) -> Self {
         Self(started)
     }
 
     /// Return when this timer was last started.
     #[must_use]
-    pub const fn started(self) -> TimestampTicks {
+    pub const fn started(self) -> SystemInstant {
         self.0
     }
 
     /// Return the wrapping elapsed system ticks at one timestamp.
     #[must_use]
-    pub const fn elapsed(self, now: TimestampTicks) -> SystemTicks {
+    pub const fn elapsed(self, now: SystemInstant) -> TickDuration {
         now.wrapping_duration_since(self.0)
     }
 
     /// Return the wrapping elapsed duration in [`VescSeconds`] at one timestamp.
     #[must_use]
-    pub fn elapsed_seconds(self, now: TimestampTicks) -> VescSeconds {
+    pub fn elapsed_seconds(self, now: SystemInstant) -> VescSeconds {
         self.elapsed(now).as_vesc_seconds()
     }
 
     /// Restart this timer at the supplied timestamp.
-    pub fn restart(&mut self, now: TimestampTicks) {
+    pub fn restart(&mut self, now: SystemInstant) {
         self.0 = now;
     }
 
     /// Return whether this timer is strictly older than a typed duration.
     #[must_use]
-    pub fn older_than(self, now: TimestampTicks, duration: VescSeconds) -> bool {
+    pub fn older_than(self, now: SystemInstant, duration: VescSeconds) -> bool {
         timer_older(now, self.0, duration)
     }
 
     /// Return whether this timer is strictly older than a tick duration.
     #[must_use]
-    pub const fn older_than_ticks(self, now: TimestampTicks, ticks: SystemTicks) -> bool {
+    pub const fn older_than_ticks(self, now: SystemInstant, ticks: TickDuration) -> bool {
         self.elapsed(now).as_ticks() > ticks.as_ticks()
     }
 
     /// Return whether this timer is strictly older than whole seconds.
     #[must_use]
-    pub fn older_than_secs(self, now: TimestampTicks, seconds: u32) -> bool {
+    pub fn older_than_secs(self, now: SystemInstant, seconds: u32) -> bool {
         timer_older_whole_seconds(now, self.0, seconds)
     }
 
     /// Force this timer to be a whole duration in the past.
-    pub fn expire_whole_seconds(&mut self, now: TimestampTicks, seconds: u32) {
+    pub fn expire_whole_seconds(&mut self, now: SystemInstant, seconds: u32) {
         self.0 = expire_timer_whole_seconds(now, seconds);
     }
 }
 
 /// Move a timer into the past by a whole number of seconds, with firmware wrapping.
 #[must_use]
-pub fn expire_timer_whole_seconds(now: TimestampTicks, seconds: u32) -> TimestampTicks {
-    let ticks_per_second = u32::try_from(SYSTEM_TICK_RATE_HZ).unwrap_or(u32::MAX);
-    TimestampTicks::from_ticks(
+pub fn expire_timer_whole_seconds(now: SystemInstant, seconds: u32) -> SystemInstant {
+    let ticks_per_second = SYSTEM_TICK_RATE_HZ;
+    SystemInstant::from_ticks(
         now.as_ticks()
             .wrapping_sub(seconds.saturating_mul(ticks_per_second)),
     )
@@ -121,14 +121,14 @@ pub fn expire_timer_whole_seconds(now: TimestampTicks, seconds: u32) -> Timestam
 
 /// Return whether a whole-second timer is strictly older than its duration.
 #[must_use]
-pub fn timer_older_whole_seconds(now: TimestampTicks, then: TimestampTicks, seconds: u32) -> bool {
-    let ticks_per_second = u32::try_from(SYSTEM_TICK_RATE_HZ).unwrap_or(u32::MAX);
+pub fn timer_older_whole_seconds(now: SystemInstant, then: SystemInstant, seconds: u32) -> bool {
+    let ticks_per_second = SYSTEM_TICK_RATE_HZ;
     now.wrapping_duration_since(then).as_ticks() > seconds.saturating_mul(ticks_per_second)
 }
 
 /// Return whether a typed timer is strictly older than its firmware duration.
 #[must_use]
-pub fn timer_older(now: TimestampTicks, then: TimestampTicks, duration: VescSeconds) -> bool {
+pub fn timer_older(now: SystemInstant, then: SystemInstant, duration: VescSeconds) -> bool {
     let tick_rate = u16::try_from(SYSTEM_TICK_RATE_HZ).unwrap_or(u16::MAX);
     let duration_ticks = crate::protocol_buffer::saturating_trunc_f32_to_u32(
         duration.as_seconds() * f32::from(tick_rate),
@@ -142,7 +142,7 @@ mod tests {
         FixedRateLoopTiming, WrappingTimer, expire_timer_whole_seconds, timer_older,
         timer_older_whole_seconds,
     };
-    use crate::{SampleRate, TimestampTicks, VescSeconds};
+    use crate::{SampleRate, SystemInstant, VescSeconds};
     use core::time::Duration;
 
     #[test]
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn tick_conversion_handles_boundaries_without_wide_division() {
-        use crate::SystemTicks;
+        use crate::TickDuration;
         for (ticks, expected) in [
             (0, Duration::ZERO),
             (1, Duration::from_micros(100)),
@@ -166,7 +166,7 @@ mod tests {
             (10_000, Duration::from_secs(1)),
             (u32::MAX, Duration::new(429_496, 729_500_000)),
         ] {
-            assert_eq!(Duration::from(SystemTicks::from_ticks(ticks)), expected);
+            assert_eq!(Duration::from(TickDuration::from_ticks(ticks)), expected);
         }
     }
 
@@ -186,53 +186,49 @@ mod tests {
 
     #[test]
     fn whole_second_timers_preserve_strict_boundaries_and_wrapping() {
-        let then = TimestampTicks::from_ticks(u32::MAX - 5_000);
+        let then = SystemInstant::from_ticks(u32::MAX - 5_000);
         assert!(!timer_older_whole_seconds(
-            TimestampTicks::from_ticks(4_999),
+            SystemInstant::from_ticks(4_999),
             then,
             1,
         ));
         assert!(timer_older_whole_seconds(
-            TimestampTicks::from_ticks(5_000),
+            SystemInstant::from_ticks(5_000),
             then,
             1,
         ));
         assert_eq!(
-            expire_timer_whole_seconds(TimestampTicks::from_ticks(0), 60),
-            TimestampTicks::from_ticks(0_u32.wrapping_sub(600_000)),
+            expire_timer_whole_seconds(SystemInstant::from_ticks(0), 60),
+            SystemInstant::from_ticks(0_u32.wrapping_sub(600_000)),
         );
     }
 
     #[test]
     fn typed_duration_timer_truncates_to_firmware_ticks_before_comparing() {
-        let then = TimestampTicks::from_ticks(100);
+        let then = SystemInstant::from_ticks(100);
         let duration = VescSeconds::from_seconds(0.000_19);
 
-        assert!(!timer_older(
-            TimestampTicks::from_ticks(101),
-            then,
-            duration
-        ));
-        assert!(timer_older(TimestampTicks::from_ticks(102), then, duration));
+        assert!(!timer_older(SystemInstant::from_ticks(101), then, duration));
+        assert!(timer_older(SystemInstant::from_ticks(102), then, duration));
     }
 
     #[test]
     fn wrapping_timer_is_timestamp_sized_and_owns_restart_and_expiry() {
         assert_eq!(
             core::mem::size_of::<WrappingTimer>(),
-            core::mem::size_of::<TimestampTicks>(),
+            core::mem::size_of::<SystemInstant>(),
         );
 
-        let mut timer = WrappingTimer::started_at(TimestampTicks::from_ticks(u32::MAX - 5_000));
-        assert!(!timer.older_than_secs(TimestampTicks::from_ticks(4_999), 1));
-        assert!(timer.older_than_secs(TimestampTicks::from_ticks(5_000), 1));
+        let mut timer = WrappingTimer::started_at(SystemInstant::from_ticks(u32::MAX - 5_000));
+        assert!(!timer.older_than_secs(SystemInstant::from_ticks(4_999), 1));
+        assert!(timer.older_than_secs(SystemInstant::from_ticks(5_000), 1));
 
-        timer.restart(TimestampTicks::from_ticks(42));
-        assert_eq!(timer.started(), TimestampTicks::from_ticks(42));
-        timer.expire_whole_seconds(TimestampTicks::from_ticks(0), 60);
+        timer.restart(SystemInstant::from_ticks(42));
+        assert_eq!(timer.started(), SystemInstant::from_ticks(42));
+        timer.expire_whole_seconds(SystemInstant::from_ticks(0), 60);
         assert_eq!(
             timer.started(),
-            TimestampTicks::from_ticks(0_u32.wrapping_sub(600_000)),
+            SystemInstant::from_ticks(0_u32.wrapping_sub(600_000)),
         );
     }
 }

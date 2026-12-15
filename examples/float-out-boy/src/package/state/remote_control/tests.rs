@@ -7,7 +7,7 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
 };
 use vescpkg_rs::prelude::{
-    Angle, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks, VescSeconds,
+    Angle, Ratio, SampleRate, SignedRatio, Speed, SystemInstant, VescSeconds,
 };
 
 fn remote_packet(value: i8) -> [u8; 3] {
@@ -24,7 +24,7 @@ fn physical_input(value: f32) -> SignedRatio {
 
 #[test]
 fn disconnected_controller_snapshot_carries_no_active_values() {
-    let sampled_at = vescpkg_rs::TimerInstant::from_raw(42);
+    let sampled_at = vescpkg_rs::HighResInstant::from_ticks(42);
     let snapshot =
         ControllerInputSnapshot::sample_with(ControllerInputSource::Remote, || None, || sampled_at);
 
@@ -35,8 +35,8 @@ fn disconnected_controller_snapshot_carries_no_active_values() {
 
 fn handle_packet(
     remote_control: &mut RemoteControlState,
-    now: TimestampTicks,
-    disengage_epoch: TimestampTicks,
+    now: SystemInstant,
+    disengage_epoch: SystemInstant,
     maximum_move_speed: Speed,
     bytes: &[u8],
 ) -> bool {
@@ -224,12 +224,12 @@ fn cutoff_remote_config_decodes_zero_move_limit_and_ten_second_grace() {
 #[test]
 fn unified_remote_command_requires_a_value_but_ignores_trailing_bytes() {
     let mut remote_control = RemoteControlState::default();
-    let now = TimestampTicks::from_ticks(30_001);
+    let now = SystemInstant::from_ticks(30_001);
 
     assert!(!handle_packet(
         &mut remote_control,
         now,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         Speed::ZERO,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -239,7 +239,7 @@ fn unified_remote_command_requires_a_value_but_ignores_trailing_bytes() {
     assert!(handle_packet(
         &mut remote_control,
         now,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         Speed::ZERO,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -253,29 +253,29 @@ fn unified_remote_command_requires_a_value_but_ignores_trailing_bytes() {
 
 #[test]
 fn unified_remote_command_normalizes_signed_endpoints_and_ignores_minus_128() {
-    let now = TimestampTicks::from_ticks(30_001);
+    let now = SystemInstant::from_ticks(30_001);
     let mut remote_control = RemoteControlState::default();
 
     assert!(handle_packet(
         &mut remote_control,
         now,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         Speed::ZERO,
         &remote_packet(-127),
     ));
     assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(-1.0));
     assert!(handle_packet(
         &mut remote_control,
-        TimestampTicks::from_ticks(35_000),
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(35_000),
+        SystemInstant::from_ticks(0),
         Speed::ZERO,
         &remote_packet(i8::MIN),
     ));
     assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(-1.0));
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(1.0)),
-        now: TimestampTicks::from_ticks(35_002),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(35_002),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::ZERO,
@@ -287,11 +287,11 @@ fn unified_remote_command_normalizes_signed_endpoints_and_ignores_minus_128() {
 #[test]
 fn command_move_requires_strict_two_second_disengage_grace() {
     let mut remote_control = RemoteControlState::default();
-    let disengage = TimestampTicks::from_ticks(1_000);
+    let disengage = SystemInstant::from_ticks(1_000);
 
     assert!(handle_packet(
         &mut remote_control,
-        TimestampTicks::from_ticks(21_000),
+        SystemInstant::from_ticks(21_000),
         disengage,
         Speed::from_kilometers_per_hour(8.0),
         &remote_packet(127),
@@ -299,7 +299,7 @@ fn command_move_requires_strict_two_second_disengage_grace() {
     assert_eq!(remote_control.move_target, None);
     assert!(handle_packet(
         &mut remote_control,
-        TimestampTicks::from_ticks(21_001),
+        SystemInstant::from_ticks(21_001),
         disengage,
         Speed::from_kilometers_per_hour(8.0),
         &remote_packet(127),
@@ -315,8 +315,8 @@ fn command_move_uses_five_kph_default_when_configured_limit_is_zero() {
     let mut remote_control = RemoteControlState::default();
     assert!(handle_packet(
         &mut remote_control,
-        TimestampTicks::from_ticks(20_001),
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(20_001),
+        SystemInstant::from_ticks(0),
         Speed::ZERO,
         &remote_packet(127),
     ));
@@ -329,19 +329,19 @@ fn command_move_uses_five_kph_default_when_configured_limit_is_zero() {
 #[test]
 fn command_input_owns_remote_through_the_exact_half_second_boundary() {
     let mut remote_control = RemoteControlState::default();
-    let command_time = TimestampTicks::from_ticks(30_001);
+    let command_time = SystemInstant::from_ticks(30_001);
     assert!(handle_packet(
         &mut remote_control,
         command_time,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         Speed::ZERO,
         &remote_packet(127),
     ));
 
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(-1.0)),
-        now: TimestampTicks::from_ticks(35_001),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(35_001),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::ZERO,
@@ -350,8 +350,8 @@ fn command_input_owns_remote_through_the_exact_half_second_boundary() {
     assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(1.0));
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(-1.0)),
-        now: TimestampTicks::from_ticks(35_002),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(35_002),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::ZERO,
@@ -365,8 +365,8 @@ fn physical_remote_applies_deadband_and_tilt_inversion_but_not_move_inversion() 
     let mut remote_control = RemoteControlState::default();
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(0.6)),
-        now: TimestampTicks::from_ticks(30_001),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(30_001),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.2),
         inverted: true,
         maximum_move_speed: Speed::from_kilometers_per_hour(8.0),
@@ -388,10 +388,10 @@ fn physical_remote_applies_deadband_and_tilt_inversion_but_not_move_inversion() 
 #[test]
 fn physical_move_uses_the_configured_strict_disengage_grace_boundary() {
     let mut remote_control = RemoteControlState::default();
-    let disengage = TimestampTicks::from_ticks(1_000);
+    let disengage = SystemInstant::from_ticks(1_000);
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(1.0)),
-        now: TimestampTicks::from_ticks(101_000),
+        now: SystemInstant::from_ticks(101_000),
         disengage_epoch: disengage,
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
@@ -402,7 +402,7 @@ fn physical_move_uses_the_configured_strict_disengage_grace_boundary() {
 
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(1.0)),
-        now: TimestampTicks::from_ticks(101_001),
+        now: SystemInstant::from_ticks(101_001),
         disengage_epoch: disengage,
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
@@ -418,18 +418,18 @@ fn physical_move_uses_the_configured_strict_disengage_grace_boundary() {
 #[test]
 fn command_priority_timeout_uses_wrapping_system_ticks() {
     let mut remote_control = RemoteControlState::default();
-    let command_time = TimestampTicks::from_ticks(u32::MAX - 1_000);
+    let command_time = SystemInstant::from_ticks(u32::MAX - 1_000);
     assert!(handle_packet(
         &mut remote_control,
         command_time,
-        TimestampTicks::from_ticks(u32::MAX.wrapping_sub(30_000)),
+        SystemInstant::from_ticks(u32::MAX.wrapping_sub(30_000)),
         Speed::ZERO,
         &remote_packet(127),
     ));
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(-1.0)),
-        now: TimestampTicks::from_ticks(3_999),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(3_999),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::ZERO,
@@ -438,8 +438,8 @@ fn command_priority_timeout_uses_wrapping_system_ticks() {
     assert_eq!(remote_control.input(), SignedRatio::from_ratio_const(1.0));
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(-1.0)),
-        now: TimestampTicks::from_ticks(4_000),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(4_000),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::ZERO,
@@ -453,8 +453,8 @@ fn physical_remote_neutral_holds_zero_speed_through_one_second_then_releases() {
     let mut remote_control = RemoteControlState::default();
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(1.0)),
-        now: TimestampTicks::from_ticks(30_001),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(30_001),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::from_kilometers_per_hour(5.0),
@@ -462,8 +462,8 @@ fn physical_remote_neutral_holds_zero_speed_through_one_second_then_releases() {
     });
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(0.0)),
-        now: TimestampTicks::from_ticks(40_001),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(40_001),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::from_kilometers_per_hour(5.0),
@@ -472,8 +472,8 @@ fn physical_remote_neutral_holds_zero_speed_through_one_second_then_releases() {
     assert_eq!(remote_control.move_target, Some(Speed::ZERO));
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(0.0)),
-        now: TimestampTicks::from_ticks(40_002),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(40_002),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::from_kilometers_per_hour(5.0),
@@ -487,8 +487,8 @@ fn stale_physical_remote_clears_tilt_and_move_immediately() {
     let mut remote_control = RemoteControlState::default();
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: Some(physical_input(1.0)),
-        now: TimestampTicks::from_ticks(30_001),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(30_001),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::from_kilometers_per_hour(5.0),
@@ -496,8 +496,8 @@ fn stale_physical_remote_clears_tilt_and_move_immediately() {
     });
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: None,
-        now: TimestampTicks::from_ticks(30_002),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(30_002),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::from_kilometers_per_hour(5.0),
@@ -510,18 +510,18 @@ fn stale_physical_remote_clears_tilt_and_move_immediately() {
 #[test]
 fn physical_refresh_keeps_remote_command_when_its_tick_is_stale() {
     let mut remote_control = RemoteControlState::default();
-    let command_time = TimestampTicks::from_ticks(35_001);
+    let command_time = SystemInstant::from_ticks(35_001);
     assert!(remote_control.handle_command(
         command_time,
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
         Speed::ZERO,
         &[127],
     ));
 
     remote_control.refresh_physical_input(PhysicalRemoteInput {
         raw: None,
-        now: TimestampTicks::from_ticks(35_000),
-        disengage_epoch: TimestampTicks::from_ticks(0),
+        now: SystemInstant::from_ticks(35_000),
+        disengage_epoch: SystemInstant::from_ticks(0),
         deadband: Ratio::from_ratio_const(0.0),
         inverted: false,
         maximum_move_speed: Speed::ZERO,
@@ -582,8 +582,8 @@ fn remote_command_preceding_disengage_epoch_keeps_move_grace_across_rollover() {
     for (now, disengage_epoch) in [(100, 105), (u32::MAX - 2, 5)] {
         let mut remote_control = RemoteControlState::default();
         assert!(remote_control.handle_command(
-            TimestampTicks::from_ticks(now),
-            TimestampTicks::from_ticks(disengage_epoch),
+            SystemInstant::from_ticks(now),
+            SystemInstant::from_ticks(disengage_epoch),
             Speed::from_kilometers_per_hour(5.0),
             &[127],
         ));
@@ -592,8 +592,8 @@ fn remote_command_preceding_disengage_epoch_keeps_move_grace_across_rollover() {
 
     let mut post_rollover = RemoteControlState::default();
     assert!(post_rollover.handle_command(
-        TimestampTicks::from_ticks(25_000),
-        TimestampTicks::from_ticks(u32::MAX - 2),
+        SystemInstant::from_ticks(25_000),
+        SystemInstant::from_ticks(u32::MAX - 2),
         Speed::from_kilometers_per_hour(5.0),
         &[127],
     ));
@@ -612,8 +612,8 @@ fn refloat_command_range_respects_grace_and_speed_limit_across_tick_wrap() {
                 for elapsed in [19_999, 20_000, 20_001] {
                     assert!(handle_packet(
                         &mut remote,
-                        TimestampTicks::from_ticks(epoch.wrapping_add(elapsed)),
-                        TimestampTicks::from_ticks(epoch),
+                        SystemInstant::from_ticks(epoch.wrapping_add(elapsed)),
+                        SystemInstant::from_ticks(epoch),
                         Speed::from_kilometers_per_hour(limit),
                         &remote_packet(value),
                     ));

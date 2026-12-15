@@ -9,7 +9,7 @@ use super::{
     FloatOutBoyMode, FloatOutBoyPackageState, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStateTransitionAction, FloatOutBoyStateTransitionEffect,
     FloatOutBoyStateTransitionInput, FloatOutBoyStopCondition, FloatOutBoyStopReason,
-    FloatOutBoyWheelSlipState, Imu, RideModifierInput, Rpm, TimestampTicks,
+    FloatOutBoyWheelSlipState, Imu, RideModifierInput, Rpm, SystemInstant,
     float_out_boy_state_transition,
 };
 use crate::protocol::saturating_trunc_f32_to_u8;
@@ -37,7 +37,7 @@ fn refresh_ready_alert(
     state: &mut FloatOutBoyPackageState,
     run_state: FloatOutBoyRunState,
     ready_flywheel_stop: bool,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> Option<(FloatOutBoyBeepReason, FloatOutBoyBeeperAlert)> {
     if run_state != FloatOutBoyRunState::Ready || ready_flywheel_stop {
         return None;
@@ -123,7 +123,7 @@ impl RunningFaultOutcome {
 fn evaluate_can_engage(
     state: &FloatOutBoyPackageState,
     ride_state: FloatOutBoyRideState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> bool {
     let faults = state.serialized_config.faults();
     let startup = state.serialized_config.startup();
@@ -146,7 +146,7 @@ fn evaluate_can_engage(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn evaluate_upright_faults(
     state: &mut FloatOutBoyPackageState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     input: &FaultInputs,
     can_engage: bool,
 ) -> Option<RunningFaultOutcome> {
@@ -243,7 +243,7 @@ fn evaluate_upright_faults(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn evaluate_running_faults(
     state: &mut FloatOutBoyPackageState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     input: &FaultInputs,
     can_engage: bool,
 ) -> RunningFaultOutcome {
@@ -315,7 +315,7 @@ fn evaluate_ready_engagement(
     state: &FloatOutBoyPackageState,
     run_state: FloatOutBoyRunState,
     input: &ReadyEngagementInputs,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> bool {
     if run_state != FloatOutBoyRunState::Ready
         || input.ready_flywheel_stop
@@ -433,7 +433,7 @@ struct PhaseInputs {
 fn prepare_phase_inputs(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     elapsed: VescSeconds,
 ) -> PhaseInputs {
     let mut ride_state = state.all_data_payloads.ride_state();
@@ -532,7 +532,7 @@ fn select_transition_action(
 fn evaluate_transition_phase(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     elapsed: VescSeconds,
 ) -> TransitionPhase {
     let inputs = prepare_phase_inputs(state, imu, system_time_ticks, elapsed);
@@ -752,7 +752,7 @@ fn select_voltage_or_temp_decision(
     state: &FloatOutBoyPackageState,
     phase: &TransitionPhase,
     signals: &ProtectionSignals,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     duty: f32,
 ) -> Option<ProtectiveDecision> {
     if duty > 0.05
@@ -843,7 +843,7 @@ fn select_protective_setpoint(
     state: &FloatOutBoyPackageState,
     phase: &TransitionPhase,
     signals: &ProtectionSignals,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) -> ProtectiveDecision {
     let duty = state.all_data_payloads.duty_cycle().ratio().as_ratio();
     if duty > state.runtime_duty_pushback_threshold().as_ratio() {
@@ -894,7 +894,7 @@ fn apply_protective_setpoint(
     state: &FloatOutBoyPackageState,
     phase: &mut TransitionPhase,
     signals: &ProtectionSignals,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     target: &mut Angle,
 ) {
     let decision = select_protective_setpoint(state, phase, signals, system_time_ticks);
@@ -935,7 +935,7 @@ fn advance_traction_or_protective(
     signals: &ProtectionSignals,
     target: &mut Angle,
     above_duty_limit: bool,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
 ) {
     let darkride = phase.ride_state.darkride();
     if !darkride.is_active()
@@ -1010,7 +1010,7 @@ fn adjustment_step(
 
 fn advance_running_control(
     state: &mut FloatOutBoyPackageState,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     phase: &mut TransitionPhase,
     elapsed: VescSeconds,
 ) {
@@ -1102,7 +1102,7 @@ fn advance_running_control(
 pub(super) fn refresh(
     state: &mut FloatOutBoyPackageState,
     imu: &ImuRuntimeSnapshot,
-    system_time_ticks: TimestampTicks,
+    system_time_ticks: SystemInstant,
     elapsed: VescSeconds,
 ) -> bool {
     let mut phase = evaluate_transition_phase(state, imu, system_time_ticks, elapsed);

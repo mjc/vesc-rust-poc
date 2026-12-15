@@ -5,8 +5,7 @@
 //! and configured parking-brake/current values.
 
 use vescpkg_rs::prelude::{
-    Current, Frequency, Rpm, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, TimestampTicks,
-    VescSeconds,
+    Current, Frequency, Rpm, SampleRate, SignedRatio, SystemInstant, TickDuration, VescSeconds,
 };
 use vescpkg_rs::{BrakeCurrent, CurrentOffDelay, DutyCycle, MotorCurrent, MotorOutput, WireByte};
 
@@ -88,7 +87,7 @@ pub struct MotorControl {
     disabled: bool,
     requested_current: Option<MotorCurrent>,
     parking_brake_active: bool,
-    brake_timer_ticks: TimestampTicks,
+    brake_timer_ticks: SystemInstant,
     tone_ticks: u16,
     tone_counter: u16,
     tone_high: bool,
@@ -189,7 +188,7 @@ impl MotorControl {
         motor: &impl MotorOutput,
         run_state: MotorControlRunState,
         abs_erpm: Rpm,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
         parking_brake_mode: ParkingBrakeMode,
         brake_current: MotorCurrent,
     ) -> bool {
@@ -216,7 +215,7 @@ impl MotorControl {
         motor: &impl MotorOutput,
         run_state: MotorControlRunState,
         abs_erpm: Rpm,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
         parking_brake_mode: ParkingBrakeMode,
         brake_current: MotorCurrent,
         current_bounds: Option<MotorCurrentBounds>,
@@ -278,10 +277,8 @@ impl MotorControl {
         if abs_erpm > ERPM_MOVING_THRESHOLD {
             self.brake_timer_ticks = system_time_ticks;
         }
-        if system_time_ticks
-            .wrapping_duration_since(self.brake_timer_ticks)
-            .as_ticks()
-            > vescpkg_rs::protocol_buffer::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ)
+        if system_time_ticks.wrapping_duration_since(self.brake_timer_ticks)
+            > TickDuration::saturating_from_secs(1)
         {
             return motor.set_current(MotorCurrent::new(Current::ZERO)).is_ok();
         } else if self.parking_brake_active && abs_erpm < Rpm::from_revolutions_per_minute(2000.0) {

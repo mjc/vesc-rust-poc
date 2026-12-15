@@ -2,22 +2,22 @@ use std::vec::Vec;
 
 use super::{FloatOutBoyBeeper, FloatOutBoyBeeperAlert, FloatOutBoyBeeperLevel};
 use crate::config::FloatOutBoyConfigImage;
-use vescpkg_rs::TimestampTicks;
+use vescpkg_rs::SystemInstant;
 
 #[test]
 fn short_alert_transitions_from_elapsed_controller_time() {
     let mut beeper = FloatOutBoyBeeper::new(true);
-    assert_eq!(beeper.tick_at(TimestampTicks::from_ticks(100)), None);
+    assert_eq!(beeper.tick_at(SystemInstant::from_ticks(100)), None);
     beeper.alert(FloatOutBoyBeeperAlert::Short(1));
 
-    assert_eq!(beeper.tick_at(TimestampTicks::from_ticks(600)), None);
+    assert_eq!(beeper.tick_at(SystemInstant::from_ticks(600)), None);
     assert_eq!(
-        beeper.tick_at(TimestampTicks::from_ticks(601)),
+        beeper.tick_at(SystemInstant::from_ticks(601)),
         Some(FloatOutBoyBeeperLevel::Low)
     );
-    assert_eq!(beeper.tick_at(TimestampTicks::from_ticks(1_101)), None);
+    assert_eq!(beeper.tick_at(SystemInstant::from_ticks(1_101)), None);
     assert_eq!(
-        beeper.tick_at(TimestampTicks::from_ticks(1_102)),
+        beeper.tick_at(SystemInstant::from_ticks(1_102)),
         Some(FloatOutBoyBeeperLevel::High)
     );
 }

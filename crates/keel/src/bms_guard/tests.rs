@@ -1,6 +1,6 @@
 use super::*;
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::{BmsSample, LispArgs, LispValue, TimestampTicks, VescSeconds};
+use vescpkg_rs::{BmsSample, LispArgs, LispValue, SystemInstant, VescSeconds};
 
 fn sample(low: f32, high: f32, cell_temp: i32, bms_temp: i32) -> BmsSample {
     BmsSample::try_from_telemetry(low, high, 20, cell_temp, bms_temp, 0.0)
@@ -60,7 +60,7 @@ fn remains_inactive_without_a_smart_bms_sample() {
     assert_eq!(guard.status().availability(), BmsAvailability::Disabled);
     for tick in [0, 3_000, 60_000] {
         assert_eq!(
-            guard.refresh(TimestampTicks::from_ticks(tick)),
+            guard.refresh(SystemInstant::from_ticks(tick)),
             BmsStatus::default()
         );
     }
@@ -68,7 +68,7 @@ fn remains_inactive_without_a_smart_bms_sample() {
 
 #[test]
 fn reports_inclusive_cell_voltage_limits_and_temperature_fault() {
-    let now = TimestampTicks::from_ticks(1_000);
+    let now = SystemInstant::from_ticks(1_000);
 
     let mut high = BmsGuard::new();
     high.record_sample(sample(3.5, 4.30, 20, 20), now);
@@ -86,16 +86,16 @@ fn reports_inclusive_cell_voltage_limits_and_temperature_fault() {
 #[test]
 fn reports_connection_timeout_after_startup_grace() {
     let mut guard = BmsGuard::new();
-    guard.enable(TimestampTicks::from_ticks(0));
+    guard.enable(SystemInstant::from_ticks(0));
     assert_eq!(guard.status().availability(), BmsAvailability::Grace);
     guard.record_sample(
         sample(3.5, 4.0, 20, 20).with_message_age(VescSeconds::from_seconds(6.0)),
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     );
-    let fresh = guard.refresh(TimestampTicks::from_ticks(29_999));
+    let fresh = guard.refresh(SystemInstant::from_ticks(29_999));
     assert!(fresh.is_available());
     assert!(!fresh.warning_active());
-    let timed_out = guard.refresh(TimestampTicks::from_ticks(30_001));
+    let timed_out = guard.refresh(SystemInstant::from_ticks(30_001));
     assert_eq!(timed_out.availability(), BmsAvailability::TimedOut);
     assert!(timed_out.connection_lost());
     assert!(!timed_out.warning_active());
@@ -105,8 +105,8 @@ fn reports_connection_timeout_after_startup_grace() {
 #[test]
 fn grace_availability_does_not_create_battery_warnings() {
     let mut guard = BmsGuard::new();
-    guard.enable(TimestampTicks::from_ticks(0));
-    let grace = guard.refresh(TimestampTicks::from_ticks(1));
+    guard.enable(SystemInstant::from_ticks(0));
+    let grace = guard.refresh(SystemInstant::from_ticks(1));
     assert_eq!(grace.availability(), BmsAvailability::Grace);
     assert_eq!(grace.availability(), BmsAvailability::Grace);
     assert!(!grace.is_available());

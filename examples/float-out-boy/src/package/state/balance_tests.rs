@@ -27,7 +27,7 @@ fn torque_output_scale(state: &FloatOutBoyPackageState) -> f32 {
 
 #[test]
 fn app_data_running_uses_balance_filter_pitch_like_float_out_boy_pid() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
@@ -182,7 +182,7 @@ fn app_data_running_accumulates_angle_i_balance_current_like_float_out_boy_pid()
 
 #[test]
 fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
@@ -241,7 +241,7 @@ fn app_data_running_clamps_angle_i_at_default_ki_limit_like_float_out_boy_pid() 
 
 #[test]
 fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
@@ -302,7 +302,7 @@ fn app_data_running_limits_handtest_and_flywheel_current_like_float_out_boy_loop
 
 #[test]
 fn app_data_running_wheelslip_without_traction_control_smooths_current_like_float_out_boy_loop() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     telemetry.set_imu_attitude(
@@ -407,7 +407,7 @@ fn tick_realtime_data(
 ) -> bool {
     tick_float_out_boy_state_and_handle_packet(
         state,
-        TimestampTicks::from_ticks(tick),
+        SystemInstant::from_ticks(tick),
         &telemetry.telemetry(),
         &telemetry.imu(),
         &[
@@ -627,7 +627,7 @@ fn imu_control_sample_darkride_ema_and_traction_control_match_motor_boundary() {
         sample,
         &telemetry.imu(),
         &telemetry.motor(),
-        TimestampTicks::from_ticks(1),
+        SystemInstant::from_ticks(1),
     );
     let expected_darkride = 10.0 - 20.0 * alpha_25hz;
     assert!(
@@ -646,7 +646,7 @@ fn imu_control_sample_darkride_ema_and_traction_control_match_motor_boundary() {
         sample,
         &traction_telemetry.imu(),
         &traction_telemetry.motor(),
-        TimestampTicks::from_ticks(1),
+        SystemInstant::from_ticks(1),
     );
     assert_eq!(traction_telemetry.commanded_current(), MotorCurrent::ZERO);
     assert_eq!(
@@ -712,7 +712,7 @@ fn imu_control_sample_multitick_darkride_flips_preserve_asymmetric_limits_gyro_m
             sample,
             &telemetry.imu(),
             &telemetry.motor(),
-            TimestampTicks::from_ticks(u32::try_from(tick + 1).expect("small tick")),
+            SystemInstant::from_ticks(u32::try_from(tick + 1).expect("small tick")),
         );
 
         let balance_pitch_deg = state.all_data_payloads().balance_pitch().as_degrees();

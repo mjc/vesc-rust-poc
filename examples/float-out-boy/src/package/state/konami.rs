@@ -6,7 +6,7 @@
 
 use crate::protocol::FloatOutBoyFootpadState;
 use vescpkg_rs::WrappingTimer;
-use vescpkg_rs::prelude::{Angle, TimestampTicks, VescSeconds};
+use vescpkg_rs::prelude::{Angle, SystemInstant, VescSeconds};
 
 const STEP_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.15);
 const SEQUENCE_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
@@ -23,7 +23,7 @@ impl FloatOutBoyKonami {
         Self {
             sequence,
             state: 0,
-            timer: WrappingTimer::started_at(TimestampTicks::from_ticks(0)),
+            timer: WrappingTimer::started_at(SystemInstant::from_ticks(0)),
         }
     }
 
@@ -60,7 +60,7 @@ impl FloatOutBoyKonami {
         ])
     }
 
-    pub(super) fn check(&mut self, footpad: FloatOutBoyFootpadState, now: TimestampTicks) -> bool {
+    pub(super) fn check(&mut self, footpad: FloatOutBoyFootpadState, now: SystemInstant) -> bool {
         if self.sequence.is_empty() {
             return false;
         }
@@ -96,7 +96,7 @@ impl FloatOutBoyKonami {
         &mut self,
         pitch: Angle,
         footpad: FloatOutBoyFootpadState,
-        now: TimestampTicks,
+        now: SystemInstant,
     ) -> bool {
         // C gates the Flywheel sequence to 75 < current IMU pitch < 105 at
         // `third_party/float-out-boy/src/main.c:947-953`.

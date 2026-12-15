@@ -28,7 +28,7 @@ fn float_out_boy_runtime_threads_reserve_their_measured_rust_working_areas() {
 fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_sampling() {
     let firmware = FirmwareTest::new();
     firmware.set_imu_ready(true);
-    let sampled_at = TimestampTicks::from_ticks(1_000);
+    let sampled_at = SystemInstant::from_ticks(1_000);
     firmware.set_clock_ticks(sampled_at.as_ticks());
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
@@ -39,10 +39,10 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
         firmware.inputs(),
-        || firmware.clock().timer_now(),
+        || firmware.clock().high_res_now(),
     );
 
-    let committed_at = TimestampTicks::from_ticks(1_001);
+    let committed_at = SystemInstant::from_ticks(1_001);
     firmware.set_clock_ticks(committed_at.as_ticks());
     state.initialize_imu_timeout(committed_at);
 
@@ -61,7 +61,7 @@ fn main_thread_state_tick_does_not_expire_an_imu_sample_committed_during_samplin
             elapsed: VescSeconds::from_seconds(0.002),
         },
         || firmware.clock().now(),
-        || firmware.clock().timer_elapsed_since(input.sampled_at()),
+        || firmware.clock().high_res_elapsed_since(input.sampled_at()),
     );
 
     assert_eq!(
@@ -203,7 +203,7 @@ fn prepare_main_thread_state_tick_defers_foc_audio_until_after_lock_phase() {
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
         firmware.inputs(),
-        || firmware.clock().timer_now(),
+        || firmware.clock().high_res_now(),
     );
     let telemetry_snapshot = crate::package::state::snapshot_motor_runtime(&firmware.telemetry());
 
@@ -221,7 +221,7 @@ fn prepare_main_thread_state_tick_defers_foc_audio_until_after_lock_phase() {
             elapsed: VescSeconds::from_seconds(0.002),
         },
         || firmware.clock().now(),
-        || firmware.clock().timer_elapsed_since(input.sampled_at()),
+        || firmware.clock().high_res_elapsed_since(input.sampled_at()),
     );
 
     assert_eq!(firmware.foc_tone_command_count(), 0);
@@ -248,7 +248,7 @@ fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling()
     let input = crate::package::state::ControllerInputSnapshot::sample(
         crate::package::state::ControllerInputSource::Disabled,
         firmware.inputs(),
-        || firmware.clock().timer_now(),
+        || firmware.clock().high_res_now(),
     );
 
     // Simulate an intervening roll beyond startup tolerance before the tick enters the lock.
@@ -268,7 +268,7 @@ fn prepare_main_thread_state_tick_reads_locked_imu_roll_after_prelock_sampling()
             elapsed: VescSeconds::from_seconds(0.002),
         },
         || firmware.clock().now(),
-        || firmware.clock().timer_elapsed_since(input.sampled_at()),
+        || firmware.clock().high_res_elapsed_since(input.sampled_at()),
     );
 
     assert_eq!(
@@ -608,7 +608,7 @@ fn failed_aux_backup_is_diagnosable_and_does_not_advance_threshold() {
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
     let AuxHousekeepingPlan::AttemptBackup(pending) = state.plan_aux_housekeeping(
         OdometerMeters::from_meters(1_201),
-        TimestampTicks::from_ticks(0),
+        SystemInstant::from_ticks(0),
     ) else {
         panic!("expected backup plan after threshold");
     };
@@ -618,7 +618,7 @@ fn failed_aux_backup_is_diagnosable_and_does_not_advance_threshold() {
     assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
     let AuxHousekeepingPlan::AttemptBackup(pending) = state.plan_aux_housekeeping(
         OdometerMeters::from_meters(1_201),
-        TimestampTicks::from_ticks(60_000),
+        SystemInstant::from_ticks(60_000),
     ) else {
         panic!("expected retry backup plan after cooldown");
     };
@@ -637,7 +637,7 @@ fn aux_tick_reports_backup_due_without_running_the_firmware_effect() {
         FloatOutBoyMode::Normal,
     ));
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
-    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
+    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, SystemInstant::from_ticks(0));
     tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
     let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_201));
@@ -680,7 +680,7 @@ fn aux_tick_renders_and_paints_one_internal_led_frame() {
     let mut paints = 0;
     let mut painted = [0; 4];
 
-    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
+    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, SystemInstant::from_ticks(0));
     tick.run(&firmware.telemetry(), 1.0 / 30.0, |renderer| {
         paints += 1;
         painted = renderer
@@ -704,7 +704,7 @@ fn aux_tick_does_not_touch_backup_before_threshold() {
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
     let mut stores = 0;
 
-    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
+    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, SystemInstant::from_ticks(0));
     tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
     let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_200));
@@ -725,14 +725,14 @@ fn aux_tick_retries_a_rejected_backup_without_advancing_threshold() {
     ));
     state.initialize_aux_odometer(OdometerMeters::from_meters(1_000));
 
-    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, TimestampTicks::from_ticks(0));
+    let mut tick = prepare_float_out_boy_aux_thread_tick(&mut state, SystemInstant::from_ticks(0));
     tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
     let backup_due = state.aux_backup_due(OdometerMeters::from_meters(1_201));
     let crate::package::state::AuxHousekeepingPlan::AttemptBackup(pending) = state
         .plan_aux_housekeeping(
             OdometerMeters::from_meters(1_201),
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
         )
     else {
         panic!("expected backup plan after threshold");

@@ -20,7 +20,7 @@ fn invalid_imu_period_releases_output_through_the_registered_callback() {
             session.control = ControlState::Driving {
                 mode: ArmedMode::Ride,
                 command: Command {
-                    time: TimestampTicks::from_ticks(20),
+                    time: SystemInstant::from_ticks(20),
                     issued: Current::from_amps(4.0),
                 },
             };
@@ -70,7 +70,7 @@ fn motor_fault_releases_a_driving_session_through_the_registered_callback() {
             session.control = ControlState::Driving {
                 mode: ArmedMode::Ride,
                 command: Command {
-                    time: TimestampTicks::from_ticks(20),
+                    time: SystemInstant::from_ticks(20),
                     issued: Current::from_amps(4.0),
                 },
             };
@@ -164,7 +164,7 @@ fn unchanged_motor_telemetry_is_replayed_by_later_imu_callbacks() {
             session.control = ControlState::Driving {
                 mode: ArmedMode::Ride,
                 command: Command {
-                    time: TimestampTicks::from_ticks(20),
+                    time: SystemInstant::from_ticks(20),
                     issued: Current::from_amps(4.0),
                 },
             };
@@ -184,7 +184,7 @@ fn unchanged_motor_telemetry_is_replayed_by_later_imu_callbacks() {
             (reading.frame.acquired, reading.frame.sample.speed)
         })
         .expect("live package state");
-    assert_eq!(replayed.0, TimestampTicks::from_ticks(40));
+    assert_eq!(replayed.0, SystemInstant::from_ticks(40));
     assert_eq!(
         replayed.1.as_meters_per_second().to_bits(),
         3.0_f32.to_bits()

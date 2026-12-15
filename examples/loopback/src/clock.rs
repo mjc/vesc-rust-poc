@@ -1,18 +1,18 @@
 //! Usage-shaped access to the distinct firmware clock domains.
 
-use vescpkg_rs::TimerInstant;
+use vescpkg_rs::HighResInstant;
 use vescpkg_rs::prelude::*;
 
 /// Read system ticks, firmware float uptime, and the high-resolution timer together.
 #[must_use]
-pub fn read_probe(clock: FirmwareClock) -> (TimestampTicks, VescSeconds, TimerInstant) {
-    (clock.now(), clock.uptime(), clock.timer_now())
+pub fn read_probe(clock: FirmwareClock) -> (SystemInstant, VescSeconds, HighResInstant) {
+    (clock.now(), clock.uptime(), clock.high_res_now())
 }
 
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::read_probe;
-    use vescpkg_rs::TimerInstant;
+    use vescpkg_rs::HighResInstant;
     use vescpkg_rs::prelude::*;
     use vescpkg_rs::test_support::FirmwareTest;
 
@@ -25,9 +25,9 @@ mod tests {
         assert_eq!(
             read_probe(firmware.clock()),
             (
-                TimestampTicks::from_ticks(12_345),
+                SystemInstant::from_ticks(12_345),
                 VescSeconds::from_seconds(1.2345),
-                TimerInstant::from_raw(77),
+                HighResInstant::from_ticks(77),
             )
         );
     }

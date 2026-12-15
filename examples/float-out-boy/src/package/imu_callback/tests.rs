@@ -84,7 +84,7 @@ fn imu_callback_state_update_feeds_normal_balance_pitch_like_float_out_boy_loop(
 
     TestCallbackContext::new(&mut state)
         .imu_read::<super::FloatOutBoyImuRead>(pitch_rate_imu_sample());
-    state.refresh_runtime_state(&telemetry.telemetry(), &imu, TimestampTicks::from_ticks(0));
+    state.refresh_runtime_state(&telemetry.telemetry(), &imu, SystemInstant::from_ticks(0));
 
     // Upstream `imu_ref_callback` updates the balance filter at
     // `third_party/float-out-boy/src/main.c:760-765`; the main loop copies that
@@ -122,7 +122,7 @@ fn imu_callback_rejects_expired_prelock_sample_without_refreshing_watchdog_or_ru
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
+    state.initialize_imu_timeout(SystemInstant::from_ticks(0));
 
     let clock = firmware.clock();
     let inputs = super::ImuCallbackInputs::sample(&firmware.imu(), clock);
@@ -130,9 +130,9 @@ fn imu_callback_rejects_expired_prelock_sample_without_refreshing_watchdog_or_ru
     // Simulate stalling to the exact 100 ms IMU timeout (1 MHz host test timer).
     firmware.set_timer_ticks(100_000);
     firmware.set_clock_ticks(1_000);
-    let entered_at = clock.timer_now();
+    let entered_at = clock.high_res_now();
     let now = clock.now();
-    let sample_age = clock.timer_elapsed_since(inputs.sampled_at);
+    let sample_age = clock.high_res_elapsed_since(inputs.sampled_at);
 
     super::commit_imu_callback_sample(
         &mut state,
@@ -146,7 +146,7 @@ fn imu_callback_rejects_expired_prelock_sample_without_refreshing_watchdog_or_ru
 
     assert_eq!(firmware.current_command_count(), 0);
 
-    let timed_out_at = TimestampTicks::from_ticks(1_001);
+    let timed_out_at = SystemInstant::from_ticks(1_001);
     firmware.set_clock_ticks(timed_out_at.as_ticks());
     state.refresh_main_loop_runtime_state(
         &firmware.telemetry(),
@@ -215,7 +215,7 @@ fn imu_callback_sample_age_boundary_accepts_sub_100ms_and_handles_timer_wrap() {
     });
     state.set_balance_filter_for_test(balance_filter_with_pitch(Angle::from_degrees(5.0)));
     state.refresh_motor_config_runtime_state(&firmware.telemetry(), firmware.settings());
-    state.initialize_imu_timeout(TimestampTicks::from_ticks(0));
+    state.initialize_imu_timeout(SystemInstant::from_ticks(0));
 
     let clock = firmware.clock();
     let inputs = super::ImuCallbackInputs::sample(&firmware.imu(), clock);
@@ -223,9 +223,9 @@ fn imu_callback_sample_age_boundary_accepts_sub_100ms_and_handles_timer_wrap() {
     // Advance across u32::MAX by 99_999 ticks (99.999 ms at 1 MHz) -> strictly < 100 ms.
     firmware.set_timer_ticks(49_999);
     firmware.set_clock_ticks(999);
-    let entered_at = clock.timer_now();
+    let entered_at = clock.high_res_now();
     let now = clock.now();
-    let sample_age = clock.timer_elapsed_since(inputs.sampled_at);
+    let sample_age = clock.high_res_elapsed_since(inputs.sampled_at);
     super::commit_imu_callback_sample(
         &mut state,
         &inputs,

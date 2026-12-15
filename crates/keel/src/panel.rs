@@ -1,7 +1,7 @@
 use super::wire::{ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Current, Output, Pads, Panel, Session, Speed,
-    StatefulCallbackContext, SystemTicks, TimestampTicks, VescSeconds, WrappingTimer,
+    StatefulCallbackContext, SystemInstant, TickDuration, VescSeconds, WrappingTimer,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub(super) enum PanelRequest<'a> {
     Diagnostics,
     Arm {
         mode: super::ArmedMode,
-        token: TimestampTicks,
+        token: SystemInstant,
     },
 }
 
@@ -54,7 +54,7 @@ impl<'a> PanelRequest<'a> {
                     keel_protocol::ArmMode::Handtest => super::ArmedMode::Handtest,
                     keel_protocol::ArmMode::Ride => super::ArmedMode::Ride,
                 },
-                token: TimestampTicks::from_ticks(token),
+                token: SystemInstant::from_ticks(token),
             }),
         }
     }
@@ -67,9 +67,9 @@ struct ValidatedArmRequest {
 impl Session {
     fn validate_arm_request(
         &mut self,
-        now: TimestampTicks,
+        now: SystemInstant,
         mode: super::ArmedMode,
-        token: TimestampTicks,
+        token: SystemInstant,
     ) -> Option<ValidatedArmRequest> {
         let super::ControlState::Disarmed {
             challenge: Some(timer),
@@ -87,7 +87,7 @@ impl Session {
         let reading = self.reading?;
         if reading.frame.pads != Pads::Released
             || reading.reject(super::Motion::Idle).is_some()
-            || now.wrapping_duration_since(reading.frame.acquired) > SystemTicks::from_ticks(30)
+            || now.wrapping_duration_since(reading.frame.acquired) > TickDuration::from_ticks(30)
             || reading.erpm.as_revolutions_per_minute().abs() > 70.0
             || reading.frame.sample.speed.abs() > Speed::from_meters_per_second(0.1)
             || reading.frame.sample.iq.abs() > Current::from_amps(0.5)
@@ -108,7 +108,7 @@ impl Session {
     pub(crate) fn packet(
         &mut self,
         data: &[u8],
-        now: TimestampTicks,
+        now: SystemInstant,
         motor: &impl Output,
     ) -> Option<[u8; 64]> {
         let request = PanelRequest::parse(data)?;
@@ -154,7 +154,7 @@ impl Session {
         Some(self.encode(now, accepted))
     }
 
-    fn encode(&self, now: TimestampTicks, accepted: bool) -> [u8; 64] {
+    fn encode(&self, now: SystemInstant, accepted: bool) -> [u8; 64] {
         let fields = self.reading.as_ref().map_or_else(
             || (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
             |reading| {
@@ -244,7 +244,7 @@ impl Session {
         self.apply_settings(parsed)
     }
 
-    fn encode_diagnostics(&self, now: TimestampTicks) -> [u8; 64] {
+    fn encode_diagnostics(&self, now: SystemInstant) -> [u8; 64] {
         let diagnostics = self.diagnostics;
         DiagnosticsReply {
             mode: self.mode_code(),
@@ -283,7 +283,7 @@ impl AppDataHandler for Panel {
 
 #[cfg(test)]
 mod request_tests {
-    use super::{super::ArmedMode, PanelRequest, TimestampTicks};
+    use super::{super::ArmedMode, PanelRequest, SystemInstant};
 
     #[test]
     fn parses_supported_requests_and_rejects_malformed_envelopes() {
@@ -297,7 +297,7 @@ mod request_tests {
             PanelRequest::parse(b"KEEL\x02\x04\x78\x56\x34\x12"),
             Some(PanelRequest::Arm {
                 mode: ArmedMode::Handtest,
-                token: TimestampTicks::from_ticks(0x1234_5678),
+                token: SystemInstant::from_ticks(0x1234_5678),
             })
         );
         assert_eq!(PanelRequest::parse(b"KEEL\x02\x04\x01"), None);

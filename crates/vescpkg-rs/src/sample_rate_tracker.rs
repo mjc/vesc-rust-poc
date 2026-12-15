@@ -3,7 +3,7 @@
 use core::num::NonZeroU32;
 use core::{error::Error, fmt};
 
-use crate::{Frequency, Ratio, SampleRate, TimestampTicks, VescSeconds};
+use crate::{Frequency, Ratio, SampleRate, SystemInstant, VescSeconds};
 
 const STABLE_TOLERANCE: f32 = 0.01;
 
@@ -121,7 +121,7 @@ pub struct SampleRateTracker {
     calibrating: bool,
     running: bool,
     last_reading: Option<SampleRate>,
-    last_reading_ticks: TimestampTicks,
+    last_reading_ticks: SystemInstant,
 }
 
 impl SampleRateTracker {
@@ -129,7 +129,7 @@ impl SampleRateTracker {
     #[must_use]
     pub const fn new(
         frequency: SampleRate,
-        now: TimestampTicks,
+        now: SystemInstant,
         policy: SampleRateTrackingPolicy,
     ) -> Self {
         Self {
@@ -145,7 +145,7 @@ impl SampleRateTracker {
     }
 
     /// Restart calibration from a known configured rate without waiting for running state.
-    pub const fn recalibrate(&mut self, frequency: SampleRate, now: TimestampTicks) {
+    pub const fn recalibrate(&mut self, frequency: SampleRate, now: SystemInstant) {
         self.frequency = frequency;
         self.last_reading = None;
         self.last_reading_ticks = now;
@@ -175,7 +175,7 @@ impl SampleRateTracker {
     pub fn check(
         &mut self,
         running: bool,
-        now: TimestampTicks,
+        now: SystemInstant,
         policy: SampleRateTrackingPolicy,
     ) -> Option<SampleRate> {
         self.time_constant = estimator_time_constant(policy.cutoff());
@@ -248,14 +248,14 @@ mod tests {
     use core::num::NonZeroU32;
 
     use super::{SampleRateTracker, SampleRateTrackingPolicy, SampleRateTrackingPolicyError};
-    use crate::{Frequency, Ratio, SampleRate, TimestampTicks, VescSeconds};
+    use crate::{Frequency, Ratio, SampleRate, SystemInstant, VescSeconds};
 
     const POLICY: SampleRateTrackingPolicy = SampleRateTrackingPolicy::DEFAULT;
 
     fn tracker() -> SampleRateTracker {
         SampleRateTracker::new(
             SampleRate::from_hertz(500.0),
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
             POLICY,
         )
     }
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(tracker.elapsed(), VescSeconds::from_seconds(0.002));
         assert_eq!(tracker.frequency(), SampleRate::from_hertz(500.0));
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(10_001), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(10_001), POLICY),
             None,
         );
     }
@@ -329,16 +329,16 @@ mod tests {
 
         // Exact 0.5s boundary (5,000 ticks at 10 kHz) is not strictly older.
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(5_000), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(5_000), POLICY),
             None,
         );
         // First stable reading records `last_reading` without reconfiguring yet.
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(5_001), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(5_001), POLICY),
             None,
         );
         let changed = tracker
-            .check(false, TimestampTicks::from_ticks(10_002), POLICY)
+            .check(false, SystemInstant::from_ticks(10_002), POLICY)
             .expect("frequency changed");
         assert!(changed.as_hertz() < 300.0);
 
@@ -348,11 +348,11 @@ mod tests {
             tracker.update(VescSeconds::from_seconds(0.002));
         }
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(15_003), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(15_003), POLICY),
             None,
         );
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(20_004), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(20_004), POLICY),
             None,
         );
     }
@@ -365,16 +365,16 @@ mod tests {
         }
 
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(20_000), POLICY),
+            tracker.check(true, SystemInstant::from_ticks(20_000), POLICY),
             None,
         );
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(25_001), POLICY),
+            tracker.check(true, SystemInstant::from_ticks(25_001), POLICY),
             None,
         );
         assert!(
             tracker
-                .check(true, TimestampTicks::from_ticks(30_002), POLICY)
+                .check(true, SystemInstant::from_ticks(30_002), POLICY)
                 .is_some()
         );
     }
@@ -384,24 +384,24 @@ mod tests {
         let mut tracker = tracker();
         // Two stable readings finish startup calibration while matching seed rate.
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(5_001), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(5_001), POLICY),
             None,
         );
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(10_002), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(10_002), POLICY),
             None,
         );
 
         tracker.recalibrate(
             SampleRate::from_hertz(250.0),
-            TimestampTicks::from_ticks(11_000),
+            SystemInstant::from_ticks(11_000),
         );
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(16_001), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(16_001), POLICY),
             None,
         );
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(21_002), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(21_002), POLICY),
             Some(SampleRate::from_hertz(250.0)),
         );
 
@@ -422,7 +422,7 @@ mod tests {
         .unwrap();
         let mut tracker = SampleRateTracker::new(
             SampleRate::from_hertz(500.0),
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
             slow_policy,
         );
 
@@ -439,24 +439,24 @@ mod tests {
 
         // Five-second settle window uses 2.5s (25,000 ticks at 10 kHz) per reading pair.
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(1), slow_policy),
+            tracker.check(true, SystemInstant::from_ticks(1), slow_policy),
             None,
         );
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(25_001), slow_policy),
+            tracker.check(true, SystemInstant::from_ticks(25_001), slow_policy),
             None,
         );
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(25_002), slow_policy),
+            tracker.check(true, SystemInstant::from_ticks(25_002), slow_policy),
             None,
         );
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(50_002), slow_policy),
+            tracker.check(true, SystemInstant::from_ticks(50_002), slow_policy),
             None,
         );
         assert!(
             tracker
-                .check(true, TimestampTicks::from_ticks(50_003), slow_policy)
+                .check(true, SystemInstant::from_ticks(50_003), slow_policy)
                 .is_some()
         );
     }
@@ -466,12 +466,12 @@ mod tests {
         for seed in [0.0, -100.0, f32::NAN] {
             let mut tracker = SampleRateTracker::new(
                 SampleRate::from_hertz(seed),
-                TimestampTicks::from_ticks(0),
+                SystemInstant::from_ticks(0),
                 POLICY,
             );
             // Before any valid sample is observed, check() stays inert.
             assert_eq!(
-                tracker.check(true, TimestampTicks::from_ticks(5_001), POLICY),
+                tracker.check(true, SystemInstant::from_ticks(5_001), POLICY),
                 None,
             );
 
@@ -480,11 +480,11 @@ mod tests {
             }
             assert!(tracker.frequency().as_hertz().is_finite());
             assert_eq!(
-                tracker.check(true, TimestampTicks::from_ticks(10_002), POLICY),
+                tracker.check(true, SystemInstant::from_ticks(10_002), POLICY),
                 None,
             );
             let adopted = tracker
-                .check(true, TimestampTicks::from_ticks(15_003), POLICY)
+                .check(true, SystemInstant::from_ticks(15_003), POLICY)
                 .expect("stable observed rate replaces invalid nominal seed");
             assert!(adopted.as_hertz().is_finite());
             assert!((adopted.as_hertz() - 500.0).abs() < 5.0);
@@ -496,7 +496,7 @@ mod tests {
         let dt_832 = VescSeconds::from_seconds(1.0 / 832.0);
         let mut tracker = SampleRateTracker::new(
             SampleRate::from_hertz(620.0),
-            TimestampTicks::from_ticks(0),
+            SystemInstant::from_ticks(0),
             POLICY,
         );
         for _ in 0..800 {
@@ -504,46 +504,46 @@ mod tests {
         }
         // Engage briefly (< 1 s) before startup calibration completes, then disengage.
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(3_000), POLICY),
+            tracker.check(true, SystemInstant::from_ticks(3_000), POLICY),
             None
         );
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(8_000), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(8_000), POLICY),
             None
         );
         // Idle calibration must still converge after two 0.5 s readings.
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(13_001), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(13_001), POLICY),
             None
         );
         let adopted = tracker
-            .check(false, TimestampTicks::from_ticks(18_002), POLICY)
+            .check(false, SystemInstant::from_ticks(18_002), POLICY)
             .expect("startup calibration should finish while idle after brief running burst");
         assert!((adopted.as_hertz() - 832.0).abs() < 5.0);
 
         // Recalibrate called while running must still complete after disengaging.
         assert_eq!(
-            tracker.check(true, TimestampTicks::from_ticks(20_000), POLICY),
+            tracker.check(true, SystemInstant::from_ticks(20_000), POLICY),
             None
         );
         tracker.recalibrate(
             SampleRate::from_hertz(400.0),
-            TimestampTicks::from_ticks(20_000),
+            SystemInstant::from_ticks(20_000),
         );
         let dt_400 = VescSeconds::from_seconds(1.0 / 400.0);
         for _ in 0..500 {
             tracker.update(dt_400);
         }
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(22_000), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(22_000), POLICY),
             None
         );
         assert_eq!(
-            tracker.check(false, TimestampTicks::from_ticks(27_001), POLICY),
+            tracker.check(false, SystemInstant::from_ticks(27_001), POLICY),
             None
         );
         let recalibrated = tracker
-            .check(false, TimestampTicks::from_ticks(32_002), POLICY)
+            .check(false, SystemInstant::from_ticks(32_002), POLICY)
             .expect("recalibration started while running should finish after disengage");
         assert!((recalibrated.as_hertz() - 400.0).abs() < 5.0);
     }

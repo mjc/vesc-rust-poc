@@ -201,7 +201,7 @@ fn can_bus_copies_status_message_six() {
     assert_eq!(status.ppm().ratio().as_ratio(), 0.5);
     assert_eq!(
         status
-            .age_at(vescpkg_rs::TimestampTicks::from_ticks(130))
+            .age_at(vescpkg_rs::SystemInstant::from_ticks(130))
             .as_ticks(),
         7
     );
@@ -230,10 +230,10 @@ fn can_status_reports_wrapping_age_and_staleness() {
         .can()
         .status(CanControllerId::new(7))
         .expect("CAN status");
-    let now = vescpkg_rs::TimestampTicks::from_ticks(130);
+    let now = vescpkg_rs::SystemInstant::from_ticks(130);
 
     assert_eq!(status.age_at(now).as_ticks(), 7);
-    assert!(status.is_stale(now, vescpkg_rs::SystemTicks::from_ticks(5)));
+    assert!(status.is_stale(now, vescpkg_rs::TickDuration::from_ticks(5)));
 }
 
 #[test]

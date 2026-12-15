@@ -31,7 +31,7 @@ fn zero_current_filter_frequency_uses_refloat_twenty_hertz_fallback() {
 
 fn handle_all_data_mode(
     state: &mut FloatOutBoyPackageState,
-    now: TimestampTicks,
+    now: SystemInstant,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     mode: u8,
 ) -> Option<Vec<u8>> {
@@ -59,7 +59,7 @@ fn handle_all_data_mode(
 
 #[test]
 fn mode2_distance_refreshes_from_motor_telemetry() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
 
     let bindings =
         FirmwareTest::new().with_trip_distance(TripDistance::new(Distance::from_meters(12.5)));
@@ -76,7 +76,7 @@ fn mode2_distance_refreshes_from_motor_telemetry() {
 
 #[test]
 fn mode2_temperatures_refresh_from_motor_telemetry() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
 
     let bindings = FirmwareTest::new().with_temperatures(
         MosfetTemperature::new(Temperature::from_degrees_celsius(37.0)),
@@ -109,7 +109,7 @@ fn motor_temperature_limit_starts_are_typed_firmware_config() {
 
 #[test]
 fn mode3_ride_totals_refresh_from_motor_telemetry() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
 
     let bindings = FirmwareTest::new().with_ride_totals(
         OdometerMeters::from_meters(123_456),
@@ -132,7 +132,7 @@ fn mode3_ride_totals_refresh_from_motor_telemetry() {
 
 #[test]
 fn fault_response_skips_mode_telemetry_refresh() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
 
     let bindings = FirmwareTest::new()
         .with_firmware_fault(FirmwareFault::Active(FirmwareFaultId::OverTemperatureFet));
@@ -145,7 +145,7 @@ fn fault_response_skips_mode_telemetry_refresh() {
 
 #[test]
 fn unknown_fault_fails_closed_without_emitting_normal_data() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
     let bindings = FirmwareTest::new().with_firmware_fault(FirmwareFault::Unknown);
     let telemetry = bindings.telemetry();
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
@@ -158,7 +158,7 @@ fn unknown_fault_fails_closed_without_emitting_normal_data() {
 
 #[test]
 fn base_all_data_does_not_refresh_distance_or_temperatures() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
 
     let bindings =
         FirmwareTest::new().with_trip_distance(TripDistance::new(Distance::from_meters(12.5)));
@@ -180,7 +180,7 @@ fn base_all_data_does_not_refresh_distance_or_temperatures() {
 
 #[test]
 fn base_battery_voltage_refreshes_from_motor_telemetry() {
-    let app_data = TimestampTicks::from_ticks(0);
+    let app_data = SystemInstant::from_ticks(0);
 
     let bindings =
         FirmwareTest::new().with_input_voltage(InputVoltage::new(Voltage::from_volts(84.2)));
@@ -254,12 +254,12 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
     state.initialize_aux_odometer(OdometerMeters::from_meters(0));
     let mut tick = crate::package::threads::prepare_float_out_boy_aux_thread_tick(
         &mut state,
-        TimestampTicks::from_ticks(5_000),
+        SystemInstant::from_ticks(5_000),
     );
     tick.run(&firmware.telemetry(), 0.5, |_| {});
     state.finish_internal_led_tick(tick);
     assert!(!state.aux_backup_due(OdometerMeters::from_meters(0)));
-    assert!(!state.aux_motor_config_refresh_due(TimestampTicks::from_ticks(5_000)));
+    assert!(!state.aux_motor_config_refresh_due(SystemInstant::from_ticks(5_000)));
     assert_eq!(
         state.motor_config.motor_current_limits.positive(),
         MotorCurrentLimit::new(Current::ZERO)
@@ -267,12 +267,12 @@ fn auxiliary_tick_refreshes_only_motor_config_after_strict_half_second() {
 
     let mut tick = crate::package::threads::prepare_float_out_boy_aux_thread_tick(
         &mut state,
-        TimestampTicks::from_ticks(5_001),
+        SystemInstant::from_ticks(5_001),
     );
     tick.run(&firmware.telemetry(), 0.501, |_| {});
     state.finish_internal_led_tick(tick);
     assert!(!state.aux_backup_due(OdometerMeters::from_meters(0)));
-    let now = TimestampTicks::from_ticks(5_001);
+    let now = SystemInstant::from_ticks(5_001);
     assert!(state.aux_motor_config_refresh_due(now));
     let config = super::snapshot_motor_config(&firmware.telemetry(), firmware.settings());
     state.finish_aux_motor_config_refresh(config, now);
@@ -339,7 +339,7 @@ fn old_firmware_flux_uses_refloat_compatibility_torque_after_config_refresh() {
 
 #[test]
 fn realtime_voltage_and_temperatures_refresh_from_motor_telemetry() {
-    let now = TimestampTicks::from_ticks(0);
+    let now = SystemInstant::from_ticks(0);
     let bindings = FirmwareTest::new().with_input_voltage_and_temperatures(
         InputVoltage::new(Voltage::from_volts(84.2)),
         MosfetTemperature::new(Temperature::from_degrees_celsius(37.0)),
@@ -373,7 +373,7 @@ fn realtime_voltage_and_temperatures_refresh_from_motor_telemetry() {
 
 #[test]
 fn darkride_traction_loss_refreshes_like_float_out_boy_loop() {
-    let now = TimestampTicks::from_ticks(1_234);
+    let now = SystemInstant::from_ticks(1_234);
     let firmware = FirmwareTest::new().with_runtime_motor(
         ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-3_000.0)),
         VehicleSpeed::new(Speed::from_meters_per_second(0.0)),
@@ -462,9 +462,9 @@ fn main_frequency_drift_reconfigures_filters_through_frequency_tracking() {
     state_250hz
         .frequency_trackers
         .main
-        .recalibrate(SampleRate::from_hertz(250.0), TimestampTicks::from_ticks(0));
-    state_250hz.check_frequency_tracking(false, TimestampTicks::from_ticks(10_001));
-    state_250hz.check_frequency_tracking(false, TimestampTicks::from_ticks(20_002));
+        .recalibrate(SampleRate::from_hertz(250.0), SystemInstant::from_ticks(0));
+    state_250hz.check_frequency_tracking(false, SystemInstant::from_ticks(10_001));
+    state_250hz.check_frequency_tracking(false, SystemInstant::from_ticks(20_002));
     state_250hz.refresh_motor_runtime_state_elapsed(&telemetry, VescSeconds::from_seconds(0.004));
 
     assert!(

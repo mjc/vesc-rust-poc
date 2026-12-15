@@ -21,13 +21,13 @@ use std::{vec, vec::Vec};
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{
     Angle, Current, FirmwareFloatSetting, ImuMahonyIntegralGain, ImuMahonyProportionalGain,
-    MahonyPitchGain, MahonyRollGain, MotorCurrent, Ratio, SYSTEM_TICK_RATE_HZ, TimestampTicks,
+    MahonyPitchGain, MahonyRollGain, MotorCurrent, Ratio, SYSTEM_TICK_RATE_HZ, SystemInstant,
 };
 
 fn persist_deferred_config_for_test(
     state: &mut FloatOutBoyPackageState,
     firmware: &FirmwareTest,
-    now: TimestampTicks,
+    now: SystemInstant,
 ) -> bool {
     let Some((stored, token)) =
         state
@@ -49,8 +49,8 @@ fn persist_deferred_config_for_test(
 #[test]
 fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() {
     let firmware = FirmwareTest::new();
-    let started = TimestampTicks::from_ticks(0);
-    let one_second = u32::try_from(SYSTEM_TICK_RATE_HZ).expect("system tick rate fits u32");
+    let started = SystemInstant::from_ticks(0);
+    let one_second = SYSTEM_TICK_RATE_HZ;
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
@@ -86,12 +86,12 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
     assert!(!persist_deferred_config_for_test(
         &mut state,
         &firmware,
-        TimestampTicks::from_ticks(one_second)
+        SystemInstant::from_ticks(one_second)
     ));
     assert!(persist_deferred_config_for_test(
         &mut state,
         &firmware,
-        TimestampTicks::from_ticks(one_second + 1)
+        SystemInstant::from_ticks(one_second + 1)
     ));
 
     let persisted = firmware
@@ -101,7 +101,7 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
     assert_eq!(state.active_config_image(), volatile);
     assert!(
         state
-            .begin_deferred_config_persistence(TimestampTicks::from_ticks(one_second + 2))
+            .begin_deferred_config_persistence(SystemInstant::from_ticks(one_second + 2))
             .is_none()
     );
 }
@@ -130,14 +130,14 @@ fn running_config_save_defers_without_eeprom_writes() {
     assert_eq!(firmware.eeprom_write_count(), 0);
     assert!(
         state
-            .begin_deferred_config_persistence(TimestampTicks::from_ticks(u32::MAX))
+            .begin_deferred_config_persistence(SystemInstant::from_ticks(u32::MAX))
             .is_none()
     );
 }
 
 #[test]
 fn eeprom_read_and_write_phases_are_mutually_exclusive() {
-    let now = TimestampTicks::from_ticks(0);
+    let now = SystemInstant::from_ticks(0);
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Disabled,
         FloatOutBoyMode::Normal,
@@ -194,7 +194,7 @@ fn flywheel_and_handtest_restore_claim_eeprom_read_lock() {
             FloatOutBoyRunState::Ready,
             FloatOutBoyMode::HandTest,
         ));
-    let mut now = || TimestampTicks::from_ticks(0);
+    let mut now = || SystemInstant::from_ticks(0);
     let mut discard = |_bytes: &[u8]| true;
     assert!(dispatch_state.dispatch_app_data_packet_with_runtime(
         &telemetry.telemetry(),
@@ -208,7 +208,7 @@ fn flywheel_and_handtest_restore_claim_eeprom_read_lock() {
 
 #[test]
 fn config_restore_is_skipped_while_an_eeprom_write_is_in_progress() {
-    let now = TimestampTicks::from_ticks(0);
+    let now = SystemInstant::from_ticks(0);
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Disabled,
         FloatOutBoyMode::Normal,
@@ -232,8 +232,8 @@ fn config_restore_is_skipped_while_an_eeprom_write_is_in_progress() {
 #[test]
 fn failed_deferred_config_waits_for_another_ride_before_retrying() {
     let firmware = FirmwareTest::new();
-    let one_second = u32::try_from(SYSTEM_TICK_RATE_HZ).expect("system tick rate fits u32");
-    let started = TimestampTicks::from_ticks(0);
+    let one_second = SYSTEM_TICK_RATE_HZ;
+    let started = SystemInstant::from_ticks(0);
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
@@ -255,17 +255,17 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
     assert!(persist_deferred_config_for_test(
         &mut state,
         &firmware,
-        TimestampTicks::from_ticks(one_second + 1)
+        SystemInstant::from_ticks(one_second + 1)
     ));
     let writes_after_failure = firmware.eeprom_write_count();
     assert!(!persist_deferred_config_for_test(
         &mut state,
         &firmware,
-        TimestampTicks::from_ticks(one_second * 10)
+        SystemInstant::from_ticks(one_second * 10)
     ));
     assert_eq!(firmware.eeprom_write_count(), writes_after_failure);
 
-    let rode_at = TimestampTicks::from_ticks(one_second * 11);
+    let rode_at = SystemInstant::from_ticks(one_second * 11);
     state.all_data_payloads = sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
@@ -278,7 +278,7 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
     assert!(persist_deferred_config_for_test(
         &mut state,
         &firmware,
-        TimestampTicks::from_ticks(one_second * 12 + 1)
+        SystemInstant::from_ticks(one_second * 12 + 1)
     ));
 
     let persisted = firmware
@@ -292,7 +292,7 @@ fn restart_before_the_safe_flush_restores_the_previous_persisted_config() {
     let firmware = FirmwareTest::new();
     let previous = FloatOutBoyConfigImage::defaults();
     assert!(firmware.with_effects(|effects| super::store_persisted_config(effects, &previous)));
-    let started = TimestampTicks::from_ticks(0);
+    let started = SystemInstant::from_ticks(0);
     let mut running = FloatOutBoyPackageState::new(sample_all_data_payloads_with_ride_state(
         FloatOutBoyRunState::Running,
         FloatOutBoyMode::Normal,
@@ -348,7 +348,7 @@ fn handle_config_command(
     packet.extend_from_slice(payload);
     state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(0),
+        &mut || SystemInstant::from_ticks(0),
         &mut |_bytes| true,
         &packet,
     )
@@ -463,7 +463,7 @@ fn main_thread_config_load_defers_configure_side_effects_like_refloat() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
 
     assert!(!state.startup_configured());
-    state.load_persisted_config_on_main_thread(TimestampTicks::from_ticks(0));
+    state.load_persisted_config_on_main_thread(SystemInstant::from_ticks(0));
 
     assert_firmware_imu_settings(&firmware, 2.0, 0.25, 0.8);
     assert!(!state.startup_configured());
@@ -757,7 +757,7 @@ fn assert_restored_runtime_state(
     saved: &FloatOutBoyConfigImage,
 ) {
     assert_eq!(&state.serialized_config, saved);
-    assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(0));
+    assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(0));
     assert_eq!(
         state.configured_mahony_gains_for_test().0,
         MahonyPitchGain::new(2.5)
@@ -782,7 +782,7 @@ fn config_save_restore_and_startup_round_trip_custom_eeprom() {
     let firmware = FirmwareTest::new();
     firmware.set_clock_ticks(42);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state.idle_ticks.restart(TimestampTicks::from_ticks(7));
+    state.idle_ticks.restart(SystemInstant::from_ticks(7));
     assert!(state.serialized_config.editor().set(
         crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
         true
@@ -859,7 +859,7 @@ fn config_save_restore_and_startup_round_trip_custom_eeprom() {
         FloatOutBoyPackageState::from_persisted_config(FloatOutBoyAllDataPayloads::default());
     assert_eq!(
         restarted.idle_ticks.started(),
-        TimestampTicks::from_ticks(42)
+        SystemInstant::from_ticks(42)
     );
     assert_eq!(restarted.serialized_config, saved);
     assert_eq!(
@@ -947,7 +947,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(1_500),
+        &mut || SystemInstant::from_ticks(1_500),
         &mut |_bytes| true,
         &packet,
     ));
@@ -955,7 +955,7 @@ fn successful_config_save_starts_led_confirmation_like_refloat() {
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(2_000),
+        &mut || SystemInstant::from_ticks(2_000),
         &mut |_bytes| true,
         &packet,
     ));
@@ -1113,7 +1113,7 @@ fn successful_lock_starts_led_confirmation_like_refloat() {
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(1_500),
+        &mut || SystemInstant::from_ticks(1_500),
         &mut |_bytes| true,
         &packet,
     ));
@@ -1766,7 +1766,7 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
     assert!(state.internal_leds.is_none());
     assert!(state.internal_led_refresh_pending);
 
-    let mut tick = state.prepare_internal_led_tick(vescpkg_rs::TimestampTicks::from_ticks(0));
+    let mut tick = state.prepare_internal_led_tick(vescpkg_rs::SystemInstant::from_ticks(0));
     tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
 

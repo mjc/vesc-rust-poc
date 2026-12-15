@@ -1,7 +1,7 @@
 //! Float Out Boy external-beeper sequencing.
 
 pub(crate) use vescpkg_rs::DigitalOutputLevel as FloatOutBoyBeeperLevel;
-use vescpkg_rs::{TimestampTicks, VescSeconds, WrappingTimer};
+use vescpkg_rs::{SystemInstant, VescSeconds, WrappingTimer};
 
 /// Source-defined alert sequences used by Float Out Boy's BMS paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +30,7 @@ pub(crate) struct FloatOutBoyBeeper {
     transitions: u8,
     period: VescSeconds,
     timer: WrappingTimer,
-    now: TimestampTicks,
+    now: SystemInstant,
     pending_level: Option<FloatOutBoyBeeperLevel>,
 }
 
@@ -46,13 +46,13 @@ impl FloatOutBoyBeeper {
             enabled,
             transitions: 0,
             period: SHORT_BEEP_PERIOD,
-            timer: WrappingTimer::started_at(TimestampTicks::from_ticks(0)),
-            now: TimestampTicks::from_ticks(0),
+            timer: WrappingTimer::started_at(SystemInstant::from_ticks(0)),
+            now: SystemInstant::from_ticks(0),
             pending_level: None,
         }
     }
 
-    pub(crate) fn sync_clock(&mut self, now: TimestampTicks) {
+    pub(crate) fn sync_clock(&mut self, now: SystemInstant) {
         self.now = now;
     }
 
@@ -91,7 +91,7 @@ impl FloatOutBoyBeeper {
         self.pending_level.take()
     }
 
-    pub(crate) fn tick_at(&mut self, now: TimestampTicks) -> Option<FloatOutBoyBeeperLevel> {
+    pub(crate) fn tick_at(&mut self, now: SystemInstant) -> Option<FloatOutBoyBeeperLevel> {
         self.now = now;
         if self.enabled && self.transitions != 0 && self.timer.older_than(now, self.period) {
             self.timer.restart(now);
@@ -109,7 +109,7 @@ impl FloatOutBoyBeeper {
     #[cfg(test)]
     pub(crate) fn tick(&mut self) -> Option<FloatOutBoyBeeperLevel> {
         const LOOP_TICKS: u32 = 100;
-        self.tick_at(TimestampTicks::from_ticks(
+        self.tick_at(SystemInstant::from_ticks(
             self.now.as_ticks().wrapping_add(LOOP_TICKS),
         ))
     }

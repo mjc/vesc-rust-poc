@@ -119,7 +119,7 @@ impl FloatOutBoyConfigTestBytes for [u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN
 
 pub(super) fn tick_float_out_boy_state_and_handle_packet(
     state: &mut FloatOutBoyPackageState,
-    now: TimestampTicks,
+    now: SystemInstant,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     imu: &impl vescpkg_rs::Imu,
     bytes: &[u8],
@@ -205,7 +205,7 @@ pub(super) fn collect_beeper_ticks(
 pub(super) fn send_app_data_reply(
     state: &mut FloatOutBoyPackageState,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
-    now: TimestampTicks,
+    now: SystemInstant,
     packet: &[u8],
 ) -> (bool, std::vec::Vec<u8>) {
     let mut reply = std::vec::Vec::new();
@@ -225,7 +225,7 @@ pub(super) fn send_app_data_reply(
 pub(super) fn dispatch_app_data_with_telemetry(
     state: &mut FloatOutBoyPackageState,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
-    now: &mut impl FnMut() -> TimestampTicks,
+    now: &mut impl FnMut() -> SystemInstant,
     on_reply: &mut impl FnMut(&[u8]) -> bool,
     packet: &[u8],
 ) -> bool {
@@ -245,14 +245,14 @@ pub(crate) trait FloatOutBoyAppDataTestExt {
     fn dispatch_app_data_packet(
         &mut self,
         telemetry: &impl vescpkg_rs::MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
+        now: &mut impl FnMut() -> SystemInstant,
         reply: &mut impl FnMut(&[u8]) -> bool,
         bytes: &[u8],
     ) -> bool;
     fn dispatch_app_data_command(
         &mut self,
         telemetry: &impl vescpkg_rs::MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
+        now: &mut impl FnMut() -> SystemInstant,
         reply: &mut impl FnMut(&[u8]) -> bool,
         command: FloatOutBoyAppDataCommand,
         payload: &[u8],
@@ -261,7 +261,7 @@ pub(crate) trait FloatOutBoyAppDataTestExt {
         &mut self,
         telemetry: &impl vescpkg_rs::MotorTelemetry,
         _imu: &impl vescpkg_rs::Imu,
-        now: &mut impl FnMut() -> TimestampTicks,
+        now: &mut impl FnMut() -> SystemInstant,
         reply: &mut impl FnMut(&[u8]) -> bool,
         bytes: &[u8],
     ) -> bool;
@@ -271,7 +271,7 @@ impl FloatOutBoyAppDataTestExt for FloatOutBoyPackageState {
     fn dispatch_app_data_packet(
         &mut self,
         telemetry: &impl vescpkg_rs::MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
+        now: &mut impl FnMut() -> SystemInstant,
         reply: &mut impl FnMut(&[u8]) -> bool,
         bytes: &[u8],
     ) -> bool {
@@ -281,7 +281,7 @@ impl FloatOutBoyAppDataTestExt for FloatOutBoyPackageState {
     fn dispatch_app_data_command(
         &mut self,
         telemetry: &impl vescpkg_rs::MotorTelemetry,
-        now: &mut impl FnMut() -> TimestampTicks,
+        now: &mut impl FnMut() -> SystemInstant,
         reply: &mut impl FnMut(&[u8]) -> bool,
         command: FloatOutBoyAppDataCommand,
         payload: &[u8],
@@ -297,7 +297,7 @@ impl FloatOutBoyAppDataTestExt for FloatOutBoyPackageState {
         &mut self,
         telemetry: &impl vescpkg_rs::MotorTelemetry,
         _imu: &impl vescpkg_rs::Imu,
-        now: &mut impl FnMut() -> TimestampTicks,
+        now: &mut impl FnMut() -> SystemInstant,
         reply: &mut impl FnMut(&[u8]) -> bool,
         bytes: &[u8],
     ) -> bool {

@@ -54,7 +54,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(0),
+        &mut || SystemInstant::from_ticks(0),
         &mut |_| true,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -77,7 +77,7 @@ fn handtest_packet_toggles_ready_mode_and_safety_config_like_float_out_boy_qml()
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(0),
+        &mut || SystemInstant::from_ticks(0),
         &mut |_| true,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -100,11 +100,11 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     ));
-    state.idle_ticks.restart(TimestampTicks::from_ticks(7));
+    state.idle_ticks.restart(SystemInstant::from_ticks(7));
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(99),
+        &mut || SystemInstant::from_ticks(99),
         &mut |_| true,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -112,11 +112,11 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
             1,
         ],
     ));
-    assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(7));
+    assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(7));
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(99),
+        &mut || SystemInstant::from_ticks(99),
         &mut |_| true,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -124,7 +124,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
             0,
         ],
     ));
-    assert_eq!(state.idle_ticks.started(), TimestampTicks::from_ticks(99));
+    assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(99));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(0),
+        &mut || SystemInstant::from_ticks(0),
         &mut |_| true,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -168,7 +168,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
     ));
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
-        &mut || TimestampTicks::from_ticks(0),
+        &mut || SystemInstant::from_ticks(0),
         &mut |_| true,
         &[
             FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -198,7 +198,7 @@ fn handtest_disable_restores_eeprom_not_the_enable_time_image_like_float_out_boy
 
 #[test]
 fn app_data_handtest_running_recenters_start_setpoint_like_float_out_boy_loop() {
-    let lifecycle = TimestampTicks::from_ticks(0);
+    let lifecycle = SystemInstant::from_ticks(0);
     let telemetry = FirmwareTest::new();
     telemetry.set_imu_ready(true);
     let imu = telemetry.imu();

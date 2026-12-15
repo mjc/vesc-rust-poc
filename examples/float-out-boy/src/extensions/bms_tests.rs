@@ -7,7 +7,7 @@ use vescpkg_rs::test_support::{FirmwareTest, TestCallbackContext};
 use vescpkg_rs::{
     BmsFaults, BmsMonitoring, BmsSample, BmsStartupGrace, BmsTemperature, BmsThresholds,
 };
-use vescpkg_rs::{LispArgs, LispValue, StatefulLbmExtension, TimestampTicks, VescSeconds, Voltage};
+use vescpkg_rs::{LispArgs, LispValue, StatefulLbmExtension, SystemInstant, VescSeconds, Voltage};
 
 fn sample() -> BmsSample {
     BmsSample::new(
@@ -120,7 +120,7 @@ fn bms_thresholds_decode_exact_generated_offsets_and_signed_temperatures() {
 fn disabled_bms_clears_every_fault_like_float_out_boy_bms_update() {
     let mut monitoring = BmsMonitoring::disabled();
     monitoring.ingest_sample(sample());
-    let faults = monitoring.refresh(TimestampTicks::from_ticks(0), thresholds());
+    let faults = monitoring.refresh(SystemInstant::from_ticks(0), thresholds());
 
     assert_eq!(faults, BmsFaults::empty());
 }
@@ -495,13 +495,13 @@ fn runtime_bms_connection_fault_uses_float_out_boy_startup_timer_boundary() {
         )
         .is_ok());
 
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(10_000));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(10_000));
     assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(60_000));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(60_000));
     assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(60_001));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(60_001));
     assert_eq!(state.bms_faults_for_test(), BmsFaults::CONNECTION);
 }
 
@@ -519,13 +519,13 @@ fn runtime_bms_sample_age_includes_time_since_last_push() {
     );
     state.record_bms_sample(fresh);
 
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(0));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(0));
     assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_001));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(50_001));
     assert_eq!(state.bms_faults_for_test(), BmsFaults::CONNECTION);
 
     state.record_bms_sample(fresh);
-    state.refresh_bms_runtime_state(TimestampTicks::from_ticks(50_002));
+    state.refresh_bms_runtime_state(SystemInstant::from_ticks(50_002));
     assert_eq!(state.bms_faults_for_test(), BmsFaults::empty());
 }

@@ -47,7 +47,6 @@ const FLOAT_OUT_BOY_MINOR_VERSION: u8 = 1;
 const FLOAT_OUT_BOY_PATCH_VERSION: u8 = 0;
 const FLOAT_OUT_BOY_BUILD_NUMBER: u8 = 0;
 const FLOAT_OUT_BOY_GIT_HASH: u32 = 0x0ef6_e99d;
-const FLOAT_OUT_BOY_SYSTEM_TICK_RATE_HZ: u32 = super::truncating_u64_to_u32(SYSTEM_TICK_RATE_HZ);
 
 const fn build_realtime_data_ids_response() -> [u8; FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN] {
     let mut bytes = [0; FLOAT_OUT_BOY_REALTIME_DATA_IDS_RESPONSE_LEN];
@@ -125,7 +124,7 @@ pub fn encode_float_out_boy_info_response(
             patch_version: FLOAT_OUT_BOY_PATCH_VERSION,
             version_suffix: FLOAT_OUT_BOY_VERSION_SUFFIX,
             git_hash: FLOAT_OUT_BOY_GIT_HASH,
-            system_tick_rate_hz: FLOAT_OUT_BOY_SYSTEM_TICK_RATE_HZ,
+            system_tick_rate_hz: SYSTEM_TICK_RATE_HZ,
             capabilities,
             extra_flags: 0,
         }

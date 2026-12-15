@@ -1,7 +1,7 @@
 use crate::config::BmsConfig;
 use crate::protocol::FloatOutBoyBeepReason;
 use vescpkg_rs::{
-    BmsFaults, BmsMonitoring, BmsPolicy, BmsSample, BmsTemperaturePolicy, TimestampTicks,
+    BmsFaults, BmsMonitoring, BmsPolicy, BmsSample, BmsTemperaturePolicy, SystemInstant,
     VescSeconds, WrappingTimer,
 };
 
@@ -39,11 +39,11 @@ impl BmsRuntimeState {
         self.monitor.ingest_sample(sample);
     }
 
-    pub(super) fn initialize_start_epoch(&mut self, now: TimestampTicks) {
+    pub(super) fn initialize_start_epoch(&mut self, now: SystemInstant) {
         self.monitor.initialize_start_epoch(now);
     }
 
-    pub(super) fn refresh(&mut self, config: BmsConfig, now: TimestampTicks) {
+    pub(super) fn refresh(&mut self, config: BmsConfig, now: SystemInstant) {
         match config {
             BmsConfig::Enabled(thresholds) => {
                 if let BmsMonitoring::Disabled = self.monitor {
@@ -70,7 +70,7 @@ impl BmsRuntimeState {
 
     pub(super) fn take_ready_alert_reason(
         &mut self,
-        system_time_ticks: TimestampTicks,
+        system_time_ticks: SystemInstant,
         disengage_ticks: WrappingTimer,
     ) -> Option<FloatOutBoyBeepReason> {
         let connection = self.faults().contains(BmsFaults::CONNECTION);
@@ -94,7 +94,7 @@ mod tests {
     use super::BmsRuntimeState;
     use crate::config::BmsConfig;
     use vescpkg_rs::{
-        BmsFaults, BmsSample, BmsTemperature, BmsThresholds, TimestampTicks, VescSeconds, Voltage,
+        BmsFaults, BmsSample, BmsTemperature, BmsThresholds, SystemInstant, VescSeconds, Voltage,
     };
 
     fn thresholds() -> BmsThresholds {
@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn disabled_monitor_clears_faults_and_enabled_config_restarts_monitoring() {
         let mut runtime = BmsRuntimeState::default();
-        let now = TimestampTicks::from_ticks(0);
+        let now = SystemInstant::from_ticks(0);
         runtime.initialize_start_epoch(now);
         runtime.record_sample(BmsSample::new(
             Voltage::from_volts(2.0),
@@ -139,7 +139,7 @@ mod tests {
         runtime.refresh(BmsConfig::Disabled, now);
         assert_eq!(runtime.faults(), BmsFaults::empty());
 
-        let restarted_at = TimestampTicks::from_ticks(1);
+        let restarted_at = SystemInstant::from_ticks(1);
         runtime.refresh(BmsConfig::Enabled(thresholds()), restarted_at);
         runtime.record_sample(sample());
         runtime.refresh(BmsConfig::Enabled(thresholds()), restarted_at);

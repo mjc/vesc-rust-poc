@@ -508,7 +508,7 @@ pub mod __wire_support {
 
 /// Capability-safe ABI inspection for loaders and host fixtures.
 pub use capabilities::FirmwareCapabilities;
-pub use clock::{FirmwareClock, TimerInstant};
+pub use clock::{FirmwareClock, HighResInstant};
 pub use data_recorder::{
     DataRecorder, DataRecorderFlags, DataRecorderProtocol, DataRecorderReply, DecimatedRecordRing,
     FirmwareDataRecorderBuffer, FirmwareDataRecorderDescriptor,
@@ -528,8 +528,8 @@ pub use vescpkg_rs_units::{
     DeciampCurrent, Distance, DistancePerEnergy, Energy, EnergyPerDistance, FluxLinkage, Frequency,
     Height, Inductance, Latitude, Longitude, MagneticFluxDensity, Percent, Power, PropulsionGain,
     PropulsionGainError, Ratio, Resistance, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2,
-    SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, TachometerSteps, Temperature,
-    TimestampTicks, Torque, VescSeconds, Voltage,
+    SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemInstant, TachometerSteps,
+    Temperature, TickDuration, Torque, VescSeconds, Voltage,
 };
 
 #[cfg(feature = "alloc")]
@@ -622,7 +622,7 @@ pub use runtime::{
 pub use sample_rate_tracker::{
     SampleRateTracker, SampleRateTrackingPolicy, SampleRateTrackingPolicyError,
 };
-pub use sample_time::{SampleFreshness, SampleTime, SampleUpdate, TimedSnapshot};
+pub use sample_time::{SampleTime, TimedSnapshot};
 pub use sync::{FirmwareMutex, FirmwareSemaphore, SemaphoreWaitOutcome};
 pub use terminal::{
     StatefulTerminalHandler, StatefulTerminalRegistration, Terminal, TerminalArgs, TerminalError,
@@ -682,8 +682,8 @@ pub mod prelude {
     pub use crate::units::{
         Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, FluxLinkage,
         Frequency, Percent, PropulsionGain, Ratio, Resistance, Rpm, STANDARD_GRAVITY_MPS2,
-        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemTicks, Temperature,
-        TimestampTicks, Torque, VescSeconds, Voltage,
+        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemInstant, Temperature,
+        TickDuration, Torque, VescSeconds, Voltage,
     };
     #[cfg(feature = "math")]
     pub use crate::{Ahrs, AxisMahony, BiquadLowPass, CentripetalAttitude};
@@ -697,13 +697,13 @@ pub mod prelude {
         FirmwareClock, FirmwareEffects, FirmwareImu, FirmwareMutex, FirmwareSemaphore,
         FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs, FromLispValue,
         GraphHandle, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
-        HapticStrengthCurve, HapticStrengthCurveError, Imu, InitializedPlot, InputsEffects,
-        IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue, MotorCommandError,
-        MotorCommandSession, MotorOutput, MotorReleaseOutcome, MotorSessionError, MotorTelemetry,
-        NvmEffects, PackageStart, PackageStartError, PackageStopDisposition, PacketWriter,
-        PersistedLoadOutcome, PersistedValue, Plot, PlotError, ReadToken, RecordingWindow,
-        RecordingWindowError, SampleFreshness, SampleRateTracker, SampleRateTrackingPolicy,
-        SampleRateTrackingPolicyError, SampleTime, SampleUpdate, SelectedGraph,
+        HapticStrengthCurve, HapticStrengthCurveError, HighResInstant, Imu, InitializedPlot,
+        InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue,
+        MotorCommandError, MotorCommandSession, MotorOutput, MotorReleaseOutcome,
+        MotorSessionError, MotorTelemetry, NvmEffects, PackageStart, PackageStartError,
+        PackageStopDisposition, PacketWriter, PersistedLoadOutcome, PersistedValue, Plot,
+        PlotError, ReadToken, RecordingWindow, RecordingWindowError, SampleRateTracker,
+        SampleRateTrackingPolicy, SampleRateTrackingPolicyError, SampleTime, SelectedGraph,
         SemaphoreWaitOutcome, ServiceStatus, SettingsMut, SpawnThreadSpec, StaleReadToken,
         StaleWriteToken, StatefulCallbackContext, StatefulCustomConfigCallback,
         StatefulLbmExtension, StatefulPackageStart, StatefulTerminalHandler,
@@ -753,7 +753,7 @@ mod tests {
     use vescpkg_rs_units::{
         AccelerationG, Angle, AngularVelocity, Current, Distance, Energy, FluxLinkage, Frequency,
         Inductance, Latitude, Longitude, Power, Ratio, Resistance, Rpm, SampleRate, SignedRatio,
-        Speed, SystemTicks, TimestampTicks, VescSeconds, Voltage,
+        Speed, SystemInstant, TickDuration, VescSeconds, Voltage,
     };
 
     use crate::types::{
@@ -1004,9 +1004,9 @@ mod tests {
 
     #[test]
     fn semantic_time_types_wrap_fugit_and_tick_units() {
-        let ticks = SystemTicks::from_ticks(25_000);
+        let ticks = TickDuration::from_ticks(25_000);
         let seconds = VescSeconds::from_seconds(2.5);
-        let timestamp = TimestampTicks::from_ticks(123_456);
+        let timestamp = SystemInstant::from_ticks(123_456);
         let remote_age = RemoteAge::new(seconds);
         let ppm_age = PpmAge::new(seconds);
 

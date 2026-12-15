@@ -70,7 +70,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn commit_handtest_restore(
         &mut self,
         loaded: &super::FloatOutBoyPersistedConfig,
-        now: vescpkg_rs::TimestampTicks,
+        now: vescpkg_rs::SystemInstant,
     ) -> bool {
         let ride_state = self.all_data_payloads.ride_state();
         if ride_state.run_state() != FloatOutBoyRunState::Ready

@@ -19,7 +19,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     session.control = ControlState::Driving {
         mode: ArmedMode::Ride,
         command: Command {
-            time: TimestampTicks::from_ticks(1024),
+            time: SystemInstant::from_ticks(1024),
             issued: Current::from_amps(2.),
         },
     };
@@ -29,13 +29,13 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     session.control = ControlState::waiting(ArmedMode::Ride);
     assert!(session.can_edit_or_read_trace());
     session.control = ControlState::Disarmed {
-        challenge: Some(WrappingTimer::started_at(TimestampTicks::from_ticks(99))),
+        challenge: Some(WrappingTimer::started_at(SystemInstant::from_ticks(99))),
     };
     assert!(!session.is_armed() && !session.is_driving() && !session.is_ride());
     assert_eq!(session.mode_code(), 0);
     assert!(session.can_edit_or_read_trace());
 
-    let stamp = vescpkg_rs::TimestampTicks::from_ticks(100);
+    let stamp = vescpkg_rs::SystemInstant::from_ticks(100);
     let mut guard = bms_guard::BmsGuard::new();
     assert_eq!(
         guard.status().availability(),
@@ -153,7 +153,7 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
         state.control = ControlState::Driving {
             mode: ArmedMode::Ride,
             command: Command {
-                time: TimestampTicks::from_ticks(0),
+                time: SystemInstant::from_ticks(0),
                 issued: Current::ZERO,
             },
         };
@@ -196,7 +196,7 @@ fn worker_starts_and_steps_when_terminal_slot_is_already_owned() {
 
 #[test]
 fn worker_ingests_bms_sample_at_firmware_clock_time() {
-    use vescpkg_rs::{BmsSample, TimestampTicks, test_support::FirmwareTest};
+    use vescpkg_rs::{BmsSample, SystemInstant, test_support::FirmwareTest};
 
     {
         let fw = FirmwareTest::new();
@@ -212,7 +212,7 @@ fn worker_ingests_bms_sample_at_firmware_clock_time() {
         let bms = worker
             .inner_mut()
             .bms
-            .refresh(TimestampTicks::from_ticks(1234));
+            .refresh(SystemInstant::from_ticks(1234));
         assert!(bms.hv_alert());
         assert!(bms.warning_active());
         assert!(package.stop());
@@ -377,7 +377,7 @@ fn worker_cannot_relabel_a_pending_preview_as_armed() {
 fn idle_decision_releases_the_live_command_once() {
     for decision in [Decision::Waiting, Decision::Ready, Decision::Settling] {
         let mut rig = Rig::engaged();
-        let now = rig.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+        let now = rig.input.acquired.wrapping_add(TickDuration::from_ticks(5));
         rig.session
             .publish(rig.session.reading.unwrap(), now, &rig.motor);
         let job = rig.worker.take(&mut rig.session, now, &rig.motor).unwrap();

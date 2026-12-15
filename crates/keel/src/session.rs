@@ -3,7 +3,7 @@ use crate::control::{
     OutputFailed,
 };
 use crate::{
-    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks,
+    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemInstant, Temperature, TickDuration,
     VescSeconds, Voltage, config_store, settings, timing, trace,
 };
 use keel_core::lifecycle::{Decision, Frame, Protection, Stop};
@@ -197,7 +197,7 @@ impl Session {
         reading: Reading,
         fault: vescpkg_rs::FirmwareFault,
         attitude: vescpkg_rs::CentripetalAttitude,
-        now: TimestampTicks,
+        now: SystemInstant,
         motor: &impl Output,
     ) {
         if self.generation != reading.config_generation {
@@ -337,11 +337,11 @@ impl Session {
         self.reset_active_state(ControlState::default());
     }
 
-    pub(crate) fn watchdog_at(&mut self, time: TimestampTicks, motor: &impl Output) {
+    pub(crate) fn watchdog_at(&mut self, time: SystemInstant, motor: &impl Output) {
         let (limit, command) = match self.control {
             ControlState::Disarmed { .. } => return,
-            ControlState::ArmedIdle { .. } => (SystemTicks::from_ticks(30), None),
-            ControlState::Driving { command, .. } => (SystemTicks::from_ticks(100), Some(command)),
+            ControlState::ArmedIdle { .. } => (TickDuration::from_ticks(30), None),
+            ControlState::Driving { command, .. } => (TickDuration::from_ticks(100), Some(command)),
         };
         self.timing.stop = if self
             .reading
@@ -357,14 +357,14 @@ impl Session {
     }
 
     #[cfg(test)]
-    pub(crate) fn publish(&mut self, reading: Reading, time: TimestampTicks, motor: &impl Output) {
+    pub(crate) fn publish(&mut self, reading: Reading, time: SystemInstant, motor: &impl Output) {
         self.publish_at(reading, time, motor);
     }
 
     pub(crate) fn publish_at(
         &mut self,
         reading: Reading,
-        time: TimestampTicks,
+        time: SystemInstant,
         motor: &impl Output,
     ) {
         if reading.config_generation != self.generation {
@@ -401,7 +401,7 @@ impl Session {
         &mut self,
         job: &Job,
         result: Decision,
-        time: TimestampTicks,
+        time: SystemInstant,
         elapsed: VescSeconds,
         diagnostics: Diagnostics,
         motor: &impl Output,
@@ -451,18 +451,18 @@ impl Session {
     fn classify_completion(
         &mut self,
         active: &ActiveJob<'_>,
-        age: SystemTicks,
+        age: TickDuration,
         protection: Protection,
     ) -> Completion {
         let current = active.count() == self.count;
         if !current {
             return Completion::Superseded;
         }
-        if age <= SystemTicks::from_ticks(15) {
+        if age <= TickDuration::from_ticks(15) {
             return Completion::Current;
         }
         if active.motion == Motion::Driving
-            && age <= SystemTicks::from_ticks(80)
+            && age <= TickDuration::from_ticks(80)
             && self.late_timing_faults < 2
         {
             self.late_timing_faults = self.late_timing_faults.saturating_add(1);
@@ -479,7 +479,7 @@ impl Session {
         &mut self,
         active: &ActiveJob<'_>,
         result: Decision,
-        time: TimestampTicks,
+        time: SystemInstant,
         motor: &impl Output,
     ) {
         let mode = active.mode;

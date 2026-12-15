@@ -5,7 +5,7 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::units::SystemTicks;
+use crate::units::TickDuration;
 
 /// Outcome of a bounded firmware semaphore wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,7 +204,7 @@ impl FirmwareSemaphore {
 
     /// Wait for at most `timeout` system ticks and report the outcome.
     #[must_use]
-    pub fn wait_timeout(&self, timeout: SystemTicks) -> SemaphoreWaitOutcome {
+    pub fn wait_timeout(&self, timeout: TickDuration) -> SemaphoreWaitOutcome {
         // SAFETY: `self.handle` is a live firmware semaphore owned by `self`.
         semaphore_wait_outcome(unsafe {
             crate::ffi::sem_wait_to(self.handle.as_ptr(), timeout.as_ticks())

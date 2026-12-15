@@ -4,7 +4,7 @@
     reason = "error variants document failures"
 )]
 
-use crate::{GnssHdop, Height, Latitude, Longitude, Speed, TimestampTicks};
+use crate::{GnssHdop, Height, Latitude, Longitude, Speed, SystemInstant};
 
 /// Failure returned by the GNSS capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,14 +19,14 @@ impl_error!(GnssError {
 });
 
 /// Owned copy of one firmware GNSS record.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GnssSnapshot {
     latitude: Latitude,
     longitude: Longitude,
     altitude: Height,
     speed: Speed,
     hdop: GnssHdop,
-    last_update: TimestampTicks,
+    last_update: SystemInstant,
     milliseconds_today: i32,
     year: i8,
     month: i8,
@@ -41,7 +41,7 @@ impl GnssSnapshot {
             altitude: Height::from_meters(data.height),
             speed: Speed::from_meters_per_second(data.speed),
             hdop: GnssHdop::from_unitless(data.hdop),
-            last_update: TimestampTicks::from_ticks(data.last_update),
+            last_update: SystemInstant::from_ticks(data.last_update),
             milliseconds_today: data.ms_today,
             year: data.yy,
             month: data.mo,
@@ -76,13 +76,13 @@ impl GnssSnapshot {
     }
     /// Return the firmware update timestamp.
     #[must_use]
-    pub const fn last_update(self) -> TimestampTicks {
+    pub const fn last_update(self) -> SystemInstant {
         self.last_update
     }
     /// Return source acquisition provenance anchored at [`Self::last_update`].
     #[must_use]
     pub const fn sample_time(self) -> crate::SampleTime {
-        crate::SampleTime::from_source(self.last_update)
+        crate::SampleTime::Acquired(self.last_update)
     }
     /// Return milliseconds since midnight in the firmware date record.
     #[must_use]

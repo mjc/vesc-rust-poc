@@ -2,10 +2,11 @@
 #![forbid(unsafe_code)]
 
 use vescpkg_rs::{
-    FinitePlotPoint, GraphHandle, InitializedPlot, Plot, PlotError, SelectedGraph, TimestampTicks,
+    FinitePlotPoint, GraphHandle, InitializedPlot, Plot, PlotError, SelectedGraph, SystemInstant,
+    TickDuration,
 };
 
-const EMIT_INTERVAL_TICKS: u32 = 500;
+const EMIT_INTERVAL: TickDuration = TickDuration::saturating_from_millis(50);
 
 /// Values streamed to the realtime plot graphs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -26,7 +27,7 @@ pub(crate) struct RtPlot {
 struct ReadyRtPlot {
     plot: InitializedPlot,
     handles: [GraphHandle; 5],
-    last_emit: Option<TimestampTicks>,
+    last_emit: Option<SystemInstant>,
 }
 
 enum RtPlotState {
@@ -54,10 +55,10 @@ impl ReadyRtPlot {
         })
     }
 
-    fn emit(&mut self, now: TimestampTicks, sample: PlotSample, sample_x: &mut f32) -> bool {
+    fn emit(&mut self, now: SystemInstant, sample: PlotSample, sample_x: &mut f32) -> bool {
         if self
             .last_emit
-            .is_some_and(|last| now.as_ticks().wrapping_sub(last.as_ticks()) < EMIT_INTERVAL_TICKS)
+            .is_some_and(|last| now.wrapping_duration_since(last) < EMIT_INTERVAL)
         {
             return false;
         }
@@ -116,7 +117,7 @@ impl RtPlot {
     }
 
     /// Emit one frame when enabled and at least 500 system ticks have elapsed.
-    pub(crate) fn emit(&mut self, plot: Plot, now: TimestampTicks, sample: PlotSample) -> bool {
+    pub(crate) fn emit(&mut self, plot: Plot, now: SystemInstant, sample: PlotSample) -> bool {
         match &mut self.state {
             RtPlotState::Disabled => false,
             RtPlotState::NeedsInit => match ReadyRtPlot::init(plot) {

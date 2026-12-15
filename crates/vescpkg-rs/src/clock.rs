@@ -1,23 +1,31 @@
 //! Firmware monotonic clock and high-resolution timer types.
 
 use crate::bindings::AppDataBindings;
-use crate::units::{TimestampTicks, VescSeconds};
+use crate::units::{SystemInstant, VescSeconds};
 
-/// Opaque high-resolution firmware timer instant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A reading of the separate high-resolution counter. The firmware supplies
+/// its conversion to seconds through [`FirmwareClock::high_res_elapsed_since`].
+///
+/// ```compile_fail
+/// use vescpkg_rs::FirmwareClock;
+/// fn mixed(clock: FirmwareClock) {
+///     clock.now().wrapping_duration_since(clock.high_res_now());
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub struct TimerInstant(u32);
+pub struct HighResInstant(u32);
 
-impl TimerInstant {
+impl HighResInstant {
     /// Construct an instant from the firmware timer's raw counter.
     #[must_use]
-    pub const fn from_raw(raw: u32) -> Self {
+    pub const fn from_ticks(raw: u32) -> Self {
         Self(raw)
     }
 
     /// Return the firmware timer counter tick value wrapped in this instant.
     #[must_use]
-    pub const fn raw_ticks(self) -> u32 {
+    pub const fn as_ticks(self) -> u32 {
         self.0
     }
 }
@@ -37,14 +45,14 @@ impl FirmwareClock {
 
     /// Return the current firmware system timestamp.
     #[must_use]
-    pub fn now(&self) -> TimestampTicks {
+    pub fn now(&self) -> SystemInstant {
         self.api.system_timestamp()
     }
 
     /// Record the current clock tick as synchronous getter read-completion provenance.
     #[must_use]
     pub fn read_completed_now(&self) -> crate::SampleTime {
-        crate::SampleTime::from_read(self.now())
+        crate::SampleTime::ReadCompleted(self.now())
     }
 
     /// Return firmware uptime in the native floating-point seconds domain.
@@ -55,20 +63,20 @@ impl FirmwareClock {
 
     /// Ask firmware for the age of a timestamp, including its rollover rules.
     #[must_use]
-    pub fn age(&self, timestamp: TimestampTicks) -> VescSeconds {
+    pub fn age(&self, timestamp: SystemInstant) -> VescSeconds {
         self.api.timestamp_age(timestamp)
     }
 
     /// Return the current high-resolution timer instant.
     #[must_use]
-    pub fn timer_now(&self) -> TimerInstant {
-        self.api.timer_now()
+    pub fn high_res_now(&self) -> HighResInstant {
+        self.api.high_res_now()
     }
 
     /// Return high-resolution elapsed time since `earlier`.
     #[must_use]
-    pub fn timer_elapsed_since(&self, earlier: TimerInstant) -> VescSeconds {
-        self.api.timer_elapsed_since(earlier)
+    pub fn high_res_elapsed_since(&self, earlier: HighResInstant) -> VescSeconds {
+        self.api.high_res_elapsed_since(earlier)
     }
 }
 
@@ -85,8 +93,8 @@ impl<B: AppDataBindings> ClockApi<B> {
     }
 
     /// Return the current firmware system time in ticks.
-    pub(crate) fn system_timestamp(&self) -> TimestampTicks {
-        TimestampTicks::from_ticks(self.bindings.system_time_ticks())
+    pub(crate) fn system_timestamp(&self) -> SystemInstant {
+        SystemInstant::from_ticks(self.bindings.system_time_ticks())
     }
 
     /// Return firmware uptime in floating-point seconds.
@@ -95,20 +103,20 @@ impl<B: AppDataBindings> ClockApi<B> {
     }
 
     /// Return firmware-computed age for a system timestamp.
-    fn timestamp_age(&self, timestamp: TimestampTicks) -> VescSeconds {
+    fn timestamp_age(&self, timestamp: SystemInstant) -> VescSeconds {
         VescSeconds::from_seconds(self.bindings.timestamp_age_seconds(timestamp.as_ticks()))
     }
 
     /// Return the current high-resolution timer instant.
-    fn timer_now(&self) -> TimerInstant {
-        TimerInstant::from_raw(self.bindings.timer_time_now())
+    fn high_res_now(&self) -> HighResInstant {
+        HighResInstant::from_ticks(self.bindings.timer_time_now())
     }
 
     /// Return high-resolution elapsed time since a timer instant.
-    fn timer_elapsed_since(&self, earlier: TimerInstant) -> VescSeconds {
+    fn high_res_elapsed_since(&self, earlier: HighResInstant) -> VescSeconds {
         VescSeconds::from_seconds(
             self.bindings
-                .timer_seconds_elapsed_since(earlier.raw_ticks()),
+                .timer_seconds_elapsed_since(earlier.as_ticks()),
         )
     }
 }

@@ -1,4 +1,4 @@
-use vescpkg_rs::prelude::{Frequency, Ratio, SampleRate, TimestampTicks};
+use vescpkg_rs::prelude::{Frequency, Ratio, SampleRate, SystemInstant};
 
 pub(super) type FrequencyTracker = vescpkg_rs::SampleRateTracker;
 
@@ -13,7 +13,7 @@ pub(super) struct FrequencyTrackers {
 
 impl Default for FrequencyTrackers {
     fn default() -> Self {
-        let epoch = TimestampTicks::from_ticks(0);
+        let epoch = SystemInstant::from_ticks(0);
         Self {
             main: FrequencyTracker::new(
                 crate::config::FLOAT_OUT_BOY_MAIN_THREAD_SAMPLE_RATE,
@@ -60,14 +60,14 @@ impl LatencyTracker {
     pub(super) fn update(
         &mut self,
         imu_ready: bool,
-        timer_now: vescpkg_rs::TimerInstant,
+        timer_now: vescpkg_rs::HighResInstant,
         dt: vescpkg_rs::VescSeconds,
     ) {
         if !imu_ready {
             self.reset();
             return;
         }
-        let now = timer_now.raw_ticks();
+        let now = timer_now.as_ticks();
         if self.first {
             self.first = false;
             self.last_stamp = now;

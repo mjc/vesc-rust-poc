@@ -14,7 +14,7 @@ impl Session {
         self.armed_mode() == Some(ArmedMode::Ride)
     }
 
-    fn challenge_token(&self) -> Option<TimestampTicks> {
+    fn challenge_token(&self) -> Option<SystemInstant> {
         match self.control {
             ControlState::Disarmed { challenge } => challenge.map(WrappingTimer::started),
             _ => None,
@@ -77,7 +77,7 @@ impl Default for Rig {
                     iq: Current::ZERO,
                     dt: VescSeconds::from_seconds(0.002),
                 },
-                acquired: TimestampTicks::from_ticks(u32::MAX - 1_500),
+                acquired: SystemInstant::from_ticks(u32::MAX - 1_500),
                 vertical: Acceleration::ZERO,
                 roll: Angle::ZERO,
                 pads: Pads::Released,
@@ -90,7 +90,10 @@ impl Default for Rig {
 }
 impl Rig {
     fn arm(&mut self) {
-        let t = self.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+        let t = self
+            .input
+            .acquired
+            .wrapping_add(TickDuration::from_ticks(5));
         let status = self
             .session
             .packet(b"KEEL\x02\x00", t, &self.motor)
@@ -104,7 +107,7 @@ impl Rig {
             self.input.acquired = self
                 .input
                 .acquired
-                .wrapping_add(SystemTicks::from_ticks(20));
+                .wrapping_add(TickDuration::from_ticks(20));
             self.input.pads = pads;
             let time = self.input.acquired;
             self.session.publish(
@@ -135,7 +138,7 @@ impl Rig {
             self.session.finish(
                 &job,
                 result,
-                time.wrapping_add(SystemTicks::from_ticks(4)),
+                time.wrapping_add(TickDuration::from_ticks(4)),
                 VescSeconds::from_seconds(0.0003),
                 Diagnostics::default(),
                 &self.motor,
@@ -152,7 +155,10 @@ impl Rig {
     }
 
     fn arm_ride(&mut self) {
-        let t = self.input.acquired.wrapping_add(SystemTicks::from_ticks(5));
+        let t = self
+            .input
+            .acquired
+            .wrapping_add(TickDuration::from_ticks(5));
         let status = self
             .session
             .packet(b"KEEL\x02\x00", t, &self.motor)

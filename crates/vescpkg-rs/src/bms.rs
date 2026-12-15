@@ -1,6 +1,6 @@
 //! Shared VESC package BMS monitoring state and threshold evaluation.
 
-use crate::{TimestampTicks, VescSeconds, Voltage, timer_older};
+use crate::{SystemInstant, VescSeconds, Voltage, timer_older};
 
 /// Integer BMS temperature used by VESC package configuration and telemetry.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -453,8 +453,8 @@ pub struct BmsMonitor {
     policy: BmsPolicy,
     sample: BmsSample,
     faults: BmsFaults,
-    start_ticks: Option<TimestampTicks>,
-    last_push_ticks: Option<TimestampTicks>,
+    start_ticks: Option<SystemInstant>,
+    last_push_ticks: Option<SystemInstant>,
     sample_stale: bool,
 }
 
@@ -485,15 +485,16 @@ impl BmsMonitor {
     }
 
     /// Set the package startup epoch used for connection-fault grace.
-    pub fn initialize_start_epoch(&mut self, now: TimestampTicks) {
+    pub fn initialize_start_epoch(&mut self, now: SystemInstant) {
         self.start_ticks = Some(now);
     }
 
     /// Refresh the fault mask from the latest sample and thresholds.
-    pub fn refresh(&mut self, thresholds: BmsThresholds, now: TimestampTicks) {
+    pub fn refresh(&mut self, thresholds: BmsThresholds, now: SystemInstant) {
         let last_push_ticks = *self.last_push_ticks.get_or_insert(now);
         let message_age = self.sample.message_age()
-            + TimestampTicks::from_ticks(now.wrapping_duration_since(last_push_ticks).as_ticks())
+            + now
+                .wrapping_duration_since(last_push_ticks)
                 .as_vesc_seconds();
         let sample = self.sample.with_message_age(message_age);
         self.sample_stale = is_age_stale(sample.message_age(), self.policy.stale_timeout());
@@ -567,14 +568,14 @@ impl BmsMonitoring {
     }
 
     /// Set the package startup epoch while monitoring is enabled.
-    pub fn initialize_start_epoch(&mut self, now: TimestampTicks) {
+    pub fn initialize_start_epoch(&mut self, now: SystemInstant) {
         if let Self::Enabled(monitor) = self {
             monitor.initialize_start_epoch(now);
         }
     }
 
     /// Refresh monitoring and return the active fault mask.
-    pub fn refresh(&mut self, now: TimestampTicks, thresholds: BmsThresholds) -> BmsFaults {
+    pub fn refresh(&mut self, now: SystemInstant, thresholds: BmsThresholds) -> BmsFaults {
         match self {
             Self::Disabled => BmsFaults::empty(),
             Self::Enabled(monitor) => {
@@ -609,7 +610,7 @@ mod tests {
         BmsFaults, BmsMonitor, BmsMonitoring, BmsPolicy, BmsPolicyError, BmsSample,
         BmsStartupGrace, BmsTemperature, BmsTemperaturePolicy, BmsThresholds, BmsThresholdsError,
     };
-    use crate::{TimestampTicks, VescSeconds, Voltage};
+    use crate::{SystemInstant, VescSeconds, Voltage};
 
     fn policy(
         startup_sample_age: VescSeconds,
@@ -686,7 +687,7 @@ mod tests {
         monitoring.enable(policy);
         monitoring.ingest_sample(sample);
         assert_eq!(
-            monitoring.refresh(TimestampTicks::from_ticks(0), thresholds),
+            monitoring.refresh(SystemInstant::from_ticks(0), thresholds),
             BmsFaults::CELL_UNDER_VOLTAGE
                 | BmsFaults::CELL_OVER_VOLTAGE
                 | BmsFaults::CELL_UNDER_TEMPERATURE
@@ -696,7 +697,7 @@ mod tests {
         );
         monitoring.disable();
         assert_eq!(
-            monitoring.refresh(TimestampTicks::from_ticks(1), thresholds),
+            monitoring.refresh(SystemInstant::from_ticks(1), thresholds),
             BmsFaults::empty()
         );
     }
@@ -732,7 +733,7 @@ mod tests {
                 temperature_policy,
             ));
             monitor.record_sample(sample);
-            monitor.refresh(thresholds, TimestampTicks::from_ticks(0));
+            monitor.refresh(thresholds, SystemInstant::from_ticks(0));
             assert_eq!(monitor.faults(), expected);
         }
     }
@@ -762,24 +763,24 @@ mod tests {
         let mut monitor = BmsMonitor::new(policy);
         assert_eq!(monitor.sample().message_age(), startup_age);
         assert_eq!(monitor.policy(), policy);
-        monitor.initialize_start_epoch(TimestampTicks::from_ticks(100));
-        monitor.refresh(thresholds, TimestampTicks::from_ticks(100));
-        monitor.refresh(thresholds, TimestampTicks::from_ticks(10_100));
+        monitor.initialize_start_epoch(SystemInstant::from_ticks(100));
+        monitor.refresh(thresholds, SystemInstant::from_ticks(100));
+        monitor.refresh(thresholds, SystemInstant::from_ticks(10_100));
         assert!(!monitor.is_sample_stale());
         assert_eq!(monitor.faults(), BmsFaults::CELL_UNDER_VOLTAGE);
-        monitor.refresh(thresholds, TimestampTicks::from_ticks(10_101));
+        monitor.refresh(thresholds, SystemInstant::from_ticks(10_101));
         assert!(monitor.is_sample_stale());
         assert_eq!(monitor.faults(), BmsFaults::empty());
 
-        monitor.refresh(thresholds, TimestampTicks::from_ticks(70_100));
+        monitor.refresh(thresholds, SystemInstant::from_ticks(70_100));
         assert_eq!(monitor.faults(), BmsFaults::empty());
-        monitor.refresh(thresholds, TimestampTicks::from_ticks(70_101));
+        monitor.refresh(thresholds, SystemInstant::from_ticks(70_101));
         assert_eq!(monitor.faults(), BmsFaults::CONNECTION);
 
         let sample =
             BmsSample::try_from_telemetry(3.9, 4.0, 20, 30, 35, 0.0).expect("finite BMS sample");
         monitor.record_sample(sample);
-        monitor.refresh(thresholds, TimestampTicks::from_ticks(70_102));
+        monitor.refresh(thresholds, SystemInstant::from_ticks(70_102));
         assert_eq!(monitor.sample(), sample);
         assert!(!monitor.is_sample_stale());
         assert_eq!(monitor.faults(), BmsFaults::empty());
@@ -912,13 +913,13 @@ mod tests {
         let mut monitoring = BmsMonitoring::Disabled;
         monitoring.ingest_sample(sample);
         assert_eq!(
-            monitoring.refresh(TimestampTicks::from_ticks(0), thresholds),
+            monitoring.refresh(SystemInstant::from_ticks(0), thresholds),
             BmsFaults::empty()
         );
         monitoring.enable(policy);
         monitoring.ingest_sample(sample);
         assert_eq!(
-            monitoring.refresh(TimestampTicks::from_ticks(0), thresholds),
+            monitoring.refresh(SystemInstant::from_ticks(0), thresholds),
             BmsFaults::CELL_UNDER_VOLTAGE
         );
         assert!(monitoring.monitor().is_some());

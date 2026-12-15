@@ -3,7 +3,7 @@
 use core::num::{NonZeroU8, NonZeroU16};
 use core::{error::Error, fmt};
 
-use crate::{SampleRate, TimestampTicks, VescSeconds};
+use crate::{SampleRate, SystemInstant, VescSeconds};
 
 mod refloat_ccm;
 
@@ -591,7 +591,7 @@ bitflags::bitflags! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordingState {
     Stopped,
-    Recording { last_timestamp: TimestampTicks },
+    Recording { last_timestamp: SystemInstant },
 }
 
 impl RecordingState {
@@ -754,7 +754,7 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
         self.records.reset();
         self.state = if self.has_capability() {
             RecordingState::Recording {
-                last_timestamp: TimestampTicks::from_ticks(0),
+                last_timestamp: SystemInstant::from_ticks(0),
             }
         } else {
             RecordingState::Stopped
@@ -781,13 +781,13 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
         let timestamp = u32::from_be_bytes(timestamp_bytes);
         let timestamp = if self.records.is_empty() {
             if timestamp == 0 { 1 } else { timestamp }
-        } else if TimestampTicks::from_ticks(timestamp).is_after(last_timestamp) {
+        } else if SystemInstant::from_ticks(timestamp).is_after(last_timestamp) {
             timestamp
         } else {
             last_timestamp.as_ticks().wrapping_add(1)
         };
         self.state = RecordingState::Recording {
-            last_timestamp: TimestampTicks::from_ticks(timestamp),
+            last_timestamp: SystemInstant::from_ticks(timestamp),
         };
         let Some(target) = sample.get_mut(..4) else {
             return false;
@@ -1049,7 +1049,7 @@ mod tests {
         assert_eq!(
             recorder.state,
             RecordingState::Recording {
-                last_timestamp: TimestampTicks::from_ticks(0)
+                last_timestamp: SystemInstant::from_ticks(0)
             }
         );
         assert!(recorder.flags().contains(DataRecorderFlags::RECORDING));
@@ -1057,7 +1057,7 @@ mod tests {
         assert_eq!(
             recorder.state,
             RecordingState::Recording {
-                last_timestamp: TimestampTicks::from_ticks(1)
+                last_timestamp: SystemInstant::from_ticks(1)
             }
         );
 
@@ -1072,7 +1072,7 @@ mod tests {
         assert_eq!(
             recorder.state,
             RecordingState::Recording {
-                last_timestamp: TimestampTicks::from_ticks(0)
+                last_timestamp: SystemInstant::from_ticks(0)
             }
         );
     }

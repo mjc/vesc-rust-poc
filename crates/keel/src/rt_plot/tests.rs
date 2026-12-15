@@ -9,18 +9,11 @@ fn starts_disabled_with_no_emission_state() {
 
 #[test]
 fn interval_uses_wrapping_ticks() {
-    let start = TimestampTicks::from_ticks(u32::MAX - 199);
-    assert!(
-        TimestampTicks::from_ticks(299)
-            .as_ticks()
-            .wrapping_sub(start.as_ticks())
-            < EMIT_INTERVAL_TICKS
-    );
+    let start = SystemInstant::from_ticks(u32::MAX - 199);
+    assert!(SystemInstant::from_ticks(299).wrapping_duration_since(start) < EMIT_INTERVAL);
     assert_eq!(
-        TimestampTicks::from_ticks(300)
-            .as_ticks()
-            .wrapping_sub(start.as_ticks()),
-        EMIT_INTERVAL_TICKS
+        SystemInstant::from_ticks(300).wrapping_duration_since(start),
+        EMIT_INTERVAL
     );
 }
 

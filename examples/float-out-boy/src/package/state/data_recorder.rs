@@ -4,7 +4,7 @@ use crate::protocol::{
     FloatOutBoyAppDataCommand, FloatOutBoyRunState, FloatOutBoyWheelSlipState,
     counted_item_ids_len, realtime_value, write_counted_item_ids,
 };
-use vescpkg_rs::{DataRecorder, RecordingWindow, SampleRate, TimestampTicks, VescMessage};
+use vescpkg_rs::{DataRecorder, RecordingWindow, SampleRate, SystemInstant, VescMessage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VescMessage)]
 #[vesc_message(prefix = [
@@ -134,7 +134,7 @@ impl FloatOutBoyPackageState {
             .configure_sample_rate(sample_rate, Some(window));
     }
 
-    pub(crate) fn sample_data_recorder(&mut self, timestamp: TimestampTicks) {
+    pub(crate) fn sample_data_recorder(&mut self, timestamp: SystemInstant) {
         let ride_state = self.all_data_payloads.ride_state();
         let flags = ride_state.setpoint_adjustment().id() << 4
             | self.all_data_payloads.footpad().state().id() << 2

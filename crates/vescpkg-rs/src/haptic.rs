@@ -3,7 +3,7 @@
 use core::num::NonZeroU32;
 use core::{error::Error, fmt};
 
-use crate::{Ratio, Speed, TimestampTicks, WrappingTimer};
+use crate::{Ratio, Speed, SystemInstant, WrappingTimer};
 
 /// Nonzero duration of one haptic on/off beat in VESC system ticks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,7 +80,7 @@ impl<T> HapticPulsePlayer<T> {
     pub const fn new() -> Self {
         Self {
             active: None,
-            timer: WrappingTimer::started_at(TimestampTicks::from_ticks(0)),
+            timer: WrappingTimer::started_at(SystemInstant::from_ticks(0)),
             is_playing: false,
             can_change_pattern: true,
         }
@@ -92,7 +92,7 @@ impl<T: Copy + Eq> HapticPulsePlayer<T> {
     pub fn update(
         &mut self,
         requested: Option<T>,
-        now: TimestampTicks,
+        now: SystemInstant,
         pattern_for: impl FnOnce(T) -> HapticPulsePattern,
     ) -> HapticPlayback<T> {
         if requested != self.active && self.can_change_pattern {
@@ -249,7 +249,7 @@ mod tests {
         HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
         HapticStrengthCurve, HapticStrengthCurveError, haptic_strength_scale,
     };
-    use crate::{Ratio, Speed, TimestampTicks};
+    use crate::{Ratio, Speed, SystemInstant};
     use core::num::NonZeroU32;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,7 +267,7 @@ mod tests {
         let mut player = HapticPulsePlayer::new();
 
         assert_eq!(
-            player.update(Some(Tone::Warning), TimestampTicks::from_ticks(0), |_| {
+            player.update(Some(Tone::Warning), SystemInstant::from_ticks(0), |_| {
                 TWO_BEATS
             }),
             HapticPlayback::Play(Tone::Warning)
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(
             player.update(
                 Some(Tone::Warning),
-                TimestampTicks::from_ticks(1_000),
+                SystemInstant::from_ticks(1_000),
                 |_| TWO_BEATS,
             ),
             HapticPlayback::Stop
@@ -283,23 +283,23 @@ mod tests {
         assert_eq!(
             player.update(
                 Some(Tone::Warning),
-                TimestampTicks::from_ticks(2_000),
+                SystemInstant::from_ticks(2_000),
                 |_| TWO_BEATS,
             ),
             HapticPlayback::Play(Tone::Warning)
         );
         assert_eq!(
-            player.update(Some(Tone::Error), TimestampTicks::from_ticks(3_000), |_| {
+            player.update(Some(Tone::Error), SystemInstant::from_ticks(3_000), |_| {
                 HapticPulsePattern::Continuous
             },),
             HapticPlayback::Play(Tone::Error)
         );
         assert_eq!(
-            player.update(None, TimestampTicks::from_ticks(3_001), |_| TWO_BEATS),
+            player.update(None, SystemInstant::from_ticks(3_001), |_| TWO_BEATS),
             HapticPlayback::Stop
         );
         assert_eq!(
-            player.update(None, TimestampTicks::from_ticks(3_002), |_| TWO_BEATS),
+            player.update(None, SystemInstant::from_ticks(3_002), |_| TWO_BEATS),
             HapticPlayback::Silent
         );
     }
@@ -308,7 +308,7 @@ mod tests {
     fn pulse_player_changes_pattern_only_at_the_source_compatible_boundary() {
         let mut player = HapticPulsePlayer::new();
         assert_eq!(
-            player.update(Some(Tone::Warning), TimestampTicks::from_ticks(0), |_| {
+            player.update(Some(Tone::Warning), SystemInstant::from_ticks(0), |_| {
                 TWO_BEATS
             }),
             HapticPlayback::Play(Tone::Warning)
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(
             player.update(
                 Some(Tone::Warning),
-                TimestampTicks::from_ticks(1_000),
+                SystemInstant::from_ticks(1_000),
                 |_| TWO_BEATS,
             ),
             HapticPlayback::Stop
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(
             player.update(
                 Some(Tone::Error),
-                TimestampTicks::from_ticks(2_000),
+                SystemInstant::from_ticks(2_000),
                 |tone| match tone {
                     Tone::Warning => TWO_BEATS,
                     Tone::Error => HapticPulsePattern::Continuous,
@@ -333,7 +333,7 @@ mod tests {
             HapticPlayback::Play(Tone::Warning)
         );
         assert_eq!(
-            player.update(Some(Tone::Error), TimestampTicks::from_ticks(2_001), |_| {
+            player.update(Some(Tone::Error), SystemInstant::from_ticks(2_001), |_| {
                 HapticPulsePattern::Continuous
             },),
             HapticPlayback::Play(Tone::Error)

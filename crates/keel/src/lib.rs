@@ -37,7 +37,7 @@ use vescpkg_rs::prelude::*;
 #[cfg(test)]
 use vescpkg_rs::{Acceleration, AngularVelocity};
 use vescpkg_rs::{
-    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemTicks, Temperature, TimestampTicks,
+    Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemInstant, Temperature, TickDuration,
     VescSeconds, Voltage, WrappingTimer,
 };
 mod bms_guard;

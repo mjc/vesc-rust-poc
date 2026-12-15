@@ -4,11 +4,11 @@ use crate::package::test_support::sample_all_data_payloads;
 use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use std::vec::Vec;
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::{SampleRate, TimestampTicks};
+use vescpkg_rs::{SampleRate, SystemInstant};
 
 fn handle(state: &mut FloatOutBoyPackageState, request: &[u8]) -> (bool, Vec<Vec<u8>>) {
     let firmware = FirmwareTest::new();
-    let mut now = || TimestampTicks::from_ticks(123);
+    let mut now = || SystemInstant::from_ticks(123);
     let mut replies = Vec::new();
     let mut reply = |bytes: &[u8]| {
         replies.push(bytes.to_vec());
@@ -76,7 +76,7 @@ fn recorder_samples_and_streams_source_wire_packets() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
-    state.sample_data_recorder(TimestampTicks::from_ticks(0x0102_0304));
+    state.sample_data_recorder(SystemInstant::from_ticks(0x0102_0304));
 
     let (_, header) = handle(
         &mut state,
@@ -179,7 +179,7 @@ fn recorder_decimation_records_only_every_nth_sample_and_start_resets_the_counte
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     for timestamp in 1..=3 {
-        state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
+        state.sample_data_recorder(SystemInstant::from_ticks(timestamp));
     }
 
     let (_, header) = handle(
@@ -192,8 +192,8 @@ fn recorder_decimation_records_only_every_nth_sample_and_start_resets_the_counte
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
-    state.sample_data_recorder(TimestampTicks::from_ticks(4));
-    state.sample_data_recorder(TimestampTicks::from_ticks(5));
+    state.sample_data_recorder(SystemInstant::from_ticks(4));
+    state.sample_data_recorder(SystemInstant::from_ticks(5));
     let (_, restarted_header) = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[2, 1]),
@@ -209,7 +209,7 @@ fn recorder_makes_duplicate_and_regressing_timestamps_strictly_increasing() {
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     for timestamp in [0, 0, 1, 1] {
-        state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
+        state.sample_data_recorder(SystemInstant::from_ticks(timestamp));
     }
 
     let (_, data) = handle(
@@ -229,10 +229,10 @@ fn recorder_triggers_and_overwrites_the_oldest_sample_like_refloat() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
     state.trigger_data_recorder(true);
     for timestamp in 1..=25 {
-        state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
+        state.sample_data_recorder(SystemInstant::from_ticks(timestamp));
     }
     state.trigger_data_recorder(false);
-    state.sample_data_recorder(TimestampTicks::from_ticks(6));
+    state.sample_data_recorder(SystemInstant::from_ticks(6));
 
     let (_, header) = handle(
         &mut state,
@@ -348,7 +348,7 @@ fn manual_stop_preserves_samples_and_manual_start_clears_them() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
-    state.sample_data_recorder(TimestampTicks::from_ticks(1));
+    state.sample_data_recorder(SystemInstant::from_ticks(1));
     let _ = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 0]),
@@ -388,7 +388,7 @@ fn empty_and_out_of_range_data_requests_match_refloat_response_policy() {
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
-    state.sample_data_recorder(TimestampTicks::from_ticks(1));
+    state.sample_data_recorder(SystemInstant::from_ticks(1));
     let (_, out_of_range) = handle(
         &mut state,
         &request(
@@ -442,7 +442,7 @@ fn data_response_paginates_at_the_refloat_send_buffer_boundary() {
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     for timestamp in 1..=24 {
-        state.sample_data_recorder(TimestampTicks::from_ticks(timestamp));
+        state.sample_data_recorder(SystemInstant::from_ticks(timestamp));
     }
 
     let (_, first_page) = handle(
@@ -505,12 +505,12 @@ fn refloat_recording_advertises_and_delivers_latency_at_every_page_offset() {
     let dt = vescpkg_rs::VescSeconds::from_seconds(0.001);
     let mut stamp = 14_000;
     for initial in [0, stamp] {
-        state.update_imu_latency(true, vescpkg_rs::TimerInstant::from_raw(initial), dt);
+        state.update_imu_latency(true, vescpkg_rs::HighResInstant::from_ticks(initial), dt);
     }
     for tick in 1..=24 {
         stamp += 28_000;
-        state.update_imu_latency(true, vescpkg_rs::TimerInstant::from_raw(stamp), dt);
-        state.sample_data_recorder(TimestampTicks::from_ticks(tick));
+        state.update_imu_latency(true, vescpkg_rs::HighResInstant::from_ticks(stamp), dt);
+        state.sample_data_recorder(SystemInstant::from_ticks(tick));
     }
     let command = FloatOutBoyAppDataCommand::DataRecordRequest;
     let (_, header) = handle(&mut state, &request(command, &[2, 1]));
@@ -544,8 +544,7 @@ fn refloat_recording_advertises_and_delivers_latency_at_every_page_offset() {
 #[test]
 fn zero_imu_sample_rate_falls_back_to_refloat_620hz_for_data_recorder() {
     let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
-    state
-        .initialize_frequency_tracking(SampleRate::from_hertz(0.0), TimestampTicks::from_ticks(10));
+    state.initialize_frequency_tracking(SampleRate::from_hertz(0.0), SystemInstant::from_ticks(10));
     let (_, replies) = handle(
         &mut state,
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 0]),
@@ -554,7 +553,7 @@ fn zero_imu_sample_rate_falls_back_to_refloat_620hz_for_data_recorder() {
     let mut expected = FloatOutBoyPackageState::new(sample_all_data_payloads());
     expected.initialize_frequency_tracking(
         SampleRate::from_hertz(620.0),
-        TimestampTicks::from_ticks(10),
+        SystemInstant::from_ticks(10),
     );
     let (_, expected_replies) = handle(
         &mut expected,

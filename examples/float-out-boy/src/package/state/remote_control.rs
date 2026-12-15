@@ -1,11 +1,11 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use vescpkg_rs::prelude::{
-    Angle, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed, TimestampTicks,
+    Angle, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed, SystemInstant,
     VescSeconds,
 };
 use vescpkg_rs::{
-    FirmwareInputs, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
-    SmoothSetpointMultiplier, TimerInstant,
+    FirmwareInputs, HighResInstant, SmoothSetpoint, SmoothSetpointConfig, SmoothSetpointDirection,
+    SmoothSetpointMultiplier,
 };
 
 const REMOTE_INPUT_TIMEOUT: VescSeconds = VescSeconds::from_seconds(0.5);
@@ -37,14 +37,14 @@ enum ControllerInputState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::package) struct ControllerInputSnapshot {
     state: ControllerInputState,
-    sampled_at: TimerInstant,
+    sampled_at: HighResInstant,
 }
 
 impl ControllerInputSnapshot {
     pub(in crate::package) fn sample(
         source: ControllerInputSource,
         inputs: FirmwareInputs,
-        sampled_at: impl FnMut() -> TimerInstant,
+        sampled_at: impl FnMut() -> HighResInstant,
     ) -> Self {
         Self::sample_with(
             source,
@@ -66,7 +66,7 @@ impl ControllerInputSnapshot {
     pub(super) fn sample_with(
         source: ControllerInputSource,
         mut read_input: impl FnMut() -> Option<(SignedRatio, VescSeconds)>,
-        mut sampled_at: impl FnMut() -> TimerInstant,
+        mut sampled_at: impl FnMut() -> HighResInstant,
     ) -> Self {
         // Anchor before the firmware age read. At long uptimes the system
         // timestamp may be derived from f32 seconds and stay unchanged over
@@ -122,7 +122,7 @@ impl ControllerInputSnapshot {
         }
     }
 
-    pub(in crate::package) const fn sampled_at(self) -> TimerInstant {
+    pub(in crate::package) const fn sampled_at(self) -> HighResInstant {
         self.sampled_at
     }
 
@@ -161,8 +161,8 @@ fn advance_remote_move_integral(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PhysicalRemoteInput {
     pub(super) raw: Option<SignedRatio>,
-    pub(super) now: TimestampTicks,
-    pub(super) disengage_epoch: TimestampTicks,
+    pub(super) now: SystemInstant,
+    pub(super) disengage_epoch: SystemInstant,
     pub(super) deadband: Ratio,
     pub(super) inverted: bool,
     pub(super) maximum_move_speed: Speed,
@@ -173,19 +173,19 @@ pub(super) struct PhysicalRemoteInput {
 pub(super) struct RemoteControlState {
     input: SignedRatio,
     tilt_setpoint: SmoothSetpoint,
-    command_epoch: Option<TimestampTicks>,
+    command_epoch: Option<SystemInstant>,
     move_target: Option<Speed>,
     move_integral: MotorTorque,
-    move_idle_epoch: Option<TimestampTicks>,
+    move_idle_epoch: Option<SystemInstant>,
 }
 
-fn move_grace_elapsed(now: TimestampTicks, disengage_epoch: TimestampTicks) -> bool {
+fn move_grace_elapsed(now: SystemInstant, disengage_epoch: SystemInstant) -> bool {
     let elapsed = now.wrapping_duration_since(disengage_epoch).as_ticks();
     i32::from_ne_bytes(elapsed.to_ne_bytes()) >= 0
         && vescpkg_rs::timer_older(now, disengage_epoch, REMOTE_COMMAND_MOVE_GRACE)
 }
 
-fn remote_command_owns_input(now: TimestampTicks, command_epoch: TimestampTicks) -> bool {
+fn remote_command_owns_input(now: SystemInstant, command_epoch: SystemInstant) -> bool {
     let elapsed = now.wrapping_duration_since(command_epoch).as_ticks();
     i32::from_ne_bytes(elapsed.to_ne_bytes()) < 0
         || !vescpkg_rs::timer_older(now, command_epoch, REMOTE_INPUT_TIMEOUT)
@@ -206,8 +206,8 @@ impl RemoteControlState {
 
     pub(super) fn handle_command(
         &mut self,
-        now: TimestampTicks,
-        disengage_epoch: TimestampTicks,
+        now: SystemInstant,
+        disengage_epoch: SystemInstant,
         maximum_move_speed: Speed,
         payload: &[u8],
     ) -> bool {
