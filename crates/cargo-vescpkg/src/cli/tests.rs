@@ -651,6 +651,24 @@ fn legacy_companion_fallback_only_accepts_unknown_top_level_commands() {
         super::legacy_dispatch_name(&unknown_top_level),
         Some(std::ffi::OsStr::new("keel-status"))
     );
+
+    for args in [
+        ["cargo-vescpkg", "help", "device", "config", "imuu"].as_slice(),
+        ["cargo-vescpkg", "help", "bogus"].as_slice(),
+    ] {
+        let args = args
+            .iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>();
+        let error = super::Cli::try_parse_from(args.iter())
+            .expect_err("invalid generated-help target is a Clap error");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+        assert_eq!(
+            super::legacy_dispatch_name(&args),
+            None,
+            "generated help must not be treated as a companion command"
+        );
+    }
 }
 
 #[test]

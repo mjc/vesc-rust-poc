@@ -509,7 +509,8 @@ fn first_subcommand_token(args: &[std::ffi::OsString]) -> Option<&std::ffi::OsSt
 
 fn legacy_dispatch_name(args: &[std::ffi::OsString]) -> Option<&std::ffi::OsStr> {
     let name = first_subcommand_token(args)?;
-    let command = <Cli as clap::CommandFactory>::command();
+    let mut command = <Cli as clap::CommandFactory>::command();
+    command.build();
     command
         .find_subcommand(name.to_str()?)
         .is_none()
