@@ -420,6 +420,56 @@ fn parse_args_builds_a_read_only_custom_config_probe() {
 }
 
 #[test]
+fn parse_args_groups_custom_config_read_and_preserves_flat_alias() {
+    let grouped = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "config",
+        "custom",
+        "read",
+        "--index",
+        "7",
+        "-o",
+        "config-7.bin",
+        "--usb",
+    ])
+    .expect("parse grouped custom config read");
+    let Command::Device(device) = grouped else {
+        panic!("expected device command");
+    };
+    let super::DeviceCommand::Config(config) = device.command else {
+        panic!("expected device config command");
+    };
+    let super::DeviceConfigCommand::Custom(custom) = config.command else {
+        panic!("expected custom config command");
+    };
+    let super::DeviceCustomConfigCommand::Read(args) = custom.command;
+    assert_eq!(args.index, 7);
+    assert_eq!(
+        args.output.as_deref(),
+        Some(std::path::Path::new("config-7.bin"))
+    );
+    let grouped_target = args.device.try_into_target();
+    assert_eq!(grouped_target, Ok(super::DeviceTarget::Usb));
+
+    let Command::CustomConfig(legacy) = parse_args([
+        "cargo-vescpkg",
+        "custom-config",
+        "--index",
+        "7",
+        "-o",
+        "config-7.bin",
+        "--usb",
+    ])
+    .expect("parse legacy custom-config command") else {
+        panic!("expected legacy CustomConfig command");
+    };
+    assert_eq!(legacy.index, args.index);
+    assert_eq!(legacy.output, args.output);
+    assert_eq!(legacy.device.try_into_target(), grouped_target);
+}
+
+#[test]
 fn custom_config_help_and_reference_describe_atomic_output_replacement() {
     let mut cli = <super::Cli as clap::CommandFactory>::command();
     cli.build();
@@ -529,7 +579,9 @@ fn parse_args_exposes_firmware_imu_under_device_config_and_keeps_legacy_name() {
     let super::DeviceCommand::Config(config) = device.command else {
         panic!("expected device config command");
     };
-    let super::DeviceConfigCommand::Imu(args) = config.command;
+    let super::DeviceConfigCommand::Imu(args) = config.command else {
+        panic!("expected device config IMU command");
+    };
     assert_eq!(args.set_live, Some(vec![0.4, 0.0, 0.1]));
     assert!(args.store);
     assert_eq!(

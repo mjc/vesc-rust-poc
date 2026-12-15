@@ -61,11 +61,12 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
 | `device message app-data` | package-specific | Send package-defined decimal bytes to the installed package app-data handler; payload meaning and side effects depend on that package |
 | `custom-app-data` | compatibility alias | Same installed-package app-data exchange as `device message app-data` |
-| `custom-config` | read-only | Fetch raw custom-config bytes (index defaults to 0); print hex or write exact bytes with `--output` |
+| `custom-config` | compatibility alias | Same raw custom-config read as `device config custom read`, retaining its existing flags |
 | `firmware-values` | read-only | Read odometer and uptime from selective setup values |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config imu` reads or updates firmware IMU settings, `device message app-data` sends package-defined bytes, and `device qml read` inspects the installed QML app |
+| `device` | device operations | Group generic firmware, config, message, and QML operations; `device config` reads IMU or raw custom-config data, `device message app-data` sends package-defined bytes, and `device qml read` inspects the installed QML app |
 | `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or request storage of the firmware app config |
+| `device config custom read` | read-only | Fetch indexed raw custom-config bytes; print hex or atomically export the exact response bytes |
 | `device qml read` | read-only | Read QML app metadata and bytes, verify decompression, and optionally dump or compare the UI |
 | `firmware-imu` | compatibility alias | Same firmware IMU config operation in the existing flat command form |
 | `lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
@@ -181,6 +182,8 @@ cargo run -p cargo-vescpkg -- firmware-values --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- motion-log --device "Floatwheel PintV" --samples 100 --output motion.csv
 cargo run -p cargo-vescpkg -- firmware-imu --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- lisp-stats --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- device config custom read --index 2 --output config-2.bin --device "Floatwheel PintV"
+cargo run -p cargo-vescpkg -- custom-config --index 2 --output config-2.bin --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- device qml read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.1.0/Float-Out-Boy-0.1.0.vescpkg --device "Floatwheel PintV"
 ```
@@ -189,7 +192,8 @@ cargo run -p cargo-vescpkg -- qml-read --vescpkg target/vescpkg/Float-Out-Boy-0.
 command. `qml-read` remains a compatibility alias with the same flags and
 behavior.
 
-`custom-config` reads the firmware response for the selected index. Without
+`device config custom read` reads the firmware response for the selected index.
+The existing `custom-config` command remains a compatibility alias. Without
 `--output`, it prints the bytes in hex; `-o, --output <PATH>` writes the
 response bytes unchanged and atomically replaces an existing destination.
 Replacement applies to the destination path itself, so a symbolic link there

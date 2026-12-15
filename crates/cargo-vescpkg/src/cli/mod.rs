@@ -123,6 +123,19 @@ struct DeviceConfigArgs {
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceConfigCommand {
     Imu(FirmwareImuArgs),
+    Custom(DeviceCustomConfigArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Args)]
+struct DeviceCustomConfigArgs {
+    #[command(subcommand)]
+    command: DeviceCustomConfigCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+enum DeviceCustomConfigCommand {
+    /// Read raw bytes from an indexed firmware custom configuration.
+    Read(CustomConfigArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Args)]
@@ -499,6 +512,9 @@ fn run_command(command: Command) -> ExitCode {
         Command::Device(command) => match command.command {
             DeviceCommand::Config(config) => match config.command {
                 DeviceConfigCommand::Imu(args) => probes::run_firmware_imu(args),
+                DeviceConfigCommand::Custom(config) => match config.command {
+                    DeviceCustomConfigCommand::Read(args) => probes::run_custom_config(args),
+                },
             },
             DeviceCommand::Message(message) => match message.command {
                 DeviceMessageCommand::AppData(args) => probes::run_custom_app_data(args),
