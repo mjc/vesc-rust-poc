@@ -879,3 +879,27 @@ fn app_data_classifier_reports_disconnect_and_marks_session_unusable() {
     assert!(session.is_unusable());
     session.disconnect().expect("close");
 }
+
+#[test]
+fn ble_disconnect_from_sync_caller_preserves_success_error_and_timeout() {
+    use crate::session::disconnect_ble;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_time()
+        .build()
+        .unwrap();
+    let handle = runtime.handle();
+    let timeout = Duration::from_secs(1);
+    disconnect_ble(handle, timeout, std::future::ready(Ok(()))).unwrap();
+    let error = disconnect_ble(
+        handle,
+        timeout,
+        std::future::ready(Err(btleplug::Error::NotConnected)),
+    )
+    .unwrap_err();
+    assert_eq!(error.step(), VescClientFailure::Disconnect);
+    assert_eq!(error.detail(), btleplug::Error::NotConnected.to_string());
+    let timeout = disconnect_ble(handle, Duration::ZERO, std::future::pending()).unwrap_err();
+    assert_eq!(timeout.step(), VescClientFailure::Disconnect);
+    assert_eq!(timeout.detail(), "timed out disconnecting BLE peripheral");
+}
