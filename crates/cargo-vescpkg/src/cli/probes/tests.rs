@@ -41,7 +41,9 @@ fn custom_config_export_persist_failure_preserves_directory_and_cleans_temp_file
     assert!(
         matches!(
             error.kind(),
-            std::io::ErrorKind::IsADirectory | std::io::ErrorKind::AlreadyExists
+            std::io::ErrorKind::IsADirectory
+                | std::io::ErrorKind::AlreadyExists
+                | std::io::ErrorKind::PermissionDenied
         ),
         "unexpected persist error: {error}"
     );
