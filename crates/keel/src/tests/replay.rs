@@ -59,9 +59,13 @@ impl<'a> Replay<'a> {
     }
 
     fn sample(&self, pressed: bool) {
-        self.fw.advance_us(2_000);
         let pad = if pressed { 2.4 } else { 0.0 };
-        self.fw.set_analog_voltages(pad, pad);
+        self.sample_pads(pad, pad);
+    }
+
+    fn sample_pads(&self, left: f32, right: f32) {
+        self.fw.advance_us(2_000);
+        self.fw.set_analog_voltages(left, right);
         assert!(self.package.dispatch_imu_read(pitch_rate_imu_sample()));
     }
 
@@ -222,7 +226,12 @@ fn live_limit_trip_releases_before_worker_and_requires_a_fresh_mount() {
         assert_eq!(fw.motor_release_count(), 1);
         assert_eq!(
             package.with_state(|s| s.control.stage()),
-            Some(IdleStage::Stopped(Stop::Limits).code())
+            Some(
+                IdleStage::Stopped(Stop::Limit(
+                    keel_core::lifecycle::RollingLimit::UnderVoltage
+                ))
+                .code()
+            )
         );
         replay.step();
         set_inputs(59.8, 25., 25.);
@@ -379,11 +388,7 @@ fn alternate_controller_cannot_exceed_output_authority() {
     replay.select_controller(Some(|_| Current::from_amps(500.0)));
     let events = replay.play_mount();
     assert!(events.iter().all(|event| event.current_count == 0));
-    assert!(
-        events
-            .iter()
-            .any(|event| event.stage == IdleStage::Stopped(Stop::Limits).code())
-    );
+    assert!(events.iter().any(|event| event.stage == 7));
     drop(replay);
     assert!(package.stop());
 }
@@ -467,4 +472,421 @@ fn firmware_brake_refreshes_timeout_and_voltage_trip_releases_before_worker() {
     assert_eq!(replay.step().stage, 7);
     assert_eq!(fw.brake_current_command_count(), 3);
     assert_eq!(fw.current_command_count(), commands);
+}
+
+fn pintv_motion(fw: &FirmwareTest, duty: f32) {
+    use vescpkg_rs::{DutyCycle, ElectricalSpeed, InputCurrent, TotalMotorCurrent, VehicleSpeed};
+    fw.set_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-10_033.)),
+        VehicleSpeed::new(Speed::from_meters_per_second(-9.28)),
+        TotalMotorCurrent::new(Current::ZERO),
+        InputCurrent::new(Current::ZERO),
+        DutyCycle::new(SignedRatio::clamped(duty)),
+    );
+}
+
+fn pintv_positive_motion(fw: &FirmwareTest, duty: f32) {
+    use vescpkg_rs::{DutyCycle, ElectricalSpeed, InputCurrent, TotalMotorCurrent, VehicleSpeed};
+    fw.set_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(10_033.)),
+        VehicleSpeed::new(Speed::from_meters_per_second(9.28)),
+        TotalMotorCurrent::new(Current::ZERO),
+        InputCurrent::new(Current::ZERO),
+        DutyCycle::new(SignedRatio::clamped(duty)),
+    );
+}
+
+fn pintv_slow_motion(fw: &FirmwareTest, duty: f32) {
+    use vescpkg_rs::{DutyCycle, ElectricalSpeed, InputCurrent, TotalMotorCurrent, VehicleSpeed};
+    fw.set_runtime_motor(
+        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(-100.)),
+        VehicleSpeed::new(Speed::from_meters_per_second(-0.1)),
+        TotalMotorCurrent::new(Current::ZERO),
+        InputCurrent::new(Current::ZERO),
+        DutyCycle::new(SignedRatio::clamped(duty)),
+    );
+}
+
+fn assert_status_contains(fw: &FirmwareTest, package: &TestPackage<Keel>, expected: &str) {
+    assert!(package.dispatch_terminal(&[c"status"]));
+    let mut buffer = [0; 256];
+    let len = fw.copy_last_log(&mut buffer);
+    let status = core::str::from_utf8(&buffer[..len]).unwrap();
+    assert!(status.contains(expected), "{status}");
+}
+
+fn trace_stop_reason(package: &TestPackage<Keel>) -> u8 {
+    let reply = package
+        .dispatch_app_data(b"KEEL\x02\x06")
+        .expect("trace summary reply");
+    let bytes = reply.as_bytes().expect("trace summary packet");
+    keel_protocol::TraceSummaryReply::decode(bytes)
+        .expect("valid trace summary")
+        .stop
+}
+
+fn assert_duty_coasting(fw: &FirmwareTest, package: &TestPackage<Keel>) {
+    assert_status_contains(fw, package, "stage=7");
+    assert_status_contains(fw, package, "last_limit=duty");
+    assert_eq!(
+        package.with_state(|session| matches!(session.control, ControlState::Coasting { .. })),
+        Some(true)
+    );
+}
+
+#[test]
+fn pintv_duty_cut_releases_drive_and_preserves_the_original_dismount_deadline() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion(&fw, -0.45);
+    for _ in 0..12 {
+        replay.sample(false);
+        assert_eq!(replay.step().stage, 4);
+    }
+    // The capture has 24 ms from the last falling edge to Limits.
+    // Duty is an injected cause because the recording lacks this field.
+    let commands = fw.current_command_count();
+    pintv_motion(&fw, -0.98);
+    replay.sample(false);
+    assert_eq!(fw.motor_release_count(), 1);
+    assert_eq!(replay.step().stage, 7);
+    assert_duty_coasting(&fw, &package);
+    pintv_motion(&fw, -0.45);
+    for _ in 13..125 {
+        replay.sample(false);
+        replay.step();
+        assert_eq!(fw.current_command_count(), commands);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 13);
+    assert_eq!(fw.brake_current_command_count(), 1);
+    assert_eq!(
+        fw.commanded_brake_current().current(),
+        Current::from_amps(6.)
+    );
+    assert_eq!(fw.current_command_count(), commands);
+}
+
+#[test]
+fn duty_still_blocking_at_dismount_deadline_does_not_brake_when_it_later_clears() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion(&fw, -0.45);
+    for _ in 0..12 {
+        replay.sample(false);
+        replay.step();
+    }
+    let commands = fw.current_command_count();
+    pintv_motion(&fw, -0.98);
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 7);
+    assert_eq!(fw.motor_release_count(), 1);
+    assert_duty_coasting(&fw, &package);
+
+    // Keep the sole rolling limit active through and beyond the deadline.
+    for _ in 0..130 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.stage, 7);
+        assert_eq!(event.current_count, commands);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+
+    pintv_motion(&fw, -0.45);
+    for _ in 0..40 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.current_count, commands);
+        assert_eq!(event.releases, 1);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+    assert_eq!(
+        trace_stop_reason(&package),
+        keel_protocol::StopReason::Duty.id()
+    );
+}
+
+#[test]
+fn positive_direction_duty_cut_coasts_without_delayed_braking() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_positive_motion(&fw, 0.45);
+    for _ in 0..12 {
+        replay.sample(false);
+        replay.step();
+    }
+    let commands = fw.current_command_count();
+    pintv_positive_motion(&fw, 0.98);
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 7);
+    assert_duty_coasting(&fw, &package);
+    for _ in 0..150 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.stage, 7);
+        assert_eq!(event.current_count, commands);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+    pintv_positive_motion(&fw, 0.45);
+    for _ in 0..40 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.current_count, commands);
+        assert_eq!(event.releases, 1);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+}
+
+#[test]
+fn duty_cut_at_the_dismount_deadline_releases_once_without_later_braking() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion(&fw, -0.45);
+    for _ in 0..125 {
+        replay.sample(false);
+        assert_eq!(replay.step().stage, 4);
+    }
+    let commands = fw.current_command_count();
+    pintv_motion(&fw, -0.98);
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 7);
+    assert_eq!(fw.motor_release_count(), 1);
+    assert_status_contains(&fw, &package, "stage=7");
+    assert_status_contains(&fw, &package, "last_limit=duty");
+    let trace_reply = package
+        .dispatch_app_data(b"KEEL\x02\x06")
+        .expect("trace request is accepted");
+    assert!(trace_reply.as_bytes().is_some());
+    pintv_motion(&fw, -0.45);
+    for _ in 0..150 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.current_count, commands);
+        assert_eq!(event.releases, 1);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+}
+
+#[test]
+fn low_speed_duty_cut_releases_once_and_never_brakes_after_speed_recovers() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_slow_motion(&fw, -0.45);
+    for _ in 0..125 {
+        replay.sample(false);
+        replay.step();
+    }
+    let commands = fw.current_command_count();
+    pintv_slow_motion(&fw, -0.98);
+    replay.sample(false);
+    let cut = replay.step();
+    assert_eq!(cut.stage, 7);
+    assert_eq!(cut.releases, 1);
+    let trace_reply = package
+        .dispatch_app_data(b"KEEL\x02\x06")
+        .expect("trace request is accepted");
+    assert!(trace_reply.as_bytes().is_some());
+    pintv_motion(&fw, -0.45);
+    for _ in 0..150 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.current_count, commands);
+        assert_eq!(event.releases, 1);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+}
+
+#[test]
+fn voltage_after_duty_cut_cancels_braking_and_recovery_does_not_restart_output() {
+    use vescpkg_rs::{MosfetTemperature, MotorTemperature, Temperature};
+
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion(&fw, -0.45);
+    for _ in 0..12 {
+        replay.sample(false);
+        replay.step();
+    }
+    let commands = fw.current_command_count();
+    pintv_motion(&fw, -0.98);
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 7);
+    assert_eq!(fw.motor_release_count(), 1);
+    assert_duty_coasting(&fw, &package);
+
+    fw.set_input_voltage_and_temperatures(
+        InputVoltage::new(Voltage::from_volts(44.)),
+        MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
+        MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
+    );
+    replay.sample(false);
+    let veto = replay.step();
+    assert_eq!(veto.current_count, commands);
+    assert_eq!(veto.releases, 1);
+    assert_eq!(fw.brake_current_command_count(), 0);
+    assert_status_contains(&fw, &package, "last_limit=under_voltage");
+    assert_eq!(
+        trace_stop_reason(&package),
+        keel_protocol::StopReason::Duty.id()
+    );
+
+    fw.set_input_voltage_and_temperatures(
+        InputVoltage::new(Voltage::from_volts(59.8)),
+        MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
+        MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
+    );
+    pintv_motion(&fw, -0.45);
+    for _ in 0..140 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.current_count, commands);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+    assert_eq!(fw.motor_release_count(), 1);
+}
+
+#[test]
+fn simultaneous_duty_and_low_voltage_stop_keeps_the_specific_voltage_cause() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion(&fw, -0.45);
+    for _ in 0..12 {
+        replay.sample(false);
+        replay.step();
+    }
+    let commands = fw.current_command_count();
+    pintv_motion(&fw, -0.98);
+    fw.set_input_voltage_and_temperatures(
+        InputVoltage::new(Voltage::from_volts(44.)),
+        vescpkg_rs::MosfetTemperature::new(Temperature::from_degrees_celsius(25.)),
+        vescpkg_rs::MotorTemperature::new(Temperature::from_degrees_celsius(25.)),
+    );
+    replay.sample(false);
+    let stopped = replay.step();
+    assert_eq!(stopped.stage, 7);
+    assert_eq!(stopped.current_count, commands);
+    assert_eq!(stopped.releases, 1);
+    assert_eq!(fw.brake_current_command_count(), 0);
+    assert_status_contains(&fw, &package, "last_limit=under_voltage");
+    assert_eq!(
+        trace_stop_reason(&package),
+        keel_protocol::StopReason::UnderVoltage.id()
+    );
+}
+
+#[test]
+fn brief_pad_pulse_starts_a_fresh_clear_pads_braking_interval() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion(&fw, -0.45);
+    for _ in 0..8 {
+        replay.sample(false);
+        replay.step();
+    }
+    replay.sample_pads(2.4, 0.0);
+    let recontact = replay.step();
+    assert_eq!(recontact.current_count, fw.current_command_count());
+    for _ in 0..11 {
+        replay.sample(false);
+        assert_eq!(replay.step().stage, 4);
+    }
+    let commands = fw.current_command_count();
+    pintv_motion(&fw, -0.98);
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 7);
+    assert_duty_coasting(&fw, &package);
+    pintv_motion(&fw, -0.45);
+    for _ in 12..125 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.current_count, commands);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 13);
+    assert_eq!(fw.brake_current_command_count(), 1);
+    assert_eq!(
+        fw.commanded_brake_current().current(),
+        Current::from_amps(6.)
+    );
+}
+
+#[test]
+fn stale_coasting_worker_cancels_pending_braking_after_later_healthy_samples() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion(&fw, -0.45);
+    for _ in 0..12 {
+        replay.sample(false);
+        replay.step();
+    }
+    let commands = fw.current_command_count();
+    pintv_motion(&fw, -0.98);
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 7);
+    assert_duty_coasting(&fw, &package);
+
+    fw.fail_semaphore_timeout();
+    fw.advance_us(10_100);
+    let stale = replay.step();
+    assert_eq!(stale.stage, 5);
+    assert_eq!(stale.current_count, commands);
+    assert_eq!(fw.brake_current_command_count(), 0);
+    pintv_motion(&fw, -0.45);
+    for _ in 0..150 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.current_count, commands);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
+}
+
+#[test]
+fn reverse_direction_during_coasting_cancels_braking_after_direction_recovers() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.mount();
+    pintv_motion(&fw, -0.45);
+    for _ in 0..12 {
+        replay.sample(false);
+        replay.step();
+    }
+    let commands = fw.current_command_count();
+    pintv_motion(&fw, -0.98);
+    replay.sample(false);
+    assert_eq!(replay.step().stage, 7);
+    assert_duty_coasting(&fw, &package);
+
+    pintv_positive_motion(&fw, 0.45);
+    replay.sample(false);
+    let reversed = replay.step();
+    assert_eq!(reversed.current_count, commands);
+    assert_eq!(fw.brake_current_command_count(), 0);
+    pintv_motion(&fw, -0.45);
+    for _ in 0..150 {
+        replay.sample(false);
+        let event = replay.step();
+        assert_eq!(event.current_count, commands);
+        assert_eq!(fw.brake_current_command_count(), 0);
+    }
 }

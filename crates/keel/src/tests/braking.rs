@@ -95,7 +95,7 @@ fn pintv_limits_trip_preempts_dismount_and_never_restarts_output() {
             .wrapping_add(TickDuration::from_ticks(tick))
             .wrapping_sub(TickDuration::from_ticks(20));
         if tick == 699 {
-            rig.input.protection = Protection::Blocked;
+            rig.input.protection = Protection::Blocked(keel_core::lifecycle::RollingLimit::Invalid);
         }
         rig.run(
             1,
@@ -118,7 +118,7 @@ fn pintv_limits_trip_preempts_dismount_and_never_restarts_output() {
         .session
         .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
         .unwrap();
-    assert_eq!(&frozen[6..8], &[1, 7]);
+    assert_eq!(&frozen[6..8], &[1, keel_protocol::StopReason::Invalid.id()]);
 }
 
 #[test]
@@ -167,7 +167,10 @@ fn rundown_revocation_is_final_until_a_fresh_mount() {
             0 => rig.input.sample.speed = Speed::ZERO,
             1 => rig.input.sample.speed = Speed::from_meters_per_second(-3.),
             2 => rig.input.protection = Protection::Unloaded,
-            3 => rig.input.protection = Protection::Blocked,
+            3 => {
+                rig.input.protection =
+                    Protection::Blocked(keel_core::lifecycle::RollingLimit::Invalid);
+            }
             4 => rig.input.roll = Angle::from_degrees(70.),
             5 => pads = Pads::One,
             6 => pads = Pads::Indeterminate,
@@ -216,4 +219,60 @@ fn failed_brake_command_releases_and_cannot_retry() {
     rig.motor.fail.set(false);
     rig.run(200, Pads::Released);
     assert_eq!(rig.motor.brakes.get(), 1);
+}
+
+#[test]
+fn contact_trace_survives_brake_authority_veto_without_a_retry() {
+    let mut rig = rolling(3.);
+    rig.run(125, Pads::Released);
+    let drives = rig.motor.calls.get();
+    rig.input.protection = Protection::Available(Bounds::parse(-5., 55.).unwrap());
+    rig.run(1, Pads::Released);
+
+    assert_eq!(rig.motor.releases.get(), 1);
+    assert_eq!(rig.motor.brakes.get(), 0);
+    assert_eq!(
+        rig.session.last_limit,
+        Some(keel_core::lifecycle::RollingLimit::BrakeAuthority)
+    );
+    let trace = rig
+        .session
+        .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
+        .unwrap();
+    assert_eq!(&trace[6..8], &[1, keel_protocol::StopReason::Contact.id()]);
+
+    rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
+    rig.run(100, Pads::Released);
+    assert_eq!(rig.motor.calls.get(), drives);
+    assert_eq!(rig.motor.releases.get(), 1);
+    assert_eq!(rig.motor.brakes.get(), 0);
+}
+
+#[test]
+fn contact_trace_survives_bms_brake_veto_without_a_retry() {
+    let mut rig = rolling(3.);
+    rig.run(125, Pads::Released);
+    let drives = rig.motor.calls.get();
+    rig.session.record_bms_sample(
+        vescpkg_rs::BmsSample::try_from_telemetry(2.5, 4.1, 20, 25, 25, 0.).unwrap(),
+    );
+    rig.run(1, Pads::Released);
+
+    assert_eq!(rig.motor.releases.get(), 1);
+    assert_eq!(rig.motor.brakes.get(), 0);
+    assert_eq!(
+        rig.session.last_limit,
+        Some(keel_core::lifecycle::RollingLimit::Bms)
+    );
+    let trace = rig
+        .session
+        .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
+        .unwrap();
+    assert_eq!(&trace[6..8], &[1, keel_protocol::StopReason::Contact.id()]);
+
+    rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
+    rig.run(100, Pads::Released);
+    assert_eq!(rig.motor.calls.get(), drives);
+    assert_eq!(rig.motor.releases.get(), 1);
+    assert_eq!(rig.motor.brakes.get(), 0);
 }

@@ -684,7 +684,7 @@ fn command_timing_and_trace_execute_in_human_and_json_modes() {
     let dir = tempdir().unwrap();
     let out_csv = dir.path().join("cmd-trace.csv");
     let mut ex = ScriptedExchange::from_replies([
-        Ok(trace_page_fixture(7, 1, 0, true, 8).to_vec()),
+        Ok(trace_page_fixture(7, 1, 0, true, keel_protocol::StopReason::Duty.id()).to_vec()),
         Ok(resume_ack(7).to_vec()),
     ]);
     let mut stdout = Vec::new();
@@ -703,9 +703,37 @@ fn command_timing_and_trace_execute_in_human_and_json_modes() {
     assert_eq!(trace_json["snapshot_id"], 7);
     assert_eq!(trace_json["count"], 1);
     assert_eq!(trace_json["stop_stage"], true);
-    assert_eq!(trace_json["stop_reason"], 8);
+    assert_eq!(
+        trace_json["stop_reason"],
+        keel_protocol::StopReason::Duty.id()
+    );
+    assert_eq!(trace_json["stop_name"], "duty");
     assert_eq!(trace_json["resumed"], true);
     assert!(out_csv.is_file());
+    let csv = std::fs::read_to_string(out_csv).unwrap();
+    assert!(csv.contains("stop_reason=43"));
+
+    let human_csv = dir.path().join("cmd-trace-human.csv");
+    let mut ex = ScriptedExchange::from_replies([Ok(trace_page_fixture(
+        9,
+        1,
+        0,
+        true,
+        keel_protocol::StopReason::Duty.id(),
+    )
+    .to_vec())]);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let cmd = parse_args([
+        "vescpkg-keel",
+        "trace",
+        "--output",
+        human_csv.to_str().unwrap(),
+    ])
+    .unwrap();
+    execute_command(&cmd, &mut ex, &mut stdout, &mut stderr).unwrap();
+    let human = String::from_utf8(stderr).unwrap();
+    assert!(human.contains("stop_reason=43 stop_name=duty"));
 }
 
 #[test]

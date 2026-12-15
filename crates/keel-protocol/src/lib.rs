@@ -17,6 +17,100 @@ pub use wire_types::{
 };
 
 vesc_protocol::wire_enum! {
+    /// Stable trace stop cause. Codes 0 through 31 retain the legacy status/stage space.
+    pub enum StopReason {
+        /// No stopped stage or stop request.
+        None = 0,
+        /// Legacy timing stop stage.
+        Timing = 5,
+        /// Legacy sensor stop stage.
+        Sensor = 6,
+        /// A legacy limit stop without a specific cause.
+        LimitsUnspecified = 7,
+        /// Legacy contact stop stage.
+        Contact = 8,
+        /// Legacy attitude stop stage.
+        Attitude = 9,
+        /// Legacy speed stop stage.
+        Speed = 10,
+        /// Legacy output failure stage.
+        OutputFailed = 11,
+        /// Invalid measurement or configuration.
+        Invalid = 32,
+        /// Firmware reported a fault.
+        Firmware = 33,
+        /// Firmware output is disabled.
+        OutputDisabled = 34,
+        /// Firmware calibration is incomplete.
+        Calibration = 35,
+        /// IMU is still initializing.
+        ImuInitializing = 36,
+        /// Acceleration is outside the supported traction window.
+        Traction = 37,
+        /// Bus voltage is below the operating window.
+        UnderVoltage = 38,
+        /// Bus voltage is above the operating window.
+        OverVoltage = 39,
+        /// Motor temperature is outside the operating window.
+        MotorTemperature = 40,
+        /// Power stage temperature is outside the operating window.
+        FetTemperature = 41,
+        /// Supply model could not establish current bounds.
+        Supply = 42,
+        /// Duty cutoff with all other interlocks satisfied.
+        Duty = 43,
+        /// Unloaded rolling state.
+        Unloaded = 44,
+        /// No usable current bounds.
+        Bounds = 45,
+        /// Requested current exceeds authorized bounds.
+        RequestedCurrent = 46,
+        /// Handtest current exceeds its authorized bounds.
+        HandtestCurrent = 47,
+        /// Braking authority is insufficient.
+        BrakeAuthority = 48,
+        /// Battery management system vetoed output.
+        Bms = 49,
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+impl StopReason {
+    /// Return the stable lowercase name used in host trace output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Timing => "timing",
+            Self::Sensor => "sensor",
+            Self::LimitsUnspecified => "limits_unspecified",
+            Self::Contact => "contact",
+            Self::Attitude => "attitude",
+            Self::Speed => "speed",
+            Self::OutputFailed => "output_failed",
+            Self::Invalid => "invalid",
+            Self::Firmware => "firmware",
+            Self::OutputDisabled => "output_disabled",
+            Self::Calibration => "calibration",
+            Self::ImuInitializing => "imu_initializing",
+            Self::Traction => "traction",
+            Self::UnderVoltage => "under_voltage",
+            Self::OverVoltage => "over_voltage",
+            Self::MotorTemperature => "motor_temperature",
+            Self::FetTemperature => "fet_temperature",
+            Self::Supply => "supply",
+            Self::Duty => "duty",
+            Self::Unloaded => "unloaded",
+            Self::Bounds => "bounds",
+            Self::RequestedCurrent => "requested_current",
+            Self::HandtestCurrent => "handtest_current",
+            Self::BrakeAuthority => "brake_authority",
+            Self::Bms => "bms",
+        }
+    }
+}
+
+vesc_protocol::wire_enum! {
     /// Valid equilibrium algorithm identifiers carried by Keel's config command.
     pub enum EquilibriumMode {
         /// Physics-based sustaining torque estimate.

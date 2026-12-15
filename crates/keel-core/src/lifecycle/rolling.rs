@@ -1,7 +1,7 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
 use super::{
-    Decision, Fixture, Frame, IMU_PERIOD, MAX_IQ, Phase, Protection, Ride, Stop, TimingOutcome,
-    ValidPads, parse_available_bounds, parse_bounded_current, parse_bounded_rate,
+    Decision, Fixture, Frame, IMU_PERIOD, MAX_IQ, Phase, Protection, Ride, RollingLimit, Stop,
+    TimingOutcome, ValidPads, parse_available_bounds, parse_bounded_current, parse_bounded_rate,
     parse_finite_acceleration, parse_finite_angle, parse_finite_speed,
 };
 use crate::balance::{Bounds, Observation};
@@ -252,6 +252,9 @@ pub struct Rolling {
 }
 
 impl Rolling {
+    /// Continuous loss of both contact zones required for a moving dismount.
+    pub const CONTACT_LOSS_HOLD: TickDuration = engagement::CONTACT_LOSS_HOLD;
+
     /// Create a rolling session with the selected equilibrium torque strategy.
     #[must_use]
     pub fn with_mode(mode: EquilibriumMode) -> Self {
@@ -343,7 +346,8 @@ impl Rolling {
     pub fn tick(&mut self, f: Frame, now: SystemInstant, margin: Ratio) -> Decision {
         let result = match f.protection {
             Protection::Unloaded => self.advance_unloaded(f, now),
-            Protection::Available(_) | Protection::Blocked => self.advance(f, now, margin),
+            Protection::Blocked(reason) => Err(Stop::Limit(reason)),
+            Protection::Available(_) => self.advance(f, now, margin),
         };
         match result {
             Ok(decision) => decision,
@@ -358,13 +362,13 @@ impl Rolling {
         match self.session.phase {
             Phase::Engaged => {}
             Phase::Locked | Phase::Releasing(_) | Phase::Ready | Phase::Settling(_) => {
-                return Err(Stop::Limits);
+                return Err(Stop::Limit(RollingLimit::Unloaded));
             }
         }
         self.validate_timing(f.acquired, f.sample.dt, now)?;
         let since = *self.unloaded_since.get_or_insert(now);
         if now.wrapping_duration_since(since) >= timing::UNLOADED_HOLD {
-            return Err(Stop::Limits);
+            return Err(Stop::Limit(RollingLimit::Unloaded));
         }
         Ok(Decision::Request(Current::ZERO))
     }
@@ -510,7 +514,7 @@ impl Rolling {
         bounds: Bounds,
     ) -> Result<UnengagedReady, Stop> {
         if !bounds.bidirectional() {
-            return Err(Stop::Limits);
+            return Err(Stop::Limit(RollingLimit::Bounds));
         }
         let rotor_speed = Speed::from_meters_per_second(
             (sample.speed.as_meters_per_second()
@@ -547,7 +551,7 @@ impl Rolling {
             RollingContact::TailDrop => return Err(Stop::Contact),
             RollingContact::Absent => {
                 let since = *self.contact_lost.get_or_insert(frame.acquired);
-                if frame.acquired.wrapping_duration_since(since) >= engagement::CONTACT_LOSS_HOLD {
+                if frame.acquired.wrapping_duration_since(since) >= Self::CONTACT_LOSS_HOLD {
                     return Err(Stop::Contact);
                 }
             }

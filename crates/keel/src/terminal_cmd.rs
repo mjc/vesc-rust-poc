@@ -17,13 +17,17 @@ enum Command {
     Usage,
 }
 
-fn parse_command(arg: Option<&CStr>, subarg: Option<&CStr>) -> Command {
-    match (arg.map(CStr::to_bytes), subarg.map(CStr::to_bytes)) {
-        (None, _) | (Some(b"status"), None) => Command::Status,
-        (Some(b"config"), None) => Command::Config,
-        (Some(b"plot"), None) => Command::Plot(None),
-        (Some(b"plot"), Some(b"on")) => Command::Plot(Some(true)),
-        (Some(b"plot"), Some(b"off")) => Command::Plot(Some(false)),
+fn parse_command(arg: Option<&CStr>, subarg: Option<&CStr>, third: Option<&CStr>) -> Command {
+    let (arg, subarg, third) = match (arg.map(CStr::to_bytes), subarg.map(CStr::to_bytes)) {
+        (Some(b"keel"), subarg) => (subarg, third.map(CStr::to_bytes), None),
+        (arg, subarg) => (arg, subarg, third.map(CStr::to_bytes)),
+    };
+    match (arg, subarg, third) {
+        (None, _, _) | (Some(b"status"), None, None) => Command::Status,
+        (Some(b"config"), None, None) => Command::Config,
+        (Some(b"plot"), None, None) => Command::Plot(None),
+        (Some(b"plot"), Some(b"on"), None) => Command::Plot(Some(true)),
+        (Some(b"plot"), Some(b"off"), None) => Command::Plot(Some(false)),
         _ => Command::Usage,
     }
 }
@@ -45,6 +49,7 @@ struct Status {
     saved_config_revision: Option<u32>,
     max_work: VescSeconds,
     max_callback: VescSeconds,
+    last_limit: Option<keel_core::lifecycle::RollingLimit>,
 }
 
 #[derive(Clone, Copy)]
@@ -65,8 +70,9 @@ impl StatefulTerminalHandler for KeelTerminal {
     fn run(ctx: &mut StatefulCallbackContext<'_, Self::State>, mut args: TerminalArgs<'_>) {
         let arg = args.next();
         let subarg = args.next();
+        let third = args.next();
         let mut log = FirmwareLog::<320>::new();
-        match parse_command(arg, subarg) {
+        match parse_command(arg, subarg, third) {
             Command::Status => {
                 let snapshot = ctx.with_state(|s| Status {
                     mode: s.mode_code(),
@@ -82,6 +88,7 @@ impl StatefulTerminalHandler for KeelTerminal {
                     saved_config_revision: s.saved_config_revision,
                     max_work: s.max_work,
                     max_callback: s.timing.max_callback,
+                    last_limit: s.last_limit,
                 });
                 let fw = ctx.firmware();
                 let telemetry = fw.telemetry();
@@ -180,7 +187,7 @@ fn format_status_line<const N: usize>(
     log.write_bytes(b" active_fault_code=");
     log.write_u8_decimal(s.active_fault_code);
     // Reserve space for the counters even with a long firmware fault name.
-    if let Some(description) = fault_desc.filter(|name| name.len() <= 36) {
+    if let Some(description) = fault_desc.filter(|name| name.len() <= 24) {
         log.write_bytes(b"(");
         log.write_bytes(description.as_bytes());
         log.write_bytes(b")");
@@ -218,6 +225,12 @@ fn format_status_line<const N: usize>(
     log.write_u32(vesc_protocol::buffer::saturating_trunc_f32_to_u32(
         s.max_callback.as_seconds() * 1e6,
     ));
+    log.write_bytes(b" last_limit=");
+    if let Some(limit) = s.last_limit {
+        log.write_bytes(limit.name());
+    } else {
+        log.write_bytes(b"none");
+    }
 }
 
 fn format_config_line<const N: usize>(log: &mut FirmwareLog<N>, c: ConfigSnapshot) {

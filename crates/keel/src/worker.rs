@@ -87,7 +87,8 @@ impl Worker {
                 _,
                 ControlState::ArmedIdle { .. }
                 | ControlState::Driving { .. }
-                | ControlState::Braking { .. },
+                | ControlState::Braking { .. }
+                | ControlState::Coasting { .. },
             ) => 3,
         };
         if state.transient_timing_faults > 2 {
@@ -98,7 +99,9 @@ impl Worker {
         if reading.frame.pads == crate::Pads::Released
             && matches!(
                 state.control,
-                ControlState::Driving { .. } | ControlState::Braking { .. }
+                ControlState::Driving { .. }
+                    | ControlState::Braking { .. }
+                    | ControlState::Coasting { .. }
             )
         {
             if let Some(sample) = state.bms_sample.take() {
@@ -108,6 +111,10 @@ impl Worker {
         }
         if let ControlState::Braking { mode, brake } = state.control {
             state.refresh_rundown(mode, brake, &reading, time, motor);
+            return None;
+        }
+        if let ControlState::Coasting { pending } = state.control {
+            state.continue_pending_dismount(pending, time, motor);
             return None;
         }
         Some(Job {
@@ -200,7 +207,9 @@ impl Worker {
             session.record_worker_metrics(observed_hz, active_fault, events);
             matches!(
                 session.control,
-                ControlState::Driving { .. } | ControlState::Braking { .. }
+                ControlState::Driving { .. }
+                    | ControlState::Braking { .. }
+                    | ControlState::Coasting { .. }
             )
             .then(|| fw.motor())
         })?;

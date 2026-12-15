@@ -217,11 +217,11 @@ fn every_rejection_requires_a_new_release() {
     for (fault, reason) in [
         (0, Stop::Timing),
         (1, Stop::Timing),
-        (2, Stop::Limits),
+        (2, Stop::Limit(RollingLimit::Invalid)),
         (3, Stop::Attitude),
         (4, Stop::Contact),
         (5, Stop::Sensor),
-        (6, Stop::Limits),
+        (6, Stop::Limit(RollingLimit::Invalid)),
         (7, Stop::Speed),
         (8, Stop::Timing),
         (9, Stop::Timing),
@@ -234,7 +234,7 @@ fn every_rejection_requires_a_new_release() {
         match fault {
             0 => bad.acquired = f.acquired,
             1 => now = now.wrapping_add(TickDuration::from_ticks(60)),
-            2 | 6 => bad.protection = Protection::Blocked,
+            2 | 6 => bad.protection = Protection::Blocked(RollingLimit::Invalid),
             3 => bad.roll = Angle::from_radians(0.5),
             4 => bad.pads = Pads::Invalid,
             5 => bad.sample.rate = AngularVelocity::from_radians_per_second(f32::NAN),
@@ -338,7 +338,7 @@ fn protection_checks_each_sensor_and_maps_direction_at_standstill() {
             ..sample_raw
         }),
     ] {
-        assert!(matches!(ok.check(bad, Speed::ZERO), Protection::Blocked));
+        assert!(matches!(ok.check(bad, Speed::ZERO), Protection::Blocked(_)));
     }
 }
 
@@ -960,7 +960,10 @@ fn unload_during_settling_requires_fresh_pad_release() {
     }
     let available = f.protection;
     f.protection = Protection::Unloaded;
-    assert_eq!(tick(&mut f), Decision::Stopped(Stop::Limits));
+    assert_eq!(
+        tick(&mut f),
+        Decision::Stopped(Stop::Limit(RollingLimit::Unloaded))
+    );
     f.protection = available;
     for _ in 0..160 {
         assert_eq!(tick(&mut f), Decision::Waiting);
@@ -991,7 +994,7 @@ fn rolling_unloaded_grace_period_does_not_disarm_until_150_ms() {
     f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(10));
     assert_eq!(
         runtime.tick(f, f.acquired, Ratio::ZERO),
-        Decision::Stopped(Stop::Limits)
+        Decision::Stopped(Stop::Limit(RollingLimit::Unloaded))
     );
 }
 
@@ -1073,7 +1076,7 @@ fn unloaded_protection_blocks_unengaged_rolling_and_preview() {
     f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(20));
     assert_eq!(
         runtime.tick(f, f.acquired, Ratio::ZERO),
-        Decision::Stopped(Stop::Limits)
+        Decision::Stopped(Stop::Limit(RollingLimit::Unloaded))
     );
 
     let mut handtest = Handtest::default();
@@ -1153,5 +1156,64 @@ fn one_sided_authority_forces_pushback_and_duty_warn_has_a_hard_cutoff() {
         crate::ride::BoardParams::pint(),
         0.70,
     );
-    assert!(matches!(blocked, Protection::Blocked));
+    assert!(matches!(blocked, Protection::Blocked(_)));
+}
+
+#[test]
+fn duty_is_reported_only_after_fault_traction_and_voltage_vetoes() {
+    let envelope = envelope(RawEnvelope {
+        drive: Current::from_amps(40.),
+        brake: Current::from_amps(30.),
+        min_voltage: Voltage::from_volts(46.),
+        max_voltage: Voltage::from_volts(63.),
+        max_motor_temp: Temperature::from_degrees_celsius(80.),
+        max_fet_temp: Temperature::from_degrees_celsius(75.),
+        max_abs_duty: 0.8,
+    });
+    let supply = supply(RawSupply {
+        discharge: Current::from_amps(20.),
+        charge: Current::from_amps(5.),
+        resistance: Resistance::from_ohms(0.04),
+    });
+    let assess = |e| {
+        envelope.assess_rolling(
+            electrical(e),
+            supply,
+            Speed::from_meters_per_second(4.),
+            crate::ride::BoardParams::pint(),
+        )
+    };
+    let base = RawElectrical {
+        volts: Voltage::from_volts(64.),
+        motor_temp: Temperature::from_degrees_celsius(30.),
+        fet_temp: Temperature::from_degrees_celsius(30.),
+        duty: 0.9,
+        traction: false,
+        firmware_fault: true,
+    };
+    assert!(matches!(assess(base), Err(RollingLimit::Firmware)));
+    assert!(matches!(
+        assess(RawElectrical {
+            firmware_fault: false,
+            ..base
+        }),
+        Err(RollingLimit::Traction)
+    ));
+    assert!(matches!(
+        assess(RawElectrical {
+            firmware_fault: false,
+            traction: true,
+            ..base
+        }),
+        Err(RollingLimit::OverVoltage)
+    ));
+    assert!(matches!(
+        assess(RawElectrical {
+            firmware_fault: false,
+            traction: true,
+            volts: Voltage::from_volts(58.),
+            ..base
+        }),
+        Err(RollingLimit::Duty(_))
+    ));
 }

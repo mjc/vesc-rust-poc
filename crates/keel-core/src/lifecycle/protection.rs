@@ -259,16 +259,153 @@ fn parse_duty_limit(duty: f32) -> Result<f32, EnvelopeError> {
     }
 }
 
-fn check_electrical_interlocks(e: Electrical) -> Option<()> {
-    if e.traction && !e.firmware_fault {
-        Some(())
-    } else {
-        None
+/// Reason a rolling frame cannot authorize motor output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RollingLimit {
+    /// Invalid measurement or configuration.
+    Invalid,
+    /// Firmware fault, disabled output or calibration incomplete.
+    Firmware,
+    /// Firmware output is explicitly disabled.
+    OutputDisabled,
+    /// Firmware calibration is incomplete.
+    Calibration,
+    /// IMU is not initialized.
+    ImuInitializing,
+    /// Acceleration outside the supported traction window.
+    Traction,
+    /// Bus voltage outside the operating window.
+    UnderVoltage,
+    /// Bus voltage is above the operating window.
+    OverVoltage,
+    /// Motor temperature outside the operating window.
+    MotorTemperature,
+    /// Power stage temperature outside the operating window.
+    FetTemperature,
+    /// Supply model could not establish current bounds.
+    Supply,
+    /// The measured authority cannot satisfy the requested envelope.
+    Bounds,
+    /// The requested current is outside available authority.
+    RequestedCurrent,
+    /// Handtest current exceeds its fixed authority.
+    HandtestCurrent,
+    /// Braking authority is unavailable.
+    BrakeAuthority,
+    /// Battery management veto.
+    Bms,
+    /// Electrically safe, low normal acceleration while unloaded.
+    Unloaded,
+    /// Duty cutoff with all other interlocks satisfied.
+    Duty(DutyCutoff),
+}
+
+/// Proof that every non-duty rolling interlock passed before the duty cutoff.
+///
+/// Callers can inspect the proof but cannot mint one:
+///
+/// ```compile_fail
+/// use keel_core::lifecycle::DutyCutoff;
+/// let _proof = DutyCutoff(());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DutyCutoff(());
+
+impl RollingLimit {
+    /// Short stable label for terminal status reporting.
+    #[must_use]
+    pub const fn name(self) -> &'static [u8] {
+        match self {
+            Self::Invalid => b"invalid",
+            Self::Firmware => b"firmware",
+            Self::OutputDisabled => b"output_disabled",
+            Self::Calibration => b"calibration",
+            Self::ImuInitializing => b"imu_initializing",
+            Self::Traction => b"traction",
+            Self::UnderVoltage => b"under_voltage",
+            Self::OverVoltage => b"over_voltage",
+            Self::MotorTemperature => b"motor_temp",
+            Self::FetTemperature => b"fet_temp",
+            Self::Supply => b"supply",
+            Self::Bounds => b"bounds",
+            Self::RequestedCurrent => b"requested_current",
+            Self::HandtestCurrent => b"handtest_current",
+            Self::BrakeAuthority => b"brake_authority",
+            Self::Bms => b"bms",
+            Self::Unloaded => b"unloaded",
+            Self::Duty(_) => b"duty",
+        }
     }
 }
 
 fn parse_finite_speed(wheel: Speed) -> Option<Speed> {
     if wheel.is_finite() { Some(wheel) } else { None }
+}
+
+struct PhaseChecked<'a> {
+    phase: Bounds,
+    envelope: &'a Envelope,
+    electrical: &'a Electrical,
+    wheel: Speed,
+}
+
+struct SupplyChecked {
+    bounds: Bounds,
+    duty: f32,
+    warn_duty: f32,
+    volts: Voltage,
+    motor_temp: Temperature,
+    fet_temp: Temperature,
+    envelope: Envelope,
+}
+
+impl PhaseChecked<'_> {
+    fn check_supply(
+        self,
+        supply: Supply,
+        params: BoardParams,
+        warn_duty: f32,
+    ) -> Result<SupplyChecked, RollingLimit> {
+        let bounds = supply
+            .limit_with_params(
+                self.phase,
+                self.electrical.volts(),
+                self.wheel.as_meters_per_second() / params.radius_m(),
+                params,
+            )
+            .ok_or(RollingLimit::Supply)?;
+        Ok(SupplyChecked {
+            bounds,
+            duty: self.electrical.duty,
+            warn_duty,
+            volts: self.electrical.volts,
+            motor_temp: self.electrical.motor_temp,
+            fet_temp: self.electrical.fet_temp,
+            envelope: *self.envelope,
+        })
+    }
+}
+
+impl SupplyChecked {
+    fn finish(self) -> Result<(Bounds, Ratio), RollingLimit> {
+        let abs_duty = check_duty_within_limit(self.duty, self.envelope.max_abs_duty)
+            .ok_or(RollingLimit::Duty(DutyCutoff(())))?;
+        let margin = Ratio::clamped(
+            duty_margin(abs_duty, self.warn_duty)
+                .min(voltage_margin(
+                    self.volts,
+                    self.envelope.min_voltage,
+                    self.envelope.max_voltage,
+                ))
+                .min(thermal_margin(
+                    self.motor_temp,
+                    self.envelope.max_motor_temp,
+                    self.fet_temp,
+                    self.envelope.max_fet_temp,
+                )),
+        );
+        Ok((self.bounds, margin))
+    }
 }
 
 fn check_voltage_window(volts: Voltage, min_v: Voltage, max_v: Voltage) -> Option<Voltage> {
@@ -426,23 +563,35 @@ impl Envelope {
     #[must_use]
     pub fn check(self, e: Electrical, wheel_speed: Speed) -> Protection {
         match self.try_check(e, wheel_speed) {
-            Some(bounds) => Protection::Available(bounds),
-            None => Protection::Blocked,
+            Ok(bounds) => Protection::Available(bounds),
+            Err(reason) => Protection::Blocked(reason),
         }
     }
 
-    fn try_check(self, e: Electrical, wheel_speed: Speed) -> Option<Bounds> {
-        check_duty_within_limit(e.duty, self.max_abs_duty)?;
-        self.phase_limits(e, wheel_speed)
+    fn try_check(self, e: Electrical, wheel_speed: Speed) -> Result<Bounds, RollingLimit> {
+        let bounds = self.phase_limits(e, wheel_speed)?;
+        check_duty_within_limit(e.duty, self.max_abs_duty).ok_or(RollingLimit::Invalid)?;
+        Ok(bounds)
     }
 
-    fn phase_limits(self, e: Electrical, wheel_speed: Speed) -> Option<Bounds> {
-        check_electrical_interlocks(e)?;
-        let wheel_speed = parse_finite_speed(wheel_speed)?;
-        check_voltage_window(e.volts, self.min_voltage, self.max_voltage)?;
-        check_temp_window(e.motor_temp, self.max_motor_temp)?;
-        check_temp_window(e.fet_temp, self.max_fet_temp)?;
-        Some(self.directional_phase_bounds(wheel_speed))
+    fn phase_limits(self, e: Electrical, wheel_speed: Speed) -> Result<Bounds, RollingLimit> {
+        if e.firmware_fault {
+            return Err(RollingLimit::Firmware);
+        }
+        if !e.traction {
+            return Err(RollingLimit::Traction);
+        }
+        let wheel_speed = parse_finite_speed(wheel_speed).ok_or(RollingLimit::Invalid)?;
+        if e.volts <= self.min_voltage {
+            return Err(RollingLimit::UnderVoltage);
+        }
+        if e.volts >= self.max_voltage {
+            return Err(RollingLimit::OverVoltage);
+        }
+        check_temp_window(e.motor_temp, self.max_motor_temp)
+            .ok_or(RollingLimit::MotorTemperature)?;
+        check_temp_window(e.fet_temp, self.max_fet_temp).ok_or(RollingLimit::FetTemperature)?;
+        Ok(self.directional_phase_bounds(wheel_speed))
     }
 
     fn directional_phase_bounds(self, wheel_speed: Speed) -> Bounds {
@@ -704,12 +853,30 @@ impl Envelope {
         wheel: Speed,
         params: BoardParams,
     ) -> (Protection, Ratio) {
+        match self.assess_rolling(e, supply, wheel, params) {
+            Ok((bounds, margin)) => (Protection::Available(bounds), margin),
+            Err(reason) => (Protection::Blocked(reason), Ratio::ZERO),
+        }
+    }
+
+    /// Compute the same rolling envelope while preserving the first hard veto.
+    ///
+    /// # Errors
+    /// Returns the blocking interlock. A duty cutoff is reported only after
+    /// the independent electrical, traction and supply checks succeed.
+    pub fn assess_rolling(
+        self,
+        e: Electrical,
+        supply: Supply,
+        wheel: Speed,
+        params: BoardParams,
+    ) -> Result<(Bounds, Ratio), RollingLimit> {
         let warn_duty = if self.max_abs_duty > DEFAULT_WARN_DUTY {
             DEFAULT_WARN_DUTY
         } else {
             (self.max_abs_duty - WARN_DUTY_HEADROOM).max(MIN_WARN_DUTY)
         };
-        self.rolling_with_warn(e, supply, wheel, params, warn_duty)
+        self.rolling_authority(e, supply, wheel, params, warn_duty)
     }
 
     /// Compute rolling authority with an explicit duty warning threshold.
@@ -723,8 +890,8 @@ impl Envelope {
         warn_abs_duty: f32,
     ) -> (Protection, Ratio) {
         match self.rolling_authority(e, supply, wheel, params, warn_abs_duty) {
-            Some((bounds, margin)) => (Protection::Available(bounds), margin),
-            None => (Protection::Blocked, Ratio::ZERO),
+            Ok((bounds, margin)) => (Protection::Available(bounds), margin),
+            Err(reason) => (Protection::Blocked(reason), Ratio::ZERO),
         }
     }
 
@@ -735,27 +902,15 @@ impl Envelope {
         wheel: Speed,
         params: BoardParams,
         warn_abs_duty: f32,
-    ) -> Option<(Bounds, Ratio)> {
-        let abs_duty = check_duty_within_limit(e.duty, self.max_abs_duty)?;
-        let warn_duty = parse_warn_abs_duty(warn_abs_duty, self.max_abs_duty)?;
-        let phase = self.phase_limits(e, wheel)?;
-        let bounds = supply.limit_with_params(
-            phase,
-            e.volts(),
-            wheel.as_meters_per_second() / params.radius_m(),
-            params,
-        )?;
-        // Fade over the final 10 duty points, 2 V or 5 °C before warning.
-        let margin = Ratio::clamped(
-            duty_margin(abs_duty, warn_duty)
-                .min(voltage_margin(e.volts, self.min_voltage, self.max_voltage))
-                .min(thermal_margin(
-                    e.motor_temp,
-                    self.max_motor_temp,
-                    e.fet_temp,
-                    self.max_fet_temp,
-                )),
-        );
-        Some((bounds, margin))
+    ) -> Result<(Bounds, Ratio), RollingLimit> {
+        let warn_duty =
+            parse_warn_abs_duty(warn_abs_duty, self.max_abs_duty).ok_or(RollingLimit::Invalid)?;
+        let checked = PhaseChecked {
+            phase: self.phase_limits(e, wheel)?,
+            envelope: &self,
+            electrical: &e,
+            wheel,
+        };
+        checked.check_supply(supply, params, warn_duty)?.finish()
     }
 }

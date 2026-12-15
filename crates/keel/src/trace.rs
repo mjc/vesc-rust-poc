@@ -3,6 +3,7 @@
 use super::wire::{TraceRow, TraceSummaryReply};
 use super::{Current, PackageStartError, Reading, SystemInstant};
 use alloc::vec::Vec;
+use keel_core::lifecycle::RollingLimit;
 use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
 use vescpkg_rs::{FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
 
@@ -65,6 +66,29 @@ impl FixedRecordStorage for Storage {
 }
 
 const ROW_BYTES: usize = 24;
+
+pub(crate) const fn limit_code(reason: RollingLimit) -> u8 {
+    match reason {
+        RollingLimit::Invalid => keel_protocol::StopReason::Invalid.id(),
+        RollingLimit::Firmware => keel_protocol::StopReason::Firmware.id(),
+        RollingLimit::OutputDisabled => keel_protocol::StopReason::OutputDisabled.id(),
+        RollingLimit::Calibration => keel_protocol::StopReason::Calibration.id(),
+        RollingLimit::ImuInitializing => keel_protocol::StopReason::ImuInitializing.id(),
+        RollingLimit::Traction => keel_protocol::StopReason::Traction.id(),
+        RollingLimit::UnderVoltage => keel_protocol::StopReason::UnderVoltage.id(),
+        RollingLimit::OverVoltage => keel_protocol::StopReason::OverVoltage.id(),
+        RollingLimit::MotorTemperature => keel_protocol::StopReason::MotorTemperature.id(),
+        RollingLimit::FetTemperature => keel_protocol::StopReason::FetTemperature.id(),
+        RollingLimit::Supply => keel_protocol::StopReason::Supply.id(),
+        RollingLimit::Duty(_) => keel_protocol::StopReason::Duty.id(),
+        RollingLimit::Unloaded => keel_protocol::StopReason::Unloaded.id(),
+        RollingLimit::Bounds => keel_protocol::StopReason::Bounds.id(),
+        RollingLimit::RequestedCurrent => keel_protocol::StopReason::RequestedCurrent.id(),
+        RollingLimit::HandtestCurrent => keel_protocol::StopReason::HandtestCurrent.id(),
+        RollingLimit::BrakeAuthority => keel_protocol::StopReason::BrakeAuthority.id(),
+        RollingLimit::Bms => keel_protocol::StopReason::Bms.id(),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TraceRequest {
@@ -254,6 +278,66 @@ impl Trace {
         match self.state {
             CaptureState::Capturing => None,
             CaptureState::Frozen { id, .. } => Some(id),
+        }
+    }
+}
+
+#[cfg(test)]
+mod limit_code_tests {
+    use super::*;
+
+    #[test]
+    fn specific_limits_map_to_the_protocol_trace_codes() {
+        for (limit, expected) in [
+            (RollingLimit::Invalid, keel_protocol::StopReason::Invalid),
+            (RollingLimit::Firmware, keel_protocol::StopReason::Firmware),
+            (
+                RollingLimit::OutputDisabled,
+                keel_protocol::StopReason::OutputDisabled,
+            ),
+            (
+                RollingLimit::Calibration,
+                keel_protocol::StopReason::Calibration,
+            ),
+            (
+                RollingLimit::ImuInitializing,
+                keel_protocol::StopReason::ImuInitializing,
+            ),
+            (RollingLimit::Traction, keel_protocol::StopReason::Traction),
+            (
+                RollingLimit::UnderVoltage,
+                keel_protocol::StopReason::UnderVoltage,
+            ),
+            (
+                RollingLimit::OverVoltage,
+                keel_protocol::StopReason::OverVoltage,
+            ),
+            (
+                RollingLimit::MotorTemperature,
+                keel_protocol::StopReason::MotorTemperature,
+            ),
+            (
+                RollingLimit::FetTemperature,
+                keel_protocol::StopReason::FetTemperature,
+            ),
+            (RollingLimit::Supply, keel_protocol::StopReason::Supply),
+            (RollingLimit::Unloaded, keel_protocol::StopReason::Unloaded),
+            (RollingLimit::Bounds, keel_protocol::StopReason::Bounds),
+            (
+                RollingLimit::RequestedCurrent,
+                keel_protocol::StopReason::RequestedCurrent,
+            ),
+            (
+                RollingLimit::HandtestCurrent,
+                keel_protocol::StopReason::HandtestCurrent,
+            ),
+            (
+                RollingLimit::BrakeAuthority,
+                keel_protocol::StopReason::BrakeAuthority,
+            ),
+            (RollingLimit::Bms, keel_protocol::StopReason::Bms),
+        ] {
+            assert_eq!(limit_code(limit), expected.id());
         }
     }
 }

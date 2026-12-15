@@ -279,7 +279,8 @@ fn ride_fault_stops_release_the_motor() {
                 assert_eq!(rig.session.control.stage(), 9);
             }
             1 => {
-                rig.input.protection = Protection::Blocked;
+                rig.input.protection =
+                    Protection::Blocked(keel_core::lifecycle::RollingLimit::Invalid);
                 rig.run(1, Pads::Both);
                 assert_eq!(rig.session.control.stage(), 7);
             }

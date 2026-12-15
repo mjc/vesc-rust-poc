@@ -1,5 +1,5 @@
 use super::{Current, HANDTEST_CURRENT, Job, Protection, SystemInstant};
-use keel_core::lifecycle::Stop;
+use keel_core::lifecycle::{RollingLimit, Stop};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ArmedMode {
@@ -54,6 +54,9 @@ pub(super) enum ControlState {
         mode: ArmedMode,
         brake: crate::braking::Rundown,
     },
+    Coasting {
+        pending: crate::braking::PendingDismount,
+    },
 }
 
 impl Default for ControlState {
@@ -76,13 +79,17 @@ impl ControlState {
             Self::ArmedIdle { mode, .. }
             | Self::Driving { mode, .. }
             | Self::Braking { mode, .. } => Some(mode),
+            Self::Coasting { .. } => Some(ArmedMode::Ride),
         }
     }
 
     pub(super) const fn command(self) -> Option<Command> {
         match self {
             Self::Driving { command, .. } => Some(command),
-            Self::ArmedIdle { .. } | Self::Braking { .. } | Self::Disarmed { .. } => None,
+            Self::ArmedIdle { .. }
+            | Self::Braking { .. }
+            | Self::Coasting { .. }
+            | Self::Disarmed { .. } => None,
         }
     }
 
@@ -97,6 +104,7 @@ impl ControlState {
             Self::ArmedIdle { stage, .. } => stage.code(),
             Self::Driving { .. } => 4,
             Self::Braking { .. } => 13,
+            Self::Coasting { .. } => 7,
         }
     }
 
@@ -107,7 +115,8 @@ impl ControlState {
                 ..
             }
             | Self::Driving { .. }
-            | Self::Braking { .. } => PanelAccess::Busy,
+            | Self::Braking { .. }
+            | Self::Coasting { .. } => PanelAccess::Busy,
             Self::Disarmed { .. } | Self::ArmedIdle { .. } => PanelAccess::Available,
         }
     }
@@ -126,7 +135,7 @@ impl IdleStage {
             Self::Settling => 3,
             Self::Stopped(Stop::Timing) => 5,
             Self::Stopped(Stop::Sensor) => 6,
-            Self::Stopped(Stop::Limits) => 7,
+            Self::Stopped(Stop::Limit(_)) => 7,
             Self::Stopped(Stop::Contact) => 8,
             Self::Stopped(Stop::Attitude) => 9,
             Self::Stopped(Stop::Speed) => 10,
@@ -181,14 +190,18 @@ impl ActiveJob<'_> {
 
     pub(super) fn authorize(&self, requested: Current) -> Result<AuthorizedCurrent, Stop> {
         match self.job.frame.protection {
-            Protection::Available(bounds)
-                if (bounds.low_current()..=bounds.high_current()).contains(&requested) => {}
+            Protection::Available(bounds) => {
+                if !(bounds.low_current()..=bounds.high_current()).contains(&requested) {
+                    return Err(Stop::Limit(RollingLimit::RequestedCurrent));
+                }
+            }
             Protection::Unloaded if requested == Current::ZERO => {}
-            _ => return Err(Stop::Limits),
+            Protection::Unloaded => return Err(Stop::Limit(RollingLimit::Unloaded)),
+            Protection::Blocked(reason) => return Err(Stop::Limit(reason)),
         }
         match self.mode {
             ArmedMode::Handtest if !(-HANDTEST_CURRENT..=HANDTEST_CURRENT).contains(&requested) => {
-                Err(Stop::Limits)
+                Err(Stop::Limit(RollingLimit::HandtestCurrent))
             }
             ArmedMode::Handtest | ArmedMode::Ride => Ok(AuthorizedCurrent(requested)),
         }

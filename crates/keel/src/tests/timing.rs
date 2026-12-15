@@ -170,7 +170,8 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
                 s.packet(b"KEEL\x02\x03", t, &rig.motor).unwrap();
             }
             2 => {
-                rig.input.protection = Protection::Blocked;
+                rig.input.protection =
+                    Protection::Blocked(keel_core::lifecycle::RollingLimit::Invalid);
                 rig.run(1, Pads::Both);
             }
             3 => {

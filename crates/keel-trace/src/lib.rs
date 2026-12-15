@@ -53,6 +53,26 @@ pub struct TraceSnapshot {
     pub rows: Vec<DecodedTraceRow>,
 }
 
+impl TraceSnapshot {
+    /// Return the stable human-readable name for a known stop reason.
+    #[must_use]
+    pub fn stop_name(&self) -> &'static str {
+        if self.stopped && self.stop_reason == keel_protocol::StopReason::None.id() {
+            "disarmed"
+        } else {
+            stop_reason_name(self.stop_reason)
+        }
+    }
+}
+
+/// Return the stable name for a trace stop-reason code, or `unknown` for an
+/// unrecognized legacy code.
+#[must_use]
+pub fn stop_reason_name(code: u8) -> &'static str {
+    keel_protocol::StopReason::from_wire_id(code)
+        .map_or("unknown", keel_protocol::StopReason::as_str)
+}
+
 /// A trace CSV was malformed or declared an unsupported recording version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceCsvError(String);
@@ -287,7 +307,7 @@ pub fn write_trace_csv(
     writeln!(
         out,
         "# snapshot_id={} count={} stop_stage={} stop_reason={}",
-        snapshot.id, snapshot.count, snapshot.stopped, snapshot.stop_reason
+        snapshot.id, snapshot.count, snapshot.stopped, snapshot.stop_reason,
     )?;
     writeln!(
         out,
@@ -352,4 +372,27 @@ fn parse_u32(raw: &str, name: &str, line: usize) -> Result<u32, TraceCsvError> {
 fn parse_usize(raw: &str, name: &str, line: usize) -> Result<usize, TraceCsvError> {
     raw.parse::<usize>()
         .map_err(|_| TraceCsvError::new(format!("line {line}: invalid {name} `{raw}`")))
+}
+
+#[cfg(test)]
+mod stop_name_tests {
+    use super::*;
+
+    fn snapshot(stopped: bool, stop_reason: u8) -> TraceSnapshot {
+        TraceSnapshot {
+            id: 1,
+            count: 0,
+            stopped,
+            stop_reason,
+            rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn disarmed_and_passive_zero_reasons_have_distinct_names() {
+        assert_eq!(snapshot(true, 0).stop_name(), "disarmed");
+        assert_eq!(snapshot(false, 0).stop_name(), "none");
+        assert_eq!(snapshot(true, 7).stop_name(), "limits_unspecified");
+        assert_eq!(snapshot(true, 250).stop_name(), "unknown");
+    }
 }

@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn trace_stop_reason_codes_are_stable_and_named() {
+    for (reason, code, name) in [
+        (StopReason::None, 0, "none"),
+        (StopReason::Timing, 5, "timing"),
+        (StopReason::Sensor, 6, "sensor"),
+        (StopReason::LimitsUnspecified, 7, "limits_unspecified"),
+        (StopReason::Contact, 8, "contact"),
+        (StopReason::Attitude, 9, "attitude"),
+        (StopReason::Speed, 10, "speed"),
+        (StopReason::OutputFailed, 11, "output_failed"),
+        (StopReason::Invalid, 32, "invalid"),
+        (StopReason::Firmware, 33, "firmware"),
+        (StopReason::OutputDisabled, 34, "output_disabled"),
+        (StopReason::Calibration, 35, "calibration"),
+        (StopReason::ImuInitializing, 36, "imu_initializing"),
+        (StopReason::Traction, 37, "traction"),
+        (StopReason::UnderVoltage, 38, "under_voltage"),
+        (StopReason::OverVoltage, 39, "over_voltage"),
+        (StopReason::MotorTemperature, 40, "motor_temperature"),
+        (StopReason::FetTemperature, 41, "fet_temperature"),
+        (StopReason::Supply, 42, "supply"),
+        (StopReason::Duty, 43, "duty"),
+        (StopReason::Unloaded, 44, "unloaded"),
+        (StopReason::Bounds, 45, "bounds"),
+        (StopReason::RequestedCurrent, 46, "requested_current"),
+        (StopReason::HandtestCurrent, 47, "handtest_current"),
+        (StopReason::BrakeAuthority, 48, "brake_authority"),
+        (StopReason::Bms, 49, "bms"),
+    ] {
+        assert_eq!(reason.id(), code);
+        assert_eq!(StopReason::from_wire_id(code), Some(reason));
+        assert_eq!(reason.as_str(), name);
+    }
+    assert_eq!(StopReason::from_wire_id(31), None);
+}
+
 fn zero_config() -> ConfigWritePayload {
     ConfigWritePayload {
         reserved_mode: 0,

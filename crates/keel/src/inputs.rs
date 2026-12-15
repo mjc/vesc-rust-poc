@@ -4,7 +4,8 @@ use super::{
 };
 use keel_core::balance::Bounds;
 use keel_core::lifecycle::{
-    Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Stop, Supply,
+    Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, RollingLimit, Stop,
+    Supply,
 };
 use vescpkg_rs::{
     Acceleration, AdcVoltage, AnalogPin, Angle, AngularVelocity, AttitudeEstimate, AttitudeStep,
@@ -92,10 +93,6 @@ fn ride_duty_limit(configured: f32) -> f32 {
     }
 }
 
-fn firmware_faulted(dc_cal_ready: bool, fault_active: bool, output_disabled: bool) -> bool {
-    fault_active || output_disabled || !dc_cal_ready
-}
-
 struct InertialSample {
     q: [f32; 4],
     accel_g: [f32; 3],
@@ -107,7 +104,7 @@ struct InertialSample {
 enum ElectricalAssessment {
     Available { bounds: Bounds, margin: Ratio },
     UnloadedSafe,
-    Blocked,
+    Blocked(RollingLimit),
 }
 
 struct Assessment {
@@ -148,9 +145,13 @@ impl MotorLimitsObservation {
 
 impl Assessment {
     const fn blocked(attitude: AttitudeEstimate) -> Self {
+        Self::blocked_for(attitude, RollingLimit::Invalid)
+    }
+
+    const fn blocked_for(attitude: AttitudeEstimate, reason: RollingLimit) -> Self {
         Self {
             attitude,
-            electrical: ElectricalAssessment::Blocked,
+            electrical: ElectricalAssessment::Blocked(reason),
         }
     }
 
@@ -160,7 +161,7 @@ impl Assessment {
                 (Protection::Available(bounds), margin)
             }
             ElectricalAssessment::UnloadedSafe => (Protection::Unloaded, Ratio::ZERO),
-            ElectricalAssessment::Blocked => (Protection::Blocked, Ratio::ZERO),
+            ElectricalAssessment::Blocked(reason) => (Protection::Blocked(reason), Ratio::ZERO),
         }
     }
 }
@@ -237,16 +238,12 @@ impl InertialSample {
                 resistance: settings.resistance(),
             }) {
                 Ok(supply) => {
-                    match limits.rolling_with_params(electrical, supply, speed, settings.board()) {
-                        (Protection::Available(bounds), margin) => {
-                            ElectricalAssessment::Available { bounds, margin }
-                        }
-                        (Protection::Unloaded | Protection::Blocked, _) => {
-                            ElectricalAssessment::Blocked
-                        }
+                    match limits.assess_rolling(electrical, supply, speed, settings.board()) {
+                        Ok((bounds, margin)) => ElectricalAssessment::Available { bounds, margin },
+                        Err(reason) => ElectricalAssessment::Blocked(reason),
                     }
                 }
-                Err(_) => ElectricalAssessment::Blocked,
+                Err(_) => ElectricalAssessment::Blocked(RollingLimit::Supply),
             }
         };
         Assessment {
@@ -377,19 +374,28 @@ impl CapturedReading {
         };
         let [ax, ay, az] = self.inertial.accel_g;
         let accel_g2 = ax * ax + ay * ay + az * az;
+        let firmware_reason = if !self.ready {
+            Some(RollingLimit::ImuInitializing)
+        } else if self.firmware_fault.active_and_wire_code().0 {
+            Some(RollingLimit::Firmware)
+        } else if self.output_disabled {
+            Some(RollingLimit::OutputDisabled)
+        } else if !self.dc_calibration_ready {
+            Some(RollingLimit::Calibration)
+        } else {
+            None
+        };
         let raw = RawElectrical {
             volts: self.volts,
             motor_temp: self.motor_temp,
             fet_temp: self.fet_temp,
             duty: self.duty.as_ratio(),
             traction: false,
-            firmware_fault: firmware_faulted(
-                self.dc_calibration_ready,
-                self.firmware_fault.active_and_wire_code().0,
-                self.output_disabled,
-            ),
+            firmware_fault: false,
         };
-        let assessment = if self.ready {
+        let assessment = if let Some(reason) = firmware_reason {
+            Assessment::blocked_for(attitude, reason)
+        } else {
             InertialSample::ready(
                 self.inertial.speed,
                 accel_g2,
@@ -399,8 +405,6 @@ impl CapturedReading {
                 &self.limits,
                 raw,
             )
-        } else {
-            Assessment::blocked(attitude)
         };
         let attitude = assessment.attitude;
         let (protection, margin) = assessment.into_frame_fields();
@@ -488,7 +492,8 @@ fn check_imu_period(dt: VescSeconds) -> Result<(), Stop> {
 const fn check_protection(protection: Protection, contact: super::Motion) -> Result<(), Stop> {
     match (protection, contact) {
         (Protection::Available(_), _) | (Protection::Unloaded, super::Motion::Driving) => Ok(()),
-        (Protection::Unloaded, super::Motion::Idle) | (Protection::Blocked, _) => Err(Stop::Limits),
+        (Protection::Unloaded, super::Motion::Idle) => Err(Stop::Limit(RollingLimit::Unloaded)),
+        (Protection::Blocked(reason), _) => Err(Stop::Limit(reason)),
     }
 }
 

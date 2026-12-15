@@ -168,6 +168,7 @@ pub fn run_trace(
             "count": snapshot.count,
             "stop_stage": snapshot.stopped,
             "stop_reason": snapshot.stop_reason,
+            "stop_name": snapshot.stop_name(),
             "resumed": args.resume,
             "output": args.output.display().to_string(),
         });
@@ -175,8 +176,12 @@ pub fn run_trace(
     } else {
         writeln!(
             stderr,
-            "Keel trace snapshot_id={} count={} stop_stage={} stop_reason={}",
-            snapshot.id, snapshot.count, snapshot.stopped, snapshot.stop_reason
+            "Keel trace snapshot_id={} count={} stop_stage={} stop_reason={} stop_name={}",
+            snapshot.id,
+            snapshot.count,
+            snapshot.stopped,
+            snapshot.stop_reason,
+            snapshot.stop_name()
         )
         .map_err(|e| e.to_string())?;
         writeln!(stdout, "Keel trace saved to {}", args.output.display()).map_err(|e| e.to_string())

@@ -408,7 +408,13 @@ fn handtest_output_authorization_matches_ride_with_seven_amp_limit() {
             let expected = (-limit..=limit)
                 .contains(&amps)
                 .then(|| amps.to_bits())
-                .ok_or(Stop::Limits);
+                .ok_or(Stop::Limit(
+                    if mode == ArmedMode::Handtest && amps.is_finite() && amps.abs() <= 10. {
+                        keel_core::lifecycle::RollingLimit::HandtestCurrent
+                    } else {
+                        keel_core::lifecycle::RollingLimit::RequestedCurrent
+                    },
+                ));
             assert_eq!(actual, expected);
         }
         job.frame.protection = Protection::Unloaded;
@@ -500,7 +506,7 @@ fn handtest_rebuild_and_stop_preserve_custom_board_params() {
         "custom={custom_current}, standard={standard_current}"
     );
 
-    frame.protection = Protection::Blocked;
+    frame.protection = Protection::Blocked(keel_core::lifecycle::RollingLimit::Invalid);
     assert_eq!(custom.preview(frame), Decision::Waiting);
     assert_eq!(standard.preview(frame), Decision::Waiting);
     frame.protection = Protection::Available(Bounds::try_symmetric(7.).unwrap());

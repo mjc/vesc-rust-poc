@@ -21,13 +21,14 @@ fn formats_status_fields() {
             saved_config_revision: Some(0),
             max_work: VescSeconds::from_seconds(0.0012),
             max_callback: VescSeconds::from_seconds(0.0007),
+            last_limit: Some(keel_core::lifecycle::RollingLimit::Firmware),
         },
         None,
         None,
     );
     assert_eq!(
         log.as_bytes(),
-        b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 saved_revision=0 max_work_us=1200 max_callback_us=700"
+        b"mode=ride stage=3 armed=1 driving=0 count=42 observed_hz=500 active_fault_code=7 fault_events=9 persistence=saved config_revision=0 saved_revision=0 max_work_us=1200 max_callback_us=700 last_limit=firmware"
     );
 }
 
@@ -50,6 +51,7 @@ fn formats_named_fault_and_abi_revision() {
             saved_config_revision: None,
             max_work: VescSeconds::ZERO,
             max_callback: VescSeconds::ZERO,
+            last_limit: None,
         },
         Some("OVER_VOLTAGE"),
         Some(123),
@@ -87,25 +89,36 @@ fn formats_config_fields() {
 #[test]
 fn usage_for_help_or_unknown_argument() {
     assert_eq!(super::USAGE, b"keel [status|config|plot on|plot off]");
-    assert_eq!(parse_command(None, None), Command::Status);
-    assert_eq!(parse_command(Some(c"config"), None), Command::Config);
-    assert_eq!(parse_command(Some(c"help"), None), Command::Usage);
-    assert_eq!(parse_command(Some(c"unknown"), None), Command::Usage);
+    assert_eq!(parse_command(None, None, None), Command::Status);
+    assert_eq!(parse_command(Some(c"config"), None, None), Command::Config);
+    assert_eq!(parse_command(Some(c"help"), None, None), Command::Usage);
+    assert_eq!(parse_command(Some(c"unknown"), None, None), Command::Usage);
     assert_eq!(
-        parse_command(Some(c"plot"), Some(c"unknown")),
+        parse_command(Some(c"keel"), Some(c"status"), None),
+        Command::Status
+    );
+    assert_eq!(
+        parse_command(Some(c"keel"), Some(c"plot"), Some(c"on")),
+        Command::Plot(Some(true))
+    );
+    assert_eq!(
+        parse_command(Some(c"plot"), Some(c"unknown"), None),
         Command::Usage
     );
 }
 
 #[test]
 fn parses_plot_toggle_and_query() {
-    assert_eq!(parse_command(Some(c"plot"), None), Command::Plot(None));
     assert_eq!(
-        parse_command(Some(c"plot"), Some(c"on")),
+        parse_command(Some(c"plot"), None, None),
+        Command::Plot(None)
+    );
+    assert_eq!(
+        parse_command(Some(c"plot"), Some(c"on"), None),
         Command::Plot(Some(true))
     );
     assert_eq!(
-        parse_command(Some(c"plot"), Some(c"off")),
+        parse_command(Some(c"plot"), Some(c"off"), None),
         Command::Plot(Some(false))
     );
 }
@@ -183,6 +196,7 @@ fn formats_all_persistence_states_including_failed_and_unknown_saved_revision() 
                 saved_config_revision,
                 max_work: VescSeconds::ZERO,
                 max_callback: VescSeconds::ZERO,
+                last_limit: None,
             },
             None,
             None,

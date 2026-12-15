@@ -16,8 +16,14 @@ fn initializing_imu_blocks_protection_and_motor_output_until_ready() {
     let initializing = package
         .with_state_mut(|session| session.reading().expect("IMU callback publishes reading"))
         .expect("package state");
-    assert!(matches!(initializing.frame.protection, Protection::Blocked));
-    assert_eq!(initializing.reject(Motion::Idle), Some(Stop::Limits));
+    assert!(matches!(
+        initializing.frame.protection,
+        Protection::Blocked(_)
+    ));
+    assert!(matches!(
+        initializing.reject(Motion::Idle),
+        Some(Stop::Limit(_))
+    ));
     fw.set_imu_ready(true);
     fw.set_clock_ticks(40);
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
@@ -32,8 +38,11 @@ fn initializing_imu_blocks_protection_and_motor_output_until_ready() {
     let unready = package
         .with_state_mut(|session| session.reading().expect("IMU callback publishes reading"))
         .expect("package state");
-    assert!(matches!(unready.frame.protection, Protection::Blocked));
-    assert_eq!(unready.reject(Motion::Driving), Some(Stop::Limits));
+    assert!(matches!(unready.frame.protection, Protection::Blocked(_)));
+    assert!(matches!(
+        unready.reject(Motion::Driving),
+        Some(Stop::Limit(_))
+    ));
     assert_eq!(fw.current_command_count(), 0);
     assert!(package.stop());
 }
@@ -104,7 +113,7 @@ fn faulted_sample_reaches_diagnostics_without_starting_control_or_warnings() {
             assert!(matches!(
                 s.control,
                 ControlState::ArmedIdle {
-                    stage: IdleStage::Stopped(Stop::Limits),
+                    stage: IdleStage::Stopped(Stop::Limit(_)),
                     ..
                 }
             ));
