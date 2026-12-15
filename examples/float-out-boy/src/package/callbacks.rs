@@ -261,7 +261,7 @@ fn handle_phased_info_packet(
         .firmware()
         .gnss()
         .snapshot()
-        .is_ok_and(|gnss| gnss.last_update().as_ticks() != 0);
+        .is_ok_and(|gnss| gnss.sample_time() != vescpkg_rs::SampleTime::Unavailable);
     let snapshot = context.with_state_mut(|state| state.info_snapshot());
     let mut write_reply = |bytes: &[u8]| reply.write(bytes).is_ok();
     super::state::reply_info_snapshot(snapshot, gnss_capable, payload, &mut write_reply)

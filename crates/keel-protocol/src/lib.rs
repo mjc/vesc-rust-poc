@@ -44,7 +44,8 @@ vesc_protocol::wire_enum! {
     }
 }
 
-#[cfg(not(target_arch = "arm"))]
+// Bare-metal packages cannot relocate the string table in a flat image.
+#[cfg(not(target_os = "none"))]
 impl PersistenceState {
     /// Return the stable lowercase label used in host CLI output.
     #[must_use]
