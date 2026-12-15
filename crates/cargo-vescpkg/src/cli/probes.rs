@@ -1,26 +1,57 @@
+use std::fs;
+use std::io;
+use std::path::Path;
 use std::process::ExitCode;
 
-use super::{CustomAppDataArgs, DeviceArgs, FirmwareImuArgs};
+use super::{CustomAppDataArgs, CustomConfigArgs, DeviceArgs, FirmwareImuArgs};
 use crate::{deploy, loopback, package_transport};
 
-pub(super) fn run_custom_config(command: DeviceArgs) -> ExitCode {
-    let target = match command.try_into_loopback_target() {
+pub(super) fn run_custom_config(command: CustomConfigArgs) -> ExitCode {
+    let target = match command.device.try_into_target() {
         Ok(target) => target,
         Err(error) => {
             eprintln!("custom config failed: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match deploy::run_custom_config_probe(target) {
+    match deploy::run_custom_config_probe(target, command.index) {
         Ok(config) => {
-            println!("custom config: {config:02x?}");
-            ExitCode::SUCCESS
+            if let Some(path) = command.output {
+                match write_custom_config_export(&path, &config) {
+                    Ok(()) => {
+                        println!(
+                            "custom config index {}: wrote {} bytes to {}",
+                            command.index,
+                            config.len(),
+                            path.display()
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "custom config failed: could not write {}: {error}",
+                            path.display()
+                        );
+                        ExitCode::FAILURE
+                    }
+                }
+            } else if command.index == 0 {
+                println!("custom config: {config:02x?}");
+                ExitCode::SUCCESS
+            } else {
+                println!("custom config index {}: {config:02x?}", command.index);
+                ExitCode::SUCCESS
+            }
         }
         Err(error) => {
             eprintln!("custom config failed: {error}");
             ExitCode::from(1)
         }
     }
+}
+
+fn write_custom_config_export(path: &Path, config: &[u8]) -> io::Result<()> {
+    fs::write(path, config)
 }
 
 pub(super) fn run_lisp_stats(command: DeviceArgs) -> ExitCode {

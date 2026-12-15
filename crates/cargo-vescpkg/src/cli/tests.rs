@@ -345,11 +345,35 @@ fn parse_args_builds_a_read_only_custom_config_probe() {
     let Command::CustomConfig(args) = command else {
         panic!("expected custom-config command");
     };
+    assert_eq!(args.index, 0);
+    assert_eq!(args.output, None);
     assert_eq!(
-        args.try_into_target(),
+        args.device.try_into_target(),
         Ok(super::DeviceTarget::Ble(super::BleSelector::Name(
             "VESC BLE UART".to_owned()
         )))
+    );
+
+    let Command::CustomConfig(indexed) = parse_args([
+        "cargo-vescpkg",
+        "custom-config",
+        "--index",
+        "7",
+        "--output",
+        "config-7.bin",
+        "--usb",
+    ])
+    .expect("parse indexed custom-config export") else {
+        panic!("expected custom-config command");
+    };
+    assert_eq!(indexed.index, 7);
+    assert_eq!(
+        indexed.output.as_deref(),
+        Some(std::path::Path::new("config-7.bin"))
+    );
+    assert_eq!(
+        indexed.device.try_into_target(),
+        Ok(super::DeviceTarget::Usb)
     );
 }
 

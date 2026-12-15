@@ -9,12 +9,12 @@ use crate::loopback::{LoopbackReport, LoopbackTarget, LoopbackTransportError};
 use crate::package_install::PackageInstallError;
 use crate::package_transport::{
     BtlePackageInstallTransport, FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion,
-    LispStats, VescClientError, VescSession,
+    LispStats, VescClientError, VescSession, open_vesc_session,
 };
 use crate::vesc_uart::encode_packet;
+use vescpkg_client::DeviceTarget;
 
 const COMM_CUSTOM_APP_DATA: u8 = 36;
-const CUSTOM_CONFIG_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 const LOOPBACK_RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
 pub(super) const CUSTOM_APP_DATA_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 const LISP_STATS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -124,19 +124,23 @@ pub fn run_custom_app_data_probe(
     result
 }
 
-/// Opens BLE and reads the active package custom configuration.
+/// Opens a shared BLE or USB session and reads raw custom-configuration bytes.
 ///
 /// # Errors
 ///
-/// Returns an error when BLE, firmware preflight, transport, or the config response fails.
-pub fn run_custom_config_probe(target: LoopbackTarget) -> Result<Vec<u8>, DeployError> {
-    let transport = BtlePackageInstallTransport::new().map_err(DeployError::Transport)?;
-    transport.open(target).map_err(DeployError::Transport)?;
-    let result = transport
-        .custom_config(0, CUSTOM_CONFIG_RESPONSE_TIMEOUT)
-        .map_err(DeployError::Transport);
-    transport.close();
-    result
+/// Returns an error when session opening, the config response, or disconnect fails.
+pub fn run_custom_config_probe(
+    target: DeviceTarget,
+    index: u8,
+) -> Result<Vec<u8>, VescClientError> {
+    let mut session = open_vesc_session(target)?;
+    let result = session.custom_config_bytes(index);
+    let disconnect = session.disconnect();
+    match (result, disconnect) {
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+        (Ok(bytes), Ok(())) => Ok(bytes),
+    }
 }
 
 /// Firmware identity and setup values captured by one read-only BLE probe.

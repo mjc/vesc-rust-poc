@@ -1,6 +1,20 @@
 use crate::cli::{Command, parse_args};
 
 #[test]
+fn custom_config_export_preserves_response_bytes_exactly() {
+    let directory = tempfile::tempdir().expect("temporary export directory");
+    let path = directory.path().join("custom-config.bin");
+    let response = [0x00, 0x7f, 0x80, 0xff];
+
+    super::write_custom_config_export(&path, &response).expect("write raw config response");
+
+    assert_eq!(
+        std::fs::read(path).expect("read raw config export"),
+        response
+    );
+}
+
+#[test]
 fn firmware_imu_outcome_distinguishes_ram_acceptance_from_store_ack() {
     assert_eq!(super::firmware_imu_outcome(false, false), "read only");
     assert_eq!(super::firmware_imu_outcome(true, false), "accepted in RAM");

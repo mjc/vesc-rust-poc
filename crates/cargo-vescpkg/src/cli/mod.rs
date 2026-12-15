@@ -58,7 +58,7 @@ enum Command {
     #[command(name = "loopback")]
     Probe(DeviceArgs),
     CustomAppData(CustomAppDataArgs),
-    CustomConfig(DeviceArgs),
+    CustomConfig(CustomConfigArgs),
     FirmwareValues(DeviceArgs),
     /// Stream read-only firmware IMU and wheel observations to a new CSV.
     MotionLog {
@@ -170,6 +170,18 @@ struct BuildArgs {
 struct CustomAppDataArgs {
     #[arg(value_delimiter = ',', num_args = 1..)]
     payload: Vec<u8>,
+    #[command(flatten)]
+    device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct CustomConfigArgs {
+    /// Custom configuration index to read.
+    #[arg(long, default_value_t = 0)]
+    index: u8,
+    /// Write the exact response bytes to this file instead of printing hex.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
     #[command(flatten)]
     device: DeviceArgs,
 }

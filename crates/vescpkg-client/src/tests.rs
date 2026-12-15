@@ -201,6 +201,7 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
                 let Some(command) = packet.first().copied() else {
                     continue;
                 };
+                let custom_config_index = packet.get(1).copied().unwrap_or_default();
                 if command == COMM_LISP_GET_STATS {
                     self.tx
                         .send(
@@ -217,7 +218,16 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
                     }
                     COMM_LISP_SET_RUNNING => vec![command, 1],
                     COMM_LISP_ERASE_CODE => vec![command, 0],
-                    COMM_GET_CUSTOM_CONFIG => vec![command, 2, 0xaa, 0x55],
+                    COMM_GET_CUSTOM_CONFIG => vec![
+                        command,
+                        if custom_config_index == 3 {
+                            2
+                        } else {
+                            custom_config_index
+                        },
+                        0xaa,
+                        0x55,
+                    ],
                     COMM_CUSTOM_APP_DATA => vec![command, 0x12, 0x34],
                     other => panic!("unexpected host client command: {other}"),
                 };
@@ -250,6 +260,12 @@ fn reusable_host_session_routes_typed_replies_and_rejects_bad_ack_and_config_ind
         Some(vec![COMM_PRINT, b'p', b'r', b'i', b'n', b't', b'\n'])
     );
     session.lisp_set_running(true).expect("positive Lisp ACK");
+    assert_eq!(
+        session
+            .custom_config_bytes(0)
+            .expect("default custom-config index"),
+        [0xaa, 0x55]
+    );
     assert_eq!(
         session
             .custom_config_bytes(2)
