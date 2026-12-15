@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::package_format::PackageCompression;
 
 use super::PackageBuildPlan;
-use crate::cli::BuildArgs;
+use crate::cli::{BuildArgs, ElfAuditArgs};
 
 fn selected_args() -> BuildArgs {
     BuildArgs {
@@ -34,6 +34,26 @@ fn build_deploy_control_loop_deploy_and_size_report_share_the_build_selection() 
     assert_eq!(build, control_loop_deploy);
     assert_eq!(build, size_report);
     assert_eq!(build.compression(), PackageCompression::Fast);
+}
+
+#[test]
+fn elf_audit_uses_the_shared_package_selection_plan() {
+    let audit = ElfAuditArgs {
+        package: "vesc-rust-poc".to_owned(),
+        elf: None,
+        target: "thumbv7em-none-eabihf".to_owned(),
+        profile: "release".to_owned(),
+        no_builtins: true,
+        deny_panic: true,
+    };
+
+    let plan = PackageBuildPlan::from_audit_args(&audit);
+
+    assert_eq!(plan.options.package, audit.package);
+    assert_eq!(plan.options.target, audit.target);
+    assert_eq!(plan.options.profile, audit.profile);
+    assert_eq!(plan.options.manifest_path, None);
+    assert_eq!(plan.options.features, None);
 }
 
 #[test]

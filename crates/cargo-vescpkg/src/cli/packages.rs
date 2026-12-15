@@ -159,15 +159,11 @@ pub(super) fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {
         )
         .map(|()| path.clone())
     } else {
+        let plan = PackageBuildPlan::from_audit_args(args);
         match std::env::current_dir() {
-            Ok(root) => build::audit_built_package_elf(
-                &root,
-                &args.package,
-                &args.target,
-                &args.profile,
-                args.no_builtins.then_some(false),
-                args.deny_panic,
-            ),
+            Ok(root) => {
+                plan.audit_built_elf(&root, args.no_builtins.then_some(false), args.deny_panic)
+            }
             Err(error) => Err(build::BuildError::from(error)),
         }
     };
@@ -318,6 +314,17 @@ impl PackageBuildPlan {
         )
     }
 
+    fn from_audit_args(args: &ElfAuditArgs) -> Self {
+        Self::from_selection(
+            args.package.clone(),
+            None,
+            args.target.clone(),
+            args.profile.clone(),
+            None,
+            crate::package_format::PackageCompression::Fast,
+        )
+    }
+
     fn from_selection(
         package: String,
         manifest_path: Option<PathBuf>,
@@ -352,6 +359,22 @@ impl PackageBuildPlan {
         build_first: bool,
     ) -> Result<build::PackageArtifactPaths, build::BuildError> {
         build::resolve_package_artifacts(root, &self.options, build_first)
+    }
+
+    fn audit_built_elf(
+        &self,
+        root: &std::path::Path,
+        audit_builtins: Option<bool>,
+        deny_panic: bool,
+    ) -> Result<PathBuf, build::BuildError> {
+        build::audit_built_package_elf(
+            root,
+            &self.options.package,
+            &self.options.target,
+            &self.options.profile,
+            audit_builtins,
+            deny_panic,
+        )
     }
 }
 
