@@ -184,10 +184,10 @@ fn ready_to_engage(frame: ValidatedRollingFrame) -> EngageReadiness {
     if frame.pads != ValidPads::Both {
         return EngageReadiness::Waiting;
     }
-    if frame.sample.pitch.abs() > engagement::MAX_SETTLE_PITCH {
+    if frame.sample.pitch.abs() >= engagement::MAX_SETTLE_PITCH {
         return EngageReadiness::Waiting;
     }
-    if frame.roll.abs() > engagement::MAX_SETTLE_ROLL {
+    if frame.roll.abs() >= engagement::MAX_SETTLE_ROLL {
         return EngageReadiness::Waiting;
     }
     if frame.sample.rate.as_radians_per_second().abs() > engagement::MAX_SETTLE_RATE_RAD_S {

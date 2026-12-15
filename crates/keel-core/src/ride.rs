@@ -106,6 +106,9 @@ impl Default for Ride {
 }
 
 impl Ride {
+    /// Largest absolute pitch rate accepted in a sample, in radians per second.
+    pub const MAX_RATE_RAD_S: f32 = thresholds::sample_envelope::MAX_RATE_RAD_S;
+
     /// Create a fresh controller using the chosen equilibrium torque strategy.
     #[must_use]
     pub const fn new(mode: EquilibriumMode) -> Self {

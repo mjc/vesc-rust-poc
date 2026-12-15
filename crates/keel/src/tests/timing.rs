@@ -489,6 +489,36 @@ fn late_contact_stop_releases_output_before_the_next_sample() {
 }
 
 #[test]
+fn late_contact_stop_while_rolling_waits_for_both_zones_to_clear() {
+    for direction in [-1., 1.] {
+        let mut rig = Rig::engaged();
+        rig.input.sample.speed = Speed::from_meters_per_second(direction * 0.35);
+        rig.run(420, Pads::One);
+        assert!(rig.session.is_driving());
+        rig.run(125, Pads::Released);
+        assert!(rig.session.is_driving());
+        let calls = rig.motor.calls.get();
+        let protection = rig.input.protection;
+        let (job, now) = publish_and_take_step(&mut rig, protection);
+        let decision = rig.worker.solve(&job, now);
+        assert_eq!(decision, Decision::Stopped(Stop::Contact));
+        rig.session.finish(
+            &job,
+            decision,
+            now.wrapping_add(TickDuration::from_ticks(16)),
+            VescSeconds::from_seconds(0.0016),
+            Diagnostics::default(),
+            &rig.motor,
+        );
+        assert_eq!(rig.motor.releases.get(), 1);
+        assert!(!rig.session.is_driving());
+        rig.run(12, Pads::One);
+        assert_eq!(rig.motor.calls.get(), calls);
+        assert_eq!(rig.motor.releases.get(), 1);
+    }
+}
+
+#[test]
 fn transiently_late_unloaded_completion_revokes_prior_nonzero_current() {
     let mut rig = Rig::engaged();
     assert!(rig.session.control.issued().abs() > Current::ZERO);

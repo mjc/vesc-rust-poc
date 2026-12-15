@@ -11,6 +11,76 @@ fn no_motion_on_startup_or_held_contact() {
 }
 
 #[test]
+fn disarmed_preview_replays_handtest_mount_without_authorizing_output() {
+    let mut preview = Rig::default();
+    preview.session.stop(&preview.motor);
+    let mut live = Rig::default();
+    live.arm();
+    assert!(!preview.session.is_armed());
+    for (pads, pitch, frames) in [
+        (Pads::Released, 4.8, 60),
+        (Pads::Both, 4.8, 100),
+        (Pads::Both, 3.1, 110),
+    ] {
+        for _ in 0..frames {
+            for rig in [&mut preview, &mut live] {
+                rig.input.sample.pitch = Angle::from_degrees(pitch);
+                rig.run(1, pads);
+            }
+            assert_eq!(preview.session.predicted, live.session.control.issued());
+            assert_eq!(preview.session.control.issued(), Current::ZERO);
+            assert_eq!(preview.motor.calls.get(), 0);
+        }
+    }
+    assert!(preview.session.predicted > Current::ZERO);
+
+    // One clear frame permits the arm request, but cannot qualify a new mount.
+    preview.run(1, Pads::Released);
+    preview.arm();
+    assert!(preview.session.is_armed());
+    assert_eq!(preview.session.predicted, Current::ZERO);
+    preview.run(100, Pads::Both);
+    assert_eq!(preview.motor.calls.get(), 0);
+    preview.run(60, Pads::Released);
+    preview.run(90, Pads::Both);
+    assert!(preview.session.is_driving());
+}
+
+#[test]
+fn mount_requires_continuous_time_inside_both_level_tolerances() {
+    for mode in [ArmedMode::Handtest, ArmedMode::Ride] {
+        for direction in [-1., 1.] {
+            for (pitch, roll) in [(4.8, 0.), (4., 0.), (0., 45.)] {
+                let mut rig = Rig::default();
+                match mode {
+                    ArmedMode::Handtest => rig.arm(),
+                    ArmedMode::Ride => rig.arm_ride(),
+                }
+                rig.run(60, Pads::Released);
+                rig.input.sample.pitch = Angle::from_degrees(pitch * direction);
+                rig.input.roll = Angle::from_degrees(roll * direction);
+                rig.run(100, Pads::Both);
+                assert_eq!(rig.motor.calls.get(), 0, "{mode:?} {pitch} {roll}");
+
+                rig.input.sample.pitch = Angle::from_degrees(3.1 * direction);
+                rig.input.roll = Angle::from_degrees(-7.93);
+                rig.run(75, Pads::Both);
+                rig.input.sample.pitch = Angle::from_degrees(4. * direction);
+                rig.run(1, Pads::Both);
+                rig.input.sample.pitch = Angle::from_degrees(3.1 * direction);
+                rig.run(75, Pads::Both);
+                assert_eq!(rig.motor.calls.get(), 0);
+                rig.run(1, Pads::Both);
+                assert_eq!(rig.motor.calls.get(), 1);
+                assert_eq!(rig.motor.last.get(), Some(0.));
+                rig.run(1, Pads::Both);
+                assert!(rig.session.control.issued().as_amps() * direction > 0.);
+            }
+        }
+    }
+}
+
+#[test]
 fn handtest_requires_release_then_contact_and_disengages_cleanly_on_loss() {
     for direction in [-1., 1.] {
         let mut rig = Rig::default();

@@ -182,6 +182,15 @@ struct Score {
     peak_shift: f64,
     constrained_ms: u32,
     normal_range: Option<(f64, f64)>,
+    invalid_detail: Option<InvalidDetail>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum InvalidDetail {
+    RideRateOutOfRange { rate_rad_s: f64, limit_rad_s: f64 },
+    PlantEvaluate(keel_sim::PhysicsError),
+    PlantStep(keel_sim::PhysicsError),
+    RejectedAt(&'static str),
 }
 
 /// Host-only stimulus and actuator conditions shared by both boards in a pair.
@@ -227,6 +236,7 @@ struct Experiment<const N: usize, const R: usize> {
     bench: momentum::Bench<N>,
     filter: impedance::Filter,
     support: support::Filter,
+    invalid_detail: Option<InvalidDetail>,
 }
 
 impl<const N: usize, const R: usize> Experiment<N, R> {
@@ -241,6 +251,18 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         );
         self.delivered_mean = delivered.mean().as_amps();
         Some(delivered)
+    }
+
+    fn sample_body(&mut self, tick: u32, state: PlantState) -> (f64, f64) {
+        self.body
+            .sample(
+                tick,
+                Some((
+                    state.rider().as_radians(),
+                    state.rider_rate().as_radians_per_second(),
+                )),
+            )
+            .map_or_else(Default::default, |s| s.value)
     }
 
     fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> Option<f64> {
@@ -300,7 +322,13 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             }
             Mode::Ride | Mode::Support(_) => {
                 assert_eq!(angle.tick, speed.tick);
-                let amps = ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical)?;
+                let amps = match ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical) {
+                    Ok(amps) => amps,
+                    Err(detail) => {
+                        self.invalid_detail = Some(detail);
+                        return None;
+                    }
+                };
                 if let Mode::Support(variant) = mode {
                     self.support.command(variant, amps, pitch, rate)
                 } else {
@@ -346,7 +374,9 @@ fn matches_mode_coupled(mode: Mode) -> bool {
 fn output_supports_probe(output: Output) -> bool {
     match output {
         Output::Riders | Output::Momentum => true,
-        Output::Pairs | Output::Runs | Output::Trace | Output::Loads => false,
+        Output::Pairs | Output::Runs | Output::RunsDiagnostics | Output::Trace | Output::Loads => {
+            false
+        }
     }
 }
 
@@ -361,7 +391,7 @@ fn ride_command(
     rotor: f64,
     iq: f64,
     vertical: f64,
-) -> Option<f64> {
+) -> Result<f64, InvalidDetail> {
     use keel_core::balance::{Bounds, Observation};
     let sample = Observation {
         pitch: vesc_units::Angle::from_radians(pitch as f32),
@@ -372,12 +402,23 @@ fn ride_command(
         iq: vesc_units::Current::from_amps(iq as f32),
         dt: vesc_units::VescSeconds::from_seconds(DT as f32),
     };
-    Some(f64::from(
+    Ok(f64::from(
         ride.update(
             sample,
             vesc_units::Acceleration::from_meters_per_second_squared(vertical as f32),
             Bounds::try_symmetric(LIMIT as f32).unwrap(),
-        )?
+        )
+        .ok_or_else(|| {
+            let limit = keel_core::ride::Ride::MAX_RATE_RAD_S;
+            if sample.rate.as_radians_per_second().abs() > limit {
+                InvalidDetail::RideRateOutOfRange {
+                    rate_rad_s: rate,
+                    limit_rad_s: f64::from(limit),
+                }
+            } else {
+                InvalidDetail::RejectedAt("ride_observation")
+            }
+        })?
         .as_amps(),
     ))
 }
@@ -499,6 +540,11 @@ fn prepare_tick_loads<const N: usize, const R: usize>(
 }
 
 impl Score {
+    fn reject(&mut self, tick: u32, detail: InvalidDetail) {
+        self.mark_exit(tick, Exit::Invalid);
+        self.invalid_detail = Some(detail);
+    }
+
     fn mark_exit(&mut self, tick: u32, reason: Exit) {
         self.outcome = RunOutcome::Exited { tick, reason };
     }
@@ -563,7 +609,7 @@ fn trial_with<const N: usize, const R: usize>(
         .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)))
     else {
         let mut score = Score::default();
-        score.mark_exit(0, Exit::Invalid);
+        score.reject(0, InvalidDetail::RejectedAt("initial_state"));
         return score;
     };
     let mut rider = riders::Rider::new(profile);
@@ -577,34 +623,28 @@ fn trial_with<const N: usize, const R: usize>(
     let mut count = 0;
     let radius = plant.board().radius().as_meters();
     for tick in 0..end {
-        let body = rig
-            .body
-            .sample(
-                tick,
-                Some((
-                    state.rider().as_radians(),
-                    state.rider_rate().as_radians_per_second(),
-                )),
-            )
-            .map_or_else(Default::default, |s| s.value);
+        let body = rig.sample_body(tick, state);
         let base_loads = rider.loads_with(case, tick, body, plant, conditions);
         let Some(loads) = prepare_tick_loads(&mut rig, case, mode, tick, state, plant, base_loads)
         else {
-            score.mark_exit(tick, Exit::Invalid);
+            score.reject(tick, InvalidDetail::RejectedAt("tick_loads"));
             break;
         };
         let Some(request) = rig.command(tick, state, plant, mode) else {
-            score.mark_exit(tick, Exit::Invalid);
+            let detail = rig
+                .invalid_detail
+                .unwrap_or(InvalidDetail::RejectedAt("command"));
+            score.reject(tick, detail);
             break;
         };
         let Some(delivered) = rig.apply(request) else {
-            score.mark_exit(tick, Exit::Invalid);
+            score.reject(tick, InvalidDetail::RejectedAt("finite_current"));
             break;
         };
         let delivered_mean = delivered.mean().as_amps();
         let Ok(loads) = loads.try_with_motor(Torque::from_newton_meters(KT * delivered_mean))
         else {
-            score.mark_exit(tick, Exit::Invalid);
+            score.reject(tick, InvalidDetail::RejectedAt("motor_torque"));
             break;
         };
         // Diagnostic oracle only. Add the external impulse at the plant
@@ -614,9 +654,12 @@ fn trial_with<const N: usize, const R: usize>(
         } else {
             delivered_mean
         };
-        let Ok(response) = plant.evaluate(state, loads) else {
-            score.mark_exit(tick, Exit::Invalid);
-            break;
+        let response = match plant.evaluate(state, loads) {
+            Ok(response) => response,
+            Err(error) => {
+                score.reject(tick, InvalidDetail::PlantEvaluate(error));
+                break;
+            }
         };
         let _ = score.record_sample(state, response, plant);
         record(Row {
@@ -639,9 +682,12 @@ fn trial_with<const N: usize, const R: usize>(
         }
         squares += delivered_mean.powi(2);
         count += 1;
-        let Ok(next) = plant.step(state, loads, dt) else {
-            score.mark_exit(tick, Exit::Invalid);
-            break;
+        let next = match plant.step(state, loads, dt) {
+            Ok(next) => next,
+            Err(error) => {
+                score.reject(tick, InvalidDetail::PlantStep(error));
+                break;
+            }
         };
         state = next;
     }
@@ -721,6 +767,7 @@ fn status(score: &Score) -> String {
 enum Output {
     Pairs,
     Runs,
+    RunsDiagnostics,
     Trace,
     Loads,
     Riders,
@@ -772,7 +819,7 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
         if output == Output::Loads {
             loads::report(&key, case, mode, &result, N, &history);
         }
-        if output == Output::Runs {
+        if output == Output::Runs || output == Output::RunsDiagnostics {
             let (impulse, settle) = match result.outcome {
                 RunOutcome::Completed(settlement) => {
                     let settle = match settlement {
@@ -792,6 +839,12 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
                 result.rms_a,
                 result.constrained_ms
             );
+            if output == Output::RunsDiagnostics
+                && let (RunOutcome::Exited { tick, reason }, Some(detail)) =
+                    (result.outcome, result.invalid_detail)
+            {
+                eprintln!("{key},{mode:?},{reason:?}@{}ms,{detail:?}", 2 * tick);
+            }
         }
         result
     });
@@ -826,6 +879,7 @@ fn main() {
     let output = match args.as_slice() {
         [] => Output::Pairs,
         [arg] if arg == "--runs" => Output::Runs,
+        [arg, detail] if arg == "--runs" && detail == "--diagnostics" => Output::RunsDiagnostics,
         [arg] if arg == "--trace" => Output::Trace,
         [arg] if arg == "--riders" => Output::Riders,
         [arg] if arg == "--climbs" => return climbs::report(false),
@@ -853,7 +907,7 @@ fn main() {
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }
@@ -876,7 +930,7 @@ fn main() {
         Output::Trace => println!(
             "{keys},controller,time_ms,deck_rad,deck_rad_s,rider_rad,rider_rad_s,speed_mps,ankle_nm,force_n,requested_a,mean_iq_a,accel_mps2"
         ),
-        Output::Runs => println!(
+        Output::Runs | Output::RunsDiagnostics => println!(
             "{keys},controller,status,peak_deg,peak_shift_m,delta_speed_mps,rms_a,release_impulse_ns,settle_ms,limit_ms"
         ),
         Output::Pairs => println!(

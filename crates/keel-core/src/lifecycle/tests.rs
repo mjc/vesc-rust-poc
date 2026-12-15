@@ -1026,6 +1026,46 @@ fn rolling_reloads_after_brief_unload_without_timing_stop() {
 }
 
 #[test]
+fn contact_loss_hold_continues_across_brief_unloaded_recovery() {
+    let (mut runtime, mut f) = rolling_engaged();
+    let available = f.protection;
+    f.sample.speed = Speed::from_meters_per_second(3.);
+    f.pads = Pads::Released;
+    for _ in 0..100 {
+        f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(20));
+        assert!(matches!(
+            runtime.tick(f, f.acquired, Ratio::FULL),
+            Decision::Request(_)
+        ));
+    }
+
+    f.sample.dt = VescSeconds::from_seconds(0.001);
+    f.protection = Protection::Unloaded;
+    for _ in 0..20 {
+        f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(10));
+        assert_eq!(
+            runtime.tick(f, f.acquired, Ratio::ZERO),
+            Decision::Request(Current::ZERO)
+        );
+    }
+
+    f.protection = available;
+    f.sample.dt = VescSeconds::from_seconds(0.002);
+    for _ in 0..15 {
+        f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(20));
+        assert!(matches!(
+            runtime.tick(f, f.acquired, Ratio::FULL),
+            Decision::Request(_)
+        ));
+    }
+    f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(20));
+    assert_eq!(
+        runtime.tick(f, f.acquired, Ratio::FULL),
+        Decision::Stopped(Stop::Contact)
+    );
+}
+
+#[test]
 fn unloaded_protection_blocks_unengaged_rolling_and_preview() {
     let mut runtime = Rolling::default();
     let mut f = frame();

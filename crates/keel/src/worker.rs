@@ -1,9 +1,9 @@
-use crate::control::{ArmedMode, ControlState};
+use crate::control::ControlState;
 use crate::session::{Diagnostics, Job, Output, Session};
 use crate::{
     SystemInstant, bms_guard, config_store, feedback, leds, rt_plot, terminal_cmd, timing,
 };
-use keel_core::lifecycle::{Decision, Handtest, Rolling, Stop};
+use keel_core::lifecycle::{Decision, Rolling, Stop};
 use vescpkg_rs::{Firmware, FirmwareThreads, Ratio, Speed};
 
 struct Acquisition {
@@ -22,7 +22,6 @@ struct Solution<'a> {
 pub(crate) struct Worker {
     pub(crate) generation: u32,
     pub(crate) last: u32,
-    pub(crate) bench: Handtest,
     pub(crate) rolling: Option<Rolling>,
     pub(crate) haptic: feedback::HapticFeedback,
     pub(crate) monitors: Option<feedback::RuntimeMonitors>,
@@ -44,7 +43,6 @@ impl Default for Worker {
         Self {
             generation: 0,
             last: 0,
-            bench: Handtest::default(),
             rolling: None,
             haptic: feedback::HapticFeedback::new(),
             monitors: None,
@@ -108,7 +106,6 @@ impl Worker {
 
     pub(crate) fn solve(&mut self, job: &Job, time: SystemInstant) -> Decision {
         if self.generation != job.generation {
-            self.bench = Handtest::with_params(job.settings.board());
             self.rolling = None;
             self.generation = job.generation;
         }
@@ -119,15 +116,11 @@ impl Worker {
             frame.sample.speed.as_meters_per_second()
                 + job.settings.board().radius_m() * frame.sample.rate.as_radians_per_second(),
         );
-        match job.mode {
-            Some(ArmedMode::Handtest | ArmedMode::Ride) => {
-                let rolling = self
-                    .rolling
-                    .get_or_insert_with(|| Rolling::with_params(job.settings.board()));
-                rolling.tick(frame, time, job.margin)
-            }
-            None => self.bench.preview(frame),
-        }
+        // Preview follows the same mount and release sequence. Session::finish
+        // discards its output, and arming starts a new generation above.
+        self.rolling
+            .get_or_insert_with(|| Rolling::with_params(job.settings.board()))
+            .tick(frame, time, job.margin)
     }
 
     fn acquire(&mut self, session: &mut Session, fw: Firmware) -> Option<Acquisition> {

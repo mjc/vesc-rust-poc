@@ -392,4 +392,9 @@ fn rejected_ride_observation_ends_only_the_affected_run() {
             ..
         }
     ));
+    assert!(matches!(
+        result.invalid_detail,
+        Some(InvalidDetail::RideRateOutOfRange { rate_rad_s, limit_rad_s: 12.0 })
+            if rate_rad_s.abs() > 12.0
+    ));
 }
