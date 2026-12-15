@@ -12,6 +12,7 @@ use vescpkg_rs::MotorCurrent;
 #[cfg(test)]
 use vescpkg_rs::PackageStartError;
 
+/// One complete callback observation shared by control, warnings and recording.
 #[derive(Clone, Copy)]
 pub(crate) struct Reading {
     pub(crate) frame: Frame,
@@ -22,6 +23,8 @@ pub(crate) struct Reading {
     pub(crate) duty: SignedRatio,
     pub(crate) motor_temp: Temperature,
     pub(crate) fet_temp: Temperature,
+    pub(crate) drive_current_limit: Current,
+    pub(crate) firmware_fault: vescpkg_rs::FirmwareFault,
     pub(crate) config_generation: u32,
 }
 
@@ -45,7 +48,6 @@ pub struct Session {
     pub(crate) diagnostics: Diagnostics,
     pub(crate) transient_timing_faults: u8,
     pub(crate) late_timing_faults: u8,
-    pub(crate) firmware_fault: Option<vescpkg_rs::FirmwareFault>,
     pub(crate) eeprom_persist: vescpkg_rs::DeferredPersistence<(settings::KeelSettings, u32)>,
     pub(crate) observed_hz: u32,
     pub(crate) active_fault_code: u8,
@@ -185,8 +187,8 @@ impl Session {
         fault_events: u32,
     ) {
         self.observed_hz = observed_hz;
-        self.active_fault_code = self.firmware_fault.map_or(active_fault, |fault| {
-            fault.active_and_wire_code().1.wire_code()
+        self.active_fault_code = self.reading().map_or(active_fault, |reading| {
+            reading.firmware_fault.active_and_wire_code().1.wire_code()
         });
         self.fault_events = fault_events;
     }
@@ -221,16 +223,12 @@ impl Session {
     pub(crate) fn publish_imu_sample(
         &mut self,
         reading: Reading,
-        fault: vescpkg_rs::FirmwareFault,
-        attitude: vescpkg_rs::CentripetalAttitude,
         now: SystemInstant,
         motor: &impl Output,
     ) {
         if self.generation != reading.config_generation {
             return;
         }
-        self.firmware_fault = Some(fault);
-        self.attitude = attitude;
         self.publish_at(reading, now, motor);
     }
 
@@ -283,7 +281,6 @@ impl Session {
             diagnostics: Diagnostics::default(),
             transient_timing_faults: 0,
             late_timing_faults: 0,
-            firmware_fault: None,
             eeprom_persist: vescpkg_rs::DeferredPersistence::default(),
             observed_hz: 0,
             active_fault_code: 0,

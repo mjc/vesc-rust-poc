@@ -1,6 +1,6 @@
 use crate::session::PendingConfigWrite;
 use crate::{Session, Worker, config_store, control::ControlState, feedback};
-use vescpkg_rs::{Current, Firmware, Voltage, WriteOutcome};
+use vescpkg_rs::{Firmware, Voltage, WriteOutcome};
 
 enum ServiceWork {
     Idle(Option<PendingConfigWrite>),
@@ -66,7 +66,6 @@ impl Worker {
                 let bms = self.bms.refresh(stamp);
                 let reading = snapshot.reading;
                 let current = reading.phase_current();
-                let current_limit = fw.telemetry().drive_current_limit();
                 let warning_conditions = feedback::WarningConditions {
                     pads: reading.frame.pads,
                     margin: reading.margin,
@@ -77,7 +76,7 @@ impl Worker {
                     min_voltage: snapshot.min_voltage,
                     max_voltage: snapshot.max_voltage,
                     current,
-                    current_limit: Current::from_amps(current_limit.as_amps()),
+                    current_limit: reading.drive_current_limit,
                     bms: bms.warning_flags(),
                 };
                 let warning = feedback::HapticFeedback::select_warning_full(

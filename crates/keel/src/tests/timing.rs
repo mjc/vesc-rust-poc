@@ -288,6 +288,8 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
         duty: SignedRatio::ZERO,
         motor_temp: Temperature::from_degrees_celsius(25.),
         fet_temp: Temperature::from_degrees_celsius(25.),
+        drive_current_limit: Current::ZERO,
+        firmware_fault: vescpkg_rs::FirmwareFault::None,
         config_generation: rig.session.generation,
     };
     rig.session.publish(reading, t, &rig.motor);
@@ -434,6 +436,8 @@ fn publish_and_take_step(rig: &mut Rig, protection: Protection) -> (Job, SystemI
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
             fet_temp: Temperature::from_degrees_celsius(25.),
+            drive_current_limit: Current::ZERO,
+            firmware_fault: vescpkg_rs::FirmwareFault::None,
             config_generation: rig.session.generation,
         },
         time,

@@ -157,7 +157,7 @@ impl Worker {
             let observation = session
                 .reading()
                 .filter(|_| last != self.last)
-                .map(|reading| (reading.frame.sample.dt, session.firmware_fault));
+                .map(|reading| (reading.frame.sample.dt, Some(reading.firmware_fault)));
             (job, observation)
         })?;
         let Some((dt, fault)) = observation else {

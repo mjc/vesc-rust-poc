@@ -205,6 +205,134 @@ fn callback_overrun_hands_the_latest_complete_reading_to_the_worker() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
+fn callback_observation_keeps_control_warning_and_fault_inputs_together() {
+    use vescpkg_rs::{
+        Current, DutyCycle, ElectricalSpeed, FirmwareFault, InputCurrent, InputVoltage,
+        MosfetTemperature, MotorCurrentLimit, MotorTemperature, Rpm, SignedRatio, Speed,
+        Temperature, TotalMotorCurrent, VehicleSpeed, Voltage, test_support::FirmwareTest,
+    };
+
+    let fw = FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(900.0)),
+            VehicleSpeed::new(Speed::from_meters_per_second(3.25)),
+            TotalMotorCurrent::new(Current::from_amps(7.0)),
+            InputCurrent::new(Current::from_amps(2.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(-0.3)),
+        )
+        .with_directional_motor_current(vescpkg_rs::DirectionalMotorCurrent::new(
+            Current::from_amps(-12.5),
+        ))
+        .with_motor_current_limits(
+            MotorCurrentLimit::from_amps(44.0),
+            MotorCurrentLimit::from_amps(38.0),
+        )
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)))
+        .with_temperatures(
+            MosfetTemperature::new(Temperature::from_degrees_celsius(51.0)),
+            MotorTemperature::new(Temperature::from_degrees_celsius(42.0)),
+        )
+        .with_firmware_fault(FirmwareFault::None);
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+
+    fw.set_clock_ticks(20);
+    package
+        .imu_read::<Sample>(pitch_rate_imu_sample())
+        .expect("first callback");
+    let first = package
+        .with_state(|session| session.reading().expect("first observation"))
+        .expect("live package state");
+    assert_eq!(
+        first.frame.sample.speed.as_meters_per_second().to_bits(),
+        3.25_f32.to_bits()
+    );
+    assert_eq!(
+        first.frame.sample.iq.as_amps().to_bits(),
+        (-12.5_f32).to_bits()
+    );
+    assert_eq!(first.volts.as_volts().to_bits(), 59.8_f32.to_bits());
+    assert_eq!(
+        first.drive_current_limit.as_amps().to_bits(),
+        44.0_f32.to_bits()
+    );
+    assert_eq!(first.firmware_fault, FirmwareFault::None);
+
+    package
+        .with_state_mut(|session| {
+            let current = session.settings;
+            let updated = settings::KeelSettings::parse_stored(
+                current.board().to_raw(),
+                settings::RawElectricalLimits {
+                    drive_a: 50.0,
+                    brake_a: current.brake_a(),
+                    discharge_a: current.discharge_a(),
+                    charge_a: current.charge_a(),
+                    min_v: current.min_v(),
+                    max_v: current.max_v(),
+                },
+                current.resistance_ohm(),
+            )
+            .expect("valid settings observation update");
+            session
+                .apply_settings(updated)
+                .expect("apply settings between observations");
+        })
+        .expect("live package state");
+
+    fw.set_clock_ticks(40);
+    package
+        .imu_read::<Sample>(imu_sample_with_pitch_rate(4.0))
+        .expect("second callback with a distinct IMU sample");
+    let latest = package
+        .with_state(|session| {
+            let reading = session.reading().expect("latest observation");
+            (
+                reading,
+                session.settings.drive_a(),
+                session.sample_count(),
+                session.generation,
+            )
+        })
+        .expect("live package state");
+    assert_eq!(latest.0.config_generation, latest.3);
+    assert_ne!(latest.0.config_generation, first.config_generation);
+    assert_eq!(latest.0.frame.acquired, SystemInstant::from_ticks(40));
+    assert_ne!(
+        latest.0.frame.sample.rate.as_radians_per_second().to_bits(),
+        first.frame.sample.rate.as_radians_per_second().to_bits()
+    );
+    assert_eq!(latest.0.frame.sample.speed, first.frame.sample.speed);
+    assert_eq!(latest.0.frame.sample.iq, first.frame.sample.iq);
+    assert_eq!(latest.0.volts, first.volts);
+    assert_eq!(latest.0.drive_current_limit, first.drive_current_limit);
+    assert_eq!(latest.0.firmware_fault, first.firmware_fault);
+    assert_eq!(latest.1.to_bits(), 50.0_f32.to_bits());
+    assert_eq!(latest.2, 2);
+    assert!(package.stop());
+}
+
+fn imu_sample_with_pitch_rate(rate_degrees_per_second: f32) -> vescpkg_rs::ImuReadSample {
+    use vescpkg_rs::*;
+
+    let base = pitch_rate_imu_sample();
+    ImuReadSample::from_parts(
+        base.acceleration(),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(
+                rate_degrees_per_second,
+            )),
+            ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        base.magnetic_field(),
+        base.period(),
+    )
+}
+
+#[test]
 fn worker_shutdown_after_timed_wait_does_not_take_pending_control_work() {
     use vescpkg_rs::test_support::FirmwareTest;
 

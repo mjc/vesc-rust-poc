@@ -113,6 +113,8 @@ impl Rig {
                     duty: SignedRatio::ZERO,
                     motor_temp: Temperature::from_degrees_celsius(25.),
                     fet_temp: Temperature::from_degrees_celsius(25.),
+                    drive_current_limit: Current::ZERO,
+                    firmware_fault: vescpkg_rs::FirmwareFault::None,
                     config_generation: self.session.generation,
                 },
                 time,

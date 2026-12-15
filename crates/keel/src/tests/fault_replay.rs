@@ -91,7 +91,10 @@ fn motor_fault_releases_a_driving_session_through_the_registered_callback() {
                     stage: IdleStage::Stopped(Stop::Limits),
                 }
             ));
-            assert_eq!(session.firmware_fault, Some(fault));
+            assert_eq!(
+                session.reading().map(|reading| reading.firmware_fault),
+                Some(fault)
+            );
         })
         .expect("live package state");
     assert_eq!(fw.motor_release_count(), 1);
