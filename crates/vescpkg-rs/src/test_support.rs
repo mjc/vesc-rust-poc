@@ -699,7 +699,7 @@ impl FirmwareTest {
     }
 
     /// Configure the latest PPM input sample.
-    pub fn set_ppm_input(&self, input: crate::PpmInput, age: crate::PpmAge) {
+    pub fn set_ppm_input(&self, input: crate::PpmInput, age: crate::VescSeconds) {
         crate::test_ffi::set_ppm_input(input, age);
     }
 
@@ -709,7 +709,7 @@ impl FirmwareTest {
     }
 
     /// Configure the latest UART remote input sample.
-    pub fn set_remote_input(&self, input: crate::JoystickY, age: crate::RemoteAge) {
+    pub fn set_remote_input(&self, input: crate::JoystickY, age: crate::VescSeconds) {
         crate::test_ffi::set_remote_input(input, age);
     }
 
@@ -1492,11 +1492,9 @@ impl FirmwareTest {
     }
 
     #[must_use]
-    /// Return the latest current-off-delay write as the SDK domain type.
-    pub fn commanded_current_off_delay(&self) -> crate::CurrentOffDelay {
-        crate::CurrentOffDelay::new(crate::VescSeconds::from_seconds(
-            crate::test_ffi::motor_output().current_off_delay,
-        ))
+    /// Return the last current-off delay in firmware seconds.
+    pub fn commanded_current_off_delay(&self) -> crate::VescSeconds {
+        crate::VescSeconds::from_seconds(crate::test_ffi::motor_output().current_off_delay)
     }
 
     #[must_use]
@@ -1882,11 +1880,17 @@ impl AppDataBindings for FakeAppDataBindings {
     }
 
     fn system_time_seconds(&self) -> f32 {
-        crate::tick_count_as_seconds(self.ticks.get(), 10_000.0)
+        crate::SystemInstant::from_ticks(self.ticks.get())
+            .since_wrap()
+            .as_vesc_seconds()
+            .as_seconds()
     }
 
     fn timestamp_age_seconds(&self, timestamp: u32) -> f32 {
-        crate::tick_count_as_seconds(self.ticks.get().wrapping_sub(timestamp), 10_000.0)
+        crate::SystemInstant::from_ticks(self.ticks.get())
+            .wrapping_duration_since(crate::SystemInstant::from_ticks(timestamp))
+            .as_vesc_seconds()
+            .as_seconds()
     }
 
     fn timer_time_now(&self) -> u32 {
@@ -1894,7 +1898,7 @@ impl AppDataBindings for FakeAppDataBindings {
     }
 
     fn timer_seconds_elapsed_since(&self, timestamp: u32) -> f32 {
-        crate::tick_count_as_seconds(self.ticks.get().wrapping_sub(timestamp), 1_000_000.0)
+        crate::test_timer_seconds(self.ticks.get().wrapping_sub(timestamp))
     }
 
     fn arg(&self, _prog_addr: PackageProgramAddress) -> Option<PackageArgument> {

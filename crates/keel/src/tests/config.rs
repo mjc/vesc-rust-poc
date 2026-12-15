@@ -306,7 +306,6 @@ fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
     let generation_before = rig.session.generation;
     let revision_before = rig.session.config_revision;
     let challenge_before = rig.session.challenge_token();
-    let timer_before = rig.session.challenge_timer();
     let persistence_revision_before = rig.session.eeprom_persist.requested_revision();
     let persistence_status_before = rig.session.eeprom_persist.status();
 
@@ -332,7 +331,6 @@ fn invalid_app_data_edit_is_atomic_while_arm_challenge_is_pending() {
     assert_eq!(rig.session.generation, generation_before);
     assert_eq!(rig.session.config_revision, revision_before);
     assert_eq!(rig.session.challenge_token(), challenge_before);
-    assert_eq!(rig.session.challenge_timer(), timer_before);
     assert_eq!(
         rig.session.eeprom_persist.requested_revision(),
         persistence_revision_before
@@ -372,7 +370,6 @@ fn accepted_app_data_edit_updates_settings_image_revision_and_persistence_once()
     assert_eq!(rig.session.generation, generation.wrapping_add(1));
     assert_eq!(rig.session.config_revision, revision.wrapping_add(1));
     assert_eq!(rig.session.challenge_token(), None);
-    assert_eq!(rig.session.challenge_timer(), None);
     assert_eq!(rig.session.settings.drive_a().to_bits(), 54.0_f32.to_bits());
     assert_ne!(
         rig.session.vesc_tool_config.as_bytes(),
@@ -408,7 +405,6 @@ fn app_data_edit_while_driving_is_rejected_without_state_changes() {
     let generation_before = rig.session.generation;
     let revision_before = rig.session.config_revision;
     let challenge_before = rig.session.challenge_token();
-    let timer_before = rig.session.challenge_timer();
     let persistence_revision_before = rig.session.eeprom_persist.requested_revision();
     let persistence_status_before = rig.session.eeprom_persist.status();
     let mut request = [0; 56];
@@ -433,7 +429,6 @@ fn app_data_edit_while_driving_is_rejected_without_state_changes() {
     assert_eq!(rig.session.generation, generation_before);
     assert_eq!(rig.session.config_revision, revision_before);
     assert_eq!(rig.session.challenge_token(), challenge_before);
-    assert_eq!(rig.session.challenge_timer(), timer_before);
     assert_eq!(
         rig.session.eeprom_persist.requested_revision(),
         persistence_revision_before

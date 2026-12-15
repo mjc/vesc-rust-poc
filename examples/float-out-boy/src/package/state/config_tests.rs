@@ -81,7 +81,7 @@ fn deferred_config_waits_until_stopped_and_persists_the_latest_appui_snapshot() 
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     );
-    state.disengage_ticks.restart(started);
+    state.disengage_ticks = started;
 
     assert!(!persist_deferred_config_for_test(
         &mut state,
@@ -249,7 +249,7 @@ fn failed_deferred_config_waits_for_another_ride_before_retrying() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     );
-    state.disengage_ticks.restart(started);
+    state.disengage_ticks = started;
     firmware.fail_eeprom_write_after(0);
 
     assert!(persist_deferred_config_for_test(
@@ -757,7 +757,7 @@ fn assert_restored_runtime_state(
     saved: &FloatOutBoyConfigImage,
 ) {
     assert_eq!(&state.serialized_config, saved);
-    assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(0));
+    assert_eq!(state.idle_ticks, SystemInstant::from_ticks(0));
     assert_eq!(
         state.configured_mahony_gains_for_test().0,
         MahonyPitchGain::new(2.5)
@@ -782,7 +782,7 @@ fn config_save_restore_and_startup_round_trip_custom_eeprom() {
     let firmware = FirmwareTest::new();
     firmware.set_clock_ticks(42);
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state.idle_ticks.restart(SystemInstant::from_ticks(7));
+    state.idle_ticks = SystemInstant::from_ticks(7);
     assert!(state.serialized_config.editor().set(
         crate::config::FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD,
         true
@@ -857,10 +857,7 @@ fn config_save_restore_and_startup_round_trip_custom_eeprom() {
 
     let restarted =
         FloatOutBoyPackageState::from_persisted_config(FloatOutBoyAllDataPayloads::default());
-    assert_eq!(
-        restarted.idle_ticks.started(),
-        SystemInstant::from_ticks(42)
-    );
+    assert_eq!(restarted.idle_ticks, SystemInstant::from_ticks(42));
     assert_eq!(restarted.serialized_config, saved);
     assert_eq!(
         restarted.all_data_payloads().ride_state().run_state(),

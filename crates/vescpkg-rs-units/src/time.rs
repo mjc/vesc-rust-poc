@@ -35,6 +35,9 @@ impl core::hash::Hash for TickDuration {
 }
 
 impl TickDuration {
+    /// The smallest interval the system counter can measure.
+    pub const RESOLUTION: Duration = Duration::new(0, NANOS_PER_TICK);
+
     /// Zero system-tick duration.
     pub const ZERO: Self = Self::from_ticks(0);
 
@@ -195,14 +198,14 @@ impl SystemInstant {
     }
 
     /// Return whether `self` is strictly later than `earlier` in 32-bit
-    /// wrapping tick space using signed half-range comparison.
+    /// wrapping tick space within the forward half-cycle.
     #[must_use]
     pub const fn is_after(self, earlier: Self) -> bool {
         self.0 != earlier.0 && self.checked_duration_since(earlier).is_some()
     }
 
     /// Return whether `self` is strictly earlier than `later` in 32-bit
-    /// wrapping tick space using signed half-range comparison.
+    /// wrapping tick space within the forward half-cycle.
     #[must_use]
     pub const fn is_before(self, later: Self) -> bool {
         later.is_after(self)
@@ -210,6 +213,20 @@ impl SystemInstant {
 }
 
 impl VescSeconds {
+    /// Truncate a firmware timeout to whole ticks. Negative values and NaN
+    /// map to zero. Overflow and positive infinity saturate at the maximum.
+    #[must_use]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "the tick rate is exact in f32 and the firmware timeout conversion truncates and saturates"
+    )]
+    pub const fn saturating_to_ticks(self) -> TickDuration {
+        TickDuration::from_ticks((self.as_seconds() * SYSTEM_TICK_RATE_HZ as f32) as u32)
+    }
+
     /// Convert a positive, finite duration into its equivalent sample rate.
     #[must_use]
     pub fn as_sample_rate(self) -> Option<SampleRate> {

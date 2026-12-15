@@ -300,7 +300,7 @@ fn can_bus_sends_brake_and_off_delay_commands() {
     let relative = vescpkg_rs::BrakeCurrentRelative::new(
         vescpkg_rs::Ratio::from_ratio(0.25).expect("valid brake ratio"),
     );
-    let delay = vescpkg_rs::CurrentOffDelay::new(vescpkg_rs::VescSeconds::from_seconds(0.5));
+    let delay = vescpkg_rs::VescSeconds::from_seconds(0.5);
 
     firmware
         .can()
@@ -328,7 +328,7 @@ fn can_bus_sends_relative_current_off_delay() {
         .set_current_relative_off_delay(
             CanControllerId::new(7),
             CurrentRelative::new(SignedRatio::from_ratio_const(-0.25)),
-            vescpkg_rs::CurrentOffDelay::new(vescpkg_rs::VescSeconds::from_seconds(0.25)),
+            vescpkg_rs::VescSeconds::from_seconds(0.25),
         )
         .expect("relative off-delay command");
 }
@@ -418,7 +418,7 @@ fn can_bus_rejects_non_finite_commands_before_ffi() {
             bus.set_current_off_delay(
                 controller,
                 MotorCurrent::new(Current::from_amps(bad)),
-                vescpkg_rs::CurrentOffDelay::new(vescpkg_rs::VescSeconds::from_seconds(0.1)),
+                vescpkg_rs::VescSeconds::from_seconds(0.1),
             ),
             Err(CanError::NonFinite)
         );
@@ -426,7 +426,7 @@ fn can_bus_rejects_non_finite_commands_before_ffi() {
             bus.set_current_off_delay(
                 controller,
                 MotorCurrent::new(Current::from_amps(2.0)),
-                vescpkg_rs::CurrentOffDelay::new(vescpkg_rs::VescSeconds::from_seconds(bad)),
+                vescpkg_rs::VescSeconds::from_seconds(bad),
             ),
             Err(CanError::NonFinite)
         );
@@ -434,7 +434,7 @@ fn can_bus_rejects_non_finite_commands_before_ffi() {
             bus.set_current_relative_off_delay(
                 controller,
                 CurrentRelative::new(SignedRatio::from_ratio_const(0.25)),
-                vescpkg_rs::CurrentOffDelay::new(vescpkg_rs::VescSeconds::from_seconds(bad)),
+                vescpkg_rs::VescSeconds::from_seconds(bad),
             ),
             Err(CanError::NonFinite)
         );

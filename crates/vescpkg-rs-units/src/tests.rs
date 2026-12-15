@@ -759,3 +759,52 @@ fn checked_elapsed_rejects_future_and_ambiguous_instants() {
         );
     }
 }
+
+#[test]
+fn tick_deadlines_keep_strict_boundaries_and_firmware_rounding() {
+    assert_eq!(TickDuration::RESOLUTION, Duration::from_micros(100));
+    let start = SystemInstant::from_ticks(u32::MAX - 5_000);
+    let second = TickDuration::saturating_from_secs(1);
+    assert_eq!(
+        SystemInstant::from_ticks(4_999).wrapping_duration_since(start),
+        second
+    );
+    assert!(SystemInstant::from_ticks(5_000).wrapping_duration_since(start) > second);
+    assert_eq!(
+        SystemInstant::from_ticks(0)
+            .wrapping_sub(TickDuration::saturating_from_secs(60))
+            .as_ticks(),
+        0_u32.wrapping_sub(600_000)
+    );
+    let delay = VescSeconds::from_seconds(0.000_19).saturating_to_ticks();
+    assert_eq!(delay, TickDuration::from_ticks(1));
+    assert_eq!(
+        TickDuration::saturating_from_millis(750),
+        TickDuration::from_ticks(7_500)
+    );
+    assert_eq!(
+        TickDuration::from_ticks(u32::MAX).as_micros(),
+        429_496_729_500
+    );
+    assert_eq!(size_of::<SystemInstant>(), size_of::<u32>());
+    assert_eq!(size_of::<TickDuration>(), size_of::<u32>());
+}
+
+#[test]
+fn tick_conversions_saturate_only_when_requested() {
+    let max = TickDuration::from_ticks(u32::MAX);
+    assert_eq!(TickDuration::saturating_from_secs(u32::MAX), max);
+    assert_eq!(TickDuration::saturating_from_millis(u32::MAX), max);
+    for seconds in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.0, 0.000_099] {
+        assert_eq!(
+            VescSeconds::from_seconds(seconds).saturating_to_ticks(),
+            TickDuration::ZERO
+        );
+    }
+    for seconds in [f32::INFINITY, f32::MAX] {
+        assert_eq!(
+            VescSeconds::from_seconds(seconds).saturating_to_ticks(),
+            max
+        );
+    }
+}

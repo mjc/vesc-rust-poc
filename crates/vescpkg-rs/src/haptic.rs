@@ -3,7 +3,7 @@
 use core::num::NonZeroU32;
 use core::{error::Error, fmt};
 
-use crate::{Ratio, Speed, SystemInstant, WrappingTimer};
+use crate::{Ratio, Speed, SystemInstant};
 
 /// Nonzero duration of one haptic on/off beat in VESC system ticks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,7 +63,7 @@ pub enum HapticPlayback<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HapticPulsePlayer<T> {
     active: Option<T>,
-    timer: WrappingTimer,
+    timer: SystemInstant,
     is_playing: bool,
     can_change_pattern: bool,
 }
@@ -80,7 +80,7 @@ impl<T> HapticPulsePlayer<T> {
     pub const fn new() -> Self {
         Self {
             active: None,
-            timer: WrappingTimer::started_at(SystemInstant::from_ticks(0)),
+            timer: SystemInstant::from_ticks(0),
             is_playing: false,
             can_change_pattern: true,
         }
@@ -97,7 +97,7 @@ impl<T: Copy + Eq> HapticPulsePlayer<T> {
     ) -> HapticPlayback<T> {
         if requested != self.active && self.can_change_pattern {
             self.active = requested;
-            self.timer.restart(now);
+            self.timer = now;
         }
 
         let next_playing = match self.active {
@@ -113,9 +113,8 @@ impl<T: Copy + Eq> HapticPulsePlayer<T> {
                 HapticPulsePattern::Repeating { beat, beats } => {
                     let beat_ticks = beat.as_ticks();
                     let cycle_ticks = beat_ticks.saturating_mul(beats.get());
-                    let tone_ticks = self
-                        .timer
-                        .elapsed(now)
+                    let tone_ticks = now
+                        .wrapping_duration_since(self.timer)
                         .as_ticks()
                         .checked_rem(cycle_ticks)
                         .unwrap_or_default();

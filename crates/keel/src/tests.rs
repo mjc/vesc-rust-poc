@@ -16,13 +16,6 @@ impl Session {
 
     fn challenge_token(&self) -> Option<SystemInstant> {
         match self.control {
-            ControlState::Disarmed { challenge } => challenge.map(WrappingTimer::started),
-            _ => None,
-        }
-    }
-
-    fn challenge_timer(&self) -> Option<WrappingTimer> {
-        match self.control {
             ControlState::Disarmed { challenge } => challenge,
             _ => None,
         }

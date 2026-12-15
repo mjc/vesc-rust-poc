@@ -1219,14 +1219,17 @@ pub unsafe fn system_time_ticks() -> Option<u32> {
 }
 
 pub unsafe fn system_time() -> f32 {
-    crate::tick_count_as_seconds(CLOCK_TICKS.load(Ordering::Relaxed), 10_000.0)
+    crate::SystemInstant::from_ticks(CLOCK_TICKS.load(Ordering::Relaxed))
+        .since_wrap()
+        .as_vesc_seconds()
+        .as_seconds()
 }
 
 pub unsafe fn ts_to_age_s(timestamp: u32) -> f32 {
-    crate::tick_count_as_seconds(
-        CLOCK_TICKS.load(Ordering::Relaxed).wrapping_sub(timestamp),
-        10_000.0,
-    )
+    crate::SystemInstant::from_ticks(CLOCK_TICKS.load(Ordering::Relaxed))
+        .wrapping_duration_since(crate::SystemInstant::from_ticks(timestamp))
+        .as_vesc_seconds()
+        .as_seconds()
 }
 
 pub unsafe fn timer_time_now() -> u32 {
@@ -1234,10 +1237,7 @@ pub unsafe fn timer_time_now() -> u32 {
 }
 
 pub unsafe fn timer_seconds_elapsed_since(timestamp: u32) -> f32 {
-    crate::tick_count_as_seconds(
-        TIMER_TICKS.load(Ordering::Relaxed).wrapping_sub(timestamp),
-        1_000_000.0,
-    )
+    crate::test_timer_seconds(TIMER_TICKS.load(Ordering::Relaxed).wrapping_sub(timestamp))
 }
 
 pub(crate) fn set_clock_ticks(ticks: u32) {
@@ -1256,18 +1256,19 @@ pub(crate) fn advance_us(micros: u64) {
     )]
     let timer_delta = micros as u32;
     TIMER_TICKS.fetch_add(timer_delta, Ordering::Relaxed);
-    let fractional_us = micros % 100 + u64::from(CLOCK_REMAINDER_US.load(Ordering::Relaxed));
+    let tick_us = u64::from(crate::TickDuration::RESOLUTION.subsec_micros());
+    let fractional_us = micros % tick_us + u64::from(CLOCK_REMAINDER_US.load(Ordering::Relaxed));
     #[allow(
         clippy::cast_possible_truncation,
         reason = "the fractional remainder is always below 100 microseconds"
     )]
-    let remainder = (fractional_us % 100) as u32;
+    let remainder = (fractional_us % tick_us) as u32;
     CLOCK_REMAINDER_US.store(remainder, Ordering::Relaxed);
     #[allow(
         clippy::cast_possible_truncation,
         reason = "firmware counters intentionally wrap at 32 bits"
     )]
-    let clock_delta = (micros / 100 + fractional_us / 100) as u32;
+    let clock_delta = (micros / tick_us + fractional_us / tick_us) as u32;
     CLOCK_TICKS.fetch_add(clock_delta, Ordering::Relaxed);
 }
 
@@ -1782,14 +1783,14 @@ pub(crate) fn set_input_voltage(voltage: InputVoltage) {
     store(&INPUT_VOLTAGE, voltage.voltage().as_volts());
 }
 
-pub(crate) fn set_ppm_input(input: crate::PpmInput, age: crate::PpmAge) {
+pub(crate) fn set_ppm_input(input: crate::PpmInput, age: crate::VescSeconds) {
     store(&PPM_INPUT, input.ratio().as_ratio());
-    store(&PPM_AGE, age.duration().as_seconds());
+    store(&PPM_AGE, age.as_seconds());
 }
 
-pub(crate) fn set_remote_input(input: crate::JoystickY, age: crate::RemoteAge) {
+pub(crate) fn set_remote_input(input: crate::JoystickY, age: crate::VescSeconds) {
     store(&REMOTE_INPUT_Y, input.ratio().as_ratio());
-    store(&REMOTE_AGE, age.duration().as_seconds());
+    store(&REMOTE_AGE, age.as_seconds());
 }
 
 pub(crate) fn set_foc_id_current(current: Option<DCurrent>) {

@@ -10,14 +10,14 @@ use crate::types::{
     AbsoluteTachometerSteps, ActiveMotor, ActiveMotorError, AmpHoursCharged, AmpHoursDischarged,
     AverageMosfetTemperature, AverageMotorCurrent, AverageMotorTemperature, AveragePower,
     AverageVehicleSpeed, BatteryCellCount, BatteryLevel, BatteryLevelSnapshot, BrakeCurrent,
-    BrakeCurrentRelative, CurrentOffDelay, CurrentRelative, DCurrent, DVoltage,
-    DirectionalMotorCurrent, DutyCycle, DutyCycleLimit, ElectricalSpeed, EnergyCounterReset,
-    FirmwareFault, FirmwareFaultWireCode, HandbrakeCurrent, HandbrakeRelative, InputCurrent,
-    InputVoltage, MosfetTemperature, MotorCurrent, MotorCurrentLimit, MotorSelection,
-    MotorSelectionError, MotorTemperature, OdometerMeters, PeakMosfetTemperature, PeakMotorCurrent,
-    PeakMotorTemperature, PeakPower, PeakVehicleSpeed, PidPosition, PidPositionOffsetPersistence,
-    QCurrent, QVoltage, SignedTripDistance, TachometerReset, TemperatureLimitStart,
-    TotalMotorCurrent, TripDistance, VehicleSpeed, WattHoursCharged, WattHoursDischarged,
+    BrakeCurrentRelative, CurrentRelative, DCurrent, DVoltage, DirectionalMotorCurrent, DutyCycle,
+    DutyCycleLimit, ElectricalSpeed, EnergyCounterReset, FirmwareFault, FirmwareFaultWireCode,
+    HandbrakeCurrent, HandbrakeRelative, InputCurrent, InputVoltage, MosfetTemperature,
+    MotorCurrent, MotorCurrentLimit, MotorSelection, MotorSelectionError, MotorTemperature,
+    OdometerMeters, PeakMosfetTemperature, PeakMotorCurrent, PeakMotorTemperature, PeakPower,
+    PeakVehicleSpeed, PidPosition, PidPositionOffsetPersistence, QCurrent, QVoltage,
+    SignedTripDistance, TachometerReset, TemperatureLimitStart, TotalMotorCurrent, TripDistance,
+    VehicleSpeed, WattHoursCharged, WattHoursDischarged,
 };
 use crate::units::{
     Angle, Charge, Current, Distance, Energy, Frequency, Power, Ratio, Rpm, SignedRatio, Speed,
@@ -360,7 +360,7 @@ pub trait MotorOutput: private::MotorOutput {
     /// Refresh the controller's motor-command watchdog timeout.
     fn reset_timeout(&self);
     /// Set the delay used when the controller turns current off.
-    fn set_current_off_delay(&self, delay: CurrentOffDelay) -> Result<(), MotorCommandError>;
+    fn set_current_off_delay(&self, delay: VescSeconds) -> Result<(), MotorCommandError>;
     /// Apply a signed motor-current command.
     fn set_current(&self, current: MotorCurrent) -> Result<(), MotorCommandError>;
     /// Apply a normalized relative motor-current command.
@@ -1224,10 +1224,7 @@ impl MotorCommandSession {
     }
 
     /// Set the delay used when the controller turns current off.
-    pub fn set_current_off_delay(
-        &mut self,
-        delay: CurrentOffDelay,
-    ) -> Result<(), MotorCommandError> {
+    pub fn set_current_off_delay(&mut self, delay: VescSeconds) -> Result<(), MotorCommandError> {
         self.ensure_live()?;
         self.motor.set_current_off_delay(delay)
     }
@@ -1408,8 +1405,8 @@ impl FirmwareMotorOutput {
     }
 
     /// Set the delay used when the controller turns current off.
-    pub fn set_current_off_delay(&self, delay: CurrentOffDelay) -> Result<(), MotorCommandError> {
-        let seconds = delay.duration().as_seconds();
+    pub fn set_current_off_delay(&self, delay: VescSeconds) -> Result<(), MotorCommandError> {
+        let seconds = delay.as_seconds();
         ensure_finite(seconds)?;
         // SAFETY: `mc_set_current_off_delay` takes a scalar duration with no pointer preconditions.
         unsafe { crate::ffi::mc_set_current_off_delay(seconds) };
@@ -1578,7 +1575,7 @@ impl MotorOutput for FirmwareMotorOutput {
         Self::reset_timeout(self);
     }
 
-    fn set_current_off_delay(&self, delay: CurrentOffDelay) -> Result<(), MotorCommandError> {
+    fn set_current_off_delay(&self, delay: VescSeconds) -> Result<(), MotorCommandError> {
         Self::set_current_off_delay(self, delay)
     }
 

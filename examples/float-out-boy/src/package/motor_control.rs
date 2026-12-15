@@ -7,9 +7,9 @@
 use vescpkg_rs::prelude::{
     Current, Frequency, Rpm, SampleRate, SignedRatio, SystemInstant, TickDuration, VescSeconds,
 };
-use vescpkg_rs::{BrakeCurrent, CurrentOffDelay, DutyCycle, MotorCurrent, MotorOutput, WireByte};
+use vescpkg_rs::{BrakeCurrent, DutyCycle, MotorCurrent, MotorOutput, WireByte};
 
-const CURRENT_OFF_DELAY: CurrentOffDelay = CurrentOffDelay::new(VescSeconds::from_seconds(0.05));
+const CURRENT_OFF_DELAY: VescSeconds = VescSeconds::from_seconds(0.05);
 const ERPM_MOVING_THRESHOLD: Rpm = Rpm::from_revolutions_per_minute(10.0);
 
 /// Package run-state distinctions consumed by motor-output policy.

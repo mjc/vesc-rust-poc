@@ -56,13 +56,6 @@ fn sleep_for_stays_within_vesc_chibios_conversion_range() {
         [VESC_MAX_SAFE_SLEEP_MICROS, 1]
     );
 
-    let direct = FakeThreadBindings::new();
-    ThreadApi::new(&direct).sleep_for_micros(u64::from(VESC_MAX_SAFE_SLEEP_MICROS) + 1);
-    assert_eq!(
-        direct.sleep_micros.get()[..2],
-        [VESC_MAX_SAFE_SLEEP_MICROS, 1]
-    );
-
     let one_second = FakeThreadBindings::new();
     ThreadApi::new(&one_second).sleep_for(Duration::from_secs(1));
     assert_eq!(

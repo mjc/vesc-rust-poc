@@ -1,7 +1,7 @@
 use super::wire::{ConfigReply, DiagnosticsReply, PersistenceReply, StatusReply};
 use super::{
     AppDataHandler, AppDataPacket, AppDataReply, Current, Output, Pads, Panel, Session, Speed,
-    StatefulCallbackContext, SystemInstant, TickDuration, VescSeconds, WrappingTimer,
+    StatefulCallbackContext, SystemInstant, TickDuration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +72,7 @@ impl Session {
         token: SystemInstant,
     ) -> Option<ValidatedArmRequest> {
         let super::ControlState::Disarmed {
-            challenge: Some(timer),
+            challenge: Some(issued_at),
         } = self.control
         else {
             return None;
@@ -80,7 +80,10 @@ impl Session {
 
         // An arm attempt consumes its challenge, including a rejected attempt.
         self.control = super::ControlState::Disarmed { challenge: None };
-        if timer.started() != token || timer.older_than(now, VescSeconds::from_seconds(0.75)) {
+        if issued_at != token
+            || now.wrapping_duration_since(issued_at)
+                > TickDuration::from_ticks(keel_protocol::CHALLENGE_MAX_AGE_TICKS)
+        {
             return None;
         }
 
@@ -149,7 +152,7 @@ impl Session {
             }
         };
         if let super::ControlState::Disarmed { challenge } = &mut self.control {
-            *challenge = Some(WrappingTimer::started_at(now));
+            *challenge = Some(now);
         }
         Some(self.encode(now, accepted))
     }

@@ -5,8 +5,8 @@ use core::num::NonZeroU32;
 use vescpkg_rs::{
     AudioChannel, Current, FirmwareFault, FirmwareFaultHistory, Frequency, HapticBeatDuration,
     HapticPlayback, HapticPulsePattern, HapticPulsePlayer, Ratio, SampleRate, SampleRateTracker,
-    SampleRateTrackingPolicy, Speed, SystemInstant, Temperature, VescSeconds, Voltage,
-    WrappingTimer,
+    SampleRateTrackingPolicy, Speed, SystemInstant, Temperature, TickDuration, VescSeconds,
+    Voltage,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +58,7 @@ pub(crate) struct WarningConditions {
 pub(crate) struct HapticFeedback {
     player: HapticPulsePlayer<WarningKind>,
     tone_active: bool,
-    hv_timer: Option<WrappingTimer>,
+    high_voltage_since: Option<SystemInstant>,
 }
 
 impl HapticFeedback {
@@ -66,7 +66,7 @@ impl HapticFeedback {
         Self {
             player: HapticPulsePlayer::new(),
             tone_active: false,
-            hv_timer: None,
+            high_voltage_since: None,
         }
     }
 
@@ -108,12 +108,11 @@ impl HapticFeedback {
         let hv_immediate = max_v - 0.5;
         // Update the timer even when a higher-priority drive warning wins.
         let high_voltage = if duty.abs() > 0.05 && volts >= hv_threshold {
-            let timer = self
-                .hv_timer
-                .get_or_insert_with(|| WrappingTimer::started_at(now));
-            volts >= hv_immediate || timer.older_than(now, VescSeconds::from_seconds(0.5))
+            let since = self.high_voltage_since.get_or_insert(now);
+            volts >= hv_immediate
+                || now.wrapping_duration_since(*since) > TickDuration::saturating_from_millis(500)
         } else {
-            self.hv_timer = None;
+            self.high_voltage_since = None;
             false
         };
         let thermal = input.motor_temp.as_degrees_celsius() >= 80.0
@@ -172,7 +171,7 @@ impl HapticFeedback {
 
     pub(crate) fn silence(&mut self, audio: vescpkg_rs::FocAudio) {
         self.player = HapticPulsePlayer::new();
-        self.hv_timer = None;
+        self.high_voltage_since = None;
         if self.tone_active {
             let _ = audio.stop_tone();
             self.tone_active = false;

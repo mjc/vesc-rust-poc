@@ -224,10 +224,7 @@ fn running_darkride_wheelslip_uses_float_out_boy_thirty_millisecond_runaway_stop
     state
         .darkride
         .start_fault_timer_for_test(SystemInstant::from_ticks(0));
-    state
-        .faults
-        .switch
-        .restart(SystemInstant::from_ticks(10_000));
+    state.faults.switch = SystemInstant::from_ticks(10_000);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -260,10 +257,7 @@ fn running_upright_wheelslip_does_not_use_darkride_runaway_timer() {
     state
         .darkride
         .start_fault_timer_for_test(SystemInstant::from_ticks(0));
-    state
-        .faults
-        .switch
-        .restart(SystemInstant::from_ticks(10_000));
+    state.faults.switch = SystemInstant::from_ticks(10_000);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -834,10 +828,10 @@ fn engage_refreshes_switch_fault_timers() {
     );
     let tick = SystemInstant::from_ticks(50_000);
     let initial = SystemInstant::from_ticks(0);
-    state.faults.switch.restart(initial);
-    state.faults.switch_half.restart(initial);
-    state.faults.angle_roll.restart(initial);
-    state.faults.angle_pitch.restart(initial);
+    state.faults.switch = initial;
+    state.faults.switch_half = initial;
+    state.faults.angle_roll = initial;
+    state.faults.angle_pitch = initial;
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -854,10 +848,10 @@ fn engage_refreshes_switch_fault_timers() {
         state.all_data_payloads().ride_state().run_state(),
         FloatOutBoyRunState::Running
     );
-    assert_eq!(state.faults.switch.started(), tick);
-    assert_eq!(state.faults.switch_half.started(), tick);
-    assert_eq!(state.faults.angle_roll.started(), tick);
-    assert_eq!(state.faults.angle_pitch.started(), tick);
+    assert_eq!(state.faults.switch, tick);
+    assert_eq!(state.faults.switch_half, tick);
+    assert_eq!(state.faults.angle_roll, tick);
+    assert_eq!(state.faults.angle_pitch, tick);
 }
 
 #[test]
@@ -1108,14 +1102,8 @@ fn reverse_stop_no_footpads_refreshes_dirty_landing_window_and_ready_ticks_do_no
     });
     // Pitch fault is pending (started 100 ms before stop, below pitch delay), while
     // switch timers were refreshed so ReverseStopNoFootpads owns the SwitchFull stop.
-    state
-        .faults
-        .switch
-        .restart(SystemInstant::from_ticks(99_900));
-    state
-        .faults
-        .angle_pitch
-        .restart(SystemInstant::from_ticks(99_000));
+    state.faults.switch = SystemInstant::from_ticks(99_900);
+    state.faults.angle_pitch = SystemInstant::from_ticks(99_000);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,
@@ -1279,10 +1267,7 @@ fn production_upright_fault_collisions_preserve_refloat_priority() {
     edit_config(&mut quickstop_vs_pitch, |config| {
         assert!(config.set(crate::config::FloatOutBoyFaultConfig::QUICKSTOP_FIELD, true));
     });
-    quickstop_vs_pitch
-        .faults
-        .switch
-        .restart(SystemInstant::from_ticks(10_000));
+    quickstop_vs_pitch.faults.switch = SystemInstant::from_ticks(10_000);
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut quickstop_vs_pitch,
         SystemInstant::from_ticks(10_000),
@@ -1419,10 +1404,7 @@ fn upright_reversestop_footpad_release_beats_quickstop() {
     edit_config(&mut state, |config| {
         assert!(config.set(crate::config::FloatOutBoyFaultConfig::QUICKSTOP_FIELD, true));
     });
-    state
-        .faults
-        .switch
-        .restart(SystemInstant::from_ticks(10_000));
+    state.faults.switch = SystemInstant::from_ticks(10_000);
 
     assert!(tick_float_out_boy_state_and_handle_packet(
         &mut state,

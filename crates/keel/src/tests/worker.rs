@@ -29,7 +29,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
     session.control = ControlState::waiting(ArmedMode::Ride);
     assert!(session.can_edit_or_read_trace());
     session.control = ControlState::Disarmed {
-        challenge: Some(WrappingTimer::started_at(SystemInstant::from_ticks(99))),
+        challenge: Some(SystemInstant::from_ticks(99)),
     };
     assert!(!session.is_armed() && !session.is_driving() && !session.is_ride());
     assert_eq!(session.mode_code(), 0);

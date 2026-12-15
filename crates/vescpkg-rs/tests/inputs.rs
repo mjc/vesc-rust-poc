@@ -29,14 +29,14 @@ fn inputs_copy_remote_state_and_ppm_age() {
     assert_eq!(remote.joystick_y().ratio().as_ratio(), 0.75);
     assert!(remote.bluetooth_connected());
     assert!(remote.reverse());
-    assert_eq!(remote.age().duration().as_seconds(), 0.2);
+    assert_eq!(remote.age().as_seconds(), 0.2);
 
     let ppm = inputs.ppm().expect("PPM capability");
     assert_eq!(
         ppm.value(),
         PpmInput::new(vescpkg_rs::SignedRatio::from_ratio_const(0.5))
     );
-    assert_eq!(ppm.age().duration().as_seconds(), 0.1);
+    assert_eq!(ppm.age().as_seconds(), 0.1);
 }
 
 #[test]

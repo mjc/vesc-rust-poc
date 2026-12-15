@@ -28,6 +28,13 @@ impl HighResInstant {
     pub const fn as_ticks(self) -> u32 {
         self.0
     }
+
+    /// Return the wrapping difference in hardware counter ticks. Their rate
+    /// depends on the target. Use firmware elapsed seconds for portable timing.
+    #[must_use]
+    pub const fn wrapping_ticks_since(self, earlier: Self) -> u32 {
+        self.0.wrapping_sub(earlier.0)
+    }
 }
 
 /// Firmware monotonic clock capability available to package code.

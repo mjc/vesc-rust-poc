@@ -2,12 +2,13 @@ use super::{FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
 use crate::config::FloatOutBoyMetadataConfig as Metadata;
 use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyConfigImage};
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState};
+use vescpkg_rs::TickDuration;
 use vescpkg_rs::{
     BeginRead, BeginWrite, FirmwareEffects, ReadToken, SystemInstant, WriteOutcome, WriteToken,
 };
 
 pub(super) const FLOAT_OUT_BOY_EEPROM_LEN: usize = 320;
-const DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS: u32 = 1;
+const DEFERRED_CONFIG_PERSISTENCE_DELAY: TickDuration = TickDuration::saturating_from_secs(1);
 
 #[derive(Debug, Default)]
 pub(super) struct DeferredConfigPersistence {
@@ -232,9 +233,10 @@ impl FloatOutBoyPackageState {
     fn config_can_persist_now(&self, now: SystemInstant) -> bool {
         match self.all_data_payloads.ride_state().run_state() {
             FloatOutBoyRunState::Running => false,
-            FloatOutBoyRunState::Ready => self
-                .disengage_ticks
-                .older_than_secs(now, DEFERRED_CONFIG_PERSISTENCE_DELAY_SECONDS),
+            FloatOutBoyRunState::Ready => {
+                now.wrapping_duration_since(self.disengage_ticks)
+                    > DEFERRED_CONFIG_PERSISTENCE_DELAY
+            }
             FloatOutBoyRunState::Disabled | FloatOutBoyRunState::Startup => true,
         }
     }

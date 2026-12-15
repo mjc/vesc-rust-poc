@@ -660,9 +660,6 @@ pub trait FirmwareThreads: private::FirmwareThreads {
     /// Sleep the current package thread for a duration.
     fn sleep_for(&self, duration: Duration);
 
-    /// Sleep the current package thread for a number of microseconds.
-    fn sleep_for_micros(&self, micros: u64);
-
     /// Set the current package thread priority when supported by firmware.
     ///
     /// # Errors
@@ -790,10 +787,6 @@ impl<B: ThreadBindings> FirmwareThreads for ThreadApi<B> {
         self.sleep_for(duration);
     }
 
-    fn sleep_for_micros(&self, micros: u64) {
-        self.sleep_for_micros(micros);
-    }
-
     fn set_priority(&self, priority: ThreadPriority) -> Result<(), ThreadError> {
         self.set_priority(priority)
     }
@@ -919,19 +912,6 @@ impl<B: ThreadBindings> ThreadApi<B> {
             let chunk = rem_micros.min(VESC_MAX_SAFE_SLEEP_MICROS);
             self.bindings.sleep_us(chunk);
             rem_micros -= chunk;
-        }
-    }
-
-    /// Sleep the current package thread for a checked number of microseconds.
-    ///
-    /// VESC's native sleep slot accepts a 32-bit count. Long waits are split
-    /// into safe chunks so package code cannot silently truncate a duration.
-    pub fn sleep_for_micros(&self, mut micros: u64) {
-        let max = u64::from(VESC_MAX_SAFE_SLEEP_MICROS);
-        while micros != 0 {
-            let chunk = u32::try_from(micros.min(max)).unwrap_or(VESC_MAX_SAFE_SLEEP_MICROS);
-            self.bindings.sleep_us(chunk);
-            micros = micros.saturating_sub(u64::from(chunk));
         }
     }
 

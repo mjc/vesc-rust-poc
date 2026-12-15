@@ -34,7 +34,7 @@ fn float_out_boy_limits_keep_source_backed_typed_values() {
         traction_loss::DUTY_MARGIN,
         vescpkg_rs::prelude::Ratio::from_ratio_const(0.05)
     );
-    assert_eq!(traction_loss::CLEAR_DELAY, VescSeconds::from_seconds(0.2));
+    assert_eq!(traction_loss::CLEAR_DELAY, TickDuration::from_ticks(2_000));
     assert_eq!(
         traction_loss::RAW_DUTY_CLEAR,
         vescpkg_rs::prelude::Ratio::from_ratio_const(0.85)

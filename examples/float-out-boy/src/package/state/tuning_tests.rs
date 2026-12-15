@@ -126,7 +126,7 @@ fn runtime_only_tunes_leave_persisted_config_unchanged_across_restart() {
 fn runtime_tune_refreshes_idle_epoch_like_refloat_reconfigure() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-    state.idle_ticks.restart(SystemInstant::from_ticks(7));
+    state.idle_ticks = SystemInstant::from_ticks(7);
     let mut now = || SystemInstant::from_ticks(42);
 
     assert!(state.dispatch_app_data_packet(
@@ -139,7 +139,7 @@ fn runtime_tune_refreshes_idle_epoch_like_refloat_reconfigure() {
         ],
     ));
 
-    assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(42));
+    assert_eq!(state.idle_ticks, SystemInstant::from_ticks(42));
 }
 
 #[test]
@@ -170,14 +170,14 @@ fn other_reconfigure_commands_refresh_idle_epoch_like_refloat() {
 
     for packet in packets {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-        state.idle_ticks.restart(SystemInstant::from_ticks(7));
+        state.idle_ticks = SystemInstant::from_ticks(7);
         assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || SystemInstant::from_ticks(42),
             &mut |_| true,
             packet,
         ));
-        assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(42));
+        assert_eq!(state.idle_ticks, SystemInstant::from_ticks(42));
     }
 }
 
@@ -187,7 +187,7 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut packet = RUNTIME_TUNE_PACKET.to_vec();
     packet.extend_from_slice(&[0x54, 0x63]);
-    state.idle_ticks.restart(SystemInstant::from_ticks(7));
+    state.idle_ticks = SystemInstant::from_ticks(7);
     state.internal_led_refresh_pending = false;
 
     assert!(state.dispatch_app_data_packet(
@@ -196,7 +196,7 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
         &mut |_| true,
         &packet,
     ));
-    assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(42));
+    assert_eq!(state.idle_ticks, SystemInstant::from_ticks(42));
     assert!(!state.internal_led_refresh_pending);
     assert_ne!(
         state.serialized_config,
@@ -229,14 +229,14 @@ fn non_reconfigure_tune_commands_preserve_idle_epoch_like_refloat() {
 
     for packet in packets {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-        state.idle_ticks.restart(SystemInstant::from_ticks(7));
+        state.idle_ticks = SystemInstant::from_ticks(7);
         assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || SystemInstant::from_ticks(42),
             &mut |_| true,
             packet,
         ));
-        assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(7));
+        assert_eq!(state.idle_ticks, SystemInstant::from_ticks(7));
     }
 }
 

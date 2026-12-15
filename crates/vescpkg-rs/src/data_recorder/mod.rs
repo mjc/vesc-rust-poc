@@ -3,7 +3,7 @@
 use core::num::{NonZeroU8, NonZeroU16};
 use core::{error::Error, fmt};
 
-use crate::{SampleRate, SystemInstant, VescSeconds};
+use crate::{SampleRate, SystemInstant, TickDuration, VescSeconds};
 
 mod refloat_ccm;
 
@@ -52,7 +52,7 @@ impl Error for RecordingWindowError {}
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecordingWindow {
     duration_seconds: VescSeconds,
-    duration_ticks: u32,
+    duration_ticks: TickDuration,
 }
 
 impl RecordingWindow {
@@ -66,17 +66,8 @@ impl RecordingWindow {
         if !seconds.is_finite() || seconds <= 0.0 {
             return Err(RecordingWindowError::InvalidDuration);
         }
-        let ticks = seconds * 10_000.0;
-        let centiseconds = seconds * 100.0;
-        if !ticks.is_finite()
-            || ticks > 4_294_967_040.0
-            || !centiseconds.is_finite()
-            || centiseconds > f32::from(u16::MAX)
-        {
-            return Err(RecordingWindowError::DurationOutOfRange);
-        }
-        let duration_ticks = crate::protocol_buffer::saturating_trunc_f32_to_u32(ticks);
-        if duration_ticks == 0 {
+        let duration_ticks = duration.saturating_to_ticks();
+        if seconds * 100.0 > f32::from(u16::MAX) || duration_ticks == TickDuration::ZERO {
             return Err(RecordingWindowError::DurationOutOfRange);
         }
         Ok(Self {
@@ -108,9 +99,9 @@ impl RecordingWindow {
             .map_err(|_| RecordingWindowError::DecimationOutOfRange)?
             .max(1);
         let numerator = u64::from(rate)
-            .checked_mul(u64::from(self.duration_ticks))
+            .checked_mul(u64::from(self.duration_ticks.as_ticks()))
             .ok_or(RecordingWindowError::DecimationOutOfRange)?;
-        let denominator = 10_000_u64
+        let denominator = u64::from(crate::SYSTEM_TICK_RATE_HZ)
             .checked_mul(u64::from(sample_count))
             .ok_or(RecordingWindowError::DecimationOutOfRange)?;
         if denominator
@@ -778,21 +769,21 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DataRecorder<S, RECORD_SIZ
         if !self.records.sample_due() {
             return false;
         }
-        let timestamp = u32::from_be_bytes(timestamp_bytes);
+        let captured = SystemInstant::from_ticks(u32::from_be_bytes(timestamp_bytes));
         let timestamp = if self.records.is_empty() {
-            if timestamp == 0 { 1 } else { timestamp }
-        } else if SystemInstant::from_ticks(timestamp).is_after(last_timestamp) {
-            timestamp
+            SystemInstant::from_ticks(captured.as_ticks().max(1))
+        } else if captured.is_after(last_timestamp) {
+            captured
         } else {
-            last_timestamp.as_ticks().wrapping_add(1)
+            last_timestamp.wrapping_add(TickDuration::from_ticks(1))
         };
         self.state = RecordingState::Recording {
-            last_timestamp: SystemInstant::from_ticks(timestamp),
+            last_timestamp: timestamp,
         };
         let Some(target) = sample.get_mut(..4) else {
             return false;
         };
-        target.copy_from_slice(&timestamp.to_be_bytes());
+        target.copy_from_slice(&timestamp.as_ticks().to_be_bytes());
         self.records.push(&sample)
     }
 

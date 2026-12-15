@@ -10,6 +10,7 @@ use keel_protocol::{
 };
 use tempfile::tempdir;
 use vescpkg_client::{BleSelector, DeviceTarget, PacketDecoder, VescSession, encode_packet};
+use vescpkg_rs_units::SystemInstant;
 
 use crate::cli::{CliEquilibriumMode, Command, ConfigArgs, parse_args};
 use crate::commands::{KeelExchange, execute_command};
@@ -437,12 +438,20 @@ fn challenge_tokens_reject_armed_rejected_and_stale_tokens() {
     assert_eq!(token.ticks(), u32::MAX - 10);
 
     // Within 7_500 ticks across wraparound is valid.
-    assert!(token.validate_fresh(7_489).is_ok());
-    // 7_501 ticks elapsed is stale.
-    assert!(token.validate_fresh(7_491).is_err());
+    assert!(
+        token
+            .validate_fresh(SystemInstant::from_ticks(7_489))
+            .is_ok()
+    );
+    // The first tick beyond the inclusive window is stale.
+    assert!(
+        token
+            .validate_fresh(SystemInstant::from_ticks(7_490))
+            .is_err()
+    );
     assert!(
         ChallengeToken::from_ticks(100)
-            .validate_fresh(100 + CHALLENGE_MAX_AGE_TICKS + 1)
+            .validate_fresh(SystemInstant::from_ticks(100 + CHALLENGE_MAX_AGE_TICKS + 1))
             .is_err()
     );
 
@@ -714,7 +723,11 @@ fn config_write_rejects_unaccepted_write_mismatched_readback_and_stale_challenge
     execute_command(&cmd_write, &mut ex_write, &mut stdout, &mut stderr).unwrap();
 
     // Stale pre-write challenge (both post-write invalidation reply and tick expiry) is rejected.
-    assert!(pre_write_token.validate_fresh(7_481).is_err());
+    assert!(
+        pre_write_token
+            .validate_fresh(SystemInstant::from_ticks(7_481))
+            .is_err()
+    );
     let post_write_arm_reject = sample_status_reply(false, 0, 0, 10);
     assert!(decode_arm_reply(&post_write_arm_reject, ArmMode::Ride).is_err());
 

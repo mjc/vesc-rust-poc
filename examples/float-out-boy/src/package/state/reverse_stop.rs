@@ -1,5 +1,5 @@
 use crate::protocol::FloatOutBoyStopCondition;
-use vescpkg_rs::WrappingTimer;
+
 use vescpkg_rs::prelude::{Angle, Distance, Frequency, Rpm, SystemInstant, VescSeconds};
 
 const REVERSE_STOP_DISTANCE_METERS: f32 = 0.18;
@@ -17,7 +17,7 @@ pub(super) struct ReverseStop {
     target_distance_meters: f32,
     current_distance_meters: f32,
     progress: f32,
-    timer: WrappingTimer,
+    timer: SystemInstant,
 }
 
 impl ReverseStop {
@@ -29,7 +29,7 @@ impl ReverseStop {
             target_distance_meters: 0.0,
             current_distance_meters: 0.0,
             progress: 1.0,
-            timer: WrappingTimer::started_at(SystemInstant::from_ticks(0)),
+            timer: SystemInstant::from_ticks(0),
         }
     }
 
@@ -107,7 +107,7 @@ impl ReverseStop {
         if !self.target_setpoint.is_positive()
             || setpoint.as_degrees() < TIMER_ANGLE_THRESHOLD_DEGREES
         {
-            self.timer.restart(now);
+            self.timer = now;
         }
     }
 
@@ -144,7 +144,7 @@ impl ReverseStop {
 
     fn should_stop(self, now: SystemInstant) -> bool {
         let threshold = VescSeconds::from_seconds(3.0 - 2.0 * self.progress);
-        self.timer.older_than(now, threshold)
+        now.wrapping_duration_since(self.timer) > threshold.saturating_to_ticks()
             || self.target_setpoint.is_positive() && self.progress >= 1.0
     }
 }

@@ -1,4 +1,4 @@
-use vescpkg_rs::prelude::{Angle, Rpm, SignedRatio, VescSeconds};
+use vescpkg_rs::prelude::{Angle, Rpm, SignedRatio, TickDuration};
 
 // These are named modules rather than one-instance structs: each value remains
 // domain typed, while the namespace preserves which FOB behavior owns it.
@@ -26,7 +26,7 @@ pub(super) mod push_start {
 }
 
 pub(super) mod traction_loss {
-    use super::{Rpm, SignedRatio, VescSeconds};
+    use super::{Rpm, SignedRatio, TickDuration};
     use vescpkg_rs::RpmPerSecond;
     use vescpkg_rs::prelude::Ratio;
 
@@ -38,7 +38,8 @@ pub(super) mod traction_loss {
         RpmPerSecond::from_rpm_per_second(7_000.0);
     pub(in crate::package::state) const DUTY: SignedRatio = SignedRatio::from_ratio_const(0.3);
     pub(in crate::package::state) const DUTY_MARGIN: Ratio = Ratio::from_ratio_const(0.05);
-    pub(in crate::package::state) const CLEAR_DELAY: VescSeconds = VescSeconds::from_seconds(0.2);
+    pub(in crate::package::state) const CLEAR_DELAY: TickDuration =
+        TickDuration::saturating_from_millis(200);
     pub(in crate::package::state) const RAW_DUTY_CLEAR: Ratio = Ratio::from_ratio_const(0.85);
     pub(in crate::package::state) const ERPM: Rpm = Rpm::from_revolutions_per_minute(2000.0);
 }

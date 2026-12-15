@@ -8,6 +8,9 @@
 
 mod wire_types;
 
+/// Inclusive validity window of a status challenge, in 100 µs system ticks.
+pub const CHALLENGE_MAX_AGE_TICKS: u32 = 7_500;
+
 pub use wire_types::{
     ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, KeelRequest, PersistenceReply,
     StatusReply, StatusRequest, TimingReply, TracePageHeader, TraceRow, TraceSummaryReply,

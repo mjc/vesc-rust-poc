@@ -1,8 +1,9 @@
 use crate::config::BmsConfig;
 use crate::protocol::FloatOutBoyBeepReason;
+use vescpkg_rs::TickDuration;
 use vescpkg_rs::{
     BmsFaults, BmsMonitoring, BmsPolicy, BmsSample, BmsTemperaturePolicy, SystemInstant,
-    VescSeconds, WrappingTimer,
+    VescSeconds,
 };
 
 #[expect(
@@ -22,14 +23,14 @@ pub(crate) fn REFLOAT_BMS_POLICY() -> BmsPolicy {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct BmsRuntimeState {
     monitor: BmsMonitoring,
-    alert_ticks: WrappingTimer,
+    alert_ticks: SystemInstant,
 }
 
 impl Default for BmsRuntimeState {
     fn default() -> Self {
         Self {
             monitor: BmsMonitoring::enabled(REFLOAT_BMS_POLICY()),
-            alert_ticks: WrappingTimer::default(),
+            alert_ticks: SystemInstant::default(),
         }
     }
 }
@@ -71,21 +72,23 @@ impl BmsRuntimeState {
     pub(super) fn take_ready_alert_reason(
         &mut self,
         system_time_ticks: SystemInstant,
-        disengage_ticks: WrappingTimer,
+        disengage_ticks: SystemInstant,
     ) -> Option<FloatOutBoyBeepReason> {
         let connection = self.faults().contains(BmsFaults::CONNECTION);
         let balance = self.faults().contains(BmsFaults::CELL_BALANCE)
-            && disengage_ticks.older_than_secs(system_time_ticks, 5);
-        ((connection || balance) && self.alert_ticks.older_than_secs(system_time_ticks, 15)).then(
-            || {
-                self.alert_ticks.restart(system_time_ticks);
-                if connection {
-                    FloatOutBoyBeepReason::BmsConnection
-                } else {
-                    FloatOutBoyBeepReason::CellBalance
-                }
-            },
-        )
+            && system_time_ticks.wrapping_duration_since(disengage_ticks)
+                > TickDuration::saturating_from_secs(5);
+        ((connection || balance)
+            && system_time_ticks.wrapping_duration_since(self.alert_ticks)
+                > TickDuration::saturating_from_secs(15))
+        .then(|| {
+            self.alert_ticks = system_time_ticks;
+            if connection {
+                FloatOutBoyBeepReason::BmsConnection
+            } else {
+                FloatOutBoyBeepReason::CellBalance
+            }
+        })
     }
 }
 

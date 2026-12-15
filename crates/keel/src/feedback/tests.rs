@@ -159,7 +159,7 @@ fn telemetry_smoother_moves_monotonically_without_overshoot() {
 fn stationary_high_voltage_does_not_arm_timer() {
     let mut feedback = HapticFeedback::new();
     assert_eq!(select(&mut feedback, true, 0.0, 64.6, 10), None);
-    assert_eq!(feedback.hv_timer, None);
+    assert_eq!(feedback.high_voltage_since, None);
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn moving_high_voltage_waits_strictly_past_half_second_and_resets_on_drop() {
         Some(WarningKind::Voltage)
     );
     assert_eq!(select(&mut feedback, true, 0.2, 64.4, 15_002), None);
-    assert_eq!(feedback.hv_timer, None);
+    assert_eq!(feedback.high_voltage_since, None);
     assert_eq!(select(&mut feedback, true, 0.2, 64.6, 20_000), None);
 }
 
@@ -180,10 +180,10 @@ fn moving_high_voltage_waits_strictly_past_half_second_and_resets_on_drop() {
 fn idle_contact_resets_high_voltage_timer_before_driving_resumes() {
     let mut feedback = HapticFeedback::new();
     assert_eq!(select(&mut feedback, true, 0.2, 64.6, 10_000), None);
-    assert!(feedback.hv_timer.is_some());
+    assert!(feedback.high_voltage_since.is_some());
 
     assert_eq!(select(&mut feedback, false, 0.2, 64.6, 15_001), None);
-    assert_eq!(feedback.hv_timer, None);
+    assert_eq!(feedback.high_voltage_since, None);
 
     assert_eq!(select(&mut feedback, true, 0.2, 64.6, 15_002), None);
     assert_eq!(select(&mut feedback, true, 0.2, 64.6, 20_002), None);
@@ -215,9 +215,9 @@ fn low_voltage_warning_is_immediate() {
 fn silence_clears_high_voltage_timer() {
     let mut feedback = HapticFeedback::new();
     let _ = select(&mut feedback, true, 0.2, 64.6, 10);
-    assert!(feedback.hv_timer.is_some());
+    assert!(feedback.high_voltage_since.is_some());
     feedback.silence(FirmwareTest::new().audio());
-    assert_eq!(feedback.hv_timer, None);
+    assert_eq!(feedback.high_voltage_since, None);
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn haptic_warning_selection_covers_duty_and_contact() {
         Some(WarningKind::OneSided)
     );
     feedback.silence(FirmwareTest::new().audio());
-    assert!(feedback.hv_timer.is_none());
+    assert!(feedback.high_voltage_since.is_none());
 }
 
 #[test]

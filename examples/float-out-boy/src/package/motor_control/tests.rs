@@ -20,7 +20,7 @@ fn shared_motor_control_owns_requested_current_and_idle_parking_brake() {
     assert_eq!(firmware.reset_timeout_count(), 1);
     assert_eq!(firmware.current_off_delay_count(), 1);
     assert_eq!(
-        firmware.commanded_current_off_delay().duration(),
+        firmware.commanded_current_off_delay(),
         VescSeconds::from_seconds(0.05)
     );
     assert_f32_eq!(firmware.commanded_current().current().as_amps(), 5.0);

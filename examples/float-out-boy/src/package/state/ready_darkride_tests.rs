@@ -207,7 +207,7 @@ fn ready_darkride_timeout_prevents_same_tick_reactivation_like_float_out_boy() {
 #[test]
 fn ready_darkride_engagement_rejects_nan_balance_pitch() {
     let payloads = ready_darkride_payloads();
-    let disengage_ticks = vescpkg_rs::WrappingTimer::started_at(SystemInstant::from_ticks(0));
+    let disengage_ticks = SystemInstant::from_ticks(0);
     let now = SystemInstant::from_ticks(1_000);
     assert!(!super::darkride::DarkRide::can_engage_ready(
         payloads.ride_state(),

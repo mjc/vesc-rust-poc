@@ -1,7 +1,8 @@
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyChargingState};
+use vescpkg_rs::TickDuration;
+use vescpkg_rs::VescMessage;
 use vescpkg_rs::prelude::SystemInstant;
 use vescpkg_rs::prelude::{BatteryCurrent, BatteryVoltage, Current, Voltage};
-use vescpkg_rs::{VescMessage, WrappingTimer};
 
 // C map: `charging_state_request` expects magic 151 plus signed float16
 // voltage/current with scale 10 at `third_party/float-out-boy/src/charging.c:37-63`.
@@ -46,11 +47,11 @@ pub(super) fn handle_command(payloads: &mut FloatOutBoyAllDataPayloads, payload:
 pub(super) fn timeout(
     payloads: &mut FloatOutBoyAllDataPayloads,
     now: SystemInstant,
-    last_update: WrappingTimer,
+    last_update: SystemInstant,
 ) {
     let ride_state = payloads.ride_state();
     if !matches!(ride_state.charging(), FloatOutBoyChargingState::Charging)
-        || !last_update.older_than_secs(now, 5)
+        || now.wrapping_duration_since(last_update) <= TickDuration::saturating_from_secs(5)
     {
         return;
     }

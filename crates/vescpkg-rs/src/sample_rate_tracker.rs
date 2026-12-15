@@ -185,11 +185,9 @@ impl SampleRateTracker {
         }
         self.running = running;
 
-        if !crate::timer_older(
-            now,
-            self.last_reading_ticks,
-            reading_period(policy.settle_seconds()),
-        ) {
+        if now.wrapping_duration_since(self.last_reading_ticks)
+            <= reading_period(policy.settle_seconds()).saturating_to_ticks()
+        {
             return None;
         }
         self.last_reading_ticks = now;

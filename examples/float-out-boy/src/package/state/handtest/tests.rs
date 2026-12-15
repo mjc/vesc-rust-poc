@@ -100,7 +100,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
         FloatOutBoyRunState::Ready,
         FloatOutBoyMode::Normal,
     ));
-    state.idle_ticks.restart(SystemInstant::from_ticks(7));
+    state.idle_ticks = SystemInstant::from_ticks(7);
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
@@ -112,7 +112,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
             1,
         ],
     ));
-    assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(7));
+    assert_eq!(state.idle_ticks, SystemInstant::from_ticks(7));
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
@@ -124,7 +124,7 @@ fn handtest_disable_only_refreshes_idle_epoch_like_refloat_configure() {
             0,
         ],
     ));
-    assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(99));
+    assert_eq!(state.idle_ticks, SystemInstant::from_ticks(99));
 }
 
 #[test]

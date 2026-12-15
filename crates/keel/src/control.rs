@@ -1,4 +1,4 @@
-use super::{Current, HANDTEST_CURRENT, Job, Protection, SystemInstant, WrappingTimer};
+use super::{Current, HANDTEST_CURRENT, Job, Protection, SystemInstant};
 use keel_core::lifecycle::Stop;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub(super) enum IdleStage {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ControlState {
-    Disarmed { challenge: Option<WrappingTimer> },
+    Disarmed { challenge: Option<SystemInstant> },
     ArmedIdle { mode: ArmedMode, stage: IdleStage },
     Driving { mode: ArmedMode, command: Command },
 }

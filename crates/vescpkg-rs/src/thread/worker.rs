@@ -5,7 +5,7 @@ use core::time::Duration;
 
 use super::{FirmwareThread, FirmwareThreads, ThreadContext};
 
-pub(crate) const MIN_WORKER_SLEEP: Duration = Duration::from_micros(100);
+pub(crate) const MIN_WORKER_SLEEP: Duration = crate::TickDuration::RESOLUTION;
 
 /// A stateful firmware worker whose one-time initialization and bounded
 /// iteration are separated from the firmware sleep/termination loop so both

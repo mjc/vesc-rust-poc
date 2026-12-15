@@ -28,12 +28,12 @@ fn startup_expires_disengage_epoch_one_minute_like_fixed_refloat() {
 
     state.initialize_time_epochs(now);
 
-    assert_eq!(state.engage_ticks.started(), now);
+    assert_eq!(state.engage_ticks, now);
     assert_eq!(
-        state.disengage_ticks.started(),
+        state.disengage_ticks,
         SystemInstant::from_ticks(now.as_ticks().wrapping_sub(600_000))
     );
-    assert_eq!(state.idle_ticks.started(), now);
+    assert_eq!(state.idle_ticks, now);
 }
 
 #[test]
@@ -786,11 +786,11 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let firmware = FirmwareTest::new();
         firmware.set_ppm_input(
             PpmInput::new(SignedRatio::from_ratio_const(ppm)),
-            PpmAge::new(VescSeconds::from_seconds(0.498)),
+            VescSeconds::from_seconds(0.498),
         );
         firmware.set_remote_input(
             JoystickY::new(SignedRatio::from_ratio_const(uart)),
-            RemoteAge::new(VescSeconds::from_seconds(0.4999)),
+            VescSeconds::from_seconds(0.4999),
         );
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         edit_config(&mut state, |config| {
@@ -827,11 +827,11 @@ fn controller_input_selects_connected_uart_or_ppm_and_applies_deadband_like_floa
         let firmware = FirmwareTest::new();
         firmware.set_ppm_input(
             PpmInput::new(SignedRatio::from_ratio_const(0.8)),
-            PpmAge::new(VescSeconds::from_seconds(0.5)),
+            VescSeconds::from_seconds(0.5),
         );
         firmware.set_remote_input(
             JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-            RemoteAge::new(VescSeconds::from_seconds(0.5)),
+            VescSeconds::from_seconds(0.5),
         );
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
         edit_config(&mut state, |config| {
@@ -926,7 +926,7 @@ fn controller_input_sample_that_ages_past_timeout_before_commit_is_discarded() {
     let firmware = FirmwareTest::new();
     firmware.set_remote_input(
         JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-        RemoteAge::new(VescSeconds::from_seconds(0.4999)),
+        VescSeconds::from_seconds(0.4999),
     );
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
@@ -965,7 +965,7 @@ fn controller_input_expires_when_the_system_timestamp_stalls_between_real_ticks(
     let firmware = FirmwareTest::new();
     firmware.set_remote_input(
         JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-        RemoteAge::new(VescSeconds::from_seconds(0.4999)),
+        VescSeconds::from_seconds(0.4999),
     );
     firmware.set_clock_ticks(20_480_000);
     firmware.set_timer_ticks(1_000);
@@ -1007,7 +1007,7 @@ fn controller_input_sample_expires_at_the_exact_half_second_boundary() {
     let firmware = FirmwareTest::new();
     firmware.set_remote_input(
         JoystickY::new(SignedRatio::from_ratio_const(0.8)),
-        RemoteAge::new(VescSeconds::from_seconds(0.4998)),
+        VescSeconds::from_seconds(0.4998),
     );
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
@@ -1045,7 +1045,7 @@ fn controller_ppm_age_truncation_cannot_keep_input_after_the_timeout() {
         PpmInput::new(SignedRatio::from_ratio_const(0.8)),
         // The firmware reports PPM age as whole milliseconds. A reported
         // 0.499 s may represent an actual age just under 0.500 s.
-        PpmAge::new(VescSeconds::from_seconds(0.499)),
+        VescSeconds::from_seconds(0.499),
     );
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     edit_config(&mut state, |config| {
@@ -1824,13 +1824,13 @@ fn running_wheelslip_refreshes_timer_and_zeros_target_above_max_duty_like_float_
     );
     settle_motor_acceleration(&mut state, Rpm::from_revolutions_per_minute(1_000.0));
     state.traction_control = true;
-    state.wheelslip_ticks.restart(SystemInstant::from_ticks(1));
+    state.wheelslip_ticks = SystemInstant::from_ticks(1);
     let now = SystemInstant::from_ticks(5_000);
 
     tick_running_protective_pushback(&mut state, &telemetry, now);
     run_stationary_imu_tick(&mut state, Angle::ZERO);
 
-    assert_eq!(state.wheelslip_ticks.started(), now);
+    assert_eq!(state.wheelslip_ticks, now);
     assert!(!state.traction_control);
     assert_eq!(
         state.all_data_payloads().ride_state().wheelslip(),
@@ -1857,7 +1857,7 @@ fn running_wheelslip_exit_uses_strict_timer_and_raw_duty_thresholds_like_float_o
         FloatOutBoyWheelSlipState::Detected,
     );
     settle_motor_acceleration(&mut state, Rpm::from_revolutions_per_minute(1_000.0));
-    state.wheelslip_ticks.restart(SystemInstant::from_ticks(0));
+    state.wheelslip_ticks = SystemInstant::from_ticks(0);
 
     tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(2_000));
     assert_eq!(
@@ -1885,7 +1885,7 @@ fn running_wheelslip_exit_uses_strict_timer_and_raw_duty_thresholds_like_float_o
         FloatOutBoyWheelSlipState::Detected,
     );
     settle_motor_acceleration(&mut state, Rpm::from_revolutions_per_minute(1_000.0));
-    state.wheelslip_ticks.restart(SystemInstant::from_ticks(0));
+    state.wheelslip_ticks = SystemInstant::from_ticks(0);
 
     tick_running_protective_pushback(&mut state, &telemetry, SystemInstant::from_ticks(2_001));
     assert_eq!(
@@ -2235,10 +2235,7 @@ fn bms_cell_over_voltage_enters_immediate_high_voltage_pushback_like_float_out_b
         payloads.beep_reason(),
         FloatOutBoyBeepReason::CellHighVoltage
     );
-    assert_eq!(
-        state.high_voltage_ticks.started(),
-        SystemInstant::from_ticks(0)
-    );
+    assert_eq!(state.high_voltage_ticks, SystemInstant::from_ticks(0));
     assert_eq!(first_beeper_high_tick(&mut state, 12), Some(12));
 }
 
@@ -2465,9 +2462,7 @@ fn ready_bms_cell_balance_alert_requires_disengage_and_alert_delays_like_float_o
         VescSeconds::ZERO,
     );
     state.refresh_bms_runtime_state(SystemInstant::from_ticks(0));
-    state
-        .disengage_ticks
-        .restart(SystemInstant::from_ticks(100_000));
+    state.disengage_ticks = SystemInstant::from_ticks(100_000);
 
     state.refresh_imu_runtime_state(&telemetry.imu(), SystemInstant::from_ticks(150_000));
     assert_ne!(
@@ -2587,8 +2582,7 @@ fn running_low_voltage_refreshes_high_voltage_timer_before_every_selection_branc
         // Float Out Boy refreshes this timer before every setpoint-adjustment branch
         // at `third_party/float-out-boy/src/main.c:512-518`.
         assert_eq!(
-            state.high_voltage_ticks.started(),
-            now,
+            state.high_voltage_ticks, now,
             "mode={mode:?}, adjustment={adjustment:?}, wheelslip={wheelslip:?}",
         );
     }

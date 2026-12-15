@@ -290,7 +290,7 @@ fn flywheel_stop_from_ready_or_running_restores_config_and_runtime_derivations()
         firmware.set_clock_ticks(42);
         let mut state =
             FloatOutBoyPackageState::new(ready_at(Angle::from_degrees(80.0), Angle::ZERO));
-        state.idle_ticks.restart(SystemInstant::from_ticks(7));
+        state.idle_ticks = SystemInstant::from_ticks(7);
         assert!(state.serialized_config.editor().set(
             crate::config::FloatOutBoyBalanceConfig::KP_FIELD,
             vescpkg_rs::AngleCurrentGain::new(12.0)
@@ -320,7 +320,7 @@ fn flywheel_stop_from_ready_or_running_restores_config_and_runtime_derivations()
         for _ in 0..900 {
             let _ = state.tick_beeper();
         }
-        assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(7));
+        assert_eq!(state.idle_ticks, SystemInstant::from_ticks(7));
         set_ride_state(&mut state, run_state);
         set_footpad(&mut state, FloatOutBoyFootpadState::None);
         assert!(state.dispatch_app_data_packet(
@@ -329,7 +329,7 @@ fn flywheel_stop_from_ready_or_running_restores_config_and_runtime_derivations()
             &mut |_bytes| true,
             &flywheel_packet(&[0x80, 0, 0, 0, 0, 0]),
         ));
-        assert_eq!(state.idle_ticks.started(), SystemInstant::from_ticks(99));
+        assert_eq!(state.idle_ticks, SystemInstant::from_ticks(99));
 
         assert_eq!(
             state.all_data_payloads().ride_state().mode(),

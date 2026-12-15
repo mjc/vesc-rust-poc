@@ -1,6 +1,6 @@
 //! Shared VESC package BMS monitoring state and threshold evaluation.
 
-use crate::{SystemInstant, VescSeconds, Voltage, timer_older};
+use crate::{SystemInstant, VescSeconds, Voltage};
 
 /// Integer BMS temperature used by VESC package configuration and telemetry.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -499,8 +499,8 @@ impl BmsMonitor {
         let sample = self.sample.with_message_age(message_age);
         self.sample_stale = is_age_stale(sample.message_age(), self.policy.stale_timeout());
         let start_ticks = *self.start_ticks.get_or_insert(now);
-        let startup_timeout_elapsed =
-            timer_older(now, start_ticks, self.policy.startup_grace_window());
+        let startup_timeout_elapsed = now.wrapping_duration_since(start_ticks)
+            > self.policy.startup_grace_window().saturating_to_ticks();
         self.faults = BmsFaults::evaluate(
             sample,
             thresholds,

@@ -6,12 +6,13 @@
 
 use crate::types::{
     AdcVoltage, AmpHoursCharged, AmpHoursDischarged, BrakeCurrent, BrakeCurrentRelative,
-    CanControllerId, CanExtendedId, CanPayloadLen, CanStandardId, CurrentOffDelay, CurrentRelative,
-    DutyCycle, ElectricalSpeed, InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent,
-    MotorTemperature, PidPosition, PpmInput, WattHoursCharged, WattHoursDischarged,
+    CanControllerId, CanExtendedId, CanPayloadLen, CanStandardId, CurrentRelative, DutyCycle,
+    ElectricalSpeed, InputCurrent, InputVoltage, MosfetTemperature, MotorCurrent, MotorTemperature,
+    PidPosition, PpmInput, WattHoursCharged, WattHoursDischarged,
 };
 use crate::units::{
     Angle, Charge, Current, Energy, Rpm, SignedRatio, SystemInstant, TachometerSteps, TickDuration,
+    VescSeconds,
 };
 #[cfg(not(target_arch = "arm"))]
 use core::sync::atomic::AtomicBool;
@@ -710,10 +711,10 @@ impl CanBus {
         &self,
         controller: CanControllerId,
         current: CurrentRelative,
-        delay: CurrentOffDelay,
+        delay: VescSeconds,
     ) -> Result<(), CanError> {
         let ratio = current.ratio().as_ratio();
-        let delay_seconds = delay.duration().as_seconds();
+        let delay_seconds = delay.as_seconds();
         ensure_finite(ratio)?;
         ensure_finite(delay_seconds)?;
         // SAFETY: `controller`, `ratio`, and `delay_seconds` are validated scalars.
@@ -754,10 +755,10 @@ impl CanBus {
         &self,
         controller: CanControllerId,
         current: MotorCurrent,
-        delay: CurrentOffDelay,
+        delay: VescSeconds,
     ) -> Result<(), CanError> {
         let amps = current.current().as_amps();
-        let delay_seconds = delay.duration().as_seconds();
+        let delay_seconds = delay.as_seconds();
         ensure_finite(amps)?;
         ensure_finite(delay_seconds)?;
         // SAFETY: `controller`, `amps`, and `delay_seconds` are validated scalars.
@@ -894,7 +895,7 @@ impl CanRemoteMotor<'_> {
     pub fn set_current_off_delay(
         &self,
         current: MotorCurrent,
-        delay: CurrentOffDelay,
+        delay: VescSeconds,
     ) -> Result<(), CanError> {
         self.bus
             .set_current_off_delay(self.controller, current, delay)
@@ -904,7 +905,7 @@ impl CanRemoteMotor<'_> {
     pub fn set_current_relative_off_delay(
         &self,
         current: CurrentRelative,
-        delay: CurrentOffDelay,
+        delay: VescSeconds,
     ) -> Result<(), CanError> {
         self.bus
             .set_current_relative_off_delay(self.controller, current, delay)

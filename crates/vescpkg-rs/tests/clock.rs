@@ -49,3 +49,12 @@ fn firmware_clock_ages_roll_over_without_mixing_clock_domains() {
         VescSeconds::from_seconds(0.00001)
     );
 }
+
+#[test]
+fn high_resolution_counter_delta_keeps_the_timer_timebase() {
+    let earlier = HighResInstant::from_ticks(u32::MAX - 4);
+    assert_eq!(
+        HighResInstant::from_ticks(5).wrapping_ticks_since(earlier),
+        10
+    );
+}

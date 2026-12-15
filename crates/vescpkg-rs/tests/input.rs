@@ -12,12 +12,12 @@ fn missing_controller_input_slots_fall_back_to_neutral_stale_samples() {
 
     let (ppm, ppm_age) = firmware.input().ppm();
     assert_eq!(ppm.ratio().as_ratio().to_bits(), 0.0_f32.to_bits());
-    assert!(ppm_age.duration().as_seconds().is_infinite());
+    assert!(ppm_age.as_seconds().is_infinite());
 
     let remote = firmware.input().remote();
     assert_eq!(
         remote.joystick_y().ratio().as_ratio().to_bits(),
         0.0_f32.to_bits()
     );
-    assert!(remote.age().duration().as_seconds().is_infinite());
+    assert!(remote.age().as_seconds().is_infinite());
 }
