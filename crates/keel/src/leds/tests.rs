@@ -26,6 +26,8 @@ fn status_colors_cover_priority_and_modes() {
             activity: LedActivity::Driving {
                 ride_mode: false,
                 warning: true,
+                pad_left: true,
+                pad_right: true,
             },
             ..snapshot()
         },
@@ -54,7 +56,7 @@ fn status_colors_cover_priority_and_modes() {
         },
         &mut pixels,
     );
-    assert!(pixels[..5].iter().all(|pixel| *pixel == [0, 90, 255]));
+    assert_eq!(pixels[..5], [[0, 192, 255]; 5]);
     encode_status_bar(
         StatusLedSnapshot {
             activity: LedActivity::ArmedIdle {
@@ -65,7 +67,7 @@ fn status_colors_cover_priority_and_modes() {
         },
         &mut pixels,
     );
-    assert!(pixels[5..].iter().all(|pixel| *pixel == [0, 220, 200]));
+    assert_eq!(pixels[5..], [[0, 192, 255]; 5]);
     encode_status_bar(
         StatusLedSnapshot {
             activity: LedActivity::ArmedIdle {
@@ -76,14 +78,27 @@ fn status_colors_cover_priority_and_modes() {
         },
         &mut pixels,
     );
-    assert_eq!(pixels[0], [0, 90, 255]);
-    assert_eq!(pixels[9], [0, 220, 200]);
+    assert_eq!(pixels, [[0, 192, 255]; LED_COUNT]);
+    encode_status_bar(
+        StatusLedSnapshot {
+            activity: LedActivity::ArmedIdle {
+                pad_left: false,
+                pad_right: false,
+            },
+            battery_fraction: Ratio::ZERO,
+            ..snapshot()
+        },
+        &mut pixels,
+    );
+    assert_eq!(pixels, [OFF; LED_COUNT]);
 
     encode_status_bar(
         StatusLedSnapshot {
             activity: LedActivity::Driving {
                 ride_mode: false,
                 warning: false,
+                pad_left: false,
+                pad_right: false,
             },
             ..snapshot()
         },
@@ -135,10 +150,51 @@ fn driving_ride_mode_keeps_its_existing_color() {
             activity: LedActivity::Driving {
                 ride_mode: true,
                 warning: false,
+                pad_left: false,
+                pad_right: false,
             },
             ..snapshot()
         },
         &mut pixels,
     );
     assert_eq!(pixels, [[42, 89, 65]; LED_COUNT]);
+}
+
+#[test]
+fn ride_pad_sensors_light_their_own_blue_half_without_hiding_warnings() {
+    let mut pixels = [[0; 3]; LED_COUNT];
+    let driving = |pad_left, pad_right, warning| StatusLedSnapshot {
+        activity: LedActivity::Driving {
+            ride_mode: true,
+            warning,
+            pad_left,
+            pad_right,
+        },
+        fault: false,
+        battery_fraction: Ratio::ZERO,
+    };
+
+    encode_status_bar(driving(true, false, false), &mut pixels);
+    assert_eq!(pixels[..5], [[0, 192, 255]; 5]);
+    assert_eq!(pixels[5..], [[42, 89, 65]; 5]);
+
+    encode_status_bar(driving(false, true, true), &mut pixels);
+    assert_eq!(pixels, [[255, 72, 0]; LED_COUNT]);
+
+    encode_status_bar(driving(true, true, true), &mut pixels);
+    assert_eq!(pixels, [[255, 72, 0]; LED_COUNT]);
+
+    encode_status_bar(driving(true, true, false), &mut pixels);
+    assert_eq!(pixels, [[0, 192, 255]; LED_COUNT]);
+    encode_status_bar(driving(false, false, false), &mut pixels);
+    assert_eq!(pixels, [[42, 89, 65]; LED_COUNT]);
+
+    encode_status_bar(
+        StatusLedSnapshot {
+            fault: true,
+            ..driving(true, true, true)
+        },
+        &mut pixels,
+    );
+    assert_eq!(pixels, [[255, 0, 0]; LED_COUNT]);
 }

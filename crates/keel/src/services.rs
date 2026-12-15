@@ -12,17 +12,21 @@ pub(crate) fn status_led_snapshot(
     fault: bool,
     battery_fraction: Ratio,
 ) -> leds::StatusLedSnapshot {
+    let pad_left = reading.is_some_and(|reading| reading.adc[0] >= PAD_ACTIVE);
+    let pad_right = reading.is_some_and(|reading| reading.adc[1] >= PAD_ACTIVE);
     let activity = match control {
         ControlState::Disarmed { .. } => leds::LedActivity::Disarmed,
         ControlState::Driving { mode, .. } | ControlState::Braking { mode, .. } => {
             leds::LedActivity::Driving {
                 ride_mode: mode == ArmedMode::Ride,
                 warning: warning_active,
+                pad_left,
+                pad_right,
             }
         }
         ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
-            pad_left: reading.is_some_and(|reading| reading.adc[0] >= PAD_ACTIVE),
-            pad_right: reading.is_some_and(|reading| reading.adc[1] >= PAD_ACTIVE),
+            pad_left,
+            pad_right,
         },
     };
     leds::StatusLedSnapshot {

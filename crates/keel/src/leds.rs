@@ -10,8 +10,16 @@ const MAX_PULSES: usize = DATA_PULSES.saturating_add(1);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum LedActivity {
     Disarmed,
-    ArmedIdle { pad_left: bool, pad_right: bool },
-    Driving { ride_mode: bool, warning: bool },
+    ArmedIdle {
+        pad_left: bool,
+        pad_right: bool,
+    },
+    Driving {
+        ride_mode: bool,
+        warning: bool,
+        pad_left: bool,
+        pad_right: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,21 +45,11 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
                 *pixel = [r / 4, g / 4, b / 4];
             }
         }
-        LedActivity::ArmedIdle {
-            pad_left,
-            pad_right,
-        } => {
+        LedActivity::ArmedIdle { .. } => {
             let (lit, soc_color) = battery_soc_pixels(snapshot.battery_fraction);
             let half = LED_COUNT / 2;
             for (index, pixel) in out.iter_mut().enumerate() {
-                let engaged = if index < half { pad_left } else { pad_right };
-                if engaged {
-                    *pixel = if index < half {
-                        [0, 90, 255]
-                    } else {
-                        [0, 220, 200]
-                    };
-                } else if index >= half.saturating_sub(lit / 2)
+                if index >= half.saturating_sub(lit / 2)
                     && index < half.saturating_add(lit.div_ceil(2))
                 {
                     *pixel = soc_color;
@@ -62,6 +60,7 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
         LedActivity::Driving {
             warning: false,
             ride_mode,
+            ..
         } => {
             // Low-current mint indicator; ride mode slightly shifts the hue.
             out.fill(if ride_mode {
@@ -69,6 +68,35 @@ pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3];
             } else {
                 [48, 80, 64]
             });
+        }
+    }
+    let active_pads = match snapshot.activity {
+        LedActivity::ArmedIdle {
+            pad_left,
+            pad_right,
+        }
+        | LedActivity::Driving {
+            ride_mode: true,
+            warning: false,
+            pad_left,
+            pad_right,
+        } => Some((pad_left, pad_right)),
+        LedActivity::Disarmed | LedActivity::Driving { .. } => None,
+    };
+    if let Some((pad_left, pad_right)) = active_pads {
+        paint_pad_zones(out, pad_left, pad_right);
+    }
+}
+
+fn paint_pad_zones(out: &mut [[u8; 3]; LED_COUNT], pad_left: bool, pad_right: bool) {
+    for (index, pixel) in out.iter_mut().enumerate() {
+        let active = if index < LED_COUNT / 2 {
+            pad_left
+        } else {
+            pad_right
+        };
+        if active {
+            *pixel = [0, 192, 255];
         }
     }
 }

@@ -83,6 +83,8 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
             activity: leds::LedActivity::Driving {
                 ride_mode: true,
                 warning: warning.is_some(),
+                pad_left: false,
+                pad_right: false,
             },
             fault: false,
             battery_fraction: Ratio::from_ratio_const(0.5),
@@ -598,8 +600,32 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
         })
         .unwrap();
     leds::encode_status_bar(snapshot, &mut pixels);
-    assert_eq!(pixels[0], [0, 90, 255]);
+    assert_eq!(pixels[0], [0, 192, 255]);
     assert_eq!(pixels[5], [220, 0, 0]);
+
+    let riding_snapshot = package
+        .with_state_mut(|session| {
+            session.control = ControlState::Driving {
+                mode: ArmedMode::Ride,
+                command: crate::control::Command {
+                    time: SystemInstant::from_ticks(20),
+                    issued: Current::ZERO,
+                },
+            };
+            let reading = session.reading_mut().unwrap();
+            reading.adc = [Voltage::from_volts(2.0), Voltage::from_volts(0.2)];
+            crate::services::status_led_snapshot(
+                session.control,
+                session.reading(),
+                false,
+                false,
+                worker.inner().battery_fraction,
+            )
+        })
+        .unwrap();
+    leds::encode_status_bar(riding_snapshot, &mut pixels);
+    assert_eq!(pixels[..5], [[0, 192, 255]; 5]);
+    assert_eq!(pixels[5..], [[42, 89, 65]; 5]);
     assert!(package.stop());
 }
 
