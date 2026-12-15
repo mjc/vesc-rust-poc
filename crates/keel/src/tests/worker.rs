@@ -548,7 +548,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
     let mut pixels = [[0; 3]; leds::LED_COUNT];
     let snapshot = package
         .with_state(|s| {
-            crate::worker::status_led_snapshot(
+            crate::services::status_led_snapshot(
                 s.control,
                 s.reading(),
                 false,

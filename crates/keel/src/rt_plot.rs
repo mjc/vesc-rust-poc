@@ -21,13 +21,13 @@ pub(crate) struct PlotSample {
 /// Optional low-rate VESC Tool plot output.
 pub(crate) struct RtPlot {
     state: RtPlotState,
+    last_attempt: Option<SystemInstant>,
     sample_x: f32,
 }
 
 struct ReadyRtPlot {
     plot: InitializedPlot,
     handles: [GraphHandle; 5],
-    last_emit: Option<SystemInstant>,
 }
 
 enum RtPlotState {
@@ -51,18 +51,10 @@ impl ReadyRtPlot {
         Ok(Self {
             plot: initialized,
             handles,
-            last_emit: None,
         })
     }
 
-    fn emit(&mut self, now: SystemInstant, sample: PlotSample, sample_x: &mut f32) -> bool {
-        if self
-            .last_emit
-            .is_some_and(|last| now.wrapping_duration_since(last) < EMIT_INTERVAL)
-        {
-            return false;
-        }
-
+    fn emit(&mut self, sample: PlotSample, sample_x: &mut f32) -> bool {
         let values = [
             sample.pitch_deg,
             sample.eq_amps,
@@ -81,7 +73,6 @@ impl ReadyRtPlot {
                 return false;
             }
         }
-        self.last_emit = Some(now);
         *sample_x += 1.0;
         true
     }
@@ -92,6 +83,7 @@ impl RtPlot {
     pub(crate) const fn new() -> Self {
         Self {
             state: RtPlotState::Disabled,
+            last_attempt: None,
             sample_x: 0.0,
         }
     }
@@ -102,13 +94,13 @@ impl RtPlot {
             (RtPlotState::Disabled, true) => self.state = RtPlotState::NeedsInit,
             (RtPlotState::NeedsInit | RtPlotState::Ready(_), false) => {
                 self.state = RtPlotState::Disabled;
+                self.last_attempt = None;
             }
             _ => {}
         }
     }
 
     /// Return whether plot output is enabled.
-    #[cfg(test)]
     pub(crate) const fn is_enabled(&self) -> bool {
         match &self.state {
             RtPlotState::Disabled => false,
@@ -118,18 +110,25 @@ impl RtPlot {
 
     /// Emit one frame when enabled and at least 500 system ticks have elapsed.
     pub(crate) fn emit(&mut self, plot: Plot, now: SystemInstant, sample: PlotSample) -> bool {
-        match &mut self.state {
-            RtPlotState::Disabled => false,
-            RtPlotState::NeedsInit => match ReadyRtPlot::init(plot) {
-                Ok(mut ready) => {
-                    let emitted = ready.emit(now, sample, &mut self.sample_x);
-                    self.state = RtPlotState::Ready(ready);
-                    emitted
-                }
-                Err(_) => false,
-            },
-            RtPlotState::Ready(ready) => ready.emit(now, sample, &mut self.sample_x),
+        // Bound failed initialization and partial frame retries too.
+        if !self.is_enabled()
+            || self
+                .last_attempt
+                .is_some_and(|last| now.wrapping_duration_since(last) < EMIT_INTERVAL)
+        {
+            return false;
         }
+        self.last_attempt = Some(now);
+        if let RtPlotState::NeedsInit = self.state {
+            let Ok(ready) = ReadyRtPlot::init(plot) else {
+                return false;
+            };
+            self.state = RtPlotState::Ready(ready);
+        }
+        let RtPlotState::Ready(ready) = &mut self.state else {
+            return false;
+        };
+        ready.emit(sample, &mut self.sample_x)
     }
 }
 

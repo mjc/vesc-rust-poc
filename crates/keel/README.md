@@ -20,4 +20,17 @@ The package stores its settings in a versioned `KL02` EEPROM image. Its custom c
 
 The `KEEL\x02` app-data protocol provides status and diagnostics, balance controls, settings access, and CCM trace capture. Trace data can be downloaded to a CSV file with the `keel trace` command in `cargo-vescpkg`. Use `cargo run -p cargo-vescpkg -- keel --help` and `cargo run -p cargo-vescpkg -- keel trace --help` for available options.
 
-The package registers the `keel` VESC terminal command for device-side status. It also registers the `ext-keel-bms` LispBM extension used to check BMS state before balancing.
+The VESC terminal command `keel status` reports two peak durations in microseconds since package startup. `max_callback_us` covers the IMU handler from before the first state lock through publication or rejection. `max_work_us` covers the worker's controller calculation. Both use the firmware timer. The callback measurement excludes the firmware wrapper and final unlock.
+
+The `ext-keel-bms` LispBM extension supplies battery telemetry to Keel.
+
+## Replay and resource checks
+
+Run the registered callbacks and worker against simulated firmware from the workspace root. The replay checks engagement, warnings, missed samples, delayed telemetry, output limits and teardown. The host timing sample uses the host clock and fake firmware calls. Measure the controller separately with `keel status`.
+
+```sh
+cargo test --locked -p keel --lib tests::replay -- --nocapture
+VESCPKG_REPORT_STACK=1 cargo run --locked -p cargo-vescpkg -- size-report -p keel --build
+```
+
+Set `KEEL_PRINT_REPLAY=1` for the ordered event trace. Stack estimates cover package call chains visible in the ARM disassembly. Indirect firmware calls can consume additional stack.

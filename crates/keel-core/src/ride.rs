@@ -89,6 +89,8 @@ fn attitude_feedback_current(
 /// One continuous engagement. All observations use the nose-down positive frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Ride {
+    #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
+    replay_controller: Option<fn(Observation) -> Current>,
     params: BoardParams,
     soft_start: SoftStart,
     equilibrium: EquilibriumTracker,
@@ -115,12 +117,23 @@ impl Ride {
     pub const fn with_params(params: BoardParams) -> Self {
         Self {
             params,
+            #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
+            replay_controller: None,
             soft_start: SoftStart::new(),
             equilibrium: EquilibriumTracker::for_mode(params.mode()),
             filtered: Current::ZERO,
             last_equilibrium: Current::ZERO,
             last_attitude: Current::ZERO,
         }
+    }
+
+    /// Replace the current calculation for a host replay. The lifecycle still
+    /// controls engagement and checks the requested current before output.
+    #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
+    #[must_use]
+    pub const fn with_replay_controller(mut self, decide: fn(Observation) -> Current) -> Self {
+        self.replay_controller = Some(decide);
+        self
     }
 
     /// Static physical configuration.
@@ -155,7 +168,11 @@ impl Ride {
     /// and `posture_gain`) and all dynamic history cleared.
     #[must_use]
     pub const fn cleared(&self) -> Self {
-        Self::with_params(self.params)
+        Self {
+            #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
+            replay_controller: self.replay_controller,
+            ..Self::with_params(self.params)
+        }
     }
 
     /// Last equilibrium current contribution (physical load estimate or
@@ -236,6 +253,10 @@ impl Ride {
 
     pub(crate) fn control(&mut self, s: Observation, context: ControlContext) -> Option<Current> {
         if let Ok(sample) = ValidatedSample::parse(s, context) {
+            #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
+            if let Some(decide) = self.replay_controller {
+                return Some(decide(s));
+            }
             Some(self.step_validated(sample, context))
         } else {
             *self = self.cleared();

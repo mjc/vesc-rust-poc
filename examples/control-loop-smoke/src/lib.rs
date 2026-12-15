@@ -104,9 +104,24 @@ struct SetpointAck {
     status: u8,
 }
 
+const PERIOD_COMMAND: u8 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PeriodMs(u8);
+
+impl PeriodMs {
+    fn decode(packet: &[u8]) -> Option<Self> {
+        match packet {
+            [PERIOD_COMMAND, ms @ 10..=250] => Some(Self(*ms)),
+            _ => None,
+        }
+    }
+}
+
 /// State shared by the periodic loop and app-data callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlLoopState {
+    period: PeriodMs,
     setpoint: i16,
     sampled_input: i16,
     output: i16,
@@ -126,6 +141,7 @@ impl ControlLoopState {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            period: PeriodMs(33),
             setpoint: 0,
             sampled_input: 0,
             output: 0,
@@ -209,6 +225,20 @@ pub fn handle_command(
         return Err(CommandError::InvalidLength);
     };
     match command {
+        PERIOD_COMMAND => {
+            if packet.len() != 2 {
+                return Err(CommandError::InvalidLength);
+            }
+            let Some(ack) = response.get_mut(..2) else {
+                return Err(CommandError::ResponseTooShort);
+            };
+            let accepted = PeriodMs::decode(packet);
+            if let Some(period) = accepted {
+                state.period = period;
+            }
+            ack.copy_from_slice(&[PERIOD_COMMAND, accepted.map_or(0, |period| period.0)]);
+            Ok(2)
+        }
         SETPOINT_COMMAND => {
             let request = SetpointRequest::decode(packet).ok_or(CommandError::InvalidLength)?;
             let written = SetpointAck { status: 0 }
@@ -245,8 +275,20 @@ impl Worker for ControlLoopWorker {
     }
 
     fn step(&mut self, ctx: &mut ThreadContext<Self::State>) -> Option<Duration> {
-        let _ = ctx.with_state_mut(ControlLoopState::tick);
-        Some(Duration::from_millis(33))
+        let (period, output) = ctx.with_state_mut(|state| {
+            state.tick();
+            (state.period, state.output())
+        })?;
+        #[cfg(feature = "log-output")]
+        ctx.with_effects(|effects| {
+            let mut log = vescpkg_rs::FirmwareLog::<24>::new();
+            log.write_bytes(b"output=");
+            log.write_i32(i32::from(output));
+            let _ = log.flush(effects);
+        });
+        #[cfg(not(feature = "log-output"))]
+        let _ = output;
+        Some(Duration::from_millis(u64::from(period.0)))
     }
 }
 
@@ -349,6 +391,35 @@ mod tests {
     use vescpkg_rs::testing::FirmwareTest;
 
     #[test]
+    fn period_command_validates_before_changing_the_worker_schedule() {
+        let fw = FirmwareTest::new();
+        let pkg = fw.start_package::<ControlLoopPackage>().unwrap();
+        let mut worker = pkg.worker::<ControlLoopWorker>().unwrap();
+        for ms in [10, 250, 33] {
+            let reply = pkg.dispatch_app_data(&[3, ms]).unwrap();
+            assert_eq!(reply.as_bytes(), Some(&[3, ms][..]));
+            for invalid in [9, 251] {
+                assert_eq!(
+                    pkg.dispatch_app_data(&[3, invalid]).unwrap().as_bytes(),
+                    Some(&[3, 0][..])
+                );
+                assert_eq!(worker.step(), Some(Duration::from_millis(u64::from(ms))));
+            }
+            for bad in [&[3][..], &[3, ms, 1]] {
+                assert_eq!(pkg.dispatch_app_data(bad).unwrap().as_bytes(), None);
+                assert_eq!(worker.step(), Some(Duration::from_millis(u64::from(ms))));
+            }
+        }
+        #[cfg(feature = "log-output")]
+        {
+            let mut line = [0; 32];
+            let len = fw.copy_last_log(&mut line);
+            assert_eq!(&line[..len], b"output=0");
+        }
+        assert!(pkg.stop());
+    }
+
+    #[test]
     fn control_step_moves_sample_and_reports_error_output() {
         let mut state = ControlLoopState::new();
         state.set_setpoint(100);
@@ -364,10 +435,7 @@ mod tests {
         let mut state = ControlLoopState {
             setpoint: i16::MAX,
             sampled_input: i16::MIN,
-            output: 0,
-            tick_count: 0,
-            #[cfg(feature = "multi-worker")]
-            aux_tick_count: 0,
+            ..ControlLoopState::new()
         };
         state.tick();
         assert_eq!(state.output(), i16::MAX);

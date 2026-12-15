@@ -44,6 +44,26 @@ impl<'a> Replay<'a> {
         }
     }
 
+    fn select_controller(&mut self, decide: Option<fn(Observation) -> Current>) {
+        // The first callback has no previous observation. Its watchdog advances
+        // the generation, so install the controller only after that transition.
+        let boot = self.package.with_state(|s| s.generation).unwrap();
+        self.sample(false);
+        self.step();
+        assert_ne!(self.package.with_state(|s| s.generation), Some(boot));
+        let (generation, params) = self
+            .package
+            .with_state(|s| (s.generation, s.settings.board()))
+            .unwrap();
+        let worker = self.worker.inner_mut();
+        worker.generation = generation;
+        let mut ride = keel_core::ride::Ride::with_params(params);
+        if let Some(decide) = decide {
+            ride = ride.with_replay_controller(decide);
+        }
+        worker.rolling = Some(keel_core::lifecycle::Rolling::with_ride(ride));
+    }
+
     fn sample(&self, pressed: bool) {
         self.fw.advance_us(2_000);
         let pad = if pressed { 2.4 } else { 0.0 };
@@ -64,14 +84,18 @@ impl<'a> Replay<'a> {
     }
 
     fn mount(&mut self) -> Vec<Event> {
-        let events = (0..160)
+        let events = self.play_mount();
+        assert_eq!(self.package.with_state(Session::is_driving), Some(true));
+        events
+    }
+
+    fn play_mount(&mut self) -> Vec<Event> {
+        (0..160)
             .map(|i| {
                 self.sample(i >= 60);
                 self.step()
             })
-            .collect();
-        assert_eq!(self.package.with_state(Session::is_driving), Some(true));
-        events
+            .collect()
     }
 }
 
@@ -165,6 +189,142 @@ fn delayed_speed_read_counts_against_callback_time_and_driving_deadline() {
     assert!(
         status.contains("max_work_us=0 max_callback_us=11000"),
         "{status}"
+    );
+    drop(replay);
+    assert!(package.stop());
+}
+
+fn replay_controller(decide: Option<fn(Observation) -> Current>) -> Vec<Event> {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.select_controller(decide);
+    let mut events = replay.mount();
+    let status = package.dispatch_app_data(b"KEEL\x02\x00").unwrap();
+    assert_eq!(status.as_bytes().unwrap().len(), 64);
+    assert_eq!(fw.reset_timeout_count(), fw.current_command_count());
+    let disarm = package.dispatch_app_data(b"KEEL\x02\x03").unwrap();
+    assert!(disarm.as_bytes().is_some());
+    assert_eq!(fw.motor_release_count(), 1);
+    events.push(replay.step());
+    drop(replay);
+    assert!(package.stop());
+    assert_eq!(fw.motor_release_count(), 1);
+    events
+}
+
+#[test]
+fn replay_swaps_only_the_engaged_current_decision() {
+    let production = replay_controller(None);
+    let alternative = replay_controller(Some(|sample| {
+        assert!(sample.rate.as_radians_per_second().abs() > 0.0);
+        Current::from_amps(0.25)
+    }));
+    assert_eq!(production.len(), alternative.len());
+    assert!(
+        production
+            .iter()
+            .any(|event| event.current_count > 0 && event.current_bits != 0.25_f32.to_bits())
+    );
+    for (expected, actual) in production.iter().zip(&alternative) {
+        assert_eq!(actual.stage, expected.stage);
+        assert_eq!(actual.current_count, expected.current_count);
+        assert_eq!(actual.releases, expected.releases);
+        if actual.current_count > 0 && actual.releases == 0 {
+            assert_eq!(actual.current_bits, 0.25_f32.to_bits());
+        }
+    }
+}
+
+#[test]
+fn partial_service_startup_releases_resources_before_restart() {
+    let fw = firmware();
+    fw.set_ws2812_fail_setup(true);
+    fw.fail_semaphore_creation();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Unavailable);
+    assert!(replay.worker.inner().imu_signal.is_none());
+    replay.mount();
+    drop(replay);
+    assert_eq!(fw.motor_release_count(), 1);
+    assert!(package.stop());
+    assert_eq!(fw.ws2812_retained_buffer_count(), 0);
+    fw.set_ws2812_fail_setup(false);
+    let restarted = fw.start_package::<Keel>().unwrap();
+    let worker = restarted.worker::<Worker>().unwrap();
+    assert!(restarted.dispatch_terminal(&[c"status"]));
+    drop(worker);
+    assert!(restarted.stop());
+    assert_eq!(fw.ws2812_retained_buffer_count(), 0);
+    assert_eq!(fw.motor_release_count(), 1);
+}
+
+#[test]
+fn unavailable_plot_retries_only_on_the_next_frame() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Unavailable);
+    replay.sample(false);
+    replay.step();
+    fw.set_plot_available(true);
+    for _ in 0..24 {
+        replay.sample(false);
+        replay.step();
+    }
+    assert!(fw.plot_points().is_empty());
+    replay.sample(false);
+    replay.step();
+    assert_eq!(fw.plot_points().len(), 5);
+    drop(replay);
+    assert!(package.stop());
+}
+
+#[test]
+fn alternate_controller_cannot_exceed_output_authority() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    replay.select_controller(Some(|_| Current::from_amps(500.0)));
+    let events = replay.play_mount();
+    assert!(events.iter().all(|event| event.current_count == 0));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.stage == IdleStage::Stopped(Stop::Limits).code())
+    );
+    drop(replay);
+    assert!(package.stop());
+}
+
+#[test]
+fn measure_host_handler_work() {
+    use std::time::{Duration, Instant};
+    const SAMPLES: u32 = 100;
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::On);
+    replay.mount();
+    let sample = pitch_rate_imu_sample();
+    let mut callback = Duration::ZERO;
+    let mut worker = Duration::ZERO;
+    let before = fw.current_command_count();
+    for _ in 0..SAMPLES {
+        fw.advance_us(2_000);
+        let start = Instant::now();
+        assert!(package.dispatch_imu_read(sample));
+        callback += start.elapsed();
+        let start = Instant::now();
+        replay.worker.step().unwrap();
+        worker += start.elapsed();
+    }
+    assert_eq!(
+        fw.current_command_count() - before,
+        usize::try_from(SAMPLES).unwrap()
+    );
+    std::println!(
+        "host mean over {SAMPLES} driving frames, IMU {:?}, worker {:?}",
+        callback / SAMPLES,
+        worker / SAMPLES
     );
     drop(replay);
     assert!(package.stop());

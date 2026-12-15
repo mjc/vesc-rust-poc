@@ -1,36 +1,22 @@
 use crate::control::{ArmedMode, ControlState};
-use crate::session::{Diagnostics, Job, Output, Reading, Session};
+use crate::session::{Diagnostics, Job, Output, Session};
 use crate::{
     SystemInstant, bms_guard, config_store, feedback, leds, rt_plot, terminal_cmd, timing,
 };
 use keel_core::lifecycle::{Decision, Handtest, Rolling, Stop};
-use vescpkg_rs::{Firmware, FirmwareThreads, Ratio, Speed, Voltage};
+use vescpkg_rs::{Firmware, FirmwareThreads, Ratio, Speed};
 
-const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
+struct Acquisition {
+    job: Option<Job>,
+    dt: vescpkg_rs::VescSeconds,
+    fault: vescpkg_rs::FirmwareFault,
+}
 
-pub(crate) fn status_led_snapshot(
-    control: ControlState,
-    reading: Option<Reading>,
-    warning_active: bool,
-    fault: bool,
-    battery_fraction: Ratio,
-) -> leds::StatusLedSnapshot {
-    let activity = match control {
-        ControlState::Disarmed { .. } => leds::LedActivity::Disarmed,
-        ControlState::Driving { mode, .. } => leds::LedActivity::Driving {
-            ride_mode: mode == ArmedMode::Ride,
-            warning: warning_active,
-        },
-        ControlState::ArmedIdle { .. } => leds::LedActivity::ArmedIdle {
-            pad_left: reading.is_some_and(|reading| reading.adc[0] >= PAD_ACTIVE),
-            pad_right: reading.is_some_and(|reading| reading.adc[1] >= PAD_ACTIVE),
-        },
-    };
-    leds::StatusLedSnapshot {
-        activity,
-        fault,
-        battery_fraction,
-    }
+struct Solution<'a> {
+    job: &'a Job,
+    decision: Decision,
+    elapsed: vescpkg_rs::VescSeconds,
+    diagnostics: Diagnostics,
 }
 
 pub(crate) struct Worker {
@@ -143,51 +129,63 @@ impl Worker {
             None => self.bench.preview(frame),
         }
     }
+
+    fn acquire(&mut self, session: &mut Session, fw: Firmware) -> Option<Acquisition> {
+        let last = self.last;
+        let job = self.take(session, fw.clock().now(), &fw.motor());
+        // Count each acquisition once, even if a callback fault invalidated the job.
+        let reading = session.reading().filter(|_| last != self.last)?;
+        Some(Acquisition {
+            job,
+            dt: reading.frame.sample.dt,
+            fault: reading.firmware_fault,
+        })
+    }
+
+    fn decide<'a>(&mut self, job: &'a Job, fw: Firmware) -> Solution<'a> {
+        let start = fw.clock().high_res_now();
+        let decision = self.solve(job, fw.clock().now());
+        Solution {
+            job,
+            decision,
+            elapsed: fw.clock().high_res_elapsed_since(start),
+            diagnostics: self.diagnostics(job),
+        }
+    }
+
     fn process_job(
         &mut self,
         ctx: &mut vescpkg_rs::ThreadContext<Session>,
         fw: Firmware,
     ) -> Option<()> {
-        let motor = fw.motor();
-        let (job, observation) = ctx.with_state_mut(|session| {
-            let last = self.last;
-            let job = self.take(session, fw.clock().now(), &motor);
-            // A fault may invalidate the job in the callback. Still account
-            // for that acquisition once in the diagnostic monitors.
-            let observation = session
-                .reading()
-                .filter(|_| last != self.last)
-                .map(|reading| (reading.frame.sample.dt, Some(reading.firmware_fault)));
-            (job, observation)
-        })?;
-        let Some((dt, fault)) = observation else {
+        let Some(sample) = ctx.with_state_mut(|session| self.acquire(session, fw))? else {
             return Some(());
         };
         let stamp = fw.clock().now();
         let monitors = self.monitors.get_or_insert_with(|| {
             feedback::RuntimeMonitors::new(stamp, fw.settings().imu_sample_rate())
         });
-        if let Some(fault) = fault {
-            monitors.observe_fault(fault, stamp);
-        }
-        monitors.observe_sample(stamp, dt.as_seconds());
+        monitors.observe_fault(sample.fault, stamp);
+        monitors.observe_sample(stamp, sample.dt.as_seconds());
         let observed_hz =
             vesc_protocol::buffer::saturating_trunc_f32_to_u32(monitors.observed_hz());
         let active_fault = monitors.active_fault_code();
         let events = u32::try_from(monitors.fault_record_count()).unwrap_or(u32::MAX);
 
-        let solution = job.as_ref().map(|job| {
-            let start = fw.clock().high_res_now();
-            let result = self.solve(job, fw.clock().now());
-            let elapsed = fw.clock().high_res_elapsed_since(start);
-            (job, result, elapsed, self.diagnostics(job))
-        });
+        let solution = sample.job.as_ref().map(|job| self.decide(job, fw));
         self.live_output = ctx.with_state_mut(|session| {
-            if let Some((job, result, elapsed, diagnostics)) = solution {
-                session.finish(job, result, fw.clock().now(), elapsed, diagnostics, &motor);
+            if let Some(solution) = solution {
+                session.finish(
+                    solution.job,
+                    solution.decision,
+                    fw.clock().now(),
+                    solution.elapsed,
+                    solution.diagnostics,
+                    &fw.motor(),
+                );
             }
             session.record_worker_metrics(observed_hz, active_fault, events);
-            session.control.command().map(|_| motor)
+            session.control.command().map(|_| fw.motor())
         })?;
         Some(())
     }
@@ -209,70 +207,6 @@ impl Worker {
         }
         diagnostics
     }
-
-    fn update_indicators(
-        &mut self,
-        ctx: &mut vescpkg_rs::ThreadContext<Session>,
-        fw: Firmware,
-        warning_active: bool,
-    ) -> Option<()> {
-        let stamp = fw.clock().now();
-        let status = self.bms.refresh(stamp);
-        let snapshot = ctx.with_state(|session| IndicatorSnapshot {
-            control: session.control,
-            reading: session.reading(),
-            diagnostics: session.diagnostics,
-            min_voltage: session.settings.min_voltage(),
-            max_voltage: session.settings.max_voltage(),
-        })?;
-        let IndicatorSnapshot {
-            control,
-            reading,
-            diagnostics,
-            min_voltage,
-            max_voltage,
-        } = snapshot;
-        let volts = reading.map_or(Voltage::ZERO, |reading| reading.volts);
-        let voltage_fraction = if max_voltage > min_voltage {
-            Ratio::clamped(
-                (volts.as_volts() - min_voltage.as_volts())
-                    / (max_voltage.as_volts() - min_voltage.as_volts()),
-            )
-        } else {
-            Ratio::ZERO
-        };
-        let soc = fw.telemetry().battery_level().as_fraction();
-        let target_battery = if soc.is_finite() {
-            Ratio::clamped(soc)
-        } else {
-            voltage_fraction
-        };
-        self.battery_fraction = self.battery_fraction.lerp(target_battery, 0.1);
-        let plot_sample = rt_plot::PlotSample {
-            pitch_deg: reading.map_or(0.0, |reading| reading.frame.sample.pitch.as_degrees()),
-            eq_amps: diagnostics.equilibrium.as_amps(),
-            att_amps: diagnostics.attitude.as_amps(),
-            margin: diagnostics.margin.as_ratio(),
-            pushback_deg: diagnostics.pushback.as_degrees(),
-        };
-        let _ = self.plot.emit(fw.plot(), stamp, plot_sample);
-        let _ = self.leds.paint(status_led_snapshot(
-            control,
-            reading,
-            warning_active,
-            status.led_fault(),
-            self.battery_fraction,
-        ));
-        Some(())
-    }
-}
-
-struct IndicatorSnapshot {
-    control: ControlState,
-    reading: Option<Reading>,
-    diagnostics: Diagnostics,
-    min_voltage: Voltage,
-    max_voltage: Voltage,
 }
 
 impl vescpkg_rs::Worker for Worker {
@@ -329,13 +263,7 @@ impl vescpkg_rs::Worker for Worker {
             }
         }
         self.process_job(ctx, fw)?;
-        let plot_enabled = ctx.with_state(|session| session.plot_enabled)?;
-        self.plot.set_enabled(plot_enabled);
-        if let Some(sample) = ctx.with_state_mut(|session| session.bms_sample.take())? {
-            self.bms.record_sample(sample, fw.clock().now());
-        }
-        let warning_active = self.service_output(ctx, fw)?;
-        self.update_indicators(ctx, fw, warning_active)?;
+        self.run_services(ctx, fw)?;
         if self.imu_signal.is_some() {
             Some(core::time::Duration::from_micros(100))
         } else {
