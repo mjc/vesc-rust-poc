@@ -31,7 +31,7 @@ Each (path, first_turn) has its own clock in seconds, with 2,048 equal intervals
 
 ### Check a board recording
 
-Use the firmware reader with the installed package. It sends no motor commands and changes no settings. Keel itself only reads sensors and cannot balance the board. Keep it unoccupied.
+The firmware reader sends no motor commands and changes no settings. The installed package still runs independently. Keel starts armed in Ride mode and can command the motor. Keep the board unoccupied and confirm it is disarmed before recording.
 
 ```sh
 cargo run -p cargo-vescpkg -- motion-log --device "VESC BLE UART" --samples 100 --output motion.csv

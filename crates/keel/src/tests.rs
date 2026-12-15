@@ -166,6 +166,10 @@ impl Rig {
 }
 
 fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
+    imu_sample_at_pitch_rate(1.0)
+}
+
+fn imu_sample_at_pitch_rate(degrees_per_second: f32) -> vescpkg_rs::ImuReadSample {
     use vescpkg_rs::*;
     ImuReadSample::from_parts(
         ImuAcceleration::from_axes(
@@ -175,7 +179,7 @@ fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
         ),
         ImuAngularRate::from_axes(
             ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(0.0)),
-            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(1.0)),
+            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(degrees_per_second)),
             ImuAngularRateYaw::new(AngularVelocity::from_degrees_per_second(0.0)),
         ),
         ImuMagneticField::from_axes(

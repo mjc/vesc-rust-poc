@@ -1435,9 +1435,19 @@ impl FirmwareTest {
         mosfet: crate::MosfetTemperature,
         motor: crate::MotorTemperature,
     ) -> Self {
+        self.set_input_voltage_and_temperatures(voltage, mosfet, motor);
+        self
+    }
+
+    /// Change the electrical and thermal readings between simulated callbacks.
+    pub fn set_input_voltage_and_temperatures(
+        &self,
+        voltage: crate::InputVoltage,
+        mosfet: crate::MosfetTemperature,
+        motor: crate::MotorTemperature,
+    ) {
         crate::test_ffi::set_input_voltage(voltage);
         crate::test_ffi::set_temperatures(mosfet, motor);
-        self
     }
 
     #[must_use]

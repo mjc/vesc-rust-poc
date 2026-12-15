@@ -2,6 +2,8 @@
 
 Keel is a VESC direct-drive balance package. The release build produces `Keel-0.1.0.vescpkg` for installation on a compatible VESC.
 
+Keel starts armed in Ride mode on every load. It waits for clear pads and a stable mount before commanding the motor. A dismount releases output but leaves Ride armed. Closing the panel does not disarm the board.
+
 ## Build and checks
 
 Run these commands from the workspace root. The release build creates the package archive under Cargo's target directory. UI tests require `qmltestrunner`, Qt Quick Controls, and Qt Test.

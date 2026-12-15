@@ -139,6 +139,66 @@ fn trace(plot: Plot) -> Vec<Event> {
 }
 
 #[test]
+fn registered_worker_matches_standalone_rolling_through_current_reversal() {
+    let fw = firmware();
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    // Let the boot watchdog invalidate the initial capture before starting the comparison.
+    replay.sample(false);
+    replay.step();
+    let board = package.with_state(|s| s.settings.board()).unwrap();
+    let mut reference = keel_core::lifecycle::Rolling::with_params(board);
+    let mut positive = false;
+    let mut negative = false;
+    let mut requests = 0;
+    for i in 0..260 {
+        fw.advance_us(2_000);
+        let pad = if i < 60 { 0.0 } else { 2.4 };
+        fw.set_analog_voltages(pad, pad);
+        let rate = match i {
+            0..160 => 0.0,
+            160..200 => 4.0,
+            _ => -6.0,
+        };
+        assert!(package.dispatch_imu_read(imu_sample_at_pitch_rate(rate)));
+        let reading = package.with_state(|s| s.reading().unwrap()).unwrap();
+        let mut frame = reading.frame;
+        // The fake rotor is stationary relative to the deck. The standalone
+        // controller expects ground speed including the deck's rotation.
+        frame.sample.speed = Speed::from_meters_per_second(
+            board.radius_m() * frame.sample.rate.as_radians_per_second(),
+        );
+        let expected = reference.tick(frame, frame.acquired, reading.margin);
+        let actual = replay.step();
+        let stage = match expected {
+            Decision::Waiting => IdleStage::Waiting.code(),
+            Decision::Ready => IdleStage::Ready.code(),
+            Decision::Settling => IdleStage::Settling.code(),
+            Decision::Stopped(reason) => panic!("unexpected stop at {i}: {reason:?}"),
+            Decision::Request(current) => {
+                requests += 1;
+                positive |= current > Current::ZERO;
+                negative |= current < Current::ZERO;
+                assert_eq!(
+                    actual.current_bits,
+                    current.as_amps().to_bits(),
+                    "frame {i}"
+                );
+                4
+            }
+        };
+        assert_eq!(actual.stage, stage, "frame {i}");
+        assert_eq!(actual.current_count, requests, "frame {i}");
+        assert_eq!(actual.releases, 0);
+    }
+    assert!(positive && negative);
+    assert_eq!(fw.reset_timeout_count(), requests);
+    drop(replay);
+    assert!(package.stop());
+    assert_eq!(fw.motor_release_count(), 1);
+}
+
+#[test]
 fn plot_availability_preserves_commands_and_warnings_through_overrun() {
     let baseline = trace(Plot::Off);
     if std::env::var_os("KEEL_PRINT_REPLAY").is_some() {
@@ -146,6 +206,47 @@ fn plot_availability_preserves_commands_and_warnings_through_overrun() {
     }
     assert_eq!(trace(Plot::On), baseline);
     assert_eq!(trace(Plot::Unavailable), baseline);
+}
+
+#[test]
+fn live_limit_trip_releases_before_worker_and_requires_a_fresh_mount() {
+    use vescpkg_rs::{MosfetTemperature, MotorTemperature, Temperature};
+
+    for (volts, fet, motor) in [(44., 25., 25.), (59.8, 76., 25.), (59.8, 25., 86.)] {
+        let fw = firmware();
+        let set_inputs = |volts, fet, motor| {
+            fw.set_input_voltage_and_temperatures(
+                InputVoltage::new(Voltage::from_volts(volts)),
+                MosfetTemperature::new(Temperature::from_degrees_celsius(fet)),
+                MotorTemperature::new(Temperature::from_degrees_celsius(motor)),
+            );
+        };
+        let package = fw.start_package::<Keel>().unwrap();
+        let mut replay = Replay::start(&fw, &package, Plot::Off);
+        replay.mount();
+        let commands = fw.current_command_count();
+        assert!(commands > 0);
+        set_inputs(volts, fet, motor);
+        replay.sample(true);
+        assert_eq!(fw.motor_release_count(), 1);
+        assert_eq!(
+            package.with_state(|s| s.control.stage()),
+            Some(IdleStage::Stopped(Stop::Limits).code())
+        );
+        replay.step();
+        set_inputs(59.8, 25., 25.);
+        for _ in 0..160 {
+            replay.sample(true);
+            let event = replay.step();
+            assert_eq!(event.current_count, commands);
+            assert_eq!(event.releases, 1);
+        }
+        replay.mount();
+        assert!(fw.current_command_count() > commands);
+        drop(replay);
+        assert!(package.stop());
+        assert_eq!(fw.motor_release_count(), 2);
+    }
 }
 
 #[test]
