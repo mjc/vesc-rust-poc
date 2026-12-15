@@ -47,3 +47,42 @@ fn invalid_package_resolution_fails_without_device_access() {
 
     assert!(error.to_string().contains("package-that-does-not-exist"));
 }
+
+#[test]
+fn inspect_json_reports_decoded_package_payloads_and_qml_mode() {
+    use crate::package_format::{VescPackageInput, build_vesc_package};
+
+    let root = tempfile::tempdir().expect("temporary package directory");
+    let descriptor = r#"
+        import QtQuick 2.15
+        Item {
+            property string pkgName: "Inspect Fixture"
+            property string pkgDescriptionMd: "README.md"
+            property string pkgLisp: "code.lisp"
+            property string pkgQml: "app.qml"
+            property bool pkgQmlIsFullscreen: true
+            property string pkgOutput: "inspect.vescpkg"
+        }
+    "#;
+    let archive = build_vesc_package(&VescPackageInput {
+        name: "Inspect Fixture",
+        description_md: "Fixture description",
+        lisp_source: "(print \"ready\")\n",
+        lisp_editor_path: root.path(),
+        qml_file: "Item {}",
+        pkg_desc_qml: descriptor,
+        qml_is_fullscreen: true,
+    })
+    .expect("build fixture package");
+    let path = root.path().join("inspect.vescpkg");
+    std::fs::write(&path, archive).expect("write fixture package");
+    let package = crate::package_install::read_package_from_path(&path).expect("decode package");
+
+    let report = super::package_inspection_json(&package, &path);
+
+    assert_eq!(report["name"], "Inspect Fixture");
+    assert_eq!(report["description"], "Fixture description");
+    assert!(report["lisp_data_bytes"].as_u64().unwrap_or_default() > 0);
+    assert_eq!(report["qml"]["fullscreen"], true);
+    assert_eq!(report["qml"]["source_bytes"], "Item {}".len());
+}

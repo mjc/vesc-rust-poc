@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use super::{
-    BuildArgs, DeployArgs, ElfAuditArgs, PackageEraseArgs, PackageInstallArgs, PackagePackArgs,
-    SizeReportArgs, SizeReportInput,
+    BuildArgs, DeployArgs, ElfAuditArgs, InspectArgs, PackageEraseArgs, PackageInstallArgs,
+    PackagePackArgs, SizeReportArgs, SizeReportInput,
 };
 use crate::{build, deploy, elf_audit, package_format, package_install, size_report};
 
@@ -90,6 +90,61 @@ pub(super) fn run_build(args: BuildArgs) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+pub(super) fn run_inspect(args: InspectArgs) -> ExitCode {
+    let package = match package_install::read_package_from_path(&args.package) {
+        Ok(package) => package,
+        Err(error) => {
+            eprintln!("package inspect failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if args.json {
+        let report = package_inspection_json(&package, &args.package);
+        match serde_json::to_string_pretty(&report) {
+            Ok(json) => println!("{json}"),
+            Err(error) => {
+                eprintln!("package inspect failed to render JSON: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        let qml = package.qml_app_ui.as_ref();
+        println!("Package: {}", package.name);
+        println!("Path: {}", args.package.display());
+        println!("Lisp data: {} bytes", package.lisp_data.len());
+        match qml {
+            Some(qml) => println!(
+                "QML: {} bytes ({})",
+                qml.source().len(),
+                if qml.is_fullscreen() {
+                    "fullscreen"
+                } else {
+                    "embedded"
+                }
+            ),
+            None => println!("QML: none"),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn package_inspection_json(
+    package: &package_install::VescPackage,
+    path: &std::path::Path,
+) -> serde_json::Value {
+    let qml = package.qml_app_ui.as_ref();
+    serde_json::json!({
+        "path": path,
+        "name": package.name,
+        "description": package.description_md,
+        "lisp_data_bytes": package.lisp_data.len(),
+        "qml": qml.map(|qml| serde_json::json!({
+            "source_bytes": qml.source().len(),
+            "fullscreen": qml.is_fullscreen(),
+        })),
+    })
 }
 
 pub(super) fn run_elf_audit(args: &ElfAuditArgs) -> ExitCode {

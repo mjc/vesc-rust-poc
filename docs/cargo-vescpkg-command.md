@@ -51,6 +51,7 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `build` | read-only on the controller; host output only | Build, link, validate, and assemble one Cargo package below `target/vescpkg/` |
 | `elf-audit` | read-only on the controller; host check only | Audit an ARM ELF32 package binary for loader/writable sections, relocations, `.got`, and native stack call-chain budgets (requires `arm-none-eabi-objdump` on `PATH`). Package mode (`-p`) scans forbidden builtin symbols only when the package sets `audit-builtins = true` in metadata (a passing `-p` run does not verify builtins otherwise); `--elf` scans builtins by default unless `--no-builtins` is passed (`--no-builtins` disables only the builtin symbol scan) |
 | `size-report` | read-only on the controller; host output only | Report native payload, `.vescpkg` archive, ELF section, symbol-category, double soft-float call-path, and thread-entry child sizes, with optional comparison against a supplied upstream `.vescpkg` archive |
+| `inspect` | read-only on the controller; host validation only | Validate a `.vescpkg` archive and summarize its name, description, Lisp payload size, and QML metadata; use `--json` for structured output |
 | `package-pack` | read-only on the controller; host output only | Pack an external `pkgdesc.qml` descriptor and its Lisp, QML, markdown, and native assets into a `.vescpkg` archive |
 | `audio-beep` | physical-output, package-specific | Ask the installed loopback package for one fixed, short FOC-audio beep and validate its typed response |
 | `loopback` | read-only, package-specific | Probe the installed loopback package and validate its response sequence |
@@ -87,6 +88,8 @@ matching target in the current Cargo workspace.
 
 ```console
 cargo run -p cargo-vescpkg -- build -p vesc-example-loopback
+cargo run -p cargo-vescpkg -- inspect target/vescpkg/vesc-example-loopback/vesc-example-loopback.vescpkg
+cargo run -p cargo-vescpkg -- inspect target/vescpkg/vesc-example-loopback/vesc-example-loopback.vescpkg --json
 ```
 
 Build options:

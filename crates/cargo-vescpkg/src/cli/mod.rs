@@ -41,6 +41,8 @@ enum Command {
     ElfAudit(ElfAuditArgs),
     #[command(name = "size-report")]
     SizeReport(SizeReportArgs),
+    /// Validate and summarize a `.vescpkg` archive without connecting to a device.
+    Inspect(InspectArgs),
     #[command(name = "package-pack")]
     PackagePack(PackagePackArgs),
     AudioBeep(DeviceArgs),
@@ -163,6 +165,15 @@ struct SizeReportArgs {
     /// Compression strategy for `--build` archives and QML `qCompress` measurement.
     #[arg(long, value_enum, default_value_t = PackageCompression::Zopfli)]
     compression: PackageCompression,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct InspectArgs {
+    /// Package archive to inspect.
+    package: PathBuf,
+    /// Emit machine-readable JSON instead of human-readable text.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +350,7 @@ fn run_command(command: Command) -> ExitCode {
         Command::Build(args) => packages::run_build(args),
         Command::ElfAudit(args) => packages::run_elf_audit(&args),
         Command::SizeReport(args) => packages::run_size_report(args),
+        Command::Inspect(args) => packages::run_inspect(args),
         Command::PackagePack(command) => packages::run_package_pack(&command),
         Command::AudioBeep(command) => probes::run_audio_beep(command),
         Command::Probe(command) => probes::run_probe(command),

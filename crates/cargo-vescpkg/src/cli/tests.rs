@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::{
-    BuildArgs, Command, DeployArgs, DeviceArgs, PackageCompression, PackageEraseArgs,
+    BuildArgs, Command, DeployArgs, DeviceArgs, InspectArgs, PackageCompression, PackageEraseArgs,
     PackageInstallArgs, PackagePackArgs, discovery::ScanOutputFormat, parse_args,
 };
 
@@ -78,6 +78,22 @@ fn parse_args_builds_typed_package_options() {
         panic!("expected build command");
     };
     assert_eq!(fast_args.compression, PackageCompression::Fast);
+}
+
+#[test]
+fn parse_args_builds_host_only_package_inspection() {
+    let command = parse_args([
+        "cargo-vescpkg",
+        "inspect",
+        "release/package.vescpkg",
+        "--json",
+    ])
+    .expect("parse inspect command");
+    let Command::Inspect(InspectArgs { package, json }) = command else {
+        panic!("expected inspect command");
+    };
+    assert_eq!(package, PathBuf::from("release/package.vescpkg"));
+    assert!(json);
 }
 
 #[test]
