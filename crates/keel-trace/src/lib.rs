@@ -34,6 +34,10 @@ pub struct DecodedTraceRow {
     pub cmd_a: f32,
     /// Target pitch in radians when an aligned capture contains it.
     pub target_pitch_rad: Option<f32>,
+    /// Brake request recorded by aligned firmware trace, in amps.
+    pub brake_a: Option<f32>,
+    /// Whether the aligned trace records parked zero duty.
+    pub park_zero_duty: Option<bool>,
     /// Aligned time from the first acquisition in seconds.
     pub elapsed_s: Option<f64>,
     /// Previous command issue time relative to first acquisition, in seconds.
@@ -116,6 +120,8 @@ pub fn decode_trace_row(bytes: &[u8]) -> Result<DecodedTraceRow, TraceCsvError> 
         iq_a: f32::from(row.iq) / CURRENT_COUNTS_PER_AMP,
         cmd_a: f32::from(row.amps) / CURRENT_COUNTS_PER_AMP,
         target_pitch_rad: None,
+        brake_a: None,
+        park_zero_duty: None,
         elapsed_s: None,
         cmd_time_s: None,
         adc0_v: Some(f32::from(row.adc0) / ADC_COUNTS_PER_VOLT),
@@ -125,10 +131,12 @@ pub fn decode_trace_row(bytes: &[u8]) -> Result<DecodedTraceRow, TraceCsvError> 
 
 /// Read a versioned Keel trace CSV while retaining support for the original headers.
 ///
-/// The original format has no version marker; its named columns identify version 1.
+/// The original format has no version marker. Its named columns identify version 1.
 /// Newer files may set `# keel_trace_version=N`. Unknown versions fail explicitly.
 /// The `dt_s`, `cmd_age_ticks`, `adc0_v`, and `adc1_v` columns are optional for old
-/// recordings; absent values remain `None`.
+/// recordings. Absent values remain `None`. Aligned files may include `brake_a` and
+/// `park_zero_duty` to distinguish the brake request and parked output from drive
+/// targets and measured `iq_a`.
 ///
 /// # Errors
 ///
@@ -329,11 +337,33 @@ fn parse_csv_row(
         iq_a: number("iq_a")?,
         cmd_a: number("cmd_a")?,
         target_pitch_rad: optional_number("target_pitch_rad")?,
+        brake_a: optional_number("brake_a")?,
+        park_zero_duty: parse_optional_bool(
+            value("park_zero_duty"),
+            "park_zero_duty",
+            line_number,
+        )?,
         elapsed_s: optional_f64("elapsed_s")?,
         cmd_time_s: optional_f64("cmd_time_s")?,
         adc0_v: optional_number("adc0_v")?,
         adc1_v: optional_number("adc1_v")?,
     })
+}
+
+fn parse_optional_bool(
+    raw: Option<&str>,
+    name: &str,
+    line_number: usize,
+) -> Result<Option<bool>, TraceCsvError> {
+    raw.filter(|value| !value.is_empty())
+        .map(|value| match value {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(TraceCsvError::new(format!(
+                "line {line_number}: invalid {name} `{value}`"
+            ))),
+        })
+        .transpose()
 }
 
 /// Add target pitch and aligned clock columns to a decoded v2 trace snapshot.
@@ -356,7 +386,19 @@ pub fn align_trace_snapshot(
     }
     align_trace_clock(snapshot)?;
     for (row, target) in snapshot.rows.iter_mut().zip(targets) {
-        row.target_pitch_rad = target.map(|value| f32::from(value) / PITCH_COUNTS_PER_RAD);
+        row.target_pitch_rad = None;
+        row.brake_a = None;
+        row.park_zero_duty = None;
+        match target {
+            Some(value) if *value == keel_protocol::TRACE_BRAKE_6A => row.brake_a = Some(6.0),
+            Some(value) if *value == keel_protocol::TRACE_PARK_ZERO_DUTY => {
+                row.park_zero_duty = Some(true);
+            }
+            Some(value) if *value != i16::MIN => {
+                row.target_pitch_rad = Some(f32::from(*value) / PITCH_COUNTS_PER_RAD);
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -414,12 +456,12 @@ pub fn write_aligned_trace_csv(
     )?;
     writeln!(
         out,
-        "time_ticks,dt_s,cmd_age_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v,elapsed_s,cmd_time_s,target_pitch_rad"
+        "time_ticks,dt_s,cmd_age_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v,elapsed_s,cmd_time_s,target_pitch_rad,brake_a,park_zero_duty"
     )?;
     for row in &snapshot.rows {
         writeln!(
             out,
-            "{},{},{},{:.6},{:.6},{:.6},{:.3},{:.3},{:.3},{},{},{},{},{}",
+            "{},{},{},{:.6},{:.6},{:.6},{:.3},{:.3},{:.3},{},{},{},{},{},{},{}",
             row.time_ticks,
             row.dt_s.map_or(String::new(), |v| format!("{v:.6}")),
             row.cmd_age_ticks.map_or(String::new(), |v| v.to_string()),
@@ -435,6 +477,8 @@ pub fn write_aligned_trace_csv(
             row.cmd_time_s.map_or(String::new(), |v| format!("{v:.6}")),
             row.target_pitch_rad
                 .map_or(String::new(), |v| format!("{v:.6}")),
+            row.brake_a.map_or(String::new(), |v| format!("{v:.3}")),
+            row.park_zero_duty.map_or(String::new(), |v| v.to_string()),
         )?;
     }
     out.flush()
@@ -558,6 +602,8 @@ mod aligned_tests {
             iq_a: 2.0,
             cmd_a: 3.0,
             target_pitch_rad: None,
+            brake_a: None,
+            park_zero_duty: None,
             elapsed_s: None,
             cmd_time_s: None,
             adc0_v: Some(1.0),
@@ -602,5 +648,47 @@ mod aligned_tests {
             rows: vec![row(100, None), row(99, None)],
         };
         assert!(align_trace_snapshot(&mut capture, &[None, None]).is_err());
+    }
+
+    #[test]
+    fn aligned_output_markers_round_trip_without_becoming_pitch_targets() {
+        let mut capture = TraceSnapshot {
+            id: 4,
+            count: 3,
+            stopped: true,
+            stop_reason: 8,
+            rows: vec![row(100, Some(20)), row(120, Some(20)), row(140, Some(20))],
+        };
+        align_trace_snapshot(
+            &mut capture,
+            &[
+                Some(1_250),
+                Some(keel_protocol::TRACE_BRAKE_6A),
+                Some(keel_protocol::TRACE_PARK_ZERO_DUTY),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(capture.rows[0].target_pitch_rad, Some(0.125));
+        assert_eq!(capture.rows[1].target_pitch_rad, None);
+        assert_eq!(capture.rows[1].brake_a, Some(6.0));
+        assert_eq!(capture.rows[1].park_zero_duty, None);
+        assert_eq!(capture.rows[2].target_pitch_rad, None);
+        assert_eq!(capture.rows[2].brake_a, None);
+        assert_eq!(capture.rows[2].park_zero_duty, Some(true));
+        assert!((capture.rows[1].cmd_a - 3.0).abs() < f32::EPSILON);
+        assert!((capture.rows[1].iq_a - 2.0).abs() < f32::EPSILON);
+
+        let mut csv = Vec::new();
+        write_aligned_trace_csv(&mut csv, &capture).unwrap();
+        let csv = String::from_utf8(csv).unwrap();
+        assert!(csv.contains("target_pitch_rad,brake_a,park_zero_duty"));
+        assert!(!csv.contains("-3.2767"));
+        let restored = read_trace_csv(&csv).unwrap();
+        assert_eq!(restored.rows[0].target_pitch_rad, Some(0.125));
+        assert_eq!(restored.rows[1].target_pitch_rad, None);
+        assert_eq!(restored.rows[1].brake_a, Some(6.0));
+        assert_eq!(restored.rows[2].park_zero_duty, Some(true));
+        assert_eq!(restored.rows[1].cmd_time_s, Some(0.0));
     }
 }

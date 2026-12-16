@@ -9,6 +9,8 @@ use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
 use vescpkg_rs::{Angle, FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
 
 const CAPACITY: usize = (448 * 24) / ROW_BYTES;
+const RUNDOWN_DENSE_SAMPLES: usize = 12;
+const RUNDOWN_INTERVAL_TICKS: u32 = 200;
 
 fn quantize_nearest(value: f32) -> i16 {
     if value.is_finite() {
@@ -22,6 +24,64 @@ fn copy_into(dst: &mut [u8], src: &[u8]) {
     for (out, &byte) in dst.iter_mut().zip(src) {
         *out = byte;
     }
+}
+
+fn encode_row(
+    packed: &mut [u8; ROW_BYTES],
+    reading: Reading,
+    previous: Option<(SystemInstant, Current)>,
+    target: TraceTarget,
+) -> bool {
+    let sample = reading.frame.sample;
+    let time = reading.frame.acquired;
+    let max_age = u16::MAX.saturating_sub(1);
+    let (age, amps, valid_age) =
+        previous.map_or((u16::MAX, Current::ZERO, false), |(issued, amps)| {
+            let age_ticks = time.wrapping_duration_since(issued).as_ticks();
+            (
+                u16::try_from(age_ticks).unwrap_or(max_age).min(max_age),
+                amps,
+                age_ticks < u32::from(max_age),
+            )
+        });
+    let target = match target {
+        TraceTarget::Brake => keel_protocol::TRACE_BRAKE_6A,
+        TraceTarget::Park => keel_protocol::TRACE_PARK_ZERO_DUTY,
+        TraceTarget::Pitch(value) if valid_age => {
+            let pitch = value.as_radians() * 10_000.;
+            if pitch.is_finite() {
+                let quantized = quantize_nearest(pitch);
+                if quantized == keel_protocol::TRACE_BRAKE_6A
+                    || quantized == keel_protocol::TRACE_PARK_ZERO_DUTY
+                {
+                    i16::MIN
+                } else {
+                    quantized
+                }
+            } else {
+                i16::MIN
+            }
+        }
+        TraceTarget::Absent | TraceTarget::Pitch(_) => i16::MIN,
+    };
+    let row = TraceRow {
+        time_ticks: time.as_ticks(),
+        period_us: quantize(sample.dt.as_seconds() * 1e6),
+        command_age_ticks: age,
+        pitch: quantize_nearest(sample.pitch.as_radians() * 10_000.),
+        rate: quantize_nearest(sample.rate.as_radians_per_second() * 1_000.),
+        speed: quantize(sample.speed.as_meters_per_second() * 1_000.),
+        erpm: quantize(reading.erpm.as_revolutions_per_minute()),
+        iq: quantize(sample.iq.as_amps() * 200.),
+        amps: quantize(amps.as_amps() * 200.),
+        adc0: quantize(reading.adc[0].as_volts() * 1000.),
+        adc1: quantize(reading.adc[1].as_volts() * 1000.),
+    };
+    if row.encode(&mut packed[..LEGACY_ROW_BYTES]).is_none() {
+        return false;
+    }
+    copy_into(&mut packed[LEGACY_ROW_BYTES..], &target.to_le_bytes());
+    true
 }
 
 enum Storage {
@@ -107,12 +167,29 @@ enum CaptureState {
     Frozen {
         id: u32,
         stop: Option<u8>,
+        terminal: TerminalSlot,
     },
+    Rundown {
+        stop: u8,
+        rows: usize,
+        limit: usize,
+        last_time: Option<SystemInstant>,
+        last_target: Option<u8>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TerminalSlot {
+    #[default]
+    Closed,
+    InFlight,
 }
 
 pub(super) struct Trace {
     records: Option<FixedRecordRing<Storage, ROW_BYTES>>,
     state: CaptureState,
+    pending_terminal: [u8; ROW_BYTES],
+    pending_valid: bool,
     next_id: u32,
 }
 
@@ -121,6 +198,8 @@ impl Default for Trace {
         Self {
             records: None,
             state: CaptureState::Capturing,
+            pending_terminal: [0; ROW_BYTES],
+            pending_valid: false,
             next_id: 0,
         }
     }
@@ -168,94 +247,143 @@ impl Trace {
             records.clear();
         }
         self.state = CaptureState::Capturing;
+        self.pending_valid = false;
     }
 
     pub fn frozen(&self) -> bool {
         match self.state {
-            CaptureState::Capturing => false,
             CaptureState::Frozen { .. } => true,
+            CaptureState::Capturing | CaptureState::Rundown { .. } => false,
         }
     }
 
-    pub fn freeze(&mut self, stop: Option<u8>) {
-        match self.state {
-            CaptureState::Capturing => {
-                if self.records.is_none() {
-                    return;
-                }
-                self.next_id = self.next_id.wrapping_add(1);
-                self.state = CaptureState::Frozen {
-                    id: self.next_id,
-                    stop,
-                };
-            }
-            CaptureState::Frozen { .. } => {}
+    pub(super) fn begin_rundown(&mut self, stop: u8) {
+        if self.records.is_some() && self.state == CaptureState::Capturing {
+            self.state = CaptureState::Rundown {
+                stop,
+                rows: 0,
+                limit: self
+                    .records
+                    .as_ref()
+                    .map_or(0, |records| records.capacity() / 3),
+                last_time: None,
+                last_target: None,
+            };
         }
+    }
+
+    pub(super) fn close_rundown(&mut self) {
+        let CaptureState::Rundown { stop, .. } = self.state else {
+            return;
+        };
+        self.freeze(Some(stop));
+    }
+
+    pub fn freeze(&mut self, stop: Option<u8>) {
+        let stop = match self.state {
+            CaptureState::Frozen { .. } => return,
+            CaptureState::Rundown { stop, .. } => Some(stop),
+            CaptureState::Capturing => stop,
+        };
+        if self.records.is_none() {
+            return;
+        }
+        self.next_id = self.next_id.wrapping_add(1);
+        self.state = CaptureState::Frozen {
+            id: self.next_id,
+            stop,
+            terminal: TerminalSlot::InFlight,
+        };
     }
 
     #[cfg(test)]
     pub fn record(&mut self, reading: Reading, previous: Option<(SystemInstant, Current)>) {
-        self.record_with_target(reading, previous, None);
+        if !self.frozen() {
+            self.record_with_reference(reading, previous, TraceTarget::Absent);
+        }
     }
 
+    #[cfg(test)]
     pub fn record_with_target(
         &mut self,
         reading: Reading,
         previous: Option<(SystemInstant, Current)>,
         target: Option<Angle>,
     ) {
-        let Some(records) = self.records.as_mut() else {
-            return;
-        };
-        let sample = reading.frame.sample;
-        let time = reading.frame.acquired;
-        let max_age = u16::MAX.saturating_sub(1);
-        let (age, amps, valid_age) =
-            previous.map_or((u16::MAX, Current::ZERO, false), |(issued, amps)| {
-                let age_ticks = time.wrapping_duration_since(issued).as_ticks();
-                (
-                    u16::try_from(age_ticks).unwrap_or(max_age).min(max_age),
-                    amps,
-                    age_ticks < u32::from(max_age),
-                )
-            });
-        let target = if valid_age {
-            target
-                .map(|v| v.as_radians() * 10_000.)
-                .filter(|v| v.is_finite())
-                .map(quantize_nearest)
-                .filter(|v| *v != i16::MIN)
-                .unwrap_or(i16::MIN)
-        } else {
-            i16::MIN
-        };
-        let row = TraceRow {
-            time_ticks: time.as_ticks(),
-            period_us: quantize(sample.dt.as_seconds() * 1e6),
-            command_age_ticks: age,
-            pitch: quantize_nearest(sample.pitch.as_radians() * 10_000.),
-            rate: quantize_nearest(sample.rate.as_radians_per_second() * 1_000.),
-            speed: quantize(sample.speed.as_meters_per_second() * 1_000.),
-            erpm: quantize(reading.erpm.as_revolutions_per_minute()),
-            iq: quantize(sample.iq.as_amps() * 200.),
-            amps: quantize(amps.as_amps() * 200.),
-            adc0: quantize(reading.adc[0].as_volts() * 1000.),
-            adc1: quantize(reading.adc[1].as_volts() * 1000.),
-        };
-        let mut packed = [0u8; ROW_BYTES];
-        if row.encode(&mut packed[..LEGACY_ROW_BYTES]).is_none() {
+        let reference = target.map_or(TraceTarget::Absent, TraceTarget::Pitch);
+        if !self.frozen() {
+            self.record_with_reference(reading, previous, reference);
+        }
+    }
+
+    pub(super) fn record_with_reference(
+        &mut self,
+        reading: Reading,
+        previous: Option<(SystemInstant, Current)>,
+        target: TraceTarget,
+    ) {
+        if self.records.is_none() {
             return;
         }
-        copy_into(&mut packed[LEGACY_ROW_BYTES..], &target.to_le_bytes());
-        let _ = records.push(&packed);
+        let time = reading.frame.acquired;
+        let transition_tag = target.transition_tag();
+        if !encode_row(&mut self.pending_terminal, reading, previous, target) {
+            return;
+        }
+        match &mut self.state {
+            CaptureState::Capturing => {
+                if let Some(records) = self.records.as_mut() {
+                    let _ = records.push(&self.pending_terminal);
+                }
+            }
+            CaptureState::Frozen { terminal, .. } => {
+                if *terminal == TerminalSlot::InFlight {
+                    if let Some(records) = self.records.as_mut() {
+                        let _ = records.push(&self.pending_terminal);
+                    }
+                    self.pending_valid = false;
+                    *terminal = TerminalSlot::Closed;
+                }
+            }
+            CaptureState::Rundown {
+                rows,
+                limit,
+                last_time,
+                last_target,
+                ..
+            } => {
+                let transition = last_target.is_some_and(|last| last != transition_tag);
+                let due = *rows < RUNDOWN_DENSE_SAMPLES
+                    || last_time.is_none_or(|last| {
+                        time.wrapping_duration_since(last).as_ticks() >= RUNDOWN_INTERVAL_TICKS
+                    });
+                if (transition && *rows < limit.saturating_sub(2))
+                    || (due && *rows < limit.saturating_sub(3))
+                {
+                    if let Some(records) = self.records.as_mut() {
+                        let _ = records.push(&self.pending_terminal);
+                    }
+                    *rows = rows.saturating_add(1);
+                    *last_time = Some(time);
+                    *last_target = Some(transition_tag);
+                    self.pending_valid = false;
+                } else if *rows < limit.saturating_sub(1) {
+                    self.pending_valid = true;
+                }
+            }
+        }
     }
 
     // 06 freezes a passive snapshot or returns the existing stop. 07 reads
     // two rows. 08 resumes passive capture only for the specified snapshot.
     pub(super) fn packet(&mut self, request: TraceRequest) -> Option<[u8; 64]> {
+        if self.frozen() {
+            self.flush_pending_terminal();
+        }
         let (index, row_count) = match request {
             TraceRequest::Summary => {
                 self.freeze(None);
+                self.flush_pending_terminal();
                 (0, 2)
             }
             TraceRequest::Page { id, start, count } if self.frozen_id() == Some(id) => {
@@ -278,7 +406,7 @@ impl Trace {
                 if usize::from(offset) >= records.len() {
                     return None;
                 }
-                let CaptureState::Frozen { id, stop } = self.state else {
+                let CaptureState::Frozen { id, stop, .. } = self.state else {
                     return None;
                 };
                 let mut rows = [0u8; 48];
@@ -321,7 +449,7 @@ impl Trace {
             }
             copy_into(chunk, &packed[..LEGACY_ROW_BYTES]);
         }
-        let CaptureState::Frozen { id, stop } = self.state else {
+        let CaptureState::Frozen { id, stop, .. } = self.state else {
             return None;
         };
         let reply = TraceSummaryReply {
@@ -339,8 +467,35 @@ impl Trace {
 
     fn frozen_id(&self) -> Option<u32> {
         match self.state {
-            CaptureState::Capturing => None,
             CaptureState::Frozen { id, .. } => Some(id),
+            CaptureState::Capturing | CaptureState::Rundown { .. } => None,
+        }
+    }
+
+    fn flush_pending_terminal(&mut self) {
+        if self.pending_valid {
+            if let Some(records) = self.records.as_mut() {
+                let _ = records.push(&self.pending_terminal);
+            }
+            self.pending_valid = false;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TraceTarget {
+    Absent,
+    Pitch(Angle),
+    Brake,
+    Park,
+}
+
+impl TraceTarget {
+    const fn transition_tag(self) -> u8 {
+        match self {
+            Self::Brake => 1,
+            Self::Park => 2,
+            Self::Absent | Self::Pitch(_) => 0,
         }
     }
 }

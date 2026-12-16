@@ -8,6 +8,7 @@ use keel_core::lifecycle::{BrakeMargin, RollingLimit, Stop};
 
 // PintV Refloat idle brake magnitude.
 const BRAKE: Current = Current::from_amps(6.);
+const _: () = assert!(BRAKE.as_amps().to_bits() == 6.0_f32.to_bits());
 pub(super) const MOVING_ERPM: vescpkg_rs::Rpm = vescpkg_rs::Rpm::from_revolutions_per_minute(10.);
 const PARKING_ERPM: vescpkg_rs::Rpm = vescpkg_rs::Rpm::from_revolutions_per_minute(50.);
 const PARKING_RELEASE_ERPM: vescpkg_rs::Rpm = vescpkg_rs::Rpm::from_revolutions_per_minute(2_000.);
@@ -19,6 +20,23 @@ enum RundownMode {
     Handtest,
     RideMoving,
     RideParking,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RundownOutput {
+    None,
+    Brake,
+    Park,
+}
+
+impl RundownOutput {
+    pub(super) const fn trace_target(self) -> crate::trace::TraceTarget {
+        match self {
+            Self::None => crate::trace::TraceTarget::Absent,
+            Self::Brake => crate::trace::TraceTarget::Brake,
+            Self::Park => crate::trace::TraceTarget::Park,
+        }
+    }
 }
 
 pub(super) struct AuthorizedBrake(Current);
@@ -38,6 +56,7 @@ pub(super) struct Rundown {
     forward: bool,
     last_motion: SystemInstant,
     mode: RundownMode,
+    pub(super) output: RundownOutput,
 }
 
 impl Rundown {
@@ -134,6 +153,7 @@ impl Session {
                 ArmedMode::Ride if reading.erpm.abs() < PARKING_ERPM => RundownMode::RideParking,
                 ArmedMode::Ride => RundownMode::RideMoving,
             },
+            output: RundownOutput::None,
         };
         let brake = if mode == ArmedMode::Ride && reading.erpm.abs() > MOVING_ERPM {
             Rundown {
@@ -145,7 +165,7 @@ impl Session {
         };
         self.last_motion = Some(brake.last_motion);
         self.trace
-            .freeze(Some(IdleStage::Stopped(Stop::Contact).code()));
+            .begin_rundown(IdleStage::Stopped(Stop::Contact).code());
         // A BMS update that raced the solve has not been evaluated yet.
         if self.bms_brake_inhibited || self.bms_sample.is_some() {
             return self.brake_limit_veto(RollingLimit::Bms, mode, motor);
@@ -219,6 +239,7 @@ impl Session {
                     stage: IdleStage::OutputFailed,
                 });
             }
+            refreshed.output = RundownOutput::Park;
             self.control = ControlState::Braking {
                 mode,
                 brake: refreshed,
@@ -270,6 +291,10 @@ impl Session {
         motor: &impl Output,
     ) {
         if motor.brake(authorized).is_ok() {
+            let brake = Rundown {
+                output: RundownOutput::Brake,
+                ..brake
+            };
             self.control = ControlState::Braking { mode, brake };
         } else {
             motor.release();

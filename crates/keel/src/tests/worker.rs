@@ -821,10 +821,16 @@ fn command_snapshot_keeps_only_the_pitch_target_of_the_previous_ride_command() {
     rig.session.diagnostics.pitch_target = Some(expected);
     let snapshot = rig.session.command_snapshot();
     assert!(snapshot.is_some());
-    assert_eq!(snapshot.unwrap().pitch_target, Some(expected));
+    assert_eq!(
+        snapshot.unwrap().pitch_target,
+        crate::trace::TraceTarget::Pitch(expected)
+    );
 
     rig.session.diagnostics.pitch_target = Some(Angle::from_degrees(-9.0));
-    assert_eq!(snapshot.unwrap().pitch_target, Some(expected));
+    assert_eq!(
+        snapshot.unwrap().pitch_target,
+        crate::trace::TraceTarget::Pitch(expected)
+    );
 
     rig.session.control = ControlState::Driving {
         mode: ArmedMode::Handtest,
@@ -834,7 +840,7 @@ fn command_snapshot_keeps_only_the_pitch_target_of_the_previous_ride_command() {
         },
     };
     let handtest = rig.session.command_snapshot().unwrap();
-    assert_eq!(handtest.pitch_target, None);
+    assert_eq!(handtest.pitch_target, crate::trace::TraceTarget::Absent);
     assert_eq!(handtest.issued, Current::from_amps(2.0));
 }
 

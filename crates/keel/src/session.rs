@@ -94,7 +94,7 @@ pub(crate) struct Diagnostics {
 pub(crate) struct CommandSnapshot {
     pub(crate) time: SystemInstant,
     pub(crate) issued: Current,
-    pub(crate) pitch_target: Option<Angle>,
+    pub(crate) pitch_target: trace::TraceTarget,
 }
 
 pub(crate) trait Output {
@@ -383,6 +383,7 @@ impl Session {
     }
 
     pub(super) fn reset_active_state(&mut self, next: ControlState) {
+        self.trace.close_rundown();
         self.generation = self.generation.wrapping_add(1);
         self.control = next;
         if matches!(
@@ -463,19 +464,25 @@ impl Session {
     }
 
     pub(crate) fn command_snapshot(&self) -> Option<CommandSnapshot> {
-        self.control.command().map(|command| CommandSnapshot {
-            time: command.time,
-            issued: command.issued,
-            pitch_target: matches!(
-                self.control,
-                ControlState::Driving {
-                    mode: ArmedMode::Ride,
-                    ..
-                }
-            )
-            .then_some(self.diagnostics.pitch_target)
-            .flatten(),
-        })
+        match self.control {
+            ControlState::Driving { mode, command } => Some(CommandSnapshot {
+                time: command.time,
+                issued: command.issued,
+                pitch_target: if mode == ArmedMode::Ride {
+                    self.diagnostics
+                        .pitch_target
+                        .map_or(trace::TraceTarget::Absent, trace::TraceTarget::Pitch)
+                } else {
+                    trace::TraceTarget::Absent
+                },
+            }),
+            ControlState::Braking { brake, .. } => Some(CommandSnapshot {
+                time: brake.refreshed,
+                issued: Current::ZERO,
+                pitch_target: brake.output.trace_target(),
+            }),
+            ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. } => None,
+        }
     }
 
     pub(crate) fn publish_at_with_snapshot(
@@ -493,7 +500,7 @@ impl Session {
         let recording = !self.trace.frozen();
         let previous = snapshot.map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
-        let target = snapshot.and_then(|cmd| cmd.pitch_target);
+        let target = snapshot.map_or(trace::TraceTarget::Absent, |cmd| cmd.pitch_target);
         if matches!(
             self.control,
             ControlState::Driving {
@@ -523,7 +530,7 @@ impl Session {
             self.lifecycle_stop(reason, motor);
         }
         if recording {
-            self.trace.record_with_target(reading, previous, target);
+            self.trace.record_with_reference(reading, previous, target);
         }
         if let Some(sem) = &self.imu_signal {
             sem.signal();

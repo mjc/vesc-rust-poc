@@ -22,6 +22,10 @@ pub struct TraceSample {
     pub pitch: Angle,
     /// Ride target pitch associated with the most recently issued command, when recorded.
     pub target_pitch: Option<Angle>,
+    /// Braking authority marker, distinct from measured and commanded current.
+    pub brake_current: Option<Current>,
+    /// Whether firmware recorded parked zero duty.
+    pub park_zero_duty: Option<bool>,
     /// Recorded deck pitch angular rate.
     pub pitch_rate: AngularVelocity,
     /// Recorded wheel linear speed.
@@ -130,6 +134,10 @@ impl TraceRecording {
                 target_pitch: row
                     .target_pitch_rad
                     .map(|value| Angle::from_radians(f64::from(value))),
+                brake_current: row
+                    .brake_a
+                    .map(|value| Current::from_amps(f64::from(value))),
+                park_zero_duty: row.park_zero_duty,
                 pitch_rate: AngularVelocity::from_radians_per_second(f64::from(row.rate_rad_s)),
                 speed: Speed::from_meters_per_second(f64::from(row.speed_mps)),
                 erpm: Rpm::from_revolutions_per_minute(row.erpm),

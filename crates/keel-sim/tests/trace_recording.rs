@@ -78,3 +78,21 @@ fn aligned_v2_import_keeps_target_sign_and_command_time_before_capture_start() {
         Some(vescpkg_rs_units::mechanics::Angle::from_radians(0.25))
     );
 }
+
+#[test]
+fn aligned_output_markers_import_as_typed_brake_and_park_state() {
+    let csv = "# keel_trace_version=2\n# snapshot_id=8 count=2 stop_stage=true stop_reason=8\ntime_ticks,dt_s,cmd_age_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v,elapsed_s,cmd_time_s,target_pitch_rad,brake_a,park_zero_duty\n100,0.002,10,0.1,0,0,0,2,0,,,0.0,-0.001,,6.000,\n120,0.002,10,0.1,0,0,0,0,0,,,0.002,0.001,,,true\n";
+    let recording = TraceRecording::from_csv(csv).expect("valid aligned output marker fixture");
+    let [braking, parked] = recording.samples() else {
+        panic!("fixture row count");
+    };
+    assert_eq!(braking.target_pitch, None);
+    assert_eq!(braking.brake_current, Some(Current::from_amps(6.0)));
+    assert_eq!(braking.park_zero_duty, None);
+    assert_eq!(braking.measured_motor_current, Current::from_amps(2.0));
+    assert_eq!(braking.commanded_motor_current, Current::from_amps(0.0));
+    assert_eq!(braking.command_time, Some(Seconds::from_seconds(-0.001)));
+    assert_eq!(parked.target_pitch, None);
+    assert_eq!(parked.brake_current, None);
+    assert_eq!(parked.park_zero_duty, Some(true));
+}

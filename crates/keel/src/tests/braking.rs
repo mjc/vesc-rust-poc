@@ -1,4 +1,5 @@
 use super::*;
+use alloc::vec::Vec;
 
 fn rolling(speed: f32) -> Rig {
     let mut rig = Rig::default();
@@ -38,6 +39,220 @@ fn braking() -> Rig {
     rig.run(126, Pads::Released);
     assert_eq!(rig.session.control.stage(), 13);
     rig
+}
+
+fn trace_page(header: &[u8; 64], index: u16) -> [u8; 12] {
+    let mut op = *b"KEEL\x02\x07\0\0\0\0\0\0";
+    op[6..10].copy_from_slice(&header[8..12]);
+    op[10..].copy_from_slice(&index.to_le_bytes());
+    op
+}
+
+fn trace_targets(header: &[u8; 64], index: u16) -> [u8; 12] {
+    let mut op = *b"KEEL\x02\x0e\0\0\0\0\0\0";
+    op[6..10].copy_from_slice(&header[8..12]);
+    op[10..].copy_from_slice(&index.to_le_bytes());
+    op
+}
+
+fn trace_signed(bytes: &[u8], offset: usize) -> i16 {
+    i16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+fn trace_rows(rig: &mut Rig, header: &[u8; 64]) -> Vec<keel_protocol::TraceRow> {
+    let count = u16::from_le_bytes([header[12], header[13]]);
+    let mut rows = Vec::with_capacity(usize::from(count));
+    for index in (0..count).step_by(2) {
+        let page = rig
+            .session
+            .packet(&trace_page(header, index), rig.input.acquired, &rig.motor)
+            .unwrap();
+        for slot in 0..2 {
+            if usize::from(index) + slot >= usize::from(count) {
+                break;
+            }
+            let start = 16 + slot * keel_protocol::TraceRow::WIRE_LEN;
+            rows.push(
+                keel_protocol::TraceRow::decode(
+                    &page[start..start + keel_protocol::TraceRow::WIRE_LEN],
+                )
+                .unwrap(),
+            );
+        }
+    }
+    rows
+}
+
+fn trace_markers(rig: &mut Rig, header: &[u8; 64]) -> Vec<i16> {
+    let count = u16::from_le_bytes([header[12], header[13]]);
+    let mut markers = Vec::with_capacity(usize::from(count));
+    for offset in (0..count).step_by(24) {
+        let targets = rig
+            .session
+            .packet(
+                &trace_targets(header, offset),
+                rig.input.acquired,
+                &rig.motor,
+            )
+            .unwrap();
+        for slot in 0..24 {
+            if usize::from(offset) + slot >= usize::from(count) {
+                break;
+            }
+            markers.push(trace_signed(&targets, 16 + slot * 2));
+        }
+    }
+    markers
+}
+
+fn assert_trace_has_no_brake_or_park_markers(rig: &mut Rig) {
+    let header = rig
+        .session
+        .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
+        .unwrap();
+    for marker in trace_markers(rig, &header) {
+        assert_ne!(marker, keel_protocol::TRACE_BRAKE_6A);
+        assert_ne!(marker, keel_protocol::TRACE_PARK_ZERO_DUTY);
+    }
+}
+
+#[test]
+fn raw_trace_retains_brake_rundown_after_normal_completion() {
+    let mut rig = braking();
+    let contact = rig.input.acquired;
+    rig.input.sample.iq = Current::from_amps(-4.5);
+    rig.run(20, Pads::Released);
+
+    rig.set_speed(2.5);
+    // Keep the board moving well past the normal rundown capture budget.
+    rig.run(1_700, Pads::Released);
+    rig.set_speed(1.25);
+    rig.input.sample.iq = Current::from_amps(-2.);
+    rig.run(20, Pads::Released);
+    rig.set_speed(0.25);
+    rig.input.sample.iq = Current::ZERO;
+    rig.erpm = Rpm::from_revolutions_per_minute(50.);
+    rig.run(1, Pads::Released);
+    rig.erpm = Rpm::from_revolutions_per_minute(49.);
+    rig.run(1, Pads::Released);
+    rig.erpm = Rpm::from_revolutions_per_minute(1.);
+    rig.run(501, Pads::Released);
+    assert_eq!(rig.session.control.stage(), 8);
+
+    // The raw packet path is the consumer-facing capture. Contact must remain
+    // the stop reason even though the capture includes the subsequent brake.
+    let header = rig
+        .session
+        .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
+        .unwrap();
+    assert_eq!(&header[..6], b"KEEL\x02\x06");
+    assert_eq!(&header[6..8], &[1, keel_protocol::StopReason::Contact.id()]);
+    let rows = trace_rows(&mut rig, &header);
+    let markers = trace_markers(&mut rig, &header);
+    assert_eq!(rows.len(), markers.len());
+    let after_contact = |row: &keel_protocol::TraceRow| {
+        let elapsed = row.time_ticks.wrapping_sub(contact.as_ticks());
+        elapsed != 0 && elapsed < (1 << 31)
+    };
+    assert!(
+        rows.iter().any(|row| row.time_ticks == contact.as_ticks()),
+        "contact tick was not retained"
+    );
+    let post_contact = rows
+        .iter()
+        .filter(|row| after_contact(row))
+        .collect::<Vec<_>>();
+    assert!(
+        post_contact
+            .iter()
+            .any(|row| row.iq <= -200 && row.speed > 0),
+        "brake rundown rows missing from raw trace"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.time_ticks.wrapping_sub(contact.as_ticks()) >= (1 << 31)),
+        "pre-contact trigger history was not retained"
+    );
+    assert!(
+        post_contact.len() <= 413 / 3,
+        "rundown has {} rows, exceeding one third of trace capacity",
+        post_contact.len()
+    );
+    assert_eq!(
+        rows.last().map(|row| row.time_ticks),
+        Some(rig.input.acquired.as_ticks()),
+        "terminal row was not retained"
+    );
+    let brake_rows = markers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, marker)| (*marker == keel_protocol::TRACE_BRAKE_6A).then_some(index))
+        .collect::<Vec<_>>();
+    assert!(
+        !brake_rows.is_empty(),
+        "raw target page is missing the brake action marker"
+    );
+    assert!(
+        brake_rows
+            .iter()
+            .any(|index| { rows[*index].command_age_ticks < u16::MAX - 1 && rows[*index].iq < 0 }),
+        "brake marker has no fresh command age and measured brake current"
+    );
+    let park_rows = markers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, marker)| {
+            (*marker == keel_protocol::TRACE_PARK_ZERO_DUTY).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        park_rows.len() >= 2,
+        "parking marker must cover transition and terminal rows"
+    );
+    assert!(
+        park_rows[0] < rows.len() - 1,
+        "first parking marker must precede terminal row"
+    );
+    assert!(
+        park_rows.iter().all(|index| rows[*index].amps == 0),
+        "park action rows must report zero command amps"
+    );
+    assert!(
+        post_contact
+            .windows(2)
+            .any(|pair| pair[1].erpm < pair[0].erpm),
+        "ERPM did not fall after contact"
+    );
+}
+
+#[test]
+fn abort_flushes_pending_brake_row_without_replacing_contact_or_mutating_capture() {
+    let mut rig = braking();
+    rig.input.sample.iq = Current::from_amps(-4.5);
+    rig.run(16, Pads::Released);
+    let terminal_time = rig.input.acquired.as_ticks();
+    rig.session.stop(&rig.motor);
+
+    let header = rig
+        .session
+        .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
+        .unwrap();
+    assert_eq!(&header[6..8], &[1, keel_protocol::StopReason::Contact.id()]);
+    let rows = trace_rows(&mut rig, &header);
+    let markers = trace_markers(&mut rig, &header);
+    let terminal = rows.last().unwrap();
+    assert_eq!(terminal.time_ticks, terminal_time);
+    assert_eq!(terminal.command_age_ticks, 20);
+    assert_eq!(markers.last(), Some(&keel_protocol::TRACE_BRAKE_6A));
+
+    rig.run(10, Pads::Released);
+    let after = rig
+        .session
+        .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
+        .unwrap();
+    assert_eq!(&header[..14], &after[..14]);
+    assert_eq!(trace_rows(&mut rig, &after), rows);
+    assert_eq!(trace_markers(&mut rig, &after), markers);
 }
 
 #[test]
@@ -243,6 +458,7 @@ fn failed_brake_command_releases_and_cannot_retry() {
     rig.motor.fail.set(false);
     rig.run(200, Pads::Released);
     assert_eq!(rig.motor.brakes.get(), 1);
+    assert_trace_has_no_brake_or_park_markers(&mut rig);
 }
 
 #[test]
@@ -264,6 +480,7 @@ fn contact_trace_survives_brake_authority_veto_without_a_retry() {
         .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
         .unwrap();
     assert_eq!(&trace[6..8], &[1, keel_protocol::StopReason::Contact.id()]);
+    assert_trace_has_no_brake_or_park_markers(&mut rig);
 
     rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
     rig.run(100, Pads::Released);
@@ -293,6 +510,7 @@ fn contact_trace_survives_bms_brake_veto_without_a_retry() {
         .packet(b"KEEL\x02\x06", rig.input.acquired, &rig.motor)
         .unwrap();
     assert_eq!(&trace[6..8], &[1, keel_protocol::StopReason::Contact.id()]);
+    assert_trace_has_no_brake_or_park_markers(&mut rig);
 
     rig.input.protection = Protection::Available(Bounds::try_symmetric(55.).unwrap());
     rig.run(100, Pads::Released);

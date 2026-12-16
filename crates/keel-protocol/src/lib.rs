@@ -11,6 +11,11 @@ mod wire_types;
 /// Inclusive validity window of a status challenge, in 100 µs system ticks.
 pub const CHALLENGE_MAX_AGE_TICKS: u32 = 7_500;
 
+/// Trace action 14 marker for the 6 A brake request in force. It is not a pitch target.
+pub const TRACE_BRAKE_6A: i16 = i16::MIN + 1;
+/// Trace action 14 marker for parked zero duty. It is not a pitch target.
+pub const TRACE_PARK_ZERO_DUTY: i16 = i16::MIN + 2;
+
 pub use wire_types::{
     ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, KeelRequest, PersistenceReply,
     StatusReply, StatusRequest, TimingReply, TracePageHeader, TraceRow, TraceSummaryReply,

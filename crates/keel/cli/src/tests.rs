@@ -607,9 +607,9 @@ fn aligned_trace_fetches_target_pages_and_does_not_resume_after_target_failure()
     assert_eq!(exchange.requests[3], encode_resume_request(42));
     let csv = std::fs::read_to_string(&path).unwrap();
     assert!(csv.contains("elapsed_s,cmd_time_s,target_pitch_rad"));
-    assert!(csv.contains(",0.125000\n"));
-    assert!(csv.contains(",-0.250000\n"));
-    assert!(csv.lines().any(|line| line.ends_with(',')));
+    assert!(csv.lines().any(|line| line.ends_with(",0.125000,,")));
+    assert!(csv.lines().any(|line| line.ends_with(",-0.250000,,")));
+    assert!(csv.lines().any(|line| line.ends_with(",,,")));
 
     let preserve_path = dir.path().join("preserve.csv");
     std::fs::write(&preserve_path, "keep me").unwrap();
@@ -636,54 +636,85 @@ fn aligned_trace_fetches_target_pages_and_does_not_resume_after_target_failure()
     };
     assert!(crate::trace::download_targets(&mut stale, &snapshot).is_err());
     assert_eq!(stale.requests.len(), 1);
+}
 
-    let target_page0 = TraceTargetsReply {
+#[test]
+fn aligned_target_download_pages_at_offset_24() {
+    let template = TraceTargetsReply {
+        stopped: false,
+        stop: 0,
+        id: 42,
         row_count: 25,
+        offset: 0,
         rows: [0; 48],
-        ..TraceTargetsReply::decode(&target_page).unwrap()
-    }
-    .to_wire_bytes();
+    };
+    let target_page0 = template.to_wire_bytes();
     let target_page24 = TraceTargetsReply {
         offset: 24,
-        row_count: 25,
-        rows: [0; 48],
-        ..TraceTargetsReply::decode(&target_page).unwrap()
+        ..template
     }
     .to_wire_bytes();
-    let mut paged_exchange =
+    let mut exchange =
         ScriptedExchange::from_replies([Ok(target_page0.to_vec()), Ok(target_page24.to_vec())]);
     let snapshot = crate::trace::TraceSnapshot {
         id: 42,
         count: 25,
         stopped: false,
         stop_reason: 0,
-        rows: vec![
-            crate::trace::DecodedTraceRow {
-                time_ticks: 0,
-                dt_s: None,
-                cmd_age_ticks: None,
-                pitch_rad: 0.0,
-                rate_rad_s: 0.0,
-                speed_mps: 0.0,
-                erpm: 0.0,
-                iq_a: 0.0,
-                cmd_a: 0.0,
-                adc0_v: None,
-                adc1_v: None,
-                target_pitch_rad: None,
-                elapsed_s: None,
-                cmd_time_s: None,
-            };
-            25
-        ],
+        rows: Vec::new(),
     };
+
     assert_eq!(
-        crate::trace::download_targets(&mut paged_exchange, &snapshot)
+        crate::trace::download_targets(&mut exchange, &snapshot)
             .unwrap()
             .len(),
         25
     );
-    assert_eq!(paged_exchange.requests[1], encode_targets_request(42, 24));
+    assert_eq!(exchange.requests[1], encode_targets_request(42, 24));
+}
+
+#[test]
+fn aligned_trace_decodes_brake_and_park_markers_separately_from_drive() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("post-contact.csv");
+    let mut braking_page = trace_page_fixture(42, 3, 0, true, 8);
+    let mut parked_page = trace_page_fixture(42, 3, 2, true, 8);
+    // `amps` is the signed drive command at byte 18 of each 24-byte wire row.
+    braking_page[34..36].copy_from_slice(&0_i16.to_le_bytes());
+    braking_page[58..60].copy_from_slice(&0_i16.to_le_bytes());
+    parked_page[34..36].copy_from_slice(&0_i16.to_le_bytes());
+    let mut target_rows = [0; 48];
+    target_rows[..2].copy_from_slice(&1000_i16.to_le_bytes());
+    target_rows[2..4].copy_from_slice(&keel_protocol::TRACE_BRAKE_6A.to_le_bytes());
+    target_rows[4..6].copy_from_slice(&keel_protocol::TRACE_PARK_ZERO_DUTY.to_le_bytes());
+    let target_page = TraceTargetsReply {
+        stopped: true,
+        stop: 8,
+        id: 42,
+        row_count: 3,
+        offset: 0,
+        rows: target_rows,
+    }
+    .to_wire_bytes();
+    let mut exchange = ScriptedExchange::from_replies([
+        Ok(braking_page.to_vec()),
+        Ok(parked_page.to_vec()),
+        Ok(target_page.to_vec()),
+        Ok(resume_ack(42).to_vec()),
+    ]);
+    download_and_save_aligned_trace(&mut exchange, &path, true).unwrap();
+
+    let csv = std::fs::read_to_string(path).unwrap();
+    let rows = csv.lines().skip(2).collect::<Vec<_>>();
+    assert!(rows[0].ends_with(",0.100000,,"));
+    assert!(rows[1].ends_with(",,6.000,"));
+    assert!(rows[2].ends_with(",,,true"));
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|row| row.contains(",-1.000,0.000,0.003,3.200,"))
+    );
+    assert!(!csv.contains("-3.2767"));
 }
 
 #[test]
