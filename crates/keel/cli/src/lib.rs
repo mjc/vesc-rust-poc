@@ -16,6 +16,7 @@
 pub mod cli;
 pub mod commands;
 pub mod protocol;
+pub mod rundown;
 pub mod trace;
 pub mod transport;
 
@@ -24,7 +25,7 @@ mod tests;
 
 pub use cli::{
     Cli, CliEquilibriumMode, Command, ConfigArgs, DeviceArgs, StatusArgs, TimingArgs, TraceArgs,
-    parse_args,
+    TraceRundownArgs, parse_args,
 };
 pub use commands::execute_command;
 pub use protocol::KeelExchange;

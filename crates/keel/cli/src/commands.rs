@@ -4,7 +4,9 @@ use std::io::Write;
 
 use serde_json::json;
 
-use crate::cli::{Command, ConfigArgs, StatusArgs, TimingArgs, TraceAlignArgs, TraceArgs};
+use crate::cli::{
+    Command, ConfigArgs, StatusArgs, TimingArgs, TraceAlignArgs, TraceArgs, TraceRundownArgs,
+};
 use crate::protocol::{
     Config, PersistenceDurability, PersistenceReadback, config_persistence_readback, decode_config,
     decode_diagnostics, decode_status, decode_timing, empty_request, encode_config_write,
@@ -31,6 +33,7 @@ pub fn execute_command(
         Command::Config(args) => run_config(args, exchange, stdout),
         Command::Trace(args) => run_trace(args, exchange, stdout, stderr),
         Command::TraceAlign(args) => run_trace_align(args, stdout),
+        Command::TraceRundown(args) => run_trace_rundown(args, stdout),
         Command::Timing(args) => run_timing(args, exchange, stdout),
     }
 }
@@ -205,6 +208,16 @@ pub fn run_trace_align(args: &TraceAlignArgs, stdout: &mut impl Write) -> Result
     let mut snapshot = keel_trace::read_trace_csv(&input).map_err(|error| error.to_string())?;
     keel_trace::align_trace_clock(&mut snapshot).map_err(|error| error.to_string())?;
     keel_trace::write_aligned_trace_csv(stdout, &snapshot).map_err(|error| error.to_string())
+}
+
+/// Summarize an archived trace and optional matching motion capture offline.
+///
+/// # Errors
+///
+/// Returns an error if either CSV cannot be read or decoded, clock alignment
+/// fails, or the report cannot be written.
+pub fn run_trace_rundown(args: &TraceRundownArgs, stdout: &mut impl Write) -> Result<(), String> {
+    crate::rundown::write_report(args, stdout)
 }
 
 /// Execute `vescpkg-keel timing` (`KEEL\x02\x05`) and write human-readable or JSON output.

@@ -285,6 +285,24 @@ fn clap_parses_all_subcommands_and_flags() {
 }
 
 #[test]
+fn clap_parses_trace_rundown_offline_options() {
+    let Command::TraceRundown(rundown) = parse_args([
+        "vescpkg-keel",
+        "trace-rundown",
+        "trace.csv",
+        "--motion",
+        "motion.csv",
+        "--json",
+    ])
+    .unwrap() else {
+        panic!("expected trace rundown");
+    };
+    assert_eq!(rundown.input.to_string_lossy(), "trace.csv");
+    assert_eq!(rundown.motion.unwrap().to_string_lossy(), "motion.csv");
+    assert!(rundown.json);
+}
+
+#[test]
 fn request_encoders_round_trip_through_keel_protocol() {
     assert_eq!(Request::parse(&empty_request(0)), Ok(Request::Status));
     assert_eq!(Request::parse(&empty_request(3)), Ok(Request::Stop));

@@ -4,6 +4,8 @@ use std::io::Write;
 
 use keel_protocol::TraceRow as WireTraceRow;
 
+pub mod rundown;
+
 const PITCH_COUNTS_PER_RAD: f32 = 10_000.0;
 const RATE_COUNTS_PER_RAD_S: f32 = 1_000.0;
 const SPEED_COUNTS_PER_MPS: f32 = 1_000.0;

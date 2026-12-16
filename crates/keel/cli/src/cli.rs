@@ -30,6 +30,8 @@ pub enum Command {
     Trace(TraceArgs),
     /// Align an archived v2 trace CSV without opening a device.
     TraceAlign(TraceAlignArgs),
+    /// Summarize an archived Keel trace and optional VESC motion log offline.
+    TraceRundown(TraceRundownArgs),
     /// Read Keel control-loop timing diagnostics.
     Timing(TimingArgs),
 }
@@ -42,7 +44,7 @@ impl Command {
             Self::Status(args) => Some(&args.device),
             Self::Config(args) => Some(&args.device),
             Self::Trace(args) => Some(&args.device),
-            Self::TraceAlign(_) => None,
+            Self::TraceAlign(_) | Self::TraceRundown(_) => None,
             Self::Timing(args) => Some(&args.device),
         }
     }
@@ -53,6 +55,19 @@ impl Command {
 pub struct TraceAlignArgs {
     /// Input trace CSV.
     pub input: PathBuf,
+}
+
+/// Arguments for an offline rundown report.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct TraceRundownArgs {
+    /// Input trace CSV.
+    pub input: PathBuf,
+    /// Optional motion CSV from the same session.
+    #[arg(long)]
+    pub motion: Option<PathBuf>,
+    /// Emit machine-readable JSON instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `vescpkg-keel status`.
