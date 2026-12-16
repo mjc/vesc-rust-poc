@@ -97,6 +97,7 @@ pub struct Ride {
     filtered: Current,
     last_equilibrium: Current,
     last_attitude: Current,
+    last_pitch_target: Option<Angle>,
 }
 
 impl Default for Ride {
@@ -127,6 +128,7 @@ impl Ride {
             filtered: Current::ZERO,
             last_equilibrium: Current::ZERO,
             last_attitude: Current::ZERO,
+            last_pitch_target: None,
         }
     }
 
@@ -202,6 +204,12 @@ impl Ride {
     #[must_use]
     pub const fn attitude_amps(&self) -> f32 {
         self.last_attitude.as_amps()
+    }
+
+    /// Pitch reference used by the last validated command, in the nose-down positive frame.
+    #[must_use]
+    pub const fn pitch_target(&self) -> Option<Angle> {
+        self.last_pitch_target
     }
 
     /// Estimated signed external longitudinal load in newtons.
@@ -281,6 +289,7 @@ impl Ride {
             .soft_start
             .damped_rate_current(sample.rate, torque_scale, dt);
         let equilibrium = self.equilibrium.update(self.params, sample, center);
+        self.last_pitch_target = Some(center - pushback - equilibrium.posture);
         let attitude = attitude_feedback_current(
             pitch,
             center,

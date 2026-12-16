@@ -28,6 +28,10 @@ The package stores its settings in a versioned `KL02` EEPROM image. Its custom c
 
 The `KEEL\x02` app-data protocol provides status and diagnostics, balance controls, settings access, and CCM trace capture. Trace data can be downloaded to a CSV file with the `keel trace` command in `cargo-vescpkg`. Use `cargo run -p cargo-vescpkg -- keel --help` and `cargo run -p cargo-vescpkg -- keel trace --help` for available options.
 
+With updated firmware, `vescpkg-keel trace --aligned --output ride.csv` writes an aligned capture. To align an older CSV offline, run `vescpkg-keel trace-align old.csv > aligned.csv`. The aligned CSV includes `elapsed_s`, `cmd_time_s`, `cmd_age_ticks`, and `target_pitch_rad`. Command times are relative to the first sample and can be negative. `cmd_time_s` is blank when the age is absent or saturated at 65534 ticks. Target pitch is positive nose down. It records the Ride reference associated with the most recently issued command, not a value sent directly to the motor. Captures without a previous issued command have no target, and older captures do not contain target values.
+
+Each stored sample now uses 26 bytes instead of 24. The heap fallback keeps its 10,752-byte allocation and holds 413 rows instead of 448. The 24 KiB firmware recorder holds 945 rows instead of 1024.
+
 The VESC terminal command `keel status` reports two peak durations in microseconds since package startup. `max_callback_us` covers the IMU handler from before the first state lock through publication or rejection. `max_work_us` covers the worker's controller calculation. Both use the firmware timer. The callback measurement excludes the firmware wrapper and final unlock.
 
 The `ext-keel-bms` LispBM extension supplies battery telemetry to Keel.

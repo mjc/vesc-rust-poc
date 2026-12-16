@@ -32,6 +32,12 @@ pub struct DecodedTraceRow {
     pub iq_a: f32,
     /// Previous issued motor current command in amps.
     pub cmd_a: f32,
+    /// Target pitch in radians when an aligned capture contains it.
+    pub target_pitch_rad: Option<f32>,
+    /// Aligned time from the first acquisition in seconds.
+    pub elapsed_s: Option<f64>,
+    /// Previous command issue time relative to first acquisition, in seconds.
+    pub cmd_time_s: Option<f64>,
     /// Left footpad ADC voltage in volts, when present in the recording.
     pub adc0_v: Option<f32>,
     /// Right footpad ADC voltage in volts, when present in the recording.
@@ -109,6 +115,9 @@ pub fn decode_trace_row(bytes: &[u8]) -> Result<DecodedTraceRow, TraceCsvError> 
         erpm: f32::from(row.erpm),
         iq_a: f32::from(row.iq) / CURRENT_COUNTS_PER_AMP,
         cmd_a: f32::from(row.amps) / CURRENT_COUNTS_PER_AMP,
+        target_pitch_rad: None,
+        elapsed_s: None,
+        cmd_time_s: None,
         adc0_v: Some(f32::from(row.adc0) / ADC_COUNTS_PER_VOLT),
         adc1_v: Some(f32::from(row.adc1) / ADC_COUNTS_PER_VOLT),
     })
@@ -131,6 +140,7 @@ pub fn read_trace_csv(input: &str) -> Result<TraceSnapshot, TraceCsvError> {
     let mut stopped = false;
     let mut stop_reason = 0;
     let mut header = None;
+    let mut version = 1_u32;
     let mut rows = Vec::new();
 
     for (line_index, raw_line) in input.lines().enumerate() {
@@ -149,11 +159,12 @@ pub fn read_trace_csv(input: &str) -> Result<TraceSnapshot, TraceCsvError> {
                                 line_index + 1
                             ))
                         })?;
-                        if parsed != 1 {
+                        if parsed != 1 && parsed != 2 {
                             return Err(TraceCsvError::new(format!(
-                                "unsupported Keel trace CSV version {parsed}; supported version is 1"
+                                "unsupported Keel trace CSV version {parsed}; supported versions are 1 and 2"
                             )));
                         }
+                        version = parsed;
                     }
                     "snapshot_id" => id = parse_u32(value, "snapshot_id", line_index + 1)?,
                     "count" => {
@@ -196,6 +207,16 @@ pub fn read_trace_csv(input: &str) -> Result<TraceSnapshot, TraceCsvError> {
 
     if header.is_none() {
         return Err(TraceCsvError::new("Keel trace CSV is missing its header"));
+    }
+    if version == 2 {
+        let columns = header.as_deref().unwrap_or_default();
+        for required in ["elapsed_s", "cmd_time_s", "target_pitch_rad"] {
+            if !columns.contains(&required) {
+                return Err(TraceCsvError::new(format!(
+                    "version 2 trace CSV is missing required column `{required}`"
+                )));
+            }
+        }
     }
     if let Some(expected) = expected_count
         && expected != rows.len()
@@ -264,6 +285,23 @@ fn parse_csv_row(
             })
             .transpose()
     };
+    let optional_f64 = |name: &str| -> Result<Option<f64>, TraceCsvError> {
+        value(name)
+            .filter(|raw| !raw.is_empty())
+            .map(|raw| {
+                let parsed = raw.parse::<f64>().map_err(|_| {
+                    TraceCsvError::new(format!("line {line_number}: invalid {name} `{raw}`"))
+                })?;
+                if parsed.is_finite() {
+                    Ok(parsed)
+                } else {
+                    Err(TraceCsvError::new(format!(
+                        "line {line_number}: {name} must be finite"
+                    )))
+                }
+            })
+            .transpose()
+    };
 
     let time_ticks = parse_u32(
         value("time_ticks")
@@ -290,9 +328,116 @@ fn parse_csv_row(
         erpm: number("erpm")?,
         iq_a: number("iq_a")?,
         cmd_a: number("cmd_a")?,
+        target_pitch_rad: optional_number("target_pitch_rad")?,
+        elapsed_s: optional_f64("elapsed_s")?,
+        cmd_time_s: optional_f64("cmd_time_s")?,
         adc0_v: optional_number("adc0_v")?,
         adc1_v: optional_number("adc1_v")?,
     })
+}
+
+/// Add target pitch and aligned clock columns to a decoded v2 trace snapshot.
+///
+/// `targets` contains one optional target per acquisition, in snapshot order.
+/// The 32-bit acquisition clock is unwrapped modulo 2^32. Reverse steps that
+/// cannot be distinguished from a clock discontinuity are rejected.
+///
+/// # Errors
+///
+/// Returns an error if target count differs from row count or clock order is ambiguous.
+pub fn align_trace_snapshot(
+    snapshot: &mut TraceSnapshot,
+    targets: &[Option<i16>],
+) -> Result<(), TraceCsvError> {
+    if targets.len() != snapshot.rows.len() {
+        return Err(TraceCsvError::new(
+            "target page count does not match trace row count",
+        ));
+    }
+    align_trace_clock(snapshot)?;
+    for (row, target) in snapshot.rows.iter_mut().zip(targets) {
+        row.target_pitch_rad = target.map(|value| f32::from(value) / PITCH_COUNTS_PER_RAD);
+    }
+    Ok(())
+}
+
+/// Recompute aligned clock columns while preserving target values already in a CSV.
+///
+/// # Errors
+///
+/// Returns an error when a reverse clock step is ambiguous.
+pub fn align_trace_clock(snapshot: &mut TraceSnapshot) -> Result<(), TraceCsvError> {
+    let mut elapsed_ticks = 0_u64;
+    let mut previous = None;
+    for row in &mut snapshot.rows {
+        if let Some(last) = previous {
+            let delta = row.time_ticks.wrapping_sub(last);
+            if delta >= (1_u32 << 31) {
+                return Err(TraceCsvError::new(
+                    "ambiguous reverse step in Keel trace clock",
+                ));
+            }
+            elapsed_ticks += u64::from(delta);
+        }
+        let elapsed_as_f64_ticks = ticks_as_f64(elapsed_ticks);
+        let elapsed_seconds = elapsed_as_f64_ticks / 10_000.0;
+        row.elapsed_s = Some(elapsed_seconds);
+        row.cmd_time_s = row
+            .cmd_age_ticks
+            .filter(|age| *age != 65_534)
+            .map(|age| (elapsed_as_f64_ticks - f64::from(age)) / 10_000.0);
+        previous = Some(row.time_ticks);
+    }
+    Ok(())
+}
+
+fn ticks_as_f64(ticks: u64) -> f64 {
+    let bytes = ticks.to_le_bytes();
+    let low = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let high = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    f64::from(high) * 4_294_967_296.0 + f64::from(low)
+}
+
+/// Write an aligned CSV while retaining every column in the original recording.
+///
+/// # Errors
+///
+/// Returns an error if writing or flushing fails.
+pub fn write_aligned_trace_csv(
+    out: &mut impl Write,
+    snapshot: &TraceSnapshot,
+) -> Result<(), std::io::Error> {
+    writeln!(
+        out,
+        "# keel_trace_version=2 snapshot_id={} count={} stop_stage={} stop_reason={}",
+        snapshot.id, snapshot.count, snapshot.stopped, snapshot.stop_reason
+    )?;
+    writeln!(
+        out,
+        "time_ticks,dt_s,cmd_age_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v,elapsed_s,cmd_time_s,target_pitch_rad"
+    )?;
+    for row in &snapshot.rows {
+        writeln!(
+            out,
+            "{},{},{},{:.6},{:.6},{:.6},{:.3},{:.3},{:.3},{},{},{},{},{}",
+            row.time_ticks,
+            row.dt_s.map_or(String::new(), |v| format!("{v:.6}")),
+            row.cmd_age_ticks.map_or(String::new(), |v| v.to_string()),
+            row.pitch_rad,
+            row.rate_rad_s,
+            row.speed_mps,
+            row.erpm,
+            row.iq_a,
+            row.cmd_a,
+            row.adc0_v.map_or(String::new(), |v| format!("{v:.3}")),
+            row.adc1_v.map_or(String::new(), |v| format!("{v:.3}")),
+            row.elapsed_s.map_or(String::new(), |v| format!("{v:.6}")),
+            row.cmd_time_s.map_or(String::new(), |v| format!("{v:.6}")),
+            row.target_pitch_rad
+                .map_or(String::new(), |v| format!("{v:.6}")),
+        )?;
+    }
+    out.flush()
 }
 
 /// Write a trace snapshot using the canonical Keel CSV header and metadata.
@@ -394,5 +539,68 @@ mod stop_name_tests {
         assert_eq!(snapshot(false, 0).stop_name(), "none");
         assert_eq!(snapshot(true, 7).stop_name(), "limits_unspecified");
         assert_eq!(snapshot(true, 250).stop_name(), "unknown");
+    }
+}
+
+#[cfg(test)]
+mod aligned_tests {
+    use super::*;
+
+    fn row(time_ticks: u32, age: Option<u16>) -> DecodedTraceRow {
+        DecodedTraceRow {
+            time_ticks,
+            dt_s: Some(0.001),
+            cmd_age_ticks: age,
+            pitch_rad: 0.1,
+            rate_rad_s: 0.2,
+            speed_mps: 1.0,
+            erpm: 100.0,
+            iq_a: 2.0,
+            cmd_a: 3.0,
+            target_pitch_rad: None,
+            elapsed_s: None,
+            cmd_time_s: None,
+            adc0_v: Some(1.0),
+            adc1_v: Some(2.0),
+        }
+    }
+
+    #[test]
+    fn aligns_rollover_and_preserves_missing_and_saturated_command_times() {
+        let mut capture = TraceSnapshot {
+            id: 9,
+            count: 3,
+            stopped: true,
+            stop_reason: 2,
+            rows: vec![
+                row(u32::MAX - 4, Some(50)),
+                row(5, Some(65_534)),
+                row(15, None),
+            ],
+        };
+        align_trace_snapshot(&mut capture, &[Some(-1250), None, Some(500)]).unwrap();
+        assert_eq!(capture.rows[0].elapsed_s, Some(0.0));
+        assert_eq!(capture.rows[1].elapsed_s, Some(0.001));
+        assert_eq!(capture.rows[0].cmd_time_s, Some(-0.005));
+        assert_eq!(capture.rows[1].cmd_time_s, None);
+        assert_eq!(capture.rows[2].cmd_time_s, None);
+        assert_eq!(capture.rows[0].target_pitch_rad, Some(-0.125));
+        let mut csv = Vec::new();
+        write_aligned_trace_csv(&mut csv, &capture).unwrap();
+        let restored = read_trace_csv(std::str::from_utf8(&csv).unwrap()).unwrap();
+        assert_eq!(restored.rows[0].target_pitch_rad, Some(-0.125));
+        assert_eq!(restored.rows[1].cmd_time_s, None);
+    }
+
+    #[test]
+    fn rejects_ambiguous_reverse_clock_steps() {
+        let mut capture = TraceSnapshot {
+            id: 1,
+            count: 2,
+            stopped: false,
+            stop_reason: 0,
+            rows: vec![row(100, None), row(99, None)],
+        };
+        assert!(align_trace_snapshot(&mut capture, &[None, None]).is_err());
     }
 }

@@ -43,6 +43,24 @@ fn posture_gain_parse_bounds_values_before_infallible_configuration() {
 }
 
 #[test]
+fn pitch_target_uses_nose_down_reference_including_pushback_and_posture() {
+    let bounds = Bounds::try_symmetric(60.).unwrap();
+    let mut ride = Ride::default();
+    let sample = Observation {
+        pitch: Angle::from_degrees(2.0),
+        rate: AngularVelocity::ZERO,
+        speed: Speed::from_meters_per_second(2.0),
+        iq: Current::ZERO,
+        dt: VescSeconds::from_seconds(0.002),
+    };
+    let mut ctx = context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO);
+    ctx.pushback = Angle::from_degrees(-0.5);
+    ride.control(sample, ctx).unwrap();
+    assert_eq!(ride.pitch_target(), Some(Angle::from_degrees(2.5)));
+    assert_eq!(ride.cleared().pitch_target(), None);
+}
+
+#[test]
 fn board_params_parse_pint_and_custom_profiles() {
     let pint = BoardParams::pint();
     assert_eq!(BoardParams::parse(pint.to_raw()), Ok(pint));

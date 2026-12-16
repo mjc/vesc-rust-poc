@@ -250,12 +250,63 @@ fn timing_trace_and_requests_keep_golden_layouts() {
 }
 
 #[test]
+fn trace_targets_request_and_reply_keep_golden_layouts() {
+    assert_eq!(TraceTargetsHeader::WIRE_LEN, 12);
+    assert_eq!(TraceTargetsReply::WIRE_LEN, 64);
+
+    let mut request = [0; 12];
+    request[..6].copy_from_slice(b"KEEL\x02\x0e");
+    request[6..10].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
+    request[10..12].copy_from_slice(&0x0102_u16.to_le_bytes());
+    assert_eq!(
+        TraceTargetsHeader {
+            id: 0x1234_5678,
+            offset: 0x0102
+        }
+        .to_wire_bytes(),
+        request
+    );
+
+    let mut reply = [0; 64];
+    reply[..6].copy_from_slice(b"KEEL\x02\x0e");
+    reply[6] = 1;
+    reply[7] = 42;
+    reply[8..12].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
+    reply[12..14].copy_from_slice(&0x0201_u16.to_le_bytes());
+    reply[14..16].copy_from_slice(&0x0102_u16.to_le_bytes());
+    reply[16..18].copy_from_slice(&(-123_i16).to_le_bytes());
+    reply[18..20].copy_from_slice(&i16::MIN.to_le_bytes());
+    let mut rows = [0; 48];
+    rows[..2].copy_from_slice(&(-123_i16).to_le_bytes());
+    rows[2..4].copy_from_slice(&i16::MIN.to_le_bytes());
+    assert_eq!(
+        TraceTargetsReply {
+            stopped: true,
+            stop: 42,
+            id: 0x1234_5678,
+            row_count: 0x0201,
+            offset: 0x0102,
+            rows
+        }
+        .to_wire_bytes(),
+        reply
+    );
+}
+
+#[test]
 fn parser_accepts_each_existing_v2_request_and_rejects_unknown_shapes() {
     let cases: &[(&[u8], Request<'_>)] = &[
         (b"KEEL\x02\x00", Request::Status),
         (b"KEEL\x02\x03", Request::Stop),
         (b"KEEL\x02\x05", Request::Timing),
         (b"KEEL\x02\x06", Request::Trace(TraceRequest::Summary)),
+        (
+            b"KEEL\x02\x0e\x78\x56\x34\x12\x02\x01",
+            Request::Trace(TraceRequest::Targets {
+                id: 0x1234_5678,
+                offset: 0x0102,
+            }),
+        ),
         (
             b"KEEL\x02\x08\x78\x56\x34\x12",
             Request::Trace(TraceRequest::Resume { id: 0x1234_5678 }),

@@ -20,6 +20,23 @@ fn signed(b: &[u8], i: usize) -> i16 {
     i16::from_le_bytes(b[i..i + 2].try_into().unwrap())
 }
 
+fn empty_reading(frame: Frame) -> Reading {
+    Reading {
+        frame,
+        adc: [Voltage::ZERO; 2],
+        erpm: Rpm::ZERO,
+        volts: Voltage::ZERO,
+        margin: Ratio::ZERO,
+        brake_margin: brake_margin_for(Ratio::ZERO),
+        duty: SignedRatio::ZERO,
+        motor_temp: Temperature::ZERO,
+        fet_temp: Temperature::ZERO,
+        drive_current_limit: Current::ZERO,
+        firmware_fault: vescpkg_rs::FirmwareFault::None,
+        config_generation: 0,
+    }
+}
+
 #[test]
 fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
     let mut r = Rig::default();
@@ -31,13 +48,16 @@ fn trace_freezes_in_order_across_both_wraps_without_issuing_current() {
     let head = request(&mut r, b"KEEL\x02\x06").unwrap();
     assert_eq!(&head[..8], b"KEEL\x02\x06\0\0");
     let count = u16::from_le_bytes([head[12], head[13]]);
-    assert_eq!(count, 448);
+    assert_eq!(count, 413);
     r.run(550, Pads::Released);
     for index in (0..count).step_by(2) {
         let bytes = request(&mut r, &page(&head, index)).unwrap();
         assert_eq!(&head[..14], &bytes[..14]);
         assert_eq!(&bytes[14..16], &index.to_le_bytes());
         for j in 0..2 {
+            if usize::from(index) + j >= usize::from(count) {
+                break;
+            }
             let row = &bytes[16 + 24 * j..];
             let k = 641 - u32::from(count) + 1 + u32::from(index) + u32::try_from(j).unwrap();
             assert_eq!(word(row, 0), (u32::MAX - 10_000).wrapping_add(k * 20));
@@ -157,7 +177,7 @@ fn trace_requires_matching_id_to_resume_and_keeps_the_arm_challenge() {
 fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
     use vescpkg_rs::FirmwareDataRecorderBuffer;
 
-    let capacity = 4096 / 24;
+    let capacity = 4096 / 26;
     let mut trace = super::super::trace::Trace::new_with_recorder(Some(
         FirmwareDataRecorderBuffer::for_test(4096),
     ))
@@ -166,22 +186,12 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
     for index in 0..capacity + 3 {
         let mut frame = rig.input;
         frame.acquired = SystemInstant::from_ticks(u32::try_from(index).unwrap());
-        trace.record(
-            Reading {
-                frame,
-                adc: [Voltage::ZERO; 2],
-                erpm: Rpm::ZERO,
-                volts: Voltage::ZERO,
-                margin: Ratio::ZERO,
-                brake_margin: brake_margin_for(Ratio::ZERO),
-                duty: SignedRatio::ZERO,
-                motor_temp: Temperature::ZERO,
-                fet_temp: Temperature::ZERO,
-                drive_current_limit: Current::ZERO,
-                firmware_fault: vescpkg_rs::FirmwareFault::None,
-                config_generation: 0,
-            },
-            None,
+        trace.record_with_target(
+            empty_reading(frame),
+            Some((frame.acquired, Current::ZERO)),
+            Some(Angle::from_radians(
+                f32::from(u16::try_from(index).unwrap()) / 10_000.,
+            )),
         );
     }
     let header = trace
@@ -200,6 +210,45 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
         })
         .unwrap();
     assert_eq!(u32::from_le_bytes(data[16..20].try_into().unwrap()), 3);
+    let targets = trace
+        .packet(super::super::trace::TraceRequest::Targets { id, offset: 0 })
+        .unwrap();
+    assert_eq!(&targets[..6], b"KEEL\x02\x0e");
+    assert_eq!(i16::from_le_bytes([targets[16], targets[17]]), 3);
+    let last_offset = u16::try_from(capacity - 1).unwrap();
+    let last = trace
+        .packet(super::super::trace::TraceRequest::Targets {
+            id,
+            offset: last_offset,
+        })
+        .unwrap();
+    assert_eq!(
+        i16::from_le_bytes([last[16], last[17]]),
+        i16::try_from(capacity + 2).unwrap()
+    );
+    assert!(
+        last[18..64]
+            .chunks_exact(2)
+            .all(|v| i16::from_le_bytes([v[0], v[1]]) == i16::MIN),
+        "{:02x?}",
+        &last[16..]
+    );
+    assert!(
+        trace
+            .packet(super::super::trace::TraceRequest::Targets {
+                id: id.wrapping_add(1),
+                offset: 0
+            })
+            .is_none()
+    );
+    assert!(
+        trace
+            .packet(super::super::trace::TraceRequest::Targets {
+                id,
+                offset: u16::try_from(capacity).unwrap()
+            })
+            .is_none()
+    );
     assert!(
         trace
             .packet(super::super::trace::TraceRequest::Resume { id: 0 })
@@ -210,27 +259,14 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
             .packet(super::super::trace::TraceRequest::Resume { id })
             .is_some()
     );
+}
 
+#[test]
+fn heap_fallback_trace_keeps_legacy_wire_rows() {
     let mut fallback = super::super::trace::Trace::new_with_recorder(None).unwrap();
-    let mut frame = rig.input;
+    let mut frame = Rig::default().input;
     frame.acquired = SystemInstant::from_ticks(99);
-    fallback.record(
-        Reading {
-            frame,
-            adc: [Voltage::ZERO; 2],
-            erpm: Rpm::ZERO,
-            volts: Voltage::ZERO,
-            margin: Ratio::ZERO,
-            brake_margin: brake_margin_for(Ratio::ZERO),
-            duty: SignedRatio::ZERO,
-            motor_temp: Temperature::ZERO,
-            fet_temp: Temperature::ZERO,
-            drive_current_limit: Current::ZERO,
-            firmware_fault: vescpkg_rs::FirmwareFault::None,
-            config_generation: 0,
-        },
-        None,
-    );
+    fallback.record(empty_reading(frame), None);
     let heap_header = fallback
         .packet(super::super::trace::TraceRequest::Summary)
         .unwrap();

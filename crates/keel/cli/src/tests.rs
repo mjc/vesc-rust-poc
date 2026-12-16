@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use keel_protocol::{
     ArmMode, ConfigReply, DiagnosticsReply, PersistenceReply, Request, StatusReply, TimingReply,
-    TraceRow, TraceSummaryReply,
+    TraceRow, TraceSummaryReply, TraceTargetsReply,
 };
 use tempfile::tempdir;
 use vescpkg_client::{BleSelector, DeviceTarget, PacketDecoder, VescSession, encode_packet};
@@ -21,8 +21,8 @@ use crate::protocol::{
     encode_config_write,
 };
 use crate::trace::{
-    decode_trace_row, download_and_save_trace, encode_page_request, encode_resume_request,
-    validate_resume_ack,
+    decode_trace_row, download_and_save_aligned_trace, download_and_save_trace,
+    encode_page_request, encode_resume_request, encode_targets_request, validate_resume_ack,
 };
 use crate::transport::{SessionTransport, execute_on_session};
 
@@ -577,6 +577,113 @@ fn trace_rejects_bad_summary_offset_page_mismatch_and_mismatched_resume_ack() {
     ]);
     assert!(download_and_save_trace(&mut ex, &ack_mismatch_path, true).is_err());
     assert_eq!(ex.requests.len(), 2);
+}
+
+#[test]
+fn aligned_trace_fetches_target_pages_and_does_not_resume_after_target_failure() {
+    let dir = tempdir().unwrap();
+    let mut target_rows = [0; 48];
+    target_rows[..2].copy_from_slice(&1250_i16.to_le_bytes());
+    target_rows[2..4].copy_from_slice(&(-2500_i16).to_le_bytes());
+    target_rows[4..6].copy_from_slice(&i16::MIN.to_le_bytes());
+    let target_page = TraceTargetsReply {
+        stopped: false,
+        stop: 0,
+        id: 42,
+        row_count: 3,
+        offset: 0,
+        rows: target_rows,
+    }
+    .to_wire_bytes();
+    let path = dir.path().join("aligned.csv");
+    let mut exchange = ScriptedExchange::from_replies([
+        Ok(trace_page_fixture(42, 3, 0, false, 0).to_vec()),
+        Ok(trace_page_fixture(42, 3, 2, false, 0).to_vec()),
+        Ok(target_page.to_vec()),
+        Ok(resume_ack(42).to_vec()),
+    ]);
+    download_and_save_aligned_trace(&mut exchange, &path, true).unwrap();
+    assert_eq!(exchange.requests[2], encode_targets_request(42, 0));
+    assert_eq!(exchange.requests[3], encode_resume_request(42));
+    let csv = std::fs::read_to_string(&path).unwrap();
+    assert!(csv.contains("elapsed_s,cmd_time_s,target_pitch_rad"));
+    assert!(csv.contains(",0.125000\n"));
+    assert!(csv.contains(",-0.250000\n"));
+    assert!(csv.lines().any(|line| line.ends_with(',')));
+
+    let preserve_path = dir.path().join("preserve.csv");
+    std::fs::write(&preserve_path, "keep me").unwrap();
+    let mut failed = ScriptedExchange::from_replies([
+        Ok(trace_page_fixture(42, 1, 0, false, 0).to_vec()),
+        Err("target page timeout".to_owned()),
+    ]);
+    assert!(download_and_save_aligned_trace(&mut failed, &preserve_path, true).is_err());
+    assert_eq!(failed.requests.len(), 2);
+    assert_eq!(std::fs::read_to_string(&preserve_path).unwrap(), "keep me");
+
+    let mut stale = ScriptedExchange::from_replies([Ok(TraceTargetsReply {
+        id: 99,
+        ..TraceTargetsReply::decode(&target_page).unwrap()
+    }
+    .to_wire_bytes()
+    .to_vec())]);
+    let snapshot = crate::trace::TraceSnapshot {
+        id: 42,
+        count: 3,
+        stopped: false,
+        stop_reason: 0,
+        rows: Vec::new(),
+    };
+    assert!(crate::trace::download_targets(&mut stale, &snapshot).is_err());
+    assert_eq!(stale.requests.len(), 1);
+
+    let target_page0 = TraceTargetsReply {
+        row_count: 25,
+        rows: [0; 48],
+        ..TraceTargetsReply::decode(&target_page).unwrap()
+    }
+    .to_wire_bytes();
+    let target_page24 = TraceTargetsReply {
+        offset: 24,
+        row_count: 25,
+        rows: [0; 48],
+        ..TraceTargetsReply::decode(&target_page).unwrap()
+    }
+    .to_wire_bytes();
+    let mut paged_exchange =
+        ScriptedExchange::from_replies([Ok(target_page0.to_vec()), Ok(target_page24.to_vec())]);
+    let snapshot = crate::trace::TraceSnapshot {
+        id: 42,
+        count: 25,
+        stopped: false,
+        stop_reason: 0,
+        rows: vec![
+            crate::trace::DecodedTraceRow {
+                time_ticks: 0,
+                dt_s: None,
+                cmd_age_ticks: None,
+                pitch_rad: 0.0,
+                rate_rad_s: 0.0,
+                speed_mps: 0.0,
+                erpm: 0.0,
+                iq_a: 0.0,
+                cmd_a: 0.0,
+                adc0_v: None,
+                adc1_v: None,
+                target_pitch_rad: None,
+                elapsed_s: None,
+                cmd_time_s: None,
+            };
+            25
+        ],
+    };
+    assert_eq!(
+        crate::trace::download_targets(&mut paged_exchange, &snapshot)
+            .unwrap()
+            .len(),
+        25
+    );
+    assert_eq!(paged_exchange.requests[1], encode_targets_request(42, 24));
 }
 
 #[test]

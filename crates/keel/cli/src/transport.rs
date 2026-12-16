@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::time::Duration;
 
-use keel_protocol::{Request, TraceRequest};
+use keel_protocol::{Request, TraceRequest, TraceTargetsReply};
 use vescpkg_client::{
     AppDataExchangeError, AppDataReply, DeviceArgs, VescClientFailure, VescSession,
     open_vesc_session,
@@ -157,6 +157,10 @@ fn classify_reply(expected: &Request<'_>, frame: &[u8]) -> AppDataReply<Vec<u8>,
                 }
             }),
         Request::Trace(TraceRequest::Resume { id }) => validate_resume_ack(frame, *id),
+        Request::Trace(TraceRequest::Targets { id, offset }) => TraceTargetsReply::decode(frame)
+            .filter(|reply| reply.id == *id && reply.offset == *offset)
+            .map(|_| ())
+            .ok_or_else(|| DecodeError::new("stale or unsupported Keel trace target page")),
         Request::ConfigRead => decode_config(frame, 10).map(|_| ()),
         Request::ConfigWrite { .. } => decode_config(frame, 11).map(|_| ()),
         Request::Diagnostics => decode_diagnostics(frame).map(|_| ()),

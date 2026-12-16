@@ -220,6 +220,7 @@ impl Worker {
             diagnostics.equilibrium = rolling.equilibrium_current();
             diagnostics.attitude = rolling.attitude_current();
             diagnostics.pushback = rolling.pushback();
+            diagnostics.pitch_target = rolling.pitch_target();
             diagnostics.grade = rolling.estimated_grade();
         }
         diagnostics

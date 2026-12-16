@@ -4,13 +4,13 @@ use std::io::Write;
 
 use serde_json::json;
 
-use crate::cli::{Command, ConfigArgs, StatusArgs, TimingArgs, TraceArgs};
+use crate::cli::{Command, ConfigArgs, StatusArgs, TimingArgs, TraceAlignArgs, TraceArgs};
 use crate::protocol::{
     Config, PersistenceDurability, PersistenceReadback, config_persistence_readback, decode_config,
     decode_diagnostics, decode_status, decode_timing, empty_request, encode_config_write,
     format_status, format_timing,
 };
-use crate::trace::download_and_save_trace;
+use crate::trace::{download_and_save_aligned_trace, download_and_save_trace};
 
 pub use crate::protocol::KeelExchange;
 
@@ -30,6 +30,7 @@ pub fn execute_command(
         Command::Status(args) => run_status(args, exchange, stdout),
         Command::Config(args) => run_config(args, exchange, stdout),
         Command::Trace(args) => run_trace(args, exchange, stdout, stderr),
+        Command::TraceAlign(args) => run_trace_align(args, stdout),
         Command::Timing(args) => run_timing(args, exchange, stdout),
     }
 }
@@ -161,7 +162,11 @@ pub fn run_trace(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), String> {
-    let snapshot = download_and_save_trace(exchange, &args.output, args.resume)?;
+    let snapshot = if args.aligned {
+        download_and_save_aligned_trace(exchange, &args.output, args.resume)?
+    } else {
+        download_and_save_trace(exchange, &args.output, args.resume)?
+    };
     if args.json {
         let payload = json!({
             "snapshot_id": snapshot.id,
@@ -186,6 +191,20 @@ pub fn run_trace(
         .map_err(|e| e.to_string())?;
         writeln!(stdout, "Keel trace saved to {}", args.output.display()).map_err(|e| e.to_string())
     }
+}
+
+/// Align an archived capture entirely offline and write the normalized CSV to stdout.
+///
+/// # Errors
+///
+/// Returns an error if the input cannot be read or decoded, its clock is ambiguous,
+/// or writing the aligned output fails.
+pub fn run_trace_align(args: &TraceAlignArgs, stdout: &mut impl Write) -> Result<(), String> {
+    let input = std::fs::read_to_string(&args.input)
+        .map_err(|error| format!("{}: {error}", args.input.display()))?;
+    let mut snapshot = keel_trace::read_trace_csv(&input).map_err(|error| error.to_string())?;
+    keel_trace::align_trace_clock(&mut snapshot).map_err(|error| error.to_string())?;
+    keel_trace::write_aligned_trace_csv(stdout, &snapshot).map_err(|error| error.to_string())
 }
 
 /// Execute `vescpkg-keel timing` (`KEEL\x02\x05`) and write human-readable or JSON output.

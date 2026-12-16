@@ -28,6 +28,8 @@ pub enum Command {
     Config(ConfigArgs),
     /// Download and export a frozen Keel trace capture to CSV.
     Trace(TraceArgs),
+    /// Align an archived v2 trace CSV without opening a device.
+    TraceAlign(TraceAlignArgs),
     /// Read Keel control-loop timing diagnostics.
     Timing(TimingArgs),
 }
@@ -35,14 +37,22 @@ pub enum Command {
 impl Command {
     /// Return the shared device route flags for this subcommand.
     #[must_use]
-    pub const fn device(&self) -> &DeviceArgs {
+    pub const fn device(&self) -> Option<&DeviceArgs> {
         match self {
-            Self::Status(args) => &args.device,
-            Self::Config(args) => &args.device,
-            Self::Trace(args) => &args.device,
-            Self::Timing(args) => &args.device,
+            Self::Status(args) => Some(&args.device),
+            Self::Config(args) => Some(&args.device),
+            Self::Trace(args) => Some(&args.device),
+            Self::TraceAlign(_) => None,
+            Self::Timing(args) => Some(&args.device),
         }
     }
+}
+
+/// Arguments for offline trace alignment.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct TraceAlignArgs {
+    /// Input trace CSV.
+    pub input: PathBuf,
 }
 
 /// Arguments for `vescpkg-keel status`.
@@ -144,6 +154,9 @@ pub struct TraceArgs {
     /// Acknowledge the snapshot and resume passive trace capture after export.
     #[arg(long)]
     pub resume: bool,
+    /// Fetch target pages and export aligned time/target columns.
+    #[arg(long)]
+    pub aligned: bool,
     /// Emit machine-readable JSON summary to stdout after writing the CSV.
     #[arg(long)]
     pub json: bool,
@@ -157,6 +170,7 @@ impl Default for TraceArgs {
         Self {
             output: PathBuf::from("keel-trace.csv"),
             resume: false,
+            aligned: false,
             json: false,
             device: DeviceArgs::default(),
         }

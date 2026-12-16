@@ -16,7 +16,9 @@
 use std::io;
 use std::process::ExitCode;
 
+use vescpkg_keel::cli::Command;
 use vescpkg_keel::cli::parse_args;
+use vescpkg_keel::commands::run_trace_align;
 use vescpkg_keel::{SessionTransport, execute_on_session};
 
 fn main() -> ExitCode {
@@ -31,8 +33,15 @@ fn main() -> ExitCode {
 
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    let result = SessionTransport::open(command.device())
-        .and_then(|transport| execute_on_session(&command, transport, &mut stdout, &mut stderr));
+    let result = match &command {
+        Command::TraceAlign(args) => run_trace_align(args, &mut stdout),
+        _ => match command.device() {
+            Some(device) => SessionTransport::open(device).and_then(|transport| {
+                execute_on_session(&command, transport, &mut stdout, &mut stderr)
+            }),
+            None => Err("offline command unexpectedly requested a device".to_owned()),
+        },
+    };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

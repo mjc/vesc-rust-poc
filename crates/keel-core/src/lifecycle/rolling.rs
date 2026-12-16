@@ -319,6 +319,16 @@ impl Rolling {
         self.session.controller.attitude_current()
     }
 
+    /// Pitch reference used by the last validated ride command.
+    #[must_use]
+    pub const fn pitch_target(&self) -> Option<Angle> {
+        if self.unloaded_since.is_some() {
+            None
+        } else {
+            self.session.controller.pitch_target()
+        }
+    }
+
     /// Last attitude PD demand in amps before equilibrium summation.
     #[must_use]
     pub const fn attitude_amps(&self) -> f32 {

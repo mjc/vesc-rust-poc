@@ -82,11 +82,19 @@ pub(crate) struct Diagnostics {
     pub(crate) equilibrium: Current,
     pub(crate) attitude: Current,
     pub(crate) pushback: Angle,
+    pub(crate) pitch_target: Option<Angle>,
     pub(crate) margin: Ratio,
     pub(crate) duty: SignedRatio,
     pub(crate) motor_temp: Temperature,
     pub(crate) fet_temp: Temperature,
     pub(crate) grade: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CommandSnapshot {
+    pub(crate) time: SystemInstant,
+    pub(crate) issued: Current,
+    pub(crate) pitch_target: Option<Angle>,
 }
 
 pub(crate) trait Output {
@@ -251,11 +259,12 @@ impl Session {
         reading: Reading,
         now: SystemInstant,
         motor: &impl Output,
+        snapshot: Option<CommandSnapshot>,
     ) {
         if self.generation != reading.config_generation {
             return;
         }
-        self.publish_at(reading, now, motor);
+        self.publish_at_with_snapshot(reading, now, motor, snapshot);
     }
 
     pub(crate) fn install_imu_signal(
@@ -391,6 +400,7 @@ impl Session {
         self.diagnostics.equilibrium = Current::ZERO;
         self.diagnostics.attitude = Current::ZERO;
         self.diagnostics.pushback = Angle::ZERO;
+        self.diagnostics.pitch_target = None;
         self.diagnostics.grade = 0.;
         self.diagnostics.margin = Ratio::ZERO;
     }
@@ -442,11 +452,38 @@ impl Session {
         self.publish_at(reading, time, motor);
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_at(
         &mut self,
         reading: Reading,
         time: SystemInstant,
         motor: &impl Output,
+    ) {
+        self.publish_at_with_snapshot(reading, time, motor, self.command_snapshot());
+    }
+
+    pub(crate) fn command_snapshot(&self) -> Option<CommandSnapshot> {
+        self.control.command().map(|command| CommandSnapshot {
+            time: command.time,
+            issued: command.issued,
+            pitch_target: matches!(
+                self.control,
+                ControlState::Driving {
+                    mode: ArmedMode::Ride,
+                    ..
+                }
+            )
+            .then_some(self.diagnostics.pitch_target)
+            .flatten(),
+        })
+    }
+
+    pub(crate) fn publish_at_with_snapshot(
+        &mut self,
+        reading: Reading,
+        time: SystemInstant,
+        motor: &impl Output,
+        snapshot: Option<CommandSnapshot>,
     ) {
         if reading.config_generation != self.generation {
             return;
@@ -454,8 +491,9 @@ impl Session {
         // Capture the command in force at acquisition. Release takes priority
         // over writing the terminal sample, including a one-zone contact loss.
         let recording = !self.trace.frozen();
-        let previous = self.control.command().map(|cmd| (cmd.time, cmd.issued));
+        let previous = snapshot.map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
+        let target = snapshot.and_then(|cmd| cmd.pitch_target);
         if matches!(
             self.control,
             ControlState::Driving {
@@ -485,7 +523,7 @@ impl Session {
             self.lifecycle_stop(reason, motor);
         }
         if recording {
-            self.trace.record(reading, previous);
+            self.trace.record_with_target(reading, previous, target);
         }
         if let Some(sem) = &self.imu_signal {
             sem.signal();

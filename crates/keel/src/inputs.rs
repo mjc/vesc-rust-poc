@@ -316,8 +316,11 @@ impl Reading {
     pub(super) fn phase_current(&self) -> Current {
         self.frame.sample.iq
     }
-    fn capture(fw: Firmware, imu: ImuReadSample) -> CapturedReading {
-        let acquired = fw.clock().now();
+    fn capture(
+        fw: Firmware,
+        imu: ImuReadSample,
+        acquired: super::SystemInstant,
+    ) -> CapturedReading {
         let imu_state = fw.imu();
         let readiness = imu_state.readiness();
         let (ready, firmware_imu) = match readiness {
@@ -547,8 +550,11 @@ impl ImuReadHandler for Sample {
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
         let start = fw.clock().high_res_now();
-        let generation = ctx.with_state(|session| session.generation);
-        let captured = Reading::capture(fw, sample);
+        let (generation, acquired, snapshot) = ctx.with_state(|session| {
+            let acquired = fw.clock().now();
+            (session.generation, acquired, session.command_snapshot())
+        });
+        let captured = Reading::capture(fw, sample, acquired);
         ctx.with_state_mut(|session| {
             if session.generation == generation {
                 let reading = captured.assess(
@@ -557,7 +563,7 @@ impl ImuReadHandler for Sample {
                     generation,
                     &mut session.attitude,
                 );
-                session.publish_imu_sample(reading, fw.clock().now(), &fw.motor());
+                session.publish_imu_sample(reading, fw.clock().now(), &fw.motor(), snapshot);
             }
             session
                 .timing

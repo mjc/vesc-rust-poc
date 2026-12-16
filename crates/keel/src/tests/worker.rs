@@ -804,6 +804,91 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
         .map(f32::to_bits),
         [0.0_f32; 5].map(f32::to_bits)
     );
+    assert_eq!(d.pitch_target, None);
+}
+
+#[test]
+fn command_snapshot_keeps_only_the_pitch_target_of_the_previous_ride_command() {
+    let mut rig = Rig::engaged();
+    rig.session.control = ControlState::Driving {
+        mode: ArmedMode::Ride,
+        command: crate::control::Command {
+            time: rig.input.acquired,
+            issued: Current::from_amps(4.0),
+        },
+    };
+    let expected = Angle::from_degrees(3.25);
+    rig.session.diagnostics.pitch_target = Some(expected);
+    let snapshot = rig.session.command_snapshot();
+    assert!(snapshot.is_some());
+    assert_eq!(snapshot.unwrap().pitch_target, Some(expected));
+
+    rig.session.diagnostics.pitch_target = Some(Angle::from_degrees(-9.0));
+    assert_eq!(snapshot.unwrap().pitch_target, Some(expected));
+
+    rig.session.control = ControlState::Driving {
+        mode: ArmedMode::Handtest,
+        command: crate::control::Command {
+            time: rig.input.acquired,
+            issued: Current::from_amps(2.0),
+        },
+    };
+    let handtest = rig.session.command_snapshot().unwrap();
+    assert_eq!(handtest.pitch_target, None);
+    assert_eq!(handtest.issued, Current::from_amps(2.0));
+}
+
+#[test]
+fn publication_records_the_acquisition_snapshot_target_on_the_trace_page() {
+    let mut rig = Rig::engaged();
+    rig.session.control = ControlState::Driving {
+        mode: ArmedMode::Ride,
+        command: crate::control::Command {
+            time: rig.input.acquired,
+            issued: Current::from_amps(4.0),
+        },
+    };
+    rig.session.diagnostics.pitch_target = Some(Angle::from_degrees(1.25));
+    let snapshot = rig.session.command_snapshot();
+    let mut reading = rig.session.reading().unwrap();
+    reading.frame.acquired = reading
+        .frame
+        .acquired
+        .wrapping_add(TickDuration::from_ticks(20));
+    let acquired = reading.frame.acquired;
+    rig.session
+        .publish_at_with_snapshot(reading, acquired, &rig.motor, snapshot);
+    rig.session.diagnostics.pitch_target = Some(Angle::from_degrees(-8.0));
+    let header = rig
+        .session
+        .trace
+        .packet(super::super::trace::TraceRequest::Summary)
+        .unwrap();
+    let count = u16::from_le_bytes([header[12], header[13]]);
+    let id = u32::from_le_bytes(header[8..12].try_into().unwrap());
+    let row = rig
+        .session
+        .trace
+        .packet(super::super::trace::TraceRequest::Page {
+            id,
+            start: count - 1,
+            count: 1,
+        })
+        .unwrap();
+    assert_eq!(
+        u32::from_le_bytes(row[16..20].try_into().unwrap()),
+        acquired.as_ticks()
+    );
+    let targets = rig
+        .session
+        .trace
+        .packet(super::super::trace::TraceRequest::Targets {
+            id,
+            offset: count - 1,
+        })
+        .unwrap();
+    // The target page stores radians times 10,000; +1.25 degrees rounds to 218.
+    assert_eq!(i16::from_le_bytes([targets[16], targets[17]]), 218);
 }
 
 #[test]

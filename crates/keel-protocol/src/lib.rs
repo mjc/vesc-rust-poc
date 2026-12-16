@@ -14,6 +14,7 @@ pub const CHALLENGE_MAX_AGE_TICKS: u32 = 7_500;
 pub use wire_types::{
     ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, KeelRequest, PersistenceReply,
     StatusReply, StatusRequest, TimingReply, TracePageHeader, TraceRow, TraceSummaryReply,
+    TraceTargetsHeader, TraceTargetsReply,
 };
 
 vesc_protocol::wire_enum! {
@@ -181,6 +182,13 @@ pub enum TraceRequest {
         /// Frozen trace snapshot identifier to acknowledge.
         id: u32,
     },
+    /// Read target values from a frozen trace.
+    Targets {
+        /// Frozen snapshot identifier.
+        id: u32,
+        /// First requested row.
+        offset: u16,
+    },
 }
 
 /// A fully parsed Keel v2 app-data request.
@@ -255,6 +263,10 @@ impl<'a> Request<'a> {
             })),
             [8, id0, id1, id2, id3] => Ok(Self::Trace(TraceRequest::Resume {
                 id: u32::from_le_bytes([*id0, *id1, *id2, *id3]),
+            })),
+            [14, id0, id1, id2, id3, off0, off1] => Ok(Self::Trace(TraceRequest::Targets {
+                id: u32::from_le_bytes([*id0, *id1, *id2, *id3]),
+                offset: u16::from_le_bytes([*off0, *off1]),
             })),
             [9, t0, t1, t2, t3] => Ok(Self::Arm {
                 mode: ArmMode::Ride,

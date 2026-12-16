@@ -28,6 +28,8 @@ fn recording_import_preserves_signs_identity_and_wrapping_time_order() {
     assert_eq!(first.measured_motor_current, Current::from_amps(-3.0));
     assert_eq!(first.commanded_motor_current, Current::from_amps(2.0));
     assert_eq!(first.command_age_ticks, None);
+    assert_eq!(first.command_time, None);
+    assert_eq!(first.target_pitch, None);
     assert_eq!(second.command_age_ticks, Some(3));
     assert!((second.speed.as_meters_per_second() + 2.0).abs() < 1e-9);
     assert!((second.pitch.as_radians() - 0.5).abs() < 1e-9);
@@ -55,4 +57,24 @@ fn recording_import_accepts_legacy_header_and_reports_unknown_versions() {
     let ambiguous_clock = "time_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a\n0,0,0,0,0,0,0\n4294967295,0,0,0,0,0,0\n";
     let error = TraceRecording::from_csv(ambiguous_clock).expect_err("ambiguous rollover rejected");
     assert!(error.to_string().contains("ambiguous clock ordering"));
+}
+
+#[test]
+fn aligned_v2_import_keeps_target_sign_and_command_time_before_capture_start() {
+    let csv = "# keel_trace_version=2\n# snapshot_id=7 count=3 stop_stage=false stop_reason=0\ntime_ticks,dt_s,cmd_age_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v,elapsed_s,cmd_time_s,target_pitch_rad\n100,0.002,20,0.1,0,0,0,0,0,,,0.0,-0.002,-0.125\n120,0.002,,0.2,0,0,0,0,0,,,0.002,,\n140,0.002,65534,0.3,0,0,0,0,0,,,0.004,,0.25\n";
+    let recording = TraceRecording::from_csv(csv).expect("valid aligned v2 fixture");
+    let [first, second, third] = recording.samples() else {
+        panic!("fixture row count");
+    };
+    assert_eq!(
+        first.target_pitch,
+        Some(vescpkg_rs_units::mechanics::Angle::from_radians(-0.125))
+    );
+    assert_eq!(first.command_time, Some(Seconds::from_seconds(-0.002)));
+    assert_eq!(second.command_time, None);
+    assert_eq!(third.command_time, None);
+    assert_eq!(
+        third.target_pitch,
+        Some(vescpkg_rs_units::mechanics::Angle::from_radians(0.25))
+    );
 }

@@ -42,6 +42,9 @@ impl<'a> PanelRequest<'a> {
                 keel_protocol::TraceRequest::Resume { id } => {
                     super::trace::TraceRequest::Resume { id }
                 }
+                keel_protocol::TraceRequest::Targets { id, offset } => {
+                    super::trace::TraceRequest::Targets { id, offset }
+                }
             })),
             keel_protocol::Request::ConfigRead => Some(Self::ConfigRead),
             keel_protocol::Request::Persistence => Some(Self::Persistence),

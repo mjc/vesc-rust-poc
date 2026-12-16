@@ -4,10 +4,11 @@ use super::wire::{TraceRow, TraceSummaryReply};
 use super::{Current, PackageStartError, Reading, SystemInstant};
 use alloc::vec::Vec;
 use keel_core::lifecycle::RollingLimit;
+use keel_protocol::TraceTargetsReply;
 use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
-use vescpkg_rs::{FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
+use vescpkg_rs::{Angle, FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
 
-const CAPACITY: usize = 448;
+const CAPACITY: usize = (448 * 24) / ROW_BYTES;
 
 fn quantize_nearest(value: f32) -> i16 {
     if value.is_finite() {
@@ -65,7 +66,8 @@ impl FixedRecordStorage for Storage {
     }
 }
 
-const ROW_BYTES: usize = 24;
+const ROW_BYTES: usize = 26;
+const LEGACY_ROW_BYTES: usize = 24;
 
 pub(crate) const fn limit_code(reason: RollingLimit) -> u8 {
     match reason {
@@ -95,6 +97,7 @@ pub(super) enum TraceRequest {
     Summary,
     Page { id: u32, start: u16, count: u8 },
     Resume { id: u32 },
+    Targets { id: u32, offset: u16 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -190,21 +193,42 @@ impl Trace {
         }
     }
 
+    #[cfg(test)]
     pub fn record(&mut self, reading: Reading, previous: Option<(SystemInstant, Current)>) {
+        self.record_with_target(reading, previous, None);
+    }
+
+    pub fn record_with_target(
+        &mut self,
+        reading: Reading,
+        previous: Option<(SystemInstant, Current)>,
+        target: Option<Angle>,
+    ) {
         let Some(records) = self.records.as_mut() else {
             return;
         };
         let sample = reading.frame.sample;
         let time = reading.frame.acquired;
         let max_age = u16::MAX.saturating_sub(1);
-        let (age, amps) = previous.map_or((u16::MAX, Current::ZERO), |(issued, amps)| {
-            (
-                u16::try_from(time.wrapping_duration_since(issued).as_ticks())
-                    .unwrap_or(max_age)
-                    .min(max_age),
-                amps,
-            )
-        });
+        let (age, amps, valid_age) =
+            previous.map_or((u16::MAX, Current::ZERO, false), |(issued, amps)| {
+                let age_ticks = time.wrapping_duration_since(issued).as_ticks();
+                (
+                    u16::try_from(age_ticks).unwrap_or(max_age).min(max_age),
+                    amps,
+                    age_ticks < u32::from(max_age),
+                )
+            });
+        let target = if valid_age {
+            target
+                .map(|v| v.as_radians() * 10_000.)
+                .filter(|v| v.is_finite())
+                .map(quantize_nearest)
+                .filter(|v| *v != i16::MIN)
+                .unwrap_or(i16::MIN)
+        } else {
+            i16::MIN
+        };
         let row = TraceRow {
             time_ticks: time.as_ticks(),
             period_us: quantize(sample.dt.as_seconds() * 1e6),
@@ -217,9 +241,13 @@ impl Trace {
             amps: quantize(amps.as_amps() * 200.),
             adc0: quantize(reading.adc[0].as_volts() * 1000.),
             adc1: quantize(reading.adc[1].as_volts() * 1000.),
+        };
+        let mut packed = [0u8; ROW_BYTES];
+        if row.encode(&mut packed[..LEGACY_ROW_BYTES]).is_none() {
+            return;
         }
-        .to_wire_bytes();
-        let _ = records.push(&row);
+        copy_into(&mut packed[LEGACY_ROW_BYTES..], &target.to_le_bytes());
+        let _ = records.push(&packed);
     }
 
     // 06 freezes a passive snapshot or returns the existing stop. 07 reads
@@ -245,18 +273,53 @@ impl Trace {
                 }
                 return Some(ack);
             }
+            TraceRequest::Targets { id, offset } if self.frozen_id() == Some(id) => {
+                let records = self.records.as_ref()?;
+                if usize::from(offset) >= records.len() {
+                    return None;
+                }
+                let CaptureState::Frozen { id, stop } = self.state else {
+                    return None;
+                };
+                let mut rows = [0u8; 48];
+                for slot in rows.chunks_exact_mut(2) {
+                    copy_into(slot, &i16::MIN.to_le_bytes());
+                }
+                for (i, chunk) in (usize::from(offset)..records.len())
+                    .take(24)
+                    .zip(rows.chunks_exact_mut(2))
+                {
+                    let mut packed = [0u8; ROW_BYTES];
+                    if !records.read_into(i, &mut packed) {
+                        return None;
+                    }
+                    copy_into(chunk, &packed[LEGACY_ROW_BYTES..]);
+                }
+                let reply = TraceTargetsReply {
+                    stopped: stop.is_some(),
+                    stop: stop.unwrap_or(0),
+                    id,
+                    row_count: u16::try_from(records.len()).ok()?,
+                    offset,
+                    rows,
+                };
+                let mut out = [0; 64];
+                reply.encode(&mut out)?;
+                return Some(out);
+            }
             _ => return None,
         };
         let records = self.records.as_ref()?;
         let mut rows = [0; 48];
         for (i, chunk) in (usize::from(index)..records.len())
             .take(row_count)
-            .zip(rows.chunks_exact_mut(ROW_BYTES))
+            .zip(rows.chunks_exact_mut(LEGACY_ROW_BYTES))
         {
-            let dest: &mut [u8; ROW_BYTES] = chunk.try_into().ok()?;
-            if !records.read_into(i, dest) {
+            let mut packed = [0u8; ROW_BYTES];
+            if !records.read_into(i, &mut packed) {
                 return None;
             }
+            copy_into(chunk, &packed[..LEGACY_ROW_BYTES]);
         }
         let CaptureState::Frozen { id, stop } = self.state else {
             return None;

@@ -5,9 +5,13 @@
 
 use std::path::Path;
 
-use keel_protocol::{KeelRequest, TracePageHeader, TraceSummaryReply};
-use keel_trace::write_trace_csv as write_shared_trace_csv;
+use keel_protocol::{
+    KeelRequest, TracePageHeader, TraceSummaryReply, TraceTargetsHeader, TraceTargetsReply,
+};
 pub use keel_trace::{DecodedTraceRow, TraceSnapshot, decode_trace_row};
+use keel_trace::{
+    align_trace_snapshot, write_aligned_trace_csv, write_trace_csv as write_shared_trace_csv,
+};
 
 use crate::protocol::{DecodeError, KeelExchange, empty_request};
 
@@ -25,6 +29,48 @@ pub fn decode_trace_summary_reply(bytes: &[u8]) -> Result<TraceSummaryReply, Dec
 #[must_use]
 pub fn encode_page_request(id: u32, offset: u16) -> [u8; 12] {
     TracePageHeader { id, offset }.to_wire_bytes()
+}
+
+/// Encode a 12-byte target page request (`KEEL\x02\x0e`).
+#[must_use]
+pub fn encode_targets_request(id: u32, offset: u16) -> [u8; 12] {
+    TraceTargetsHeader { id, offset }.to_wire_bytes()
+}
+
+/// Download aligned targets for the validated v2 snapshot.
+///
+/// # Errors
+///
+/// Returns an error if a page times out, is malformed, or has mismatched snapshot metadata.
+pub fn download_targets(
+    exchange: &mut impl KeelExchange,
+    snapshot: &TraceSnapshot,
+) -> Result<Vec<Option<i16>>, String> {
+    let mut targets = Vec::with_capacity(snapshot.count);
+    for index in (0..snapshot.count).step_by(24) {
+        let offset =
+            u16::try_from(index).map_err(|_| "Keel target row offset overflowed u16".to_owned())?;
+        let request = encode_targets_request(snapshot.id, offset);
+        let bytes = exchange.exchange(&request).map_err(|error| format!("--aligned requires newer firmware with KEEL v2 target pages; retry without --aligned for a plain trace export ({error})"))?;
+        let page = TraceTargetsReply::decode(&bytes).ok_or_else(|| "--aligned requires newer firmware with KEEL v2 action 14 target pages; retry without --aligned for a plain trace export".to_owned())?;
+        if page.id != snapshot.id
+            || usize::from(page.row_count) != snapshot.count
+            || page.offset != offset
+            || page.stopped != snapshot.stopped
+            || page.stop != snapshot.stop_reason
+        {
+            return Err("stale or out-of-order Keel target page".to_owned());
+        }
+        let valid = snapshot.count.saturating_sub(index).min(24);
+        for raw in page.rows.chunks_exact(2).take(valid) {
+            let value = i16::from_le_bytes([raw[0], raw[1]]);
+            targets.push((value != i16::MIN).then_some(value));
+        }
+    }
+    if targets.len() != snapshot.count {
+        return Err("incomplete Keel target snapshot".to_owned());
+    }
+    Ok(targets)
 }
 
 /// Encode a 10-byte `KEEL\x02\x08` trace resume request.
@@ -169,6 +215,31 @@ pub fn download_and_save_trace(
 ) -> Result<TraceSnapshot, String> {
     let snapshot = download_trace_snapshot(exchange)?;
     write_trace_csv_file(path, &snapshot)?;
+    if resume {
+        resume_trace(exchange, snapshot.id)?;
+    }
+    Ok(snapshot)
+}
+
+/// Download, align and save; resume is sent only after the aligned file is durable.
+///
+/// # Errors
+///
+/// Returns an error if trace/target download, alignment, writing, syncing, or resume fails.
+pub fn download_and_save_aligned_trace(
+    exchange: &mut impl KeelExchange,
+    path: &Path,
+    resume: bool,
+) -> Result<TraceSnapshot, String> {
+    let mut snapshot = download_trace_snapshot(exchange)?;
+    let targets = download_targets(exchange, &snapshot)?;
+    align_trace_snapshot(&mut snapshot, &targets).map_err(|error| error.to_string())?;
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = std::io::BufWriter::new(file);
+    write_aligned_trace_csv(&mut out, &snapshot).map_err(|e| e.to_string())?;
+    out.get_ref()
+        .sync_all()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     if resume {
         resume_trace(exchange, snapshot.id)?;
     }
