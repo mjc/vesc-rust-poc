@@ -1,7 +1,7 @@
 use super::FloatOutBoyPackageState;
 use super::frequency_tracker::*;
 use crate::package::test_support::sample_all_data_payloads;
-use vescpkg_rs::prelude::{Ratio, SampleRate, SystemInstant, VescSeconds};
+use vescpkg_rs::{Ratio, SampleRate, SystemInstant, VescSeconds};
 
 #[test]
 fn firmware_602_zero_imu_rate_uses_refloat_settling_seed() {
@@ -33,7 +33,7 @@ fn imu_frequency_change_updates_balance_filter_accel_smoothing_and_recorder() {
     state.check_frequency_tracking(true, SystemInstant::from_ticks(15_003));
 
     let expected = Ratio::from_ratio(vescpkg_rs::ema_alpha(
-        vescpkg_rs::prelude::Frequency::from_hertz(8.0),
+        vescpkg_rs::Frequency::from_hertz(8.0),
         state.frequency_trackers.imu.filter_frequency(),
     ))
     .unwrap();

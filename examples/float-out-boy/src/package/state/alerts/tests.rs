@@ -1,6 +1,6 @@
 use super::{FAULT_NAME_MAX_BYTES, IMU_TIMEOUT_ALERT_ID, bounded_fault_name};
-use vescpkg_rs::prelude::{FirmwareFault, FirmwareFaultId, SystemInstant};
 use vescpkg_rs::{FIRMWARE_FAULT_ALERT_ID, FirmwareFaultHistory};
+use vescpkg_rs::{FirmwareFault, FirmwareFaultId, SystemInstant};
 
 #[test]
 fn imu_timeout_alert_uses_second_mask_bit_and_logs_transitions() {

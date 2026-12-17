@@ -19,7 +19,5 @@ pub mod contact;
 pub mod landing;
 pub use float_out_boy_protocol::trail::WheelRadius;
 pub use math::ImuOrientationSource;
-pub use vescpkg_rs::prelude::{
-    Acceleration, AccelerationG, PropulsionGain, Ratio, Speed, VescSeconds,
-};
+pub use vescpkg_rs::{Acceleration, AccelerationG, PropulsionGain, Ratio, Speed, VescSeconds};
 pub use vescpkg_rs::{DirectionalMotorCurrent, VehicleSpeed};

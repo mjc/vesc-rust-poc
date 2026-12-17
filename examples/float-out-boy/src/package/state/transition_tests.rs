@@ -10,6 +10,7 @@ use crate::protocol::{
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::types::*;
 
 fn running_payloads(mode: FloatOutBoyMode) -> FloatOutBoyAllDataPayloads {
     sample_all_data_payloads_with_ride_state(FloatOutBoyRunState::Running, mode)

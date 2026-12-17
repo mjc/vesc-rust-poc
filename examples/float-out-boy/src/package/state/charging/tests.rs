@@ -7,8 +7,8 @@ use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand, FloatOutBoyMode,
     FloatOutBoyRunState,
 };
-use vescpkg_rs::prelude::{AdcVoltage, Angle, SystemInstant};
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{AdcVoltage, Angle, SystemInstant};
 
 fn handle_packet(
     mut payloads: FloatOutBoyAllDataPayloads,

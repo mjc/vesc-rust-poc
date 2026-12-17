@@ -11,6 +11,7 @@ use crate::protocol::{
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::types::*;
 
 #[test]
 fn float_out_boy_run_states_map_to_shared_motor_control_states() {

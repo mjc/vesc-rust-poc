@@ -7,7 +7,7 @@
 //! (`0ef6e99d8701`):
 //! - `third_party/float-out-boy/src/footpad_sensor.c:28-31` stores raw ADC1/ADC2 readings.
 
-use vescpkg_rs::prelude::Voltage;
+use vescpkg_rs::Voltage;
 
 vesc_protocol::wire_enum! {
     /// Float Out Boy footpad sensor state.

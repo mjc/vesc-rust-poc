@@ -2,9 +2,7 @@ use core::num::NonZeroU32;
 
 use crate::config::FloatOutBoyHapticConfig;
 use crate::protocol::{FloatOutBoyMode, FloatOutBoyRunState, FloatOutBoySetpointAdjustment};
-use vescpkg_rs::prelude::{
-    AudioChannel, Frequency, Ratio, SampleRate, Speed, SystemInstant, Voltage,
-};
+use vescpkg_rs::{AudioChannel, Frequency, Ratio, SampleRate, Speed, SystemInstant, Voltage};
 use vescpkg_rs::{
     HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer, HapticStrengthCurve,
     haptic_strength_scale,

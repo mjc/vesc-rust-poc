@@ -17,9 +17,6 @@ pub(crate) use pid::pitch_rate;
 /// Reusable axis-weighted Mahony state; Float Out Boy owns its gains and confidence policy.
 pub(crate) use vescpkg_rs::AxisMahony as BalanceFilter;
 
-fn ema_alpha(cutoff_hertz: f32, elapsed: vescpkg_rs::prelude::VescSeconds) -> f32 {
-    vescpkg_rs::ema_alpha_elapsed(
-        vescpkg_rs::prelude::Frequency::from_hertz(cutoff_hertz),
-        elapsed,
-    )
+fn ema_alpha(cutoff_hertz: f32, elapsed: vescpkg_rs::VescSeconds) -> f32 {
+    vescpkg_rs::ema_alpha_elapsed(vescpkg_rs::Frequency::from_hertz(cutoff_hertz), elapsed)
 }

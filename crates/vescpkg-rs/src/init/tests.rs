@@ -27,6 +27,7 @@ struct ReloadState;
 struct SpawnState;
 struct TestImuState;
 
+#[allow(deprecated)]
 mod failing_entrypoint {
     fn start(_: &mut crate::PackageStart<'_>) -> Result<(), crate::PackageStartError> {
         Err(crate::PackageStartError::LoaderUnavailable)
@@ -1167,6 +1168,7 @@ fn symbol_free_callback_macros_support_multiple_handlers() {
 fn package_start_macro_supports_auto_install_and_typestate_return() {
     use crate::PackageRuntimeState;
 
+    #[allow(deprecated)]
     mod auto_install {
         #[derive(Debug, PartialEq, Eq)]
         pub(super) struct AutoState(pub(super) u32);
@@ -1187,6 +1189,7 @@ fn package_start_macro_supports_auto_install_and_typestate_return() {
         }
     }
 
+    #[allow(deprecated)]
     mod return_started {
         #[derive(Debug, PartialEq, Eq)]
         pub(super) struct ReturnedState(pub(super) u32);

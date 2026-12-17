@@ -1,6 +1,9 @@
 use super::*;
 
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{
+    ImuOrientation, ImuQuaternion, ImuQuaternionW, ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ,
+};
 
 #[test]
 fn initializing_imu_blocks_protection_and_motor_output_until_ready() {

@@ -1,5 +1,5 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopOutput, LoopState};
-use vescpkg_rs::prelude::{MotorCurrent, VescSeconds};
+use vescpkg_rs::{MotorCurrent, VescSeconds};
 
 impl LoopState {
     #[inline]

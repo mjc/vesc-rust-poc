@@ -1,7 +1,7 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use crate::protocol::FloatOutBoyMode;
 use vescpkg_rs::DirectionalCurrentLimits;
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     Angle, AngleCurrentGain, AngularVelocity, ElectricalSpeed, IntegralCurrentGain, MotorCurrent,
     MotorCurrentLimit, PidScale, RateCurrentGain,
 };

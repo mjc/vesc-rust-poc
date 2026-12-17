@@ -16,6 +16,7 @@ use crate::protocol::{
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::types::*;
 use vescpkg_rs::{BmsSample, BmsTemperature};
 
 use std::cell::Cell;

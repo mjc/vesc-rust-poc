@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use super::custom_config::{finite_i16, finite_rounded_i16, finite_rounded_u16, finite_u16};
 use super::{
     BatteryCellCount, CustomConfigCursor, CustomConfigDurationField,

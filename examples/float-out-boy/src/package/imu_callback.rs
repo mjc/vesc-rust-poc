@@ -1,5 +1,5 @@
 use super::FloatOutBoyPackageState;
-use vescpkg_rs::prelude::{Angle, SystemInstant, VescSeconds};
+use vescpkg_rs::{Angle, SystemInstant, VescSeconds};
 use vescpkg_rs::{HighResInstant, Imu, ImuReadSample, MotorOutput};
 
 pub(super) struct FloatOutBoyImuRead;

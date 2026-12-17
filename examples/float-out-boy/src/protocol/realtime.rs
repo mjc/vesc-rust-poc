@@ -9,11 +9,11 @@ use super::{
     FloatOutBoyPacket, FloatOutBoyRideState, FloatOutBoyRunState as RunState,
     FloatOutBoyWheelSlipState,
 };
-use vescpkg_rs::prelude::{
+use vescpkg_rs::protocol_buffer::flag_if;
+use vescpkg_rs::{
     Angle, BatteryCurrent, DirectionalMotorCurrent, FirmwareFaultWireCode, MosfetTemperature,
     MotorCurrent, MotorTemperature, SampleRate, SignedRatio, SystemInstant, VescSeconds,
 };
-use vescpkg_rs::protocol_buffer::flag_if;
 
 /// Numeric width selected by command 33 control bit zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

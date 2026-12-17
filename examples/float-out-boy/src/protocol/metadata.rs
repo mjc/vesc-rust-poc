@@ -4,8 +4,8 @@ use super::realtime::{
     write_counted_item_ids,
 };
 use super::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
+use vescpkg_rs::SYSTEM_TICK_RATE_HZ;
 use vescpkg_rs::VescMessage;
-use vescpkg_rs::prelude::SYSTEM_TICK_RATE_HZ;
 
 #[derive(VescMessage)]
 #[vesc_message(prefix = [FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand::Info.id()])]

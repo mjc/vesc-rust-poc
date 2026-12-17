@@ -11,8 +11,10 @@ use crate::protocol::{
     FloatOutBoyRunState, FloatOutBoyWheelSlipState,
 };
 use std::vec::Vec;
+use vescpkg_rs::FluxLinkage;
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::types::*;
 
 #[test]
 fn zero_current_filter_frequency_uses_refloat_twenty_hertz_fallback() {

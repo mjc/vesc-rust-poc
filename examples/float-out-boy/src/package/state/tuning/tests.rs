@@ -7,7 +7,7 @@ use crate::config::{
     FLOAT_OUT_BOY_CONFIG_LEN, FLOAT_OUT_BOY_DEFAULT_CONFIG, FloatOutBoyConfigEditor,
     FloatOutBoyConfigImage,
 };
-use vescpkg_rs::prelude::{Angle, Current, MotorCurrent, PidScale, RateCurrentGain, WireByte};
+use vescpkg_rs::{Angle, Current, MotorCurrent, PidScale, RateCurrentGain, WireByte};
 
 #[test]
 fn tune_nibble_keeps_exact_endpoints_without_primitive_conversions() {

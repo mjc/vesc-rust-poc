@@ -1,5 +1,5 @@
 use super::{FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedPixel, pow_unit};
-use vescpkg_rs::prelude::Ratio;
+use vescpkg_rs::Ratio;
 
 fn bar_solid(color: FloatOutBoyLedColor) -> super::FloatOutBoyLedBarConfig {
     super::FloatOutBoyLedBarConfig {

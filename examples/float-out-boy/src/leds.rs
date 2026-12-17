@@ -11,7 +11,7 @@ pub use self::hardware::FloatOutBoyHardwareLedsConfig;
 pub use self::mode::FloatOutBoyLedMode;
 pub use crate::protocol::{FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRunState};
 
-use vescpkg_rs::prelude::Ratio;
+use vescpkg_rs::Ratio;
 
 const LED_FADE_STEP: Ratio = Ratio::from_ratio_const(3.0 / 30.0);
 const SENSOR_FADE_STEP: Ratio = Ratio::from_ratio_const(10.0 / 30.0);

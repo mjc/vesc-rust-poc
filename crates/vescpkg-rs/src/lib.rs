@@ -113,48 +113,50 @@ mod alloc;
 #[cfg(all(target_arch = "arm", not(test)))]
 mod mem;
 
-mod advanced_foc;
+pub mod advanced_foc;
 #[cfg(feature = "math")]
-mod ahrs;
-mod audio;
+pub mod ahrs;
+pub mod audio;
 mod bindings;
-mod bms;
-mod capabilities;
+pub mod bms;
+pub mod capabilities;
 mod clock;
-mod data_recorder;
+pub mod data_recorder;
 mod declaration_macros;
-mod eeprom;
-mod encoder;
+pub mod eeprom;
+pub mod encoder;
 pub mod express;
-mod extension;
-mod fault_history;
-mod firmware;
+pub mod extension;
+/// Firmware fault-history tracking helpers.
+pub mod fault_history;
+pub mod firmware;
 mod firmware_str;
-mod gnss;
+pub mod gnss;
 mod lifecycle_core;
-mod logging;
+pub mod logging;
 /// Float math entrypoints backed by Rust `libm` on package and host builds.
 #[cfg(feature = "math")]
-mod math;
-mod numeric;
-mod nvm;
-mod packet;
-mod plot;
-mod pwm;
+pub mod math;
+/// Allocation-free filters, slews, kinematics, and ring-index math helpers.
+pub mod numeric;
+pub mod nvm;
+pub mod packet;
+pub mod plot;
+pub mod pwm;
 #[cfg(feature = "math")]
 pub use math::{asin, atan, atan2, cos, exp, floor, fmod, pow, round, sin, sqrt, tan, tanh};
-mod runtime;
-mod sample_rate_tracker;
-mod settings;
+pub mod runtime;
+pub mod sample_rate_tracker;
+pub mod settings;
 /// Explicitly unsafe STM32 pad/port access, separate from leased abstract GPIO.
 pub mod stm32;
-mod sync;
-mod terminal;
+pub mod sync;
+pub mod terminal;
 #[cfg(all(feature = "test-support", not(test)))]
 mod test_ffi;
 pub mod time;
 mod timer;
-mod uart;
+pub mod uart;
 
 pub use firmware_str::FirmwareStr;
 pub use uart::UartDuplexMode;
@@ -639,27 +641,27 @@ pub use thread::{
 pub use uart::{Uart, UartError, UartSession};
 
 /// CAN transport and status snapshot helpers for package code.
-mod can_bus;
+pub mod can_bus;
 /// Command packet processing and scoped reply callbacks.
-mod commands;
+pub mod commands;
 /// GPIO bindings and convenience wrappers for package code.
-mod gpio;
+pub mod gpio;
 /// Allocation-free haptic pulse sequencing and strength scaling.
-mod haptic;
+pub mod haptic;
 /// IMU bindings and convenience wrappers for package code.
-mod imu;
+pub mod imu;
 /// Device package entrypoint and loader-hook helpers.
 mod init;
 /// Compatibility controller-input view used by older package ports.
 mod input;
 /// Typed controller input and output-safety helpers for package code.
-mod inputs;
+pub mod inputs;
 /// Motor telemetry bindings and convenience wrappers for package code.
-mod motor;
+pub mod motor;
 /// Allocation-free sample timing and provenance wrappers for telemetry snapshots.
 mod sample_time;
 /// Firmware thread bindings and convenience wrappers for package code.
-mod thread;
+pub mod thread;
 
 pub use advanced_foc::{AdvancedFoc, AdvancedFocError};
 pub use commands::{CommandError, CommandReplyHandler, CommandReplyLease, Commands};
@@ -673,42 +675,30 @@ pub use pwm::{
 /// VESC-domain semantic types re-exported at the crate root.
 pub use types::*;
 
-/// Curated imports for native VESC package code.
+/// Curated core imports for native VESC package code.
+///
+/// Keeps lifecycle, workers/threads, synchronization, callback/effect handles,
+/// `LispBM` extension traits, core time/unit types, and optional allocator/derive
+/// entrypoints in scope. Specialized subsystems (`bms`, `can_bus`, `data_recorder`,
+/// `eeprom`, `gpio`, `haptic`, `imu`, `motor`, `plot`, `types`, and so on) remain
+/// explicitly importable from `vescpkg_rs::*` or their named submodules.
 pub mod prelude {
-    pub use crate::haptic::haptic_strength_scale;
-    pub use crate::types::*;
     pub use crate::units::{
-        Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, FluxLinkage,
-        Frequency, Percent, PropulsionGain, Ratio, Resistance, Rpm, STANDARD_GRAVITY_MPS2,
-        SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed, SystemInstant, Temperature,
-        TickDuration, Torque, VescSeconds, Voltage,
+        Acceleration, AccelerationG, Angle, AngularVelocity, Current, Distance, Frequency, Percent,
+        Ratio, Rpm, STANDARD_GRAVITY_MPS2, SYSTEM_TICK_RATE_HZ, SampleRate, SignedRatio, Speed,
+        SystemInstant, Temperature, TickDuration, Torque, VescSeconds, Voltage,
     };
-    #[cfg(feature = "math")]
-    pub use crate::{Ahrs, AxisMahony, BiquadLowPass, CentripetalAttitude};
     pub use crate::{
-        AppDataHandler, AppDataPacket, AppDataReply, BeginRead, BeginWrite, BlockReason, BmsFaults,
-        BmsMonitor, BmsMonitoring, BmsPolicy, BmsPolicyError, BmsSample, BmsStartupGrace,
-        BmsTemperature, BmsTemperaturePolicy, BmsThresholds, BmsThresholdsError, CustomEeprom,
-        DataRecorder, DeferredPersistence, DeferredPersistenceStatus, Eeprom, EepromAddress,
-        EepromError, EepromRange, EepromRangeError, EepromWord, EepromWordOffset,
-        ExtensionDescriptor, ExtensionName, ExtensionRegistration, FinitePlotPoint, Firmware,
-        FirmwareClock, FirmwareEffects, FirmwareImu, FirmwareMutex, FirmwareSemaphore,
-        FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs, FromLispValue,
-        GraphHandle, HapticBeatDuration, HapticPlayback, HapticPulsePattern, HapticPulsePlayer,
-        HapticStrengthCurve, HapticStrengthCurveError, HighResInstant, Imu, InitializedPlot,
-        InputsEffects, IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue,
-        MotorCommandError, MotorCommandSession, MotorOutput, MotorReleaseOutcome,
-        MotorSessionError, MotorTelemetry, NvmEffects, PackageStart, PackageStartError,
-        PackageStopDisposition, PacketWriter, PersistedLoadOutcome, PersistedValue, Plot,
-        PlotError, ReadToken, RecordingWindow, RecordingWindowError, SampleRateTracker,
-        SampleRateTrackingPolicy, SampleRateTrackingPolicyError, SampleTime, SelectedGraph,
-        SemaphoreWaitOutcome, ServiceStatus, SettingsMut, SpawnThreadSpec, StaleReadToken,
-        StaleWriteToken, StatefulCallbackContext, StatefulCustomConfigCallback,
-        StatefulLbmExtension, StatefulPackageStart, StatefulTerminalHandler,
-        StatefulTerminalRegistration, StatefulThread, StatelessFirmwareThread, StatelessThread,
-        StatelessThreadContext, ThreadContext, ThreadName, ThreadSpec, ThreadWorkingAreaSize,
-        TimedSnapshot, TypedThreadSpec, VescPackage, Worker, WorkerThread, WriteOutcome,
-        WriteToken,
+        AppDataHandler, AppDataPacket, AppDataReply, ExtensionDescriptor, ExtensionName,
+        ExtensionRegistration, Firmware, FirmwareClock, FirmwareEffects, FirmwareMutex,
+        FirmwareSemaphore, FirmwareThread, FirmwareThreadControl, FirmwareThreads, FromLispArgs,
+        FromLispValue, HighResInstant, IntoLispValue, LbmExtension, LispArgs, LispCtx, LispValue,
+        PackageStart, PackageStartError, PackageStopDisposition, PacketWriter, SampleTime,
+        SemaphoreWaitOutcome, ServiceStatus, SpawnThreadSpec, StatefulCallbackContext,
+        StatefulCustomConfigCallback, StatefulLbmExtension, StatefulPackageStart, StatefulThread,
+        StatelessFirmwareThread, StatelessThread, StatelessThreadContext, ThreadContext,
+        ThreadName, ThreadSpec, ThreadWorkingAreaSize, TimedSnapshot, TypedThreadSpec, VescPackage,
+        Worker, WorkerThread,
     };
     #[cfg(feature = "alloc")]
     pub use crate::{FallibleArc, FallibleBox, VescAllocator};
@@ -717,7 +707,7 @@ pub mod prelude {
 }
 
 /// VESC-domain semantic wrappers over generic embedded units.
-mod types;
+pub mod types;
 pub(crate) use types::loader::{LoaderInfo, PackageProgramAddress};
 
 /// Define package data retained in a named firmware image section.
@@ -778,14 +768,15 @@ mod tests {
         use crate::prelude::*;
         use crate::{
             BrakeSwitch, ConfigBytes, ConfigXml, CustomConfigScaledField, CustomEeprom,
-            DataRecorder, DirectionalCurrentLimits, EepromWord, EepromWordOffset,
-            FirmwareFaultHistory, FirmwareInputs, FirmwareLog, FirmwareMotorOutput,
+            DataRecorder, DirectionalCurrentLimits, Eeprom, EepromWord, EepromWordOffset,
+            FirmwareFaultHistory, FirmwareImu, FirmwareInputs, FirmwareLog, FirmwareMotorOutput,
             FirmwareMotorTelemetry, FixedRateLoopTiming, FocAudio, FocAudioError,
-            FocAudioSampleTable, GpioError, GpioMode, InputError, LispContextId, LispFlatValue,
-            LispMessageError, LispProcess, LispSymbol, MotorCommandError, MotorCurrentLimit,
-            PackageRuntimeState, PackageStateStore, PacketHandler, PacketRegistration, PpmSnapshot,
-            RemoteInputSnapshot, SampleRateTracker, ShutdownInhibit, TimeoutSnapshot,
-            UartDuplexMode,
+            FocAudioSampleTable, GpioError, GpioMode, InputError, InputsEffects, LispContextId,
+            LispFlatValue, LispMessageError, LispProcess, LispSymbol, MotorCommandError,
+            MotorCommandSession, MotorCurrentLimit, MotorReleaseOutcome, MotorSessionError,
+            NvmEffects, PackageRuntimeState, PackageStateStore, PacketHandler, PacketRegistration,
+            PpmSnapshot, RemoteInputSnapshot, SampleRateTracker, SettingsMut, ShutdownInhibit,
+            TimeoutSnapshot, UartDuplexMode,
         };
 
         struct DummyState;

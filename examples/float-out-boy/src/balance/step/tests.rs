@@ -8,7 +8,7 @@ use crate::motor_torque::{
     motor_torque_constant_from_firmware_config,
 };
 use crate::protocol::FloatOutBoyMode;
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     Angle, AngleCurrentGain, AngularVelocity, Current, ElectricalSpeed, IntegralCurrentGain,
     MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain, Rpm, VescSeconds,
 };
@@ -85,8 +85,8 @@ fn assert_current(actual: MotorCurrent, expected: MotorCurrent) {
 
 fn low_torque_constant() -> MotorTorqueConstant {
     motor_torque_constant_from_firmware_config(
-        vescpkg_rs::prelude::FluxLinkage::from_webers(0.004),
-        vescpkg_rs::prelude::MotorPoleCount::try_new(14).ok(),
+        vescpkg_rs::FluxLinkage::from_webers(0.004),
+        vescpkg_rs::MotorPoleCount::try_new(14).ok(),
     )
 }
 

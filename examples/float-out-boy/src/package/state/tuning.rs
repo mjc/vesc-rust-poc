@@ -5,7 +5,7 @@ use crate::config::{
     FloatOutBoyMotorControlConfig as M, FloatOutBoyStartupConfig as S, reset_tune_defaults,
 };
 #[cfg(test)]
-use vescpkg_rs::prelude::{Angle, Current, MotorCurrent, PidScale, WireByte};
+use vescpkg_rs::{Angle, Current, MotorCurrent, PidScale, WireByte};
 use vescpkg_rs::{CustomConfigRawField, SystemInstant};
 
 #[cfg(test)]

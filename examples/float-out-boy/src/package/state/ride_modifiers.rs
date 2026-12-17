@@ -1,10 +1,10 @@
 use crate::config::FloatOutBoyConfigImage;
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use crate::protocol::{FloatOutBoyRealtimeRuntimeSetpoints, FloatOutBoyWheelSlipState};
-use vescpkg_rs::WrappedAngleMotion;
 #[cfg(test)]
-use vescpkg_rs::prelude::Current;
-use vescpkg_rs::prelude::{
+use vescpkg_rs::Current;
+use vescpkg_rs::WrappedAngleMotion;
+use vescpkg_rs::{
     Angle, AngularVelocity, Frequency, MotorCurrent, PidScale, Rpm, SampleRate, VescSeconds,
 };
 use vescpkg_rs::{

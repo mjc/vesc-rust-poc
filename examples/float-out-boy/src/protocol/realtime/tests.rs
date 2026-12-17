@@ -9,7 +9,7 @@ use crate::protocol::{
     encode_float_out_boy_realtime_data_response_with_runtime,
     encode_float_out_boy_realtime_selected_response, realtime_value,
 };
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     Angle, FirmwareFaultWireCode, SampleRate, SignedRatio, Speed, SystemInstant, VehicleSpeed,
     VescSeconds,
 };
@@ -134,7 +134,7 @@ fn booster_telemetry_reports_newton_meters_separately_from_motor_current() {
 #[test]
 fn realtime_encoders_use_live_remote_input_like_float_out_boy() {
     let payloads = sample_all_data_payloads();
-    let input = vescpkg_rs::prelude::SignedRatio::from_ratio_const(0.5);
+    let input = vescpkg_rs::SignedRatio::from_ratio_const(0.5);
     let legacy =
         encode_float_out_boy_get_realtime_data_response_with_remote(&payloads, input, 0.25);
 

@@ -1,4 +1,4 @@
-use vescpkg_rs::prelude::{Angle, Rpm, SignedRatio, TickDuration};
+use vescpkg_rs::{Angle, Rpm, SignedRatio, TickDuration};
 
 // These are named modules rather than one-instance structs: each value remains
 // domain typed, while the namespace preserves which FOB behavior owns it.
@@ -27,8 +27,8 @@ pub(super) mod push_start {
 
 pub(super) mod traction_loss {
     use super::{Rpm, SignedRatio, TickDuration};
+    use vescpkg_rs::Ratio;
     use vescpkg_rs::RpmPerSecond;
-    use vescpkg_rs::prelude::Ratio;
 
     // C map: wheelslip detection and traction-control clear thresholds at
     // `third_party/float-out-boy/src/main.c:551-575`.

@@ -2,8 +2,8 @@
 
 use super::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
 use vescpkg_rs::MotorCurrent;
-use vescpkg_rs::prelude::{Current, Frequency, Rpm, SampleRate, SystemInstant, VescSeconds};
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{Current, Frequency, Rpm, SampleRate, SystemInstant, VescSeconds};
 
 #[test]
 fn parking_brake_mode_preserves_unknown_firmware_values() {

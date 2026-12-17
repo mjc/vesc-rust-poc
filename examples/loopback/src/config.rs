@@ -7,7 +7,7 @@
 //! example without carrying its generated application-specific schema into the SDK.
 
 use vescpkg_rs::prelude::*;
-use vescpkg_rs::{CustomConfigImage, EepromWordOffset};
+use vescpkg_rs::{CustomConfigImage, Eeprom, EepromWordOffset};
 
 const LOOPBACK_CONFIG_LEN: usize = 8;
 const LOOPBACK_CONFIG_SIGNATURE: [u8; 4] = *b"VSC!";

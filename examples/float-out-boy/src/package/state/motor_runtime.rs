@@ -2,7 +2,7 @@ use super::FloatOutBoyPackageState;
 use super::limits::traction_loss;
 use super::motor_kinematics::MOTOR_KINEMATICS_CONFIG;
 use crate::protocol::FloatOutBoyRealtimeMotorCurrents;
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     BatteryCellCount, BatteryCurrent, BatteryVoltage, Current, DCurrent, DirectionalMotorCurrent,
     DutyCycle, DutyCycleLimit, ElectricalSpeed, FirmwareFault, Frequency, InputCurrent,
     InputVoltage, MosfetTemperature, MotorCurrent, MotorCurrentLimit, MotorTemperature, SampleRate,
@@ -111,7 +111,7 @@ pub(super) fn refresh_config(
 pub(super) fn refresh(
     state: &mut FloatOutBoyPackageState,
     telemetry: &MotorRuntimeSnapshot,
-    elapsed: vescpkg_rs::prelude::VescSeconds,
+    elapsed: vescpkg_rs::VescSeconds,
 ) {
     // C map: Float Out Boy v1.2.1 updates motor fields in `motor_data_update` at
     // `third_party/float-out-boy/src/motor_data.c:108-145`. Battery current uses the same first-order

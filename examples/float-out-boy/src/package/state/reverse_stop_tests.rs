@@ -1,5 +1,5 @@
 use super::reverse_stop::ReverseStop;
-use vescpkg_rs::prelude::{Angle, Distance, Rpm, SystemInstant, VescSeconds};
+use vescpkg_rs::{Angle, Distance, Rpm, SystemInstant, VescSeconds};
 
 #[test]
 fn reverse_distance_enters_and_returns_through_smooth_progress() {

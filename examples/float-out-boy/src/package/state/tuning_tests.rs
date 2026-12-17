@@ -6,11 +6,11 @@ use crate::package::test_support::collect_beeper_ticks;
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
 };
-use vescpkg_rs::prelude::{
+use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::{
     Angle, AngleCurrentGain, AngularVelocity, Current, MahonyRollGain, MotorCurrent, Ratio,
     SystemInstant,
 };
-use vescpkg_rs::test_support::FirmwareTest;
 
 const TUNE_DEFAULTS_PACKET: &[u8] = &[
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,

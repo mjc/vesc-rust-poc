@@ -14,7 +14,7 @@ use super::{
     truncating_u64_to_u32,
 };
 use vescpkg_rs::VescMessage;
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     AmpHoursCharged, AmpHoursDischarged, Angle, BatteryCurrent, BatteryLevel, BatteryVoltage,
     DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, FirmwareFaultWireCode, MotorCurrent,
     MotorTorque, OdometerMeters, Temperature, TripDistance, VehicleSpeed, WattHoursCharged,
@@ -311,11 +311,11 @@ impl FloatOutBoyAllDataPayloads {
     }
 
     /// Reset runtime control outputs in place when transitioning into READY or RUNNING.
-    pub fn reset_runtime_outputs(&mut self, board_setpoint: vescpkg_rs::prelude::Angle) {
+    pub fn reset_runtime_outputs(&mut self, board_setpoint: vescpkg_rs::Angle) {
         self.balance_current = MotorCurrent::default();
         self.setpoints = FloatOutBoyRealtimeRuntimeSetpoints::default().with_board(board_setpoint);
         self.booster_torque = MotorTorque::default();
-        self.duty_cycle = DutyCycle::new(vescpkg_rs::prelude::SignedRatio::from_ratio_const(0.0));
+        self.duty_cycle = DutyCycle::new(vescpkg_rs::SignedRatio::from_ratio_const(0.0));
     }
 
     /// Update the motor telemetry fields in place without copying the full snapshot.

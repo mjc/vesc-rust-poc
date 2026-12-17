@@ -1,4 +1,4 @@
-use vescpkg_rs::prelude::{Frequency, Ratio, SampleRate, SystemInstant};
+use vescpkg_rs::{Frequency, Ratio, SampleRate, SystemInstant};
 
 pub(super) type FrequencyTracker = vescpkg_rs::SampleRateTracker;
 

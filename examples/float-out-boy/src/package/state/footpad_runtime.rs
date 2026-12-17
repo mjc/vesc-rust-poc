@@ -2,7 +2,7 @@ use super::FloatOutBoyPackageState;
 use crate::protocol::{
     FloatOutBoyFootpadAdcMapping, FloatOutBoyFootpadSample, FloatOutBoyFootpadState,
 };
-use vescpkg_rs::prelude::AdcVoltage;
+use vescpkg_rs::AdcVoltage;
 
 #[inline]
 pub(super) fn refresh(state: &mut FloatOutBoyPackageState, adc1: AdcVoltage, adc2: AdcVoltage) {

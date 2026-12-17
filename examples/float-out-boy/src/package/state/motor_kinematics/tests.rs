@@ -1,6 +1,6 @@
 use super::*;
 use pin_init::PtrPinWith;
-use vescpkg_rs::prelude::{Rpm, SampleRate, VescSeconds};
+use vescpkg_rs::{Rpm, SampleRate, VescSeconds};
 
 fn tracker(sample_rate: SampleRate) -> MotorKinematicsTracker {
     let mut tracker = MotorKinematicsTracker::default();
