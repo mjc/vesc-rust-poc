@@ -140,9 +140,13 @@ fn copy_asset_tree(
 
     for entry in entries {
         let source = entry.path();
-        let relative = source
-            .strip_prefix(root)
-            .expect("asset is below package root");
+        let relative = source.strip_prefix(root).map_err(|error| {
+            std::io::Error::other(format!(
+                "asset `{}` is outside package root `{}`: {error}",
+                source.display(),
+                root.display()
+            ))
+        })?;
         if relative == Path::new("src/package_lib.bin") {
             return Err(std::io::Error::other(
                 "package asset `src/package_lib.bin` conflicts with the native payload",

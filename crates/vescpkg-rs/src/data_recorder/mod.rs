@@ -408,8 +408,9 @@ impl<S: FixedRecordStorage, const RECORD_SIZE: usize> DecimatedRecordRing<S, REC
         }
     }
 
-    /// Replace the backing storage and forget all prior records.
+    /// Forget prior records, restart decimation, and replace the backing storage.
     pub fn replace_storage(&mut self, storage: S) {
+        self.decimation_counter = 0;
         self.records.replace_storage(storage);
     }
 
@@ -1286,5 +1287,20 @@ mod tests {
         assert_eq!(recorder.records().len(), 2);
         assert_eq!(recorder.records().get(0), Some(s1));
         assert_eq!(recorder.records().get(1), Some(s2));
+    }
+
+    #[test]
+    fn decimated_ring_replace_storage_resets_decimation_counter() {
+        let mut ring =
+            DecimatedRecordRing::<[u8; 8], 2>::new([0; 8], NonZeroU16::new(100).unwrap());
+        ring.set_decimation(NonZeroU8::new(3).unwrap());
+
+        assert!(!ring.sample_due());
+        assert!(!ring.sample_due());
+
+        ring.replace_storage([0; 8]);
+        assert!(!ring.sample_due());
+        assert!(!ring.sample_due());
+        assert!(ring.sample_due());
     }
 }

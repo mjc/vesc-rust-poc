@@ -72,7 +72,7 @@ fn no_hidden_startup_when_the_grade_is_already_established() {
     }
 }
 
-fn check_established(mode: Mode) {
+fn check_established(mode: Mode<'_>) {
     for direction in [1., -1.] {
         for mass in [55., 85., 115.] {
             let c = Case {
@@ -112,7 +112,7 @@ fn matched_grade_requests_share_the_coast_history_and_report_signed_response() {
     }
 }
 
-fn check_response(mode: Mode) {
+fn check_response(mode: Mode<'_>) {
     use crate::{Maneuver, riders::Profile};
     let case = Case {
         maneuver: Maneuver::Coast,

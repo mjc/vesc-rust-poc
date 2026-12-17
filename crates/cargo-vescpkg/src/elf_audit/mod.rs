@@ -382,7 +382,7 @@ fn parse_elf32(bytes: &[u8]) -> Result<Vec<ElfSection<'_>>, String> {
 
     let mut sections = Vec::with_capacity(raw_headers.len());
     for header in &raw_headers {
-        if matches!(header.kind, SHT_DYNAMIC | SHT_DYNSYM) {
+        if header.kind == SHT_DYNAMIC || header.kind == SHT_DYNSYM {
             return Err(format!(
                 "dynamic ELF section type ({}) is forbidden in flat package images",
                 header.kind
@@ -545,38 +545,38 @@ fn validate_loader_entrypoints(sections: &[ElfSection<'_>]) -> Result<(), String
 }
 
 fn is_absolute_relocation(r_type: u8) -> bool {
-    matches!(
-        r_type,
-        R_ARM_ABS32
-            | R_ARM_ABS16
-            | R_ARM_ABS12
-            | R_ARM_THM_ABS5
-            | R_ARM_ABS8
-            | R_ARM_RELATIVE
-            | R_ARM_BASE_ABS
-            | R_ARM_TARGET1
-            | R_ARM_MOVW_ABS_NC
-            | R_ARM_MOVT_ABS
-            | R_ARM_THM_MOVW_ABS_NC
-            | R_ARM_THM_MOVT_ABS
-            | R_ARM_ABS32_NOI
-    )
+    [
+        R_ARM_ABS32,
+        R_ARM_ABS16,
+        R_ARM_ABS12,
+        R_ARM_THM_ABS5,
+        R_ARM_ABS8,
+        R_ARM_RELATIVE,
+        R_ARM_BASE_ABS,
+        R_ARM_TARGET1,
+        R_ARM_MOVW_ABS_NC,
+        R_ARM_MOVT_ABS,
+        R_ARM_THM_MOVW_ABS_NC,
+        R_ARM_THM_MOVT_ABS,
+        R_ARM_ABS32_NOI,
+    ]
+    .contains(&r_type)
 }
 
 fn is_got_relocation(r_type: u8) -> bool {
-    matches!(
-        r_type,
-        R_ARM_GOTOFF32
-            | R_ARM_GOTPC
-            | R_ARM_GOT_BREL
-            | R_ARM_TLS_GOTDESC
-            | R_ARM_GOT_ABS
-            | R_ARM_GOT_PREL
-            | R_ARM_GOT_BREL12
-            | R_ARM_GOTOFF12
-            | R_ARM_GOTRELAX
-            | R_ARM_THM_GOT_BREL12
-    )
+    [
+        R_ARM_GOTOFF32,
+        R_ARM_GOTPC,
+        R_ARM_GOT_BREL,
+        R_ARM_TLS_GOTDESC,
+        R_ARM_GOT_ABS,
+        R_ARM_GOT_PREL,
+        R_ARM_GOT_BREL12,
+        R_ARM_GOTOFF12,
+        R_ARM_GOTRELAX,
+        R_ARM_THM_GOT_BREL12,
+    ]
+    .contains(&r_type)
 }
 
 type SymtabCache<'a> = Vec<Option<Vec<ElfSymbol<'a>>>>;
@@ -652,7 +652,7 @@ fn collect_symtabs_and_marked_symbols<'a>(
     }
 
     for section in sections {
-        if !matches!(section.sh_type, SHT_REL | SHT_RELA) {
+        if section.sh_type != SHT_REL && section.sh_type != SHT_RELA {
             continue;
         }
         let (target, symtab_index, symbols) =
@@ -713,7 +713,7 @@ fn collect_validated_got_targets(
     let mut validated_got_targets: HashMap<(usize, usize), u32> = HashMap::new();
 
     for section in sections {
-        if !matches!(section.sh_type, SHT_REL | SHT_RELA) {
+        if section.sh_type != SHT_REL && section.sh_type != SHT_RELA {
             continue;
         }
         let (target, symtab_index, symbols) =
@@ -1013,10 +1013,8 @@ fn validate_sections(
 }
 
 fn is_unwind_section_name(name: &str) -> bool {
-    matches!(
-        name,
-        ".ARM.exidx" | ".ARM.extab" | ".eh_frame" | ".eh_frame_hdr"
-    ) || name.starts_with(".ARM.exidx.")
+    [".ARM.exidx", ".ARM.extab", ".eh_frame", ".eh_frame_hdr"].contains(&name)
+        || name.starts_with(".ARM.exidx.")
         || name.starts_with(".ARM.extab.")
         || name.starts_with(".eh_frame.")
         || name.starts_with(".eh_frame_hdr.")

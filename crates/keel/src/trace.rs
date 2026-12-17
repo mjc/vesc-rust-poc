@@ -28,7 +28,7 @@ fn copy_into(dst: &mut [u8], src: &[u8]) {
 
 fn encode_row(
     packed: &mut [u8; ROW_BYTES],
-    reading: Reading,
+    reading: &Reading,
     previous: Option<(SystemInstant, Current)>,
     target: TraceTarget,
 ) -> bool {
@@ -126,29 +126,60 @@ impl FixedRecordStorage for Storage {
     }
 }
 
+fn encode_summary(
+    records: &FixedRecordRing<Storage, ROW_BYTES>,
+    id: u32,
+    stop: Option<keel_protocol::StopReason>,
+    offset: u16,
+    row_count: usize,
+) -> Option<[u8; 64]> {
+    let mut rows = [0; 48];
+    for (index, chunk) in (usize::from(offset)..records.len())
+        .take(row_count)
+        .zip(rows.chunks_exact_mut(LEGACY_ROW_BYTES))
+    {
+        let mut packed = [0u8; ROW_BYTES];
+        if !records.read_into(index, &mut packed) {
+            return None;
+        }
+        copy_into(chunk, &packed[..LEGACY_ROW_BYTES]);
+    }
+    let reply = TraceSummaryReply {
+        stopped: stop.is_some(),
+        stop: stop.unwrap_or(keel_protocol::StopReason::None).id(),
+        id,
+        row_count: u16::try_from(records.len()).ok()?,
+        offset,
+        rows,
+    };
+    let mut out = [0; 64];
+    reply.encode(&mut out)?;
+    Some(out)
+}
+
 const ROW_BYTES: usize = 26;
 const LEGACY_ROW_BYTES: usize = 24;
 
-pub(crate) const fn limit_code(reason: RollingLimit) -> u8 {
+pub(crate) const fn limit_reason(reason: RollingLimit) -> keel_protocol::StopReason {
     match reason {
-        RollingLimit::Invalid => keel_protocol::StopReason::Invalid.id(),
-        RollingLimit::Firmware => keel_protocol::StopReason::Firmware.id(),
-        RollingLimit::OutputDisabled => keel_protocol::StopReason::OutputDisabled.id(),
-        RollingLimit::Calibration => keel_protocol::StopReason::Calibration.id(),
-        RollingLimit::ImuInitializing => keel_protocol::StopReason::ImuInitializing.id(),
-        RollingLimit::Traction => keel_protocol::StopReason::Traction.id(),
-        RollingLimit::UnderVoltage => keel_protocol::StopReason::UnderVoltage.id(),
-        RollingLimit::OverVoltage => keel_protocol::StopReason::OverVoltage.id(),
-        RollingLimit::MotorTemperature => keel_protocol::StopReason::MotorTemperature.id(),
-        RollingLimit::FetTemperature => keel_protocol::StopReason::FetTemperature.id(),
-        RollingLimit::Supply => keel_protocol::StopReason::Supply.id(),
-        RollingLimit::Duty => keel_protocol::StopReason::Duty.id(),
-        RollingLimit::Unloaded => keel_protocol::StopReason::Unloaded.id(),
-        RollingLimit::Bounds => keel_protocol::StopReason::Bounds.id(),
-        RollingLimit::RequestedCurrent => keel_protocol::StopReason::RequestedCurrent.id(),
-        RollingLimit::HandtestCurrent => keel_protocol::StopReason::HandtestCurrent.id(),
-        RollingLimit::BrakeAuthority => keel_protocol::StopReason::BrakeAuthority.id(),
-        RollingLimit::Bms => keel_protocol::StopReason::Bms.id(),
+        RollingLimit::Invalid => keel_protocol::StopReason::Invalid,
+        RollingLimit::Firmware => keel_protocol::StopReason::Firmware,
+        RollingLimit::OutputDisabled => keel_protocol::StopReason::OutputDisabled,
+        RollingLimit::Calibration => keel_protocol::StopReason::Calibration,
+        RollingLimit::ImuInitializing => keel_protocol::StopReason::ImuInitializing,
+        RollingLimit::Traction => keel_protocol::StopReason::Traction,
+        RollingLimit::UnderVoltage => keel_protocol::StopReason::UnderVoltage,
+        RollingLimit::OverVoltage => keel_protocol::StopReason::OverVoltage,
+        RollingLimit::MotorTemperature => keel_protocol::StopReason::MotorTemperature,
+        RollingLimit::FetTemperature => keel_protocol::StopReason::FetTemperature,
+        RollingLimit::Supply => keel_protocol::StopReason::Supply,
+        RollingLimit::Duty => keel_protocol::StopReason::Duty,
+        RollingLimit::Unloaded => keel_protocol::StopReason::Unloaded,
+        RollingLimit::Bounds => keel_protocol::StopReason::Bounds,
+        RollingLimit::RequestedCurrent => keel_protocol::StopReason::RequestedCurrent,
+        RollingLimit::HandtestCurrent => keel_protocol::StopReason::HandtestCurrent,
+        RollingLimit::BrakeAuthority => keel_protocol::StopReason::BrakeAuthority,
+        RollingLimit::Bms => keel_protocol::StopReason::Bms,
     }
 }
 
@@ -166,11 +197,11 @@ enum CaptureState {
     Capturing,
     Frozen {
         id: u32,
-        stop: Option<u8>,
+        stop: Option<keel_protocol::StopReason>,
         terminal: TerminalSlot,
     },
     Rundown {
-        stop: u8,
+        stop: keel_protocol::StopReason,
         rows: usize,
         limit: usize,
         last_time: Option<SystemInstant>,
@@ -188,8 +219,7 @@ enum TerminalSlot {
 pub(super) struct Trace {
     records: Option<FixedRecordRing<Storage, ROW_BYTES>>,
     state: CaptureState,
-    pending_terminal: [u8; ROW_BYTES],
-    pending_valid: bool,
+    pending_terminal: Option<[u8; ROW_BYTES]>,
     next_id: u32,
 }
 
@@ -198,8 +228,7 @@ impl Default for Trace {
         Self {
             records: None,
             state: CaptureState::Capturing,
-            pending_terminal: [0; ROW_BYTES],
-            pending_valid: false,
+            pending_terminal: None,
             next_id: 0,
         }
     }
@@ -247,7 +276,7 @@ impl Trace {
             records.clear();
         }
         self.state = CaptureState::Capturing;
-        self.pending_valid = false;
+        self.pending_terminal = None;
     }
 
     pub fn frozen(&self) -> bool {
@@ -257,7 +286,7 @@ impl Trace {
         }
     }
 
-    pub(super) fn begin_rundown(&mut self, stop: u8) {
+    pub(super) fn begin_rundown(&mut self, stop: keel_protocol::StopReason) {
         if self.records.is_some() && self.state == CaptureState::Capturing {
             self.state = CaptureState::Rundown {
                 stop,
@@ -269,6 +298,7 @@ impl Trace {
                 last_time: None,
                 last_target: None,
             };
+            self.pending_terminal = None;
         }
     }
 
@@ -279,7 +309,7 @@ impl Trace {
         self.freeze(Some(stop));
     }
 
-    pub fn freeze(&mut self, stop: Option<u8>) {
+    pub fn freeze(&mut self, stop: Option<keel_protocol::StopReason>) {
         let stop = match self.state {
             CaptureState::Frozen { .. } => return,
             CaptureState::Rundown { stop, .. } => Some(stop),
@@ -299,7 +329,7 @@ impl Trace {
     #[cfg(test)]
     pub fn record(&mut self, reading: Reading, previous: Option<(SystemInstant, Current)>) {
         if !self.frozen() {
-            self.record_with_reference(reading, previous, TraceTarget::Absent);
+            self.record_with_reference(&reading, previous, TraceTarget::Absent);
         }
     }
 
@@ -312,13 +342,13 @@ impl Trace {
     ) {
         let reference = target.map_or(TraceTarget::Absent, TraceTarget::Pitch);
         if !self.frozen() {
-            self.record_with_reference(reading, previous, reference);
+            self.record_with_reference(&reading, previous, reference);
         }
     }
 
     pub(super) fn record_with_reference(
         &mut self,
-        reading: Reading,
+        reading: &Reading,
         previous: Option<(SystemInstant, Current)>,
         target: TraceTarget,
     ) {
@@ -327,21 +357,22 @@ impl Trace {
         }
         let time = reading.frame.acquired;
         let transition_tag = target.transition_tag();
-        if !encode_row(&mut self.pending_terminal, reading, previous, target) {
+        let mut packed_row = [0; ROW_BYTES];
+        if !encode_row(&mut packed_row, reading, previous, target) {
             return;
         }
         match &mut self.state {
             CaptureState::Capturing => {
                 if let Some(records) = self.records.as_mut() {
-                    let _ = records.push(&self.pending_terminal);
+                    let _ = records.push(&packed_row);
                 }
             }
             CaptureState::Frozen { terminal, .. } => {
                 if *terminal == TerminalSlot::InFlight {
                     if let Some(records) = self.records.as_mut() {
-                        let _ = records.push(&self.pending_terminal);
+                        let _ = records.push(&packed_row);
                     }
-                    self.pending_valid = false;
+                    self.pending_terminal = None;
                     *terminal = TerminalSlot::Closed;
                 }
             }
@@ -361,14 +392,14 @@ impl Trace {
                     || (due && *rows < limit.saturating_sub(3))
                 {
                     if let Some(records) = self.records.as_mut() {
-                        let _ = records.push(&self.pending_terminal);
+                        let _ = records.push(&packed_row);
                     }
                     *rows = rows.saturating_add(1);
                     *last_time = Some(time);
                     *last_target = Some(transition_tag);
-                    self.pending_valid = false;
+                    self.pending_terminal = None;
                 } else if *rows < limit.saturating_sub(1) {
-                    self.pending_valid = true;
+                    self.pending_terminal = Some(packed_row);
                 }
             }
         }
@@ -377,55 +408,64 @@ impl Trace {
     // 06 freezes a passive snapshot or returns the existing stop. 07 reads
     // two rows. 08 resumes passive capture only for the specified snapshot.
     pub(super) fn packet(&mut self, request: TraceRequest) -> Option<[u8; 64]> {
-        if self.frozen() {
-            self.flush_pending_terminal();
+        if let TraceRequest::Summary = request {
+            self.freeze(None);
         }
-        let (index, row_count) = match request {
-            TraceRequest::Summary => {
-                self.freeze(None);
-                self.flush_pending_terminal();
-                (0, 2)
-            }
-            TraceRequest::Page { id, start, count } if self.frozen_id() == Some(id) => {
-                if usize::from(start) >= self.records.as_ref()?.len() {
+        self.flush_pending_terminal();
+        let CaptureState::Frozen { id, stop, .. } = self.state else {
+            return None;
+        };
+        let stop_code = stop.unwrap_or(keel_protocol::StopReason::None).id();
+        match request {
+            TraceRequest::Summary => encode_summary(self.records.as_ref()?, id, stop, 0, 2),
+            TraceRequest::Page {
+                id: requested_id,
+                start,
+                count,
+            } => {
+                let records = self.records.as_ref()?;
+                if requested_id != id || usize::from(start) >= records.len() {
                     return None;
                 }
-                (start, usize::from(count))
+                encode_summary(records, id, stop, start, usize::from(count))
             }
-            TraceRequest::Resume { id } if self.frozen_id() == Some(id) => {
+            TraceRequest::Resume { id: requested_id } => {
+                if requested_id != id {
+                    return None;
+                }
                 self.reset();
                 let mut ack = [0; 64];
                 copy_into(&mut ack, b"KEEL\x02\x08");
                 if let Some(id_slot) = ack.get_mut(8..) {
                     copy_into(id_slot, &id.to_le_bytes());
                 }
-                return Some(ack);
+                Some(ack)
             }
-            TraceRequest::Targets { id, offset } if self.frozen_id() == Some(id) => {
+            TraceRequest::Targets {
+                id: requested_id,
+                offset,
+            } => {
                 let records = self.records.as_ref()?;
-                if usize::from(offset) >= records.len() {
+                if requested_id != id || usize::from(offset) >= records.len() {
                     return None;
                 }
-                let CaptureState::Frozen { id, stop, .. } = self.state else {
-                    return None;
-                };
                 let mut rows = [0u8; 48];
                 for slot in rows.chunks_exact_mut(2) {
                     copy_into(slot, &i16::MIN.to_le_bytes());
                 }
-                for (i, chunk) in (usize::from(offset)..records.len())
+                for (index, chunk) in (usize::from(offset)..records.len())
                     .take(24)
                     .zip(rows.chunks_exact_mut(2))
                 {
                     let mut packed = [0u8; ROW_BYTES];
-                    if !records.read_into(i, &mut packed) {
+                    if !records.read_into(index, &mut packed) {
                         return None;
                     }
                     copy_into(chunk, &packed[LEGACY_ROW_BYTES..]);
                 }
                 let reply = TraceTargetsReply {
                     stopped: stop.is_some(),
-                    stop: stop.unwrap_or(0),
+                    stop: stop_code,
                     id,
                     row_count: u16::try_from(records.len()).ok()?,
                     offset,
@@ -433,51 +473,16 @@ impl Trace {
                 };
                 let mut out = [0; 64];
                 reply.encode(&mut out)?;
-                return Some(out);
+                Some(out)
             }
-            _ => return None,
-        };
-        let records = self.records.as_ref()?;
-        let mut rows = [0; 48];
-        for (i, chunk) in (usize::from(index)..records.len())
-            .take(row_count)
-            .zip(rows.chunks_exact_mut(LEGACY_ROW_BYTES))
-        {
-            let mut packed = [0u8; ROW_BYTES];
-            if !records.read_into(i, &mut packed) {
-                return None;
-            }
-            copy_into(chunk, &packed[..LEGACY_ROW_BYTES]);
-        }
-        let CaptureState::Frozen { id, stop, .. } = self.state else {
-            return None;
-        };
-        let reply = TraceSummaryReply {
-            stopped: stop.is_some(),
-            stop: stop.unwrap_or(0),
-            id,
-            row_count: u16::try_from(records.len()).ok()?,
-            offset: index,
-            rows,
-        };
-        let mut out = [0; 64];
-        reply.encode(&mut out)?;
-        Some(out)
-    }
-
-    fn frozen_id(&self) -> Option<u32> {
-        match self.state {
-            CaptureState::Frozen { id, .. } => Some(id),
-            CaptureState::Capturing | CaptureState::Rundown { .. } => None,
         }
     }
 
     fn flush_pending_terminal(&mut self) {
-        if self.pending_valid {
-            if let Some(records) = self.records.as_mut() {
-                let _ = records.push(&self.pending_terminal);
-            }
-            self.pending_valid = false;
+        if let Some(row) = self.pending_terminal.take()
+            && let Some(records) = self.records.as_mut()
+        {
+            let _ = records.push(&row);
         }
     }
 }
@@ -555,7 +560,7 @@ mod limit_code_tests {
             ),
             (RollingLimit::Bms, keel_protocol::StopReason::Bms),
         ] {
-            assert_eq!(limit_code(limit), expected.id());
+            assert_eq!(limit_reason(limit), expected);
         }
     }
 
@@ -677,7 +682,7 @@ mod limit_code_tests {
         ] {
             assert_eq!(limit.name(), label);
             assert_eq!(reason.as_str(), protocol_name);
-            assert_eq!(limit_code(limit), reason.id());
+            assert_eq!(limit_reason(limit), reason);
         }
     }
 }

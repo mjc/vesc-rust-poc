@@ -9,16 +9,19 @@ mod transient;
 
 use core::f32::consts::TAU;
 
-use vescpkg_rs_units::{Acceleration, Angle, AngularVelocity, Current, VescSeconds};
+use vescpkg_rs_units::{Acceleration, Angle, AngularVelocity, Current, Ratio, VescSeconds};
 
 use crate::balance::{Bounds, Observation, relax};
+pub(crate) use board_params::KT;
 pub use board_params::{
     BoardParams, BoardParamsError, EquilibriumMode, PostureGain, RADIUS, RawBoardParams,
 };
 pub(crate) use observer::{Assistance, ContactInput};
 use observer::{EquilibriumTracker, ValidatedSample};
 use thresholds::attitude;
-use transient::{Feedback, TransientSupport, backoff_filter_base};
+#[cfg(test)]
+use transient::TransientSupport;
+use transient::backoff_filter_base;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ControlContext {
@@ -104,7 +107,6 @@ pub struct Ride {
     filtered: Current,
     last_equilibrium: Current,
     last_attitude: Current,
-    transient_support: Option<TransientSupport>,
     last_pitch_target: Option<Angle>,
 }
 
@@ -136,7 +138,6 @@ impl Ride {
             filtered: Current::ZERO,
             last_equilibrium: Current::ZERO,
             last_attitude: Current::ZERO,
-            transient_support: None,
             last_pitch_target: None,
         }
     }
@@ -170,16 +171,17 @@ impl Ride {
     ///
     /// Off by default on bare [`Ride::default`] / [`Ride::with_params`] so paired baseline
     /// comparisons remain explicit; enabled by [`crate::lifecycle::Rolling::with_params`].
+    /// Ignored for [`EquilibriumMode::Integral`], which has no physical observer state.
     #[must_use]
     pub const fn with_transient_support(mut self) -> Self {
-        self.transient_support = Some(TransientSupport::new());
+        self.equilibrium = self.equilibrium.with_transient_support();
         self
     }
 
     /// Whether transient load support is enabled on this controller.
     #[must_use]
     pub const fn has_transient_support(&self) -> bool {
-        self.transient_support.is_some()
+        self.equilibrium.has_transient_support()
     }
 
     /// Equilibrium torque strategy active on this controller.
@@ -198,15 +200,15 @@ impl Ride {
     /// and `posture_gain`) and all dynamic history cleared.
     #[must_use]
     pub const fn cleared(&self) -> Self {
-        Self {
-            #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
-            replay_controller: self.replay_controller,
-            transient_support: match self.transient_support {
-                Some(_) => Some(TransientSupport::new()),
-                None => None,
-            },
-            ..Self::with_params(self.params)
+        let mut fresh = Self::with_params(self.params);
+        #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
+        {
+            fresh.replay_controller = self.replay_controller;
         }
+        if self.has_transient_support() {
+            fresh = fresh.with_transient_support();
+        }
+        fresh
     }
 
     /// Last equilibrium current contribution (physical load estimate or
@@ -241,6 +243,10 @@ impl Ride {
         self.last_pitch_target
     }
 
+    pub(crate) const fn clear_pitch_target(&mut self) {
+        self.last_pitch_target = None;
+    }
+
     /// Estimated signed external longitudinal load in newtons.
     #[must_use]
     pub const fn estimated_load_n(&self) -> f32 {
@@ -271,6 +277,17 @@ impl Ride {
         self.equilibrium.vertical_bias_mps2()
     }
 
+    #[cfg(test)]
+    #[must_use]
+    const fn transient_support(&self) -> Option<TransientSupport> {
+        self.equilibrium.transient_support()
+    }
+
+    #[cfg(test)]
+    pub(super) const fn reset_transient_support(&mut self) {
+        self.equilibrium.reset_transient_support();
+    }
+
     /// Return a phase-current proposal. Vertical acceleration is in
     /// world m/s², gravity removed. Invalid samples discard the entire history.
     pub fn update(
@@ -284,7 +301,7 @@ impl Ride {
             ControlContext {
                 vertical,
                 bounds,
-                contact: ContactInput::Active(Assistance::Active(1.0)),
+                contact: ContactInput::Active(Assistance::Active(Ratio::from_ratio_const(1.0))),
                 pushback: Angle::ZERO,
                 roll: Angle::ZERO,
             },
@@ -335,36 +352,14 @@ impl Ride {
             torque_scale,
             proportional_scale,
         );
-        let (attitude, equilibrium_current, anti_windup) = match self.transient_support.as_mut() {
-            Some(state) => match sample.contact {
-                ContactInput::Released => {
-                    *state = TransientSupport::new();
-                    (attitude, equilibrium.amps, false)
-                }
-                ContactInput::Active(_) if self.params.mode() != EquilibriumMode::Physical => {
-                    (attitude, equilibrium.amps, false)
-                }
-                ContactInput::Active(_) => {
-                    let corrections = state.update(
-                        sample,
-                        Feedback {
-                            equilibrium: equilibrium.amps,
-                            slip_active: self.equilibrium.slip_active(),
-                            recovery_weight,
-                            pitch_error: pitch - center + equilibrium.posture,
-                            rate_current,
-                            torque_scale,
-                        },
-                    );
-                    (
-                        attitude + corrections.attitude,
-                        equilibrium.amps + corrections.equilibrium,
-                        corrections.anti_windup,
-                    )
-                }
-            },
-            None => (attitude, equilibrium.amps, false),
-        };
+        let (attitude, equilibrium_current, anti_windup) = self.equilibrium.apply_transient(
+            sample,
+            attitude,
+            equilibrium,
+            center,
+            rate_current,
+            torque_scale,
+        );
         self.last_attitude = attitude;
         self.last_equilibrium = equilibrium_current;
 

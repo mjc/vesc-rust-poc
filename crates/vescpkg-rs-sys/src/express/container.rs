@@ -55,6 +55,45 @@ pub enum ExpressNativeContainerError {
     },
 }
 
+impl core::fmt::Display for ExpressNativeContainerError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Truncated => formatter.write_str("Express relocatable container is truncated"),
+            Self::InvalidMagic { found } => write!(
+                formatter,
+                "invalid Express relocatable container magic: {found:#010x}"
+            ),
+            Self::UnsupportedVersion { found } => {
+                write!(
+                    formatter,
+                    "unsupported Express relocatable container version: {found}"
+                )
+            }
+            Self::InvalidCodeSize { found } => {
+                write!(formatter, "invalid Express container code size: {found}")
+            }
+            Self::InvalidDataSize { found } => {
+                write!(formatter, "invalid Express container data size: {found}")
+            }
+            Self::InvalidEntryOffset { found } => {
+                write!(formatter, "invalid Express container entry offset: {found}")
+            }
+            Self::InvalidRelocationCount { found } => {
+                write!(
+                    formatter,
+                    "invalid Express container relocation count: {found}"
+                )
+            }
+            Self::InvalidRelocation { index, offset } => write!(
+                formatter,
+                "invalid Express container relocation at index {index} with offset {offset}"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for ExpressNativeContainerError {}
+
 /// A borrowed, structurally validated Express relocatable native container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpressNativeContainer<'a> {
@@ -165,23 +204,29 @@ impl<'a> ExpressNativeContainer<'a> {
             entry_offset,
             reloc_count,
         };
-        for (index, relocation) in container.relocations().enumerate() {
+        container.validate_relocations()?;
+        Ok(container)
+    }
+
+    fn validate_relocations(self) -> Result<(), ExpressNativeContainerError> {
+        for (index, relocation) in self.relocations().enumerate() {
             let region_size = if relocation.patches_data() {
-                data_size
+                self.data_size
             } else {
-                code_size
+                self.code_size
             };
-            let reloc_end = usize::try_from(relocation.offset())
+            let offset = relocation.offset();
+            let reloc_end = usize::try_from(offset)
                 .ok()
-                .and_then(|offset| offset.checked_add(4));
-            if reloc_end.is_none_or(|end_offset| end_offset > region_size) {
+                .and_then(|value| value.checked_add(4));
+            if offset & 3 != 0 || reloc_end.is_none_or(|end_offset| end_offset > region_size) {
                 return Err(ExpressNativeContainerError::InvalidRelocation {
                     index: u32::try_from(index).unwrap_or(u32::MAX),
-                    offset: relocation.offset(),
+                    offset,
                 });
             }
         }
-        Ok(container)
+        Ok(())
     }
 
     /// Return the version of the container format.
@@ -391,5 +436,19 @@ mod tests {
         assert_eq!(iter.size_hint(), (0, Some(0)));
         assert_eq!(iter.len(), 0);
         assert_eq!(iter.step_by(1).len(), 0);
+    }
+
+    #[test]
+    fn parse_rejects_unaligned_relocation_offsets() {
+        for bad_reloc in [1_u32, 2, 3, 0x4000_0001, 0x4000_0002, 0x8000_0003] {
+            let bytes = sample_container(&[bad_reloc]);
+            assert_eq!(
+                ExpressNativeContainer::parse(&bytes),
+                Err(ExpressNativeContainerError::InvalidRelocation {
+                    index: 0,
+                    offset: bad_reloc & 0x3fff_ffff,
+                })
+            );
+        }
     }
 }

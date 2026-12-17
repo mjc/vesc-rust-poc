@@ -233,10 +233,15 @@ fn collect_rerun_paths(
                     .flatten()
                     .filter_map(Value::as_str)
                     .any(|kind| {
-                        matches!(
-                            kind,
-                            "lib" | "rlib" | "staticlib" | "bin" | "custom-build" | "proc-macro"
-                        )
+                        [
+                            "lib",
+                            "rlib",
+                            "staticlib",
+                            "bin",
+                            "custom-build",
+                            "proc-macro",
+                        ]
+                        .contains(&kind)
                     });
                 if is_runtime_or_build
                     && let Some(src_path) = target["src_path"].as_str().map(Path::new)

@@ -6,12 +6,61 @@ use keel_protocol::{
     ArmCommand, ArmMode, ConfigReply, ConfigWritePayload, DiagnosticsReply, EquilibriumMode,
     KeelRequest, PersistenceReply, PersistenceState, StatusReply, StatusRequest, TimingReply,
 };
-
+use vescpkg_client::VescClientError;
 use vescpkg_rs_units::SystemInstant;
 
 use crate::cli::ConfigArgs;
 
 pub use keel_protocol::CHALLENGE_MAX_AGE_TICKS;
+
+/// Error returned by a [`KeelExchange`] or live transport operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransportError {
+    /// Device flags could not be resolved into a valid target route.
+    InvalidTarget(String),
+    /// Outgoing request bytes could not be parsed as a valid `KEEL\x02` packet.
+    InvalidRequest(keel_protocol::DecodeError),
+    /// Underlying `vescpkg-client` transport, timeout, or handshake failure.
+    Client(VescClientError),
+    /// Live reply classifier rejected a candidate `KEEL\x02` frame.
+    ReplyRejected(ProtocolDecodeError),
+    /// Scripted or custom transport error.
+    Custom(String),
+}
+
+impl fmt::Display for TransportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidTarget(detail) | Self::Custom(detail) => formatter.write_str(detail),
+            Self::InvalidRequest(error) => write!(formatter, "invalid Keel request: {error}"),
+            Self::Client(error) => error.fmt(formatter),
+            Self::ReplyRejected(error) => write!(formatter, "reply rejected: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for TransportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidRequest(error) => Some(error),
+            Self::Client(error) => Some(error),
+            Self::ReplyRejected(error) => Some(error),
+            Self::InvalidTarget(_) | Self::Custom(_) => None,
+        }
+    }
+}
+
+impl From<VescClientError> for TransportError {
+    fn from(error: VescClientError) -> Self {
+        Self::Client(error)
+    }
+}
+
+impl From<keel_protocol::DecodeError> for TransportError {
+    fn from(error: keel_protocol::DecodeError) -> Self {
+        Self::InvalidRequest(error)
+    }
+}
 
 /// Transport-independent `KEEL\x02` app-data request/reply exchange.
 pub trait KeelExchange {
@@ -19,8 +68,8 @@ pub trait KeelExchange {
     ///
     /// # Errors
     ///
-    /// Returns a human-readable transport error string when the exchange fails.
-    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, String>;
+    /// Returns [`TransportError`] when the exchange fails.
+    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, TransportError>;
 
     /// Send an additive `KEEL\x02` query where firmware non-response yields `Ok(None)`.
     ///
@@ -31,9 +80,9 @@ pub trait KeelExchange {
     ///
     /// # Errors
     ///
-    /// Returns a human-readable error when the transport fails fatally or the reply
+    /// Returns [`TransportError`] when the transport fails fatally or the reply
     /// classifier rejects a malformed reply.
-    fn exchange_optional(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    fn exchange_optional(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, TransportError> {
         match self.exchange(request) {
             Ok(reply) => Ok(Some(reply)),
             Err(_) => Ok(None),
@@ -41,37 +90,270 @@ pub trait KeelExchange {
     }
 }
 
+/// Reply kind identified in [`ProtocolDecodeError`] diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyKind {
+    /// Status, arm, or stop reply (`KEEL\x02\x00`).
+    Status,
+    /// Extended diagnostics reply (`KEEL\x02\x0c`).
+    Diagnostics,
+    /// Scheduler timing diagnostics reply (`KEEL\x02\x05`).
+    Timing,
+    /// Configuration read/write reply (`KEEL\x02\x0a` / `KEEL\x02\x0b`).
+    Config,
+    /// Configuration persistence reply (`KEEL\x02\x0d`).
+    Persistence,
+    /// Trace summary or page reply (`KEEL\x02\x06` / `KEEL\x02\x07`).
+    TraceSummary,
+    /// Aligned trace target page reply (`KEEL\x02\x0e`).
+    TraceTargets,
+    /// Trace resume acknowledgment reply (`KEEL\x02\x08`).
+    TraceResumeAck,
+}
+
+impl ReplyKind {
+    /// Human-readable label for this reply kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Diagnostics => "diagnostics",
+            Self::Timing => "timing",
+            Self::Config => "config",
+            Self::Persistence => "persistence",
+            Self::TraceSummary => "trace summary",
+            Self::TraceTargets => "trace targets",
+            Self::TraceResumeAck => "trace resume ack",
+        }
+    }
+}
+
+/// Zero-argument `KEEL\x02` request opcodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EmptyRequest {
+    /// Read live status and issue a disarmed challenge (`0`).
+    Status = 0,
+    /// Stop the active balance session (`3`).
+    Stop = 3,
+    /// Read control-loop timing diagnostics (`5`).
+    Timing = 5,
+    /// Read frozen or capturing trace summary (`6`).
+    TraceSummary = 6,
+    /// Read active configuration (`10`).
+    ConfigRead = 10,
+    /// Read extended diagnostics (`12`).
+    Diagnostics = 12,
+    /// Read configuration persistence state (`13`).
+    Persistence = 13,
+}
+
+impl EmptyRequest {
+    /// Wire action byte for this request.
+    #[must_use]
+    pub const fn wire_code(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Configuration operation opcodes (`10` = read, `11` = write).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ConfigOpcode {
+    /// Read active configuration (`10`).
+    Read = 10,
+    /// Write active configuration (`11`).
+    Write = 11,
+}
+
+impl ConfigOpcode {
+    /// Wire operation byte for this configuration opcode.
+    #[must_use]
+    pub const fn wire_code(self) -> u8 {
+        self as u8
+    }
+}
+
 /// Error returned when a Keel v2 packet or argument fails boundary validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DecodeError(&'static str);
-
-impl DecodeError {
-    /// Construct a new decode error with a static diagnostic reason.
-    #[must_use]
-    pub const fn new(reason: &'static str) -> Self {
-        Self(reason)
-    }
-
-    /// Return the underlying static diagnostic message.
-    #[must_use]
-    pub const fn reason(self) -> &'static str {
-        self.0
-    }
+pub enum ProtocolDecodeError {
+    /// Reply length, prefix, operation byte, or boolean byte was malformed.
+    InvalidReplyShape {
+        /// Reply kind that failed structural decoding.
+        kind: ReplyKind,
+    },
+    /// Reply reported an invalid `(mode, stage)` combination.
+    InvalidState {
+        /// Reply kind carrying the invalid state.
+        kind: ReplyKind,
+        /// Wire arm mode byte.
+        mode: u8,
+        /// Wire stage byte.
+        stage: u8,
+    },
+    /// Reply contained a `NaN` or infinite float value.
+    NonFiniteReply {
+        /// Reply kind containing non-finite floats.
+        kind: ReplyKind,
+    },
+    /// Reply contained non-zero reserved bytes.
+    NonZeroReserved {
+        /// Reply kind containing non-zero reserved bytes.
+        kind: ReplyKind,
+    },
+    /// Status reply did not accept the request.
+    StatusNotAccepted,
+    /// Controller is already armed so no disarmed challenge token is available.
+    AlreadyArmed {
+        /// Reported active arm mode wire byte.
+        mode: u8,
+    },
+    /// Disarmed challenge token expired before arming.
+    StaleChallengeToken,
+    /// Arm request was rejected (stale challenge token or unready state).
+    ArmRejected,
+    /// Arm reply reported an unexpected armed mode.
+    ArmModeMismatch {
+        /// Requested arm mode.
+        expected: ArmMode,
+        /// Wire mode byte returned by firmware.
+        actual: u8,
+    },
+    /// Timing reply contained an unknown stop cause byte.
+    InvalidTimingStopCause(u8),
+    /// Configuration reply carried an unexpected operation byte.
+    UnexpectedConfigOpcode {
+        /// Expected configuration operation.
+        expected: ConfigOpcode,
+        /// Wire operation byte received.
+        actual: u8,
+    },
+    /// Configuration reply contained an unknown equilibrium mode byte.
+    InvalidEquilibriumMode(u8),
+    /// Firmware rejected the configuration persistence query.
+    PersistenceRejected,
+    /// Persistence reply carried an unknown lifecycle state byte.
+    InvalidPersistenceState(u8),
+    /// Persistence reply carried a nonzero saved revision without `has_saved_generation`.
+    InvalidSavedGeneration(u32),
+    /// Configuration override contained a non-finite float value.
+    NonFiniteConfigOverride,
+    /// Configuration write contained a non-finite float value.
+    NonFiniteConfig,
+    /// Initial trace summary reply reported a nonzero starting offset.
+    TraceSummaryOffsetMismatch {
+        /// Offset reported in the initial summary reply.
+        actual: u16,
+    },
+    /// Trace page metadata did not match the initial snapshot header or expected offset.
+    TracePageMismatch,
+    /// Trace resume acknowledgment reply did not have the expected 64-byte length.
+    TraceResumeAckLength {
+        /// Actual byte length received.
+        actual: usize,
+    },
+    /// Trace resume acknowledgment reply did not start with `KEEL\x02\x08`.
+    TraceResumeAckPrefix,
+    /// Trace resume acknowledgment reply had nonzero reserved bytes.
+    TraceResumeAckReserved,
+    /// Trace resume acknowledgment snapshot ID did not match the exported snapshot.
+    TraceResumeAckIdMismatch {
+        /// Snapshot ID acknowledged by host.
+        expected: u32,
+        /// Snapshot ID echoed by firmware.
+        actual: u32,
+    },
+    /// Trace target page metadata did not match the trace snapshot or expected offset.
+    TraceTargetsMismatch,
 }
 
-impl fmt::Display for DecodeError {
+impl fmt::Display for ProtocolDecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.0)
+        match self {
+            Self::InvalidReplyShape { kind } => {
+                write!(formatter, "invalid Keel {} reply", kind.as_str())
+            }
+            Self::InvalidState { kind, mode, stage } => write!(
+                formatter,
+                "invalid Keel {} state (mode={mode}, stage={stage})",
+                kind.as_str()
+            ),
+            Self::NonFiniteReply { kind } => {
+                write!(
+                    formatter,
+                    "Keel {} reply contains non-finite values",
+                    kind.as_str()
+                )
+            }
+            Self::NonZeroReserved { kind } => {
+                write!(formatter, "invalid Keel {} reserved bytes", kind.as_str())
+            }
+            Self::StatusNotAccepted => formatter.write_str("Keel status reply was not accepted"),
+            Self::AlreadyArmed { mode } => write!(
+                formatter,
+                "Keel controller is already armed (mode={mode}); no disarmed challenge available"
+            ),
+            Self::StaleChallengeToken => formatter.write_str("stale Keel challenge token"),
+            Self::ArmRejected => formatter
+                .write_str("Keel rejected arm request (stale challenge token or unready state)"),
+            Self::ArmModeMismatch { expected, actual } => write!(
+                formatter,
+                "Keel arm reply reported unexpected mode {actual} (expected {expected:?})"
+            ),
+            Self::InvalidTimingStopCause(code) => {
+                write!(formatter, "invalid Keel timing stop cause ({code})")
+            }
+            Self::UnexpectedConfigOpcode { expected, actual } => write!(
+                formatter,
+                "wrong Keel config operation byte {actual} (expected {})",
+                expected.wire_code()
+            ),
+            Self::InvalidEquilibriumMode(mode) => {
+                write!(formatter, "invalid Keel equilibrium mode ({mode})")
+            }
+            Self::PersistenceRejected => {
+                formatter.write_str("Keel rejected persistence status request")
+            }
+            Self::InvalidPersistenceState(state) => {
+                write!(formatter, "invalid Keel persistence state ({state})")
+            }
+            Self::InvalidSavedGeneration(generation) => {
+                write!(
+                    formatter,
+                    "invalid Keel persistence saved revision ({generation})"
+                )
+            }
+            Self::NonFiniteConfigOverride => {
+                formatter.write_str("Keel config override contains non-finite value")
+            }
+            Self::NonFiniteConfig => formatter.write_str("Keel config contains non-finite values"),
+            Self::TraceSummaryOffsetMismatch { actual } => write!(
+                formatter,
+                "invalid Keel trace summary offset {actual} (expected 0)"
+            ),
+            Self::TracePageMismatch => formatter.write_str("stale or out-of-order Keel trace page"),
+            Self::TraceResumeAckLength { actual } => write!(
+                formatter,
+                "invalid Keel trace resume reply length {actual} (expected 64)"
+            ),
+            Self::TraceResumeAckPrefix => {
+                formatter.write_str("invalid Keel trace resume reply prefix")
+            }
+            Self::TraceResumeAckReserved => {
+                formatter.write_str("invalid Keel trace resume reply reserved bytes")
+            }
+            Self::TraceResumeAckIdMismatch { expected, actual } => write!(
+                formatter,
+                "Keel trace resume acknowledgment snapshot ID mismatch (expected {expected}, got {actual})"
+            ),
+            Self::TraceTargetsMismatch => {
+                formatter.write_str("stale or out-of-order Keel target page")
+            }
+        }
     }
 }
 
-impl std::error::Error for DecodeError {}
-
-impl From<DecodeError> for String {
-    fn from(error: DecodeError) -> Self {
-        error.to_string()
-    }
-}
+impl std::error::Error for ProtocolDecodeError {}
 
 /// Decoded Keel status reply (`KEEL\x02\x00` or arm/stop response).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,7 +362,7 @@ pub struct Status {
     pub accepted: bool,
     /// Current arm mode (`0` = disarmed, `1` = handtest, `2` = ride).
     pub mode: u8,
-    /// Current state-machine stage (`0..=13`).
+    /// Current state-machine stage (`0` when disarmed, `0..=11` or `13` when armed).
     pub stage: u8,
     /// Reply timestamp / challenge token in 10 kHz system ticks.
     pub time_ticks: u32,
@@ -117,16 +399,14 @@ impl Status {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError`] if the status request was rejected or the controller
+    /// Returns [`ProtocolDecodeError`] if the status request was rejected or the controller
     /// is already armed.
-    pub fn challenge_token(&self) -> Result<ChallengeToken, DecodeError> {
+    pub fn challenge_token(&self) -> Result<ChallengeToken, ProtocolDecodeError> {
         if !self.accepted {
-            return Err(DecodeError("Keel status reply was not accepted"));
+            return Err(ProtocolDecodeError::StatusNotAccepted);
         }
         if self.mode != 0 {
-            return Err(DecodeError(
-                "Keel controller is already armed; no disarmed challenge available",
-            ));
+            return Err(ProtocolDecodeError::AlreadyArmed { mode: self.mode });
         }
         Ok(ChallengeToken::from_ticks(self.time_ticks))
     }
@@ -158,10 +438,10 @@ impl ChallengeToken {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError`] if the challenge token has expired.
-    pub const fn validate_fresh(self, now: SystemInstant) -> Result<Self, DecodeError> {
+    /// Returns [`ProtocolDecodeError::StaleChallengeToken`] if the challenge token has expired.
+    pub const fn validate_fresh(self, now: SystemInstant) -> Result<Self, ProtocolDecodeError> {
         if now.wrapping_duration_since(self.issued_at).as_ticks() > CHALLENGE_MAX_AGE_TICKS {
-            return Err(DecodeError("stale Keel challenge token"));
+            return Err(ProtocolDecodeError::StaleChallengeToken);
         }
         Ok(self)
     }
@@ -172,7 +452,7 @@ impl ChallengeToken {
 pub struct Diagnostics {
     /// Current arm mode (`0..=2`).
     pub mode: u8,
-    /// Current state-machine stage (`0..=13`).
+    /// Current state-machine stage (`0` when disarmed, `0..=11` or `13` when armed).
     pub stage: u8,
     /// Diagnostic timestamp in 10 kHz system ticks.
     pub time_ticks: u32,
@@ -199,8 +479,8 @@ pub struct Diagnostics {
 /// Decoded Keel runtime configuration (`KEEL\x02\x0a` / `KEEL\x02\x0b`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
-    /// Equilibrium mode identifier (`0` = physical, `1` = integral).
-    pub eq_mode: u8,
+    /// Validated equilibrium mode.
+    pub eq_mode: EquilibriumMode,
     /// Wheel radius in meters.
     pub radius_m: f32,
     /// Motor torque constant in N*m/A.
@@ -230,7 +510,7 @@ pub struct Config {
 impl Config {
     /// Construct a [`Config`] from an equilibrium mode, 11 scalar floats, and pole pairs.
     #[must_use]
-    pub const fn from_values(eq_mode: u8, values: [f32; 11], pole_pairs: u16) -> Self {
+    pub const fn from_values(eq_mode: EquilibriumMode, values: [f32; 11], pole_pairs: u16) -> Self {
         Self {
             eq_mode,
             radius_m: values[0],
@@ -269,10 +549,9 @@ impl Config {
     /// Canonical equilibrium mode name (`"physical"` or `"integral"`).
     #[must_use]
     pub const fn eq_mode_name(&self) -> &'static str {
-        match EquilibriumMode::from_wire_id(self.eq_mode) {
-            Some(EquilibriumMode::Physical) => "physical",
-            Some(EquilibriumMode::Integral) => "integral",
-            None => "invalid",
+        match self.eq_mode {
+            EquilibriumMode::Physical => "physical",
+            EquilibriumMode::Integral => "integral",
         }
     }
 
@@ -280,8 +559,9 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError`] if any provided float override is `NaN` or infinite.
-    pub fn apply_overrides(&mut self, args: &ConfigArgs) -> Result<bool, DecodeError> {
+    /// Returns [`ProtocolDecodeError::NonFiniteConfigOverride`] if any provided float override is
+    /// `NaN` or infinite.
+    pub fn apply_overrides(&mut self, args: &ConfigArgs) -> Result<bool, ProtocolDecodeError> {
         let overrides = [
             args.radius_m,
             args.kt,
@@ -296,9 +576,7 @@ impl Config {
             args.max_v,
         ];
         if overrides.into_iter().flatten().any(|v| !v.is_finite()) {
-            return Err(DecodeError(
-                "Keel config override contains non-finite value",
-            ));
+            return Err(ProtocolDecodeError::NonFiniteConfigOverride);
         }
 
         let changed = overrides.iter().any(Option::is_some)
@@ -327,7 +605,7 @@ impl Config {
             self.pole_pairs = value;
         }
         if let Some(mode) = args.eq_mode {
-            self.eq_mode = mode.wire_id();
+            self.eq_mode = mode.into();
         }
         Ok(changed)
     }
@@ -386,7 +664,7 @@ pub enum PersistenceReadback {
     /// Transport did not answer the additive query (older firmware).
     Unavailable,
     /// Firmware answered with malformed or invalid persistence bytes.
-    Invalid(DecodeError),
+    Invalid(ProtocolDecodeError),
 }
 
 /// Timing stop cause reported by `TimingReply` (`KEEL\x02\x05`).
@@ -541,12 +819,12 @@ pub fn format_timing(timing: &Timing) -> String {
 
 /// Build a 6-byte zero-argument `KEEL\x02` request (`0`, `3`, `5`, `6`, `10`, `12`, `13`).
 #[must_use]
-pub fn empty_request(action: u8) -> [u8; 6] {
-    if action == 0 {
+pub fn empty_request(action: EmptyRequest) -> [u8; 6] {
+    if action == EmptyRequest::Status {
         return StatusRequest.to_wire_bytes();
     }
     let bytes = KeelRequest {
-        action,
+        action: action.wire_code(),
         body: [0; 49],
     }
     .to_wire_bytes();
@@ -571,13 +849,10 @@ pub fn encode_arm_request(mode: ArmMode, token: ChallengeToken) -> [u8; 10] {
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] if `eq_mode` is invalid or any float field is non-finite.
-pub fn encode_config_write(config: Config) -> Result<[u8; 56], DecodeError> {
-    if EquilibriumMode::from_wire_id(config.eq_mode).is_none() {
-        return Err(DecodeError("invalid Keel equilibrium mode"));
-    }
+/// Returns [`ProtocolDecodeError::NonFiniteConfig`] if any float field is non-finite.
+pub fn encode_config_write(config: Config) -> Result<[u8; 56], ProtocolDecodeError> {
     if config.values().into_iter().any(|v| !v.is_finite()) {
-        return Err(DecodeError("Keel config contains non-finite values"));
+        return Err(ProtocolDecodeError::NonFiniteConfig);
     }
     let payload = ConfigWritePayload {
         reserved_mode: 0,
@@ -598,22 +873,36 @@ pub fn encode_config_write(config: Config) -> Result<[u8; 56], DecodeError> {
     .to_wire_bytes();
     let mut bytes = [0; 56];
     bytes[..5].copy_from_slice(b"KEEL\x02");
-    bytes[5] = 11;
-    bytes[6] = config.eq_mode;
+    bytes[5] = ConfigOpcode::Write.wire_code();
+    bytes[6] = config.eq_mode.wire_code();
     bytes[7..].copy_from_slice(&payload);
     Ok(bytes)
+}
+
+const fn is_valid_mode_stage(mode: u8, stage: u8) -> bool {
+    match mode {
+        0 => stage == 0,
+        1 | 2 => stage <= 11 || stage == 13,
+        _ => false,
+    }
 }
 
 /// Decode and validate a 64-byte `StatusReply` (`KEEL\x02`).
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] on malformed length/prefix, invalid mode/stage bytes,
+/// Returns [`ProtocolDecodeError`] on malformed length/prefix, invalid mode/stage bytes,
 /// or non-finite float values.
-pub fn decode_status(bytes: &[u8]) -> Result<Status, DecodeError> {
-    let reply = StatusReply::decode(bytes).ok_or(DecodeError("invalid Keel status reply"))?;
-    if reply.mode > 2 || reply.stage > 13 || (reply.stage == 13 && reply.mode == 0) {
-        return Err(DecodeError("invalid Keel status state"));
+pub fn decode_status(bytes: &[u8]) -> Result<Status, ProtocolDecodeError> {
+    let reply = StatusReply::decode(bytes).ok_or(ProtocolDecodeError::InvalidReplyShape {
+        kind: ReplyKind::Status,
+    })?;
+    if !is_valid_mode_stage(reply.mode, reply.stage) {
+        return Err(ProtocolDecodeError::InvalidState {
+            kind: ReplyKind::Status,
+            mode: reply.mode,
+            stage: reply.stage,
+        });
     }
     if [
         reply.adc0,
@@ -629,7 +918,9 @@ pub fn decode_status(bytes: &[u8]) -> Result<Status, DecodeError> {
     .into_iter()
     .any(|value| !value.is_finite())
     {
-        return Err(DecodeError("Keel reply contains non-finite values"));
+        return Err(ProtocolDecodeError::NonFiniteReply {
+            kind: ReplyKind::Status,
+        });
     }
     Ok(Status {
         accepted: reply.accepted,
@@ -657,21 +948,25 @@ pub fn decode_status(bytes: &[u8]) -> Result<Status, DecodeError> {
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] if the reply is malformed, `accepted == false`, or the
+/// Returns [`ProtocolDecodeError`] if the reply is malformed, `accepted == false`, or the
 /// reported mode does not match `expected_mode`.
-pub fn decode_arm_reply(bytes: &[u8], expected_mode: ArmMode) -> Result<Status, DecodeError> {
+pub fn decode_arm_reply(
+    bytes: &[u8],
+    expected_mode: ArmMode,
+) -> Result<Status, ProtocolDecodeError> {
     let status = decode_status(bytes)?;
     if !status.accepted {
-        return Err(DecodeError(
-            "Keel rejected arm request (stale challenge token or unready state)",
-        ));
+        return Err(ProtocolDecodeError::ArmRejected);
     }
     let mode_wire_id = match expected_mode {
         ArmMode::Handtest => 1,
         ArmMode::Ride => 2,
     };
     if status.mode != mode_wire_id {
-        return Err(DecodeError("Keel arm reply reported unexpected mode"));
+        return Err(ProtocolDecodeError::ArmModeMismatch {
+            expected: expected_mode,
+            actual: status.mode,
+        });
     }
     Ok(status)
 }
@@ -680,17 +975,23 @@ pub fn decode_arm_reply(bytes: &[u8], expected_mode: ArmMode) -> Result<Status, 
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] on malformed length/operation byte, invalid state,
+/// Returns [`ProtocolDecodeError`] on malformed length/operation byte, invalid state,
 /// non-zero reserved bytes, or non-finite floats.
-pub fn decode_diagnostics(bytes: &[u8]) -> Result<Diagnostics, DecodeError> {
-    let reply =
-        DiagnosticsReply::decode(bytes).ok_or(DecodeError("invalid Keel diagnostics reply"))?;
-    if reply.mode > 2
-        || reply.stage > 13
-        || (reply.stage == 13 && reply.mode == 0)
-        || reply.reserved != [0; 16]
-    {
-        return Err(DecodeError("invalid Keel diagnostics state"));
+pub fn decode_diagnostics(bytes: &[u8]) -> Result<Diagnostics, ProtocolDecodeError> {
+    let reply = DiagnosticsReply::decode(bytes).ok_or(ProtocolDecodeError::InvalidReplyShape {
+        kind: ReplyKind::Diagnostics,
+    })?;
+    if !is_valid_mode_stage(reply.mode, reply.stage) {
+        return Err(ProtocolDecodeError::InvalidState {
+            kind: ReplyKind::Diagnostics,
+            mode: reply.mode,
+            stage: reply.stage,
+        });
+    }
+    if reply.reserved != [0; 16] {
+        return Err(ProtocolDecodeError::NonZeroReserved {
+            kind: ReplyKind::Diagnostics,
+        });
     }
     if [
         reply.speed,
@@ -706,7 +1007,9 @@ pub fn decode_diagnostics(bytes: &[u8]) -> Result<Diagnostics, DecodeError> {
     .into_iter()
     .any(|value| !value.is_finite())
     {
-        return Err(DecodeError("Keel reply contains non-finite values"));
+        return Err(ProtocolDecodeError::NonFiniteReply {
+            kind: ReplyKind::Diagnostics,
+        });
     }
     Ok(Diagnostics {
         mode: reply.mode,
@@ -728,12 +1031,14 @@ pub fn decode_diagnostics(bytes: &[u8]) -> Result<Diagnostics, DecodeError> {
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] on malformed length, wrong operation byte, invalid boolean,
+/// Returns [`ProtocolDecodeError`] on malformed length, wrong operation byte, invalid boolean,
 /// or invalid timing stop-cause byte.
-pub fn decode_timing(bytes: &[u8]) -> Result<Timing, DecodeError> {
-    let reply = TimingReply::decode(bytes).ok_or(DecodeError("invalid Keel timing reply"))?;
+pub fn decode_timing(bytes: &[u8]) -> Result<Timing, ProtocolDecodeError> {
+    let reply = TimingReply::decode(bytes).ok_or(ProtocolDecodeError::InvalidReplyShape {
+        kind: ReplyKind::Timing,
+    })?;
     let stop = TimingStopCause::from_wire_id(reply.stop)
-        .ok_or(DecodeError("invalid Keel timing stop cause"))?;
+        .ok_or(ProtocolDecodeError::InvalidTimingStopCause(reply.stop))?;
     Ok(Timing {
         armed: reply.armed,
         stop,
@@ -758,15 +1063,27 @@ pub fn decode_timing(bytes: &[u8]) -> Result<Timing, DecodeError> {
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] on malformed length, mismatched operation byte, invalid
+/// Returns [`ProtocolDecodeError`] on malformed length, mismatched operation byte, invalid
 /// equilibrium mode byte, non-zero reserved bytes, or non-finite floats.
-pub fn decode_config(bytes: &[u8], expected_opcode: u8) -> Result<(bool, Config), DecodeError> {
-    let reply = ConfigReply::decode(bytes).ok_or(DecodeError("invalid Keel config reply"))?;
-    if reply.operation != expected_opcode {
-        return Err(DecodeError("wrong Keel config operation byte"));
+pub fn decode_config(
+    bytes: &[u8],
+    expected_opcode: ConfigOpcode,
+) -> Result<(bool, Config), ProtocolDecodeError> {
+    let reply = ConfigReply::decode(bytes).ok_or(ProtocolDecodeError::InvalidReplyShape {
+        kind: ReplyKind::Config,
+    })?;
+    if reply.operation != expected_opcode.wire_code() {
+        return Err(ProtocolDecodeError::UnexpectedConfigOpcode {
+            expected: expected_opcode,
+            actual: reply.operation,
+        });
     }
-    if EquilibriumMode::from_wire_id(reply.mode).is_none() || reply.reserved != [0; 10] {
-        return Err(DecodeError("invalid Keel config flags"));
+    let eq_mode = EquilibriumMode::from_wire_id(reply.mode)
+        .ok_or(ProtocolDecodeError::InvalidEquilibriumMode(reply.mode))?;
+    if reply.reserved != [0; 10] {
+        return Err(ProtocolDecodeError::NonZeroReserved {
+            kind: ReplyKind::Config,
+        });
     }
     if [
         reply.radius_m,
@@ -784,12 +1101,14 @@ pub fn decode_config(bytes: &[u8], expected_opcode: u8) -> Result<(bool, Config)
     .into_iter()
     .any(|value| !value.is_finite())
     {
-        return Err(DecodeError("Keel reply contains non-finite values"));
+        return Err(ProtocolDecodeError::NonFiniteReply {
+            kind: ReplyKind::Config,
+        });
     }
     Ok((
         reply.accepted,
         Config {
-            eq_mode: reply.mode,
+            eq_mode,
             radius_m: reply.radius_m,
             kt: reply.kt_nm_per_a,
             mass_kg: reply.mass_kg,
@@ -810,21 +1129,26 @@ pub fn decode_config(bytes: &[u8], expected_opcode: u8) -> Result<(bool, Config)
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] on malformed length, wrong operation byte, rejected status,
+/// Returns [`ProtocolDecodeError`] on malformed length, wrong operation byte, rejected status,
 /// invalid persistence state byte, non-zero reserved bytes, or invalid saved generation.
-pub fn decode_config_persistence(bytes: &[u8]) -> Result<PersistenceStatus, DecodeError> {
-    let reply =
-        PersistenceReply::decode(bytes).ok_or(DecodeError("invalid Keel persistence reply"))?;
+pub fn decode_config_persistence(bytes: &[u8]) -> Result<PersistenceStatus, ProtocolDecodeError> {
+    let reply = PersistenceReply::decode(bytes).ok_or(ProtocolDecodeError::InvalidReplyShape {
+        kind: ReplyKind::Persistence,
+    })?;
     if !reply.accepted {
-        return Err(DecodeError("Keel rejected persistence status request"));
+        return Err(ProtocolDecodeError::PersistenceRejected);
     }
     let state = PersistenceState::from_wire_id(reply.status)
-        .ok_or(DecodeError("invalid Keel persistence state"))?;
+        .ok_or(ProtocolDecodeError::InvalidPersistenceState(reply.status))?;
     if reply.reserved != [0; 47] {
-        return Err(DecodeError("invalid Keel persistence reserved bytes"));
+        return Err(ProtocolDecodeError::NonZeroReserved {
+            kind: ReplyKind::Persistence,
+        });
     }
     if !reply.has_saved_generation && reply.saved_generation != 0 {
-        return Err(DecodeError("invalid Keel saved revision"));
+        return Err(ProtocolDecodeError::InvalidSavedGeneration(
+            reply.saved_generation,
+        ));
     }
     Ok(PersistenceStatus {
         state,
@@ -835,7 +1159,7 @@ pub fn decode_config_persistence(bytes: &[u8]) -> Result<PersistenceStatus, Deco
 
 /// Classify a persistence query response into known, unavailable, or invalid.
 #[must_use]
-pub fn config_persistence_readback(response: Result<Vec<u8>, String>) -> PersistenceReadback {
+pub fn config_persistence_readback<E>(response: Result<Vec<u8>, E>) -> PersistenceReadback {
     match response {
         Ok(reply) => match decode_config_persistence(&reply) {
             Ok(status) => PersistenceReadback::Known(status),

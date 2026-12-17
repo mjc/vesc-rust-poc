@@ -86,7 +86,7 @@ impl HapticFeedback {
             NonZeroU32::new(beats),
         ) {
             (Some(duration), Some(beats)) => HapticPulsePattern::repeating(duration, beats),
-            _ => HapticPulsePattern::Continuous,
+            (None, _) | (_, None) => HapticPulsePattern::Continuous,
         }
     }
 
@@ -223,13 +223,13 @@ impl RuntimeMonitors {
         self.faults.update(fault, now, false);
     }
 
-    pub(crate) fn observe_sample(&mut self, now: SystemInstant, dt_s: f32) {
-        self.sample_rate.update(VescSeconds::from_seconds(dt_s));
+    pub(crate) fn observe_sample(&mut self, now: SystemInstant, dt: VescSeconds) {
+        self.sample_rate.update(dt);
         let _ = self.sample_rate.check(false, now, sample_policy());
     }
 
-    pub(crate) fn active_fault_code(&self) -> u8 {
-        self.faults.firmware_fault_code().wire_code()
+    pub(crate) fn active_fault_code(&self) -> vescpkg_rs::FirmwareFaultWireCode {
+        self.faults.firmware_fault_code()
     }
 
     pub(crate) fn fault_record_count(&self) -> usize {

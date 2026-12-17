@@ -17,6 +17,31 @@ pub enum ExpressSyncError {
     NullHandle,
 }
 
+impl core::fmt::Display for ExpressSyncError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unavailable(error) => {
+                write!(
+                    formatter,
+                    "Express synchronization slot unavailable: {error}"
+                )
+            }
+            Self::NullHandle => {
+                formatter.write_str("Express firmware returned a null synchronization handle")
+            }
+        }
+    }
+}
+
+impl core::error::Error for ExpressSyncError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Unavailable(error) => Some(error),
+            Self::NullHandle => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct RawExpressMutex<'a> {
     runtime: ExpressRuntime<'a>,

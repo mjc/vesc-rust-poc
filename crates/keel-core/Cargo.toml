@@ -11,6 +11,7 @@ host-replay = []
 
 [dependencies]
 vescpkg-rs-units = { path = "../vescpkg-rs-units", default-features = false }
+keel-protocol = { path = "../keel-protocol" }
 
 [lints]
 workspace = true

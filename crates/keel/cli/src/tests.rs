@@ -5,34 +5,38 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use keel_protocol::{
-    ArmMode, ConfigReply, DiagnosticsReply, PersistenceReply, Request, StatusReply, TimingReply,
-    TraceRow, TraceSummaryReply, TraceTargetsReply,
+    ArmMode, ConfigReply, DiagnosticsReply, EquilibriumMode, PersistenceReply, Request,
+    StatusReply, TimingReply, TraceRow, TraceSummaryReply, TraceTargetsReply,
 };
 use tempfile::tempdir;
-use vescpkg_client::{BleSelector, DeviceTarget, PacketDecoder, VescSession, encode_packet};
+use vescpkg_client::{
+    BleSelector, DeviceTarget, PacketDecoder, VescClientFailure, VescSession, encode_packet,
+};
 use vescpkg_rs_units::SystemInstant;
 
 use crate::cli::{CliEquilibriumMode, Command, ConfigArgs, parse_args};
-use crate::commands::{KeelExchange, execute_command};
+use crate::commands::{KeelCliError, KeelExchange, execute_command};
 use crate::protocol::{
-    CHALLENGE_MAX_AGE_TICKS, ChallengeToken, Config, PersistenceReadback, TimingStopCause,
+    CHALLENGE_MAX_AGE_TICKS, ChallengeToken, Config, ConfigOpcode, EmptyRequest,
+    PersistenceReadback, ProtocolDecodeError, ReplyKind, TimingStopCause, TransportError,
     config_persistence_readback, decode_arm_reply, decode_config, decode_config_persistence,
     decode_diagnostics, decode_status, decode_timing, empty_request, encode_arm_request,
     encode_config_write,
 };
 use crate::trace::{
-    decode_trace_row, download_and_save_aligned_trace, download_and_save_trace,
-    encode_page_request, encode_resume_request, encode_targets_request, validate_resume_ack,
+    DecodedTraceRow, TraceSnapshot, TraceStopState, decode_trace_row,
+    download_and_save_aligned_trace, download_and_save_trace, encode_page_request,
+    encode_resume_request, encode_targets_request, validate_resume_ack,
 };
 use crate::transport::{SessionTransport, execute_on_session};
 
 struct ScriptedExchange {
     requests: Vec<Vec<u8>>,
-    replies: VecDeque<Result<Vec<u8>, String>>,
+    replies: VecDeque<Result<Vec<u8>, TransportError>>,
 }
 
 impl ScriptedExchange {
-    fn from_replies(replies: impl IntoIterator<Item = Result<Vec<u8>, String>>) -> Self {
+    fn from_replies(replies: impl IntoIterator<Item = Result<Vec<u8>, TransportError>>) -> Self {
         Self {
             requests: Vec::new(),
             replies: replies.into_iter().collect(),
@@ -41,11 +45,13 @@ impl ScriptedExchange {
 }
 
 impl KeelExchange for ScriptedExchange {
-    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
+    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, TransportError> {
         self.requests.push(request.to_vec());
-        self.replies
-            .pop_front()
-            .unwrap_or_else(|| Err("unexpected request in scripted exchange".to_owned()))
+        self.replies.pop_front().unwrap_or_else(|| {
+            Err(TransportError::Custom(
+                "unexpected request in scripted exchange".to_owned(),
+            ))
+        })
     }
 }
 
@@ -93,7 +99,7 @@ fn sample_diagnostics_reply() -> [u8; 64] {
 
 fn sample_config() -> Config {
     Config::from_values(
-        0,
+        EquilibriumMode::Physical,
         [
             0.14, 0.62775, 80.3, 0.06, 0.0, 55.0, 35.0, 22.0, 6.0, 45.0, 66.0,
         ],
@@ -105,7 +111,7 @@ fn sample_config_reply(op: u8, accepted: bool, config: Config) -> [u8; 64] {
     ConfigReply {
         operation: op,
         accepted,
-        mode: config.eq_mode,
+        mode: config.eq_mode.wire_code(),
         radius_m: config.radius_m,
         kt_nm_per_a: config.kt,
         mass_kg: config.mass_kg,
@@ -304,16 +310,34 @@ fn clap_parses_trace_rundown_offline_options() {
 
 #[test]
 fn request_encoders_round_trip_through_keel_protocol() {
-    assert_eq!(Request::parse(&empty_request(0)), Ok(Request::Status));
-    assert_eq!(Request::parse(&empty_request(3)), Ok(Request::Stop));
-    assert_eq!(Request::parse(&empty_request(5)), Ok(Request::Timing));
     assert_eq!(
-        Request::parse(&empty_request(6)),
+        Request::parse(&empty_request(EmptyRequest::Status)),
+        Ok(Request::Status)
+    );
+    assert_eq!(
+        Request::parse(&empty_request(EmptyRequest::Stop)),
+        Ok(Request::Stop)
+    );
+    assert_eq!(
+        Request::parse(&empty_request(EmptyRequest::Timing)),
+        Ok(Request::Timing)
+    );
+    assert_eq!(
+        Request::parse(&empty_request(EmptyRequest::TraceSummary)),
         Ok(Request::Trace(keel_protocol::TraceRequest::Summary))
     );
-    assert_eq!(Request::parse(&empty_request(10)), Ok(Request::ConfigRead));
-    assert_eq!(Request::parse(&empty_request(12)), Ok(Request::Diagnostics));
-    assert_eq!(Request::parse(&empty_request(13)), Ok(Request::Persistence));
+    assert_eq!(
+        Request::parse(&empty_request(EmptyRequest::ConfigRead)),
+        Ok(Request::ConfigRead)
+    );
+    assert_eq!(
+        Request::parse(&empty_request(EmptyRequest::Diagnostics)),
+        Ok(Request::Diagnostics)
+    );
+    assert_eq!(
+        Request::parse(&empty_request(EmptyRequest::Persistence)),
+        Ok(Request::Persistence)
+    );
 
     let page_req = encode_page_request(0x1234_5678, 14);
     assert_eq!(
@@ -357,7 +381,7 @@ fn decoders_reject_malformed_lengths_nonfinite_values_invalid_bytes_and_wrong_op
     assert!(decode_status(&[0; 63]).is_err());
     assert!(decode_status(&[0; 65]).is_err());
     assert!(decode_diagnostics(&[0; 63]).is_err());
-    assert!(decode_config(&[0; 63], 10).is_err());
+    assert!(decode_config(&[0; 63], ConfigOpcode::Read).is_err());
     assert!(decode_config_persistence(&[0; 63]).is_err());
     assert!(decode_timing(&[0; 63]).is_err());
     assert!(decode_trace_row(&[0; 23]).is_err());
@@ -365,8 +389,8 @@ fn decoders_reject_malformed_lengths_nonfinite_values_invalid_bytes_and_wrong_op
 
     // Wrong operation bytes.
     let cfg = sample_config();
-    assert!(decode_config(&sample_config_reply(11, true, cfg), 10).is_err());
-    assert!(decode_config(&sample_config_reply(10, true, cfg), 11).is_err());
+    assert!(decode_config(&sample_config_reply(11, true, cfg), ConfigOpcode::Read).is_err());
+    assert!(decode_config(&sample_config_reply(10, true, cfg), ConfigOpcode::Write).is_err());
     let mut timing_bytes = TimingReply::default().to_wire_bytes();
     timing_bytes[5] = 0;
     assert!(decode_timing(&timing_bytes).is_err());
@@ -399,10 +423,10 @@ fn decoders_reject_malformed_lengths_nonfinite_values_invalid_bytes_and_wrong_op
 
     let mut bad_cfg = sample_config_reply(10, true, cfg);
     bad_cfg[7] = 2; // invalid equilibrium mode
-    assert!(decode_config(&bad_cfg, 10).is_err());
+    assert!(decode_config(&bad_cfg, ConfigOpcode::Read).is_err());
     let mut bad_cfg_reserved = sample_config_reply(10, true, cfg);
     bad_cfg_reserved[54] = 1;
-    assert!(decode_config(&bad_cfg_reserved, 10).is_err());
+    assert!(decode_config(&bad_cfg_reserved, ConfigOpcode::Read).is_err());
 
     assert!(decode_config_persistence(&sample_persistence_reply(false, 0)).is_err());
     assert!(decode_config_persistence(&sample_persistence_reply(true, 6)).is_err());
@@ -430,7 +454,7 @@ fn decoders_reject_malformed_lengths_nonfinite_values_invalid_bytes_and_wrong_op
     // Non-finite config/status/diagnostics values.
     let mut nan_cfg = cfg;
     nan_cfg.mass_kg = f32::NAN;
-    assert!(decode_config(&sample_config_reply(10, true, nan_cfg), 10).is_err());
+    assert!(decode_config(&sample_config_reply(10, true, nan_cfg), ConfigOpcode::Read).is_err());
     assert!(encode_config_write(nan_cfg).is_err());
 
     let mut inf_cfg = cfg;
@@ -530,7 +554,7 @@ fn trace_decoder_uses_firmware_pitch_scale_10000_and_validates_snapshot_before_r
     ]);
     let snapshot = download_and_save_trace(&mut exchange, &csv_path, true).unwrap();
     assert_eq!(snapshot.id, 42);
-    assert_eq!(snapshot.count, 3);
+    assert_eq!(snapshot.count(), 3);
     assert_eq!(exchange.requests.len(), 3);
     assert_eq!(exchange.requests[0], b"KEEL\x02\x06");
     assert_eq!(exchange.requests[1], encode_page_request(42, 2));
@@ -633,7 +657,7 @@ fn aligned_trace_fetches_target_pages_and_does_not_resume_after_target_failure()
     std::fs::write(&preserve_path, "keep me").unwrap();
     let mut failed = ScriptedExchange::from_replies([
         Ok(trace_page_fixture(42, 1, 0, false, 0).to_vec()),
-        Err("target page timeout".to_owned()),
+        Err(TransportError::Custom("target page timeout".to_owned())),
     ]);
     assert!(download_and_save_aligned_trace(&mut failed, &preserve_path, true).is_err());
     assert_eq!(failed.requests.len(), 2);
@@ -645,12 +669,26 @@ fn aligned_trace_fetches_target_pages_and_does_not_resume_after_target_failure()
     }
     .to_wire_bytes()
     .to_vec())]);
-    let snapshot = crate::trace::TraceSnapshot {
+    let dummy_row = DecodedTraceRow {
+        time_ticks: 0,
+        dt_s: None,
+        cmd_age_ticks: None,
+        pitch_rad: 0.0,
+        rate_rad_s: 0.0,
+        speed_mps: 0.0,
+        erpm: 0.0,
+        iq_a: 0.0,
+        cmd_a: 0.0,
+        action: None,
+        elapsed_s: None,
+        cmd_time_s: None,
+        adc0_v: None,
+        adc1_v: None,
+    };
+    let snapshot = TraceSnapshot {
         id: 42,
-        count: 3,
-        stopped: false,
-        stop_reason: 0,
-        rows: Vec::new(),
+        stop: TraceStopState::Running,
+        rows: vec![dummy_row; 3],
     };
     assert!(crate::trace::download_targets(&mut stale, &snapshot).is_err());
     assert_eq!(stale.requests.len(), 1);
@@ -674,12 +712,26 @@ fn aligned_target_download_pages_at_offset_24() {
     .to_wire_bytes();
     let mut exchange =
         ScriptedExchange::from_replies([Ok(target_page0.to_vec()), Ok(target_page24.to_vec())]);
-    let snapshot = crate::trace::TraceSnapshot {
+    let dummy_row = DecodedTraceRow {
+        time_ticks: 0,
+        dt_s: None,
+        cmd_age_ticks: None,
+        pitch_rad: 0.0,
+        rate_rad_s: 0.0,
+        speed_mps: 0.0,
+        erpm: 0.0,
+        iq_a: 0.0,
+        cmd_a: 0.0,
+        action: None,
+        elapsed_s: None,
+        cmd_time_s: None,
+        adc0_v: None,
+        adc1_v: None,
+    };
+    let snapshot = TraceSnapshot {
         id: 42,
-        count: 25,
-        stopped: false,
-        stop_reason: 0,
-        rows: Vec::new(),
+        stop: TraceStopState::Running,
+        rows: vec![dummy_row; 25],
     };
 
     assert_eq!(
@@ -754,7 +806,7 @@ fn command_status_and_config_execute_in_human_and_json_modes() {
     let initial = sample_config();
     let mut updated = initial;
     updated.mass_kg = 84.0;
-    updated.eq_mode = 1;
+    updated.eq_mode = EquilibriumMode::Integral;
     let mut ex = ScriptedExchange::from_replies([
         Ok(sample_config_reply(10, true, initial).to_vec()),
         Ok(sample_config_reply(11, true, updated).to_vec()),
@@ -790,7 +842,7 @@ fn command_status_and_config_execute_in_human_and_json_modes() {
     assert!(execute_command(&cmd_read, &mut ex_bad_persist, &mut stdout, &mut stderr).is_err());
 
     assert_eq!(
-        config_persistence_readback(Err("unsupported".to_owned())),
+        config_persistence_readback(Err(TransportError::Custom("unsupported".to_owned()))),
         PersistenceReadback::Unavailable
     );
 }
@@ -932,7 +984,8 @@ fn config_write_rejects_unaccepted_write_mismatched_readback_and_stale_challenge
     ]);
     let err = execute_command(&cmd_write, &mut ex_rejected_write, &mut stdout, &mut stderr)
         .expect_err("rejected config write must fail");
-    assert!(err.contains("mismatch"), "{err}");
+    assert!(matches!(err, KeelCliError::ConfigWriteMismatch), "{err}");
+    assert!(err.to_string().contains("mismatch"), "{err}");
     assert_eq!(ex_rejected_write.requests.len(), 2);
 
     // 3. RAM readback returning stale/unapplied values or `accepted = false` also fails.
@@ -943,7 +996,8 @@ fn config_write_rejects_unaccepted_write_mismatched_readback_and_stale_challenge
     ]);
     let err = execute_command(&cmd_write, &mut ex_stale_readback, &mut stdout, &mut stderr)
         .expect_err("stale RAM readback must fail");
-    assert!(err.contains("RAM readback"), "{err}");
+    assert!(matches!(err, KeelCliError::ConfigReadbackMismatch), "{err}");
+    assert!(err.to_string().contains("RAM readback"), "{err}");
     assert_eq!(ex_stale_readback.requests.len(), 3);
 }
 
@@ -1039,9 +1093,9 @@ fn trace_capture_across_clock_wrap_and_dropped_sample_gaps_preserves_order_and_s
 
     let snapshot = download_and_save_trace(&mut exchange, &csv_path, true).unwrap();
     assert_eq!(snapshot.id, 91);
-    assert_eq!(snapshot.count, 4);
-    assert!(snapshot.stopped);
-    assert_eq!(snapshot.stop_reason, 3);
+    assert_eq!(snapshot.count(), 4);
+    assert!(snapshot.stop.is_stopped());
+    assert_eq!(snapshot.stop.wire_code(), 3);
     assert_eq!(
         snapshot
             .rows
@@ -1350,10 +1404,11 @@ fn session_transport_rejects_malformed_and_wrong_keel_replies_immediately() {
     // 1. Wrong KEEL\x02 opcode (diagnostics instead of status) stops before timeout and is not queued.
     let started = Instant::now();
     let err = transport
-        .exchange(&empty_request(0))
+        .exchange(&empty_request(EmptyRequest::Status))
         .expect_err("wrong KEEL opcode must be rejected immediately");
     assert!(started.elapsed() < Duration::from_millis(500));
-    assert!(err.contains("rejected"), "{err}");
+    assert!(matches!(err, TransportError::ReplyRejected(_)), "{err}");
+    assert!(err.to_string().contains("rejected"), "{err}");
     assert_eq!(
         transport
             .session_mut()
@@ -1372,10 +1427,11 @@ fn session_transport_rejects_malformed_and_wrong_keel_replies_immediately() {
     // 2. Truncated KEEL\x02 frame stops immediately.
     let started = Instant::now();
     let err = transport
-        .exchange(&empty_request(5))
+        .exchange(&empty_request(EmptyRequest::Timing))
         .expect_err("truncated KEEL frame must be rejected immediately");
     assert!(started.elapsed() < Duration::from_millis(500));
-    assert!(err.contains("rejected"), "{err}");
+    assert!(matches!(err, TransportError::ReplyRejected(_)), "{err}");
+    assert!(err.to_string().contains("rejected"), "{err}");
 
     // 3. Out-of-order trace page offset stops immediately.
     let started = Instant::now();
@@ -1383,7 +1439,8 @@ fn session_transport_rejects_malformed_and_wrong_keel_replies_immediately() {
         .exchange(&encode_page_request(7, 2))
         .expect_err("mismatched trace page offset must be rejected immediately");
     assert!(started.elapsed() < Duration::from_millis(500));
-    assert!(err.contains("rejected"), "{err}");
+    assert!(matches!(err, TransportError::ReplyRejected(_)), "{err}");
+    assert!(err.to_string().contains("rejected"), "{err}");
 
     transport.disconnect().unwrap();
     device.join().unwrap();
@@ -1412,10 +1469,14 @@ fn session_transport_unrelated_traffic_does_not_extend_deadline() {
 
     let started = Instant::now();
     let err = transport
-        .exchange(&empty_request(0))
+        .exchange(&empty_request(EmptyRequest::Status))
         .expect_err("unrelated app-data flood must time out");
     let elapsed = started.elapsed();
-    assert!(err.contains("ReplyTimeout"), "{err}");
+    assert!(
+        matches!(err, TransportError::Client(ref client) if client.step() == VescClientFailure::ReplyTimeout),
+        "{err}"
+    );
+    assert!(err.to_string().contains("ReplyTimeout"), "{err}");
     assert!(elapsed < Duration::from_millis(300), "elapsed {elapsed:?}");
 
     transport.disconnect().unwrap();
@@ -1482,7 +1543,17 @@ fn session_transport_config_persistence_timeout_vs_malformed_reply() {
     let err = execute_on_session(&cmd, transport_bad, &mut stdout, &mut stderr)
         .expect_err("malformed persistence reply must fail config command");
     assert!(started.elapsed() < Duration::from_millis(500));
-    assert!(err.contains("persistence"), "{err}");
+    assert!(
+        matches!(
+            err,
+            KeelCliError::Transport(TransportError::ReplyRejected(
+                ProtocolDecodeError::InvalidPersistenceState(9)
+            ))
+        ),
+        "{err}"
+    );
+    assert!(err.to_string().contains("persistence"), "{err}");
+    assert!(std::error::Error::source(&err).is_some());
     device_bad.join().unwrap();
 }
 
@@ -1542,7 +1613,9 @@ fn config_reports_saved_pending_failed_and_unknown_durability_in_human_and_json_
 
     let mut ex_unknown_human = ScriptedExchange::from_replies([
         Ok(sample_config_reply(10, true, cfg).to_vec()),
-        Err("timeout waiting for persistence reply".to_owned()),
+        Err(TransportError::Custom(
+            "timeout waiting for persistence reply".to_owned(),
+        )),
     ]);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -1553,4 +1626,86 @@ fn config_reports_saved_pending_failed_and_unknown_durability_in_human_and_json_
         human.contains("persistence=unknown generation=unknown saved_generation=unknown"),
         "{human}"
     );
+}
+
+#[test]
+fn status_and_diagnostics_reject_stage_12_and_disarmed_nonzero_stages() {
+    let diag_with_state = |mode: u8, stage: u8| {
+        let mut bytes = sample_diagnostics_reply();
+        bytes[6] = mode;
+        bytes[7] = stage;
+        bytes
+    };
+
+    // Valid combinations: mode 0 => stage 0; mode 1 | 2 => stage 0..=11 or 13.
+    assert!(decode_status(&sample_status_reply(true, 0, 0, 10)).is_ok());
+    assert!(decode_diagnostics(&diag_with_state(0, 0)).is_ok());
+    for mode in [1_u8, 2] {
+        for stage in (0_u8..=11).chain([13]) {
+            assert!(
+                decode_status(&sample_status_reply(true, mode, stage, 10)).is_ok(),
+                "status should accept mode={mode} stage={stage}"
+            );
+            assert!(
+                decode_diagnostics(&diag_with_state(mode, stage)).is_ok(),
+                "diagnostics should accept mode={mode} stage={stage}"
+            );
+        }
+    }
+
+    // Nonexistent stage 12 is rejected for all modes.
+    for mode in 0_u8..=2 {
+        assert_eq!(
+            decode_status(&sample_status_reply(true, mode, 12, 10)),
+            Err(ProtocolDecodeError::InvalidState {
+                kind: ReplyKind::Status,
+                mode,
+                stage: 12,
+            })
+        );
+        assert_eq!(
+            decode_diagnostics(&diag_with_state(mode, 12)),
+            Err(ProtocolDecodeError::InvalidState {
+                kind: ReplyKind::Diagnostics,
+                mode,
+                stage: 12,
+            })
+        );
+    }
+
+    // Disarmed (mode == 0) rejects stages 1..=13.
+    for stage in 1_u8..=13 {
+        assert_eq!(
+            decode_status(&sample_status_reply(true, 0, stage, 10)),
+            Err(ProtocolDecodeError::InvalidState {
+                kind: ReplyKind::Status,
+                mode: 0,
+                stage,
+            })
+        );
+        assert_eq!(
+            decode_diagnostics(&diag_with_state(0, stage)),
+            Err(ProtocolDecodeError::InvalidState {
+                kind: ReplyKind::Diagnostics,
+                mode: 0,
+                stage,
+            })
+        );
+    }
+}
+
+#[test]
+fn typed_errors_preserve_std_error_source_chains() {
+    use std::error::Error;
+
+    let transport_err = TransportError::ReplyRejected(ProtocolDecodeError::InvalidState {
+        kind: ReplyKind::Status,
+        mode: 0,
+        stage: 12,
+    });
+    assert!(transport_err.source().is_some());
+
+    let cli_err = KeelCliError::from(transport_err);
+    let source = cli_err.source().expect("KeelCliError wraps TransportError");
+    assert!(source.source().is_some());
 }

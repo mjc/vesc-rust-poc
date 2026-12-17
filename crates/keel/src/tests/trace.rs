@@ -298,7 +298,7 @@ fn trace_capture_state_freezes_once_and_resume_returns_to_capture() {
     assert!(!trace.frozen());
     let first = trace.packet(TraceRequest::Summary).unwrap();
     assert!(trace.frozen());
-    trace.freeze(Some(7));
+    trace.freeze(Some(keel_protocol::StopReason::LimitsUnspecified));
     let page = TraceRequest::Page {
         id: word(&first, 8),
         start: 0,

@@ -1011,10 +1011,14 @@ impl FirmwareImu {
         )
     }
 
-    /// Set the firmware estimator yaw reference.
+    /// Set the firmware estimator yaw reference when `yaw` is finite.
     pub fn set_yaw(&self, yaw: Angle) {
-        // SAFETY: `imu_set_yaw` takes a scalar yaw angle with no pointer preconditions.
-        unsafe { crate::ffi::imu_set_yaw(yaw.as_degrees()) };
+        let degrees = yaw.as_degrees();
+        if !degrees.is_finite() {
+            return;
+        }
+        // SAFETY: `imu_set_yaw` takes a finite scalar yaw angle with no pointer preconditions.
+        unsafe { crate::ffi::imu_set_yaw(degrees) };
     }
 
     /// Return derotated firmware gyro axes in degrees/sec.

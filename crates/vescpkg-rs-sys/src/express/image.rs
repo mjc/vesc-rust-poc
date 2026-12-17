@@ -23,6 +23,22 @@ pub enum ExpressNativeXipError {
     },
 }
 
+impl core::fmt::Display for ExpressNativeXipError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Truncated => formatter.write_str("Express XIP native image is truncated"),
+            Self::InvalidMagic { found } => {
+                write!(
+                    formatter,
+                    "invalid Express XIP native image magic: {found:#010x}"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for ExpressNativeXipError {}
+
 /// Error returned when a target-selected Express native image is malformed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpressNativeImageError {
@@ -30,6 +46,26 @@ pub enum ExpressNativeImageError {
     Xip(ExpressNativeXipError),
     /// The selected relocatable container failed validation.
     Relocatable(ExpressNativeContainerError),
+}
+
+impl core::fmt::Display for ExpressNativeImageError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Xip(error) => write!(formatter, "invalid Express XIP image: {error}"),
+            Self::Relocatable(error) => {
+                write!(formatter, "invalid Express relocatable image: {error}")
+            }
+        }
+    }
+}
+
+impl core::error::Error for ExpressNativeImageError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Xip(error) => Some(error),
+            Self::Relocatable(error) => Some(error),
+        }
+    }
 }
 
 /// A borrowed, structurally validated Express XIP image.

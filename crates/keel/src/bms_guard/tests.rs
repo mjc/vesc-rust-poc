@@ -108,7 +108,6 @@ fn grace_availability_does_not_create_battery_warnings() {
     guard.enable(SystemInstant::from_ticks(0));
     let grace = guard.refresh(SystemInstant::from_ticks(1));
     assert_eq!(grace.availability(), BmsAvailability::Grace);
-    assert_eq!(grace.availability(), BmsAvailability::Grace);
     assert!(!grace.is_available());
     assert!(!grace.warning_active());
     assert!(!grace.hv_alert() && !grace.lv_alert() && !grace.over_temp());

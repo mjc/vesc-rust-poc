@@ -292,8 +292,14 @@ fn runtime_monitors_track_fault_edges_and_sample_rate() {
     let t0 = SystemInstant::from_ticks(10);
     let mut monitors = RuntimeMonitors::new(t0, SampleRate::from_hertz(500.0));
     monitors.observe_fault(FirmwareFault::Unknown, t0);
-    assert_eq!(monitors.active_fault_code(), 0);
+    assert_eq!(
+        monitors.active_fault_code(),
+        vescpkg_rs::FirmwareFaultWireCode::from_wire_code(0)
+    );
     assert_eq!(monitors.fault_record_count(), 1);
-    monitors.observe_sample(SystemInstant::from_ticks(20), 0.002);
+    monitors.observe_sample(
+        SystemInstant::from_ticks(20),
+        VescSeconds::from_seconds(0.002),
+    );
     assert!((monitors.observed_hz() - 500.0).abs() < 1.0);
 }

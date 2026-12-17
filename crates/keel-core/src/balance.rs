@@ -5,6 +5,7 @@ mod horizon;
 
 use core::ops::RangeInclusive;
 
+use crate::ride::KT;
 use horizon::{Model, optimize};
 use vescpkg_rs_units::{Angle, AngularVelocity, Current, Speed, Torque, VescSeconds};
 
@@ -22,7 +23,6 @@ const CURRENT_CORRECTION_GAIN: f32 = 0.65;
 const MAX_SPEED_STEP_ACCEL_MPS2: f32 = 25.0;
 const SURGE_TAU: VescSeconds = VescSeconds::from_seconds(0.5);
 const DECK_INERTIA: f32 = 0.5;
-const NOMINAL_KT: f32 = 0.62775;
 const ANKLE_STIFFNESS: f32 = 120.0;
 const ANKLE_DAMPING: f32 = 6.0;
 const DISTURBANCE_TAU: VescSeconds = VescSeconds::from_seconds(0.025);
@@ -64,6 +64,13 @@ pub enum BoundsError {
     /// The interval is empty or inverted.
     EmptyOrInverted,
 }
+
+impl core::fmt::Display for BoundsError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl core::error::Error for BoundsError {}
 
 fn parse_finite_current(amps: f32) -> Result<Current, BoundsError> {
     if amps.is_finite() {
@@ -111,7 +118,7 @@ impl Bounds {
         parse_ordered_bounds(low, high)
     }
 
-    /// Equal current authority in either direction.
+    /// Project an observation into the feasible current and state envelope.
     ///
     /// # Errors
     ///
@@ -327,7 +334,7 @@ fn advance_disturbance_estimate(
     let torque = Torque::from_newton_meters(
         DECK_INERTIA * (rate_rad_s - previous_rate.as_radians_per_second())
             / sample.dt.as_seconds()
-            + NOMINAL_KT * iq.as_amps()
+            + KT * iq.as_amps()
             + ANKLE_STIFFNESS * sample.pitch.as_radians()
             + ANKLE_DAMPING * rate_rad_s,
     );

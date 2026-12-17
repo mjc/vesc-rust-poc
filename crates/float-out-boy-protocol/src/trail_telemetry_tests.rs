@@ -311,6 +311,17 @@ fn trail_tuning_sample_round_trips_and_enforces_flag_mask_consistency() {
     assert!((decoded.setpoint_active_deg - (-2.25)).abs() <= 0.01);
     assert!((decoded.i_cmd_active_a - 29.50).abs() <= 0.02);
 
+    let mut nonzero_reserved = bytes;
+    nonzero_reserved[30] = 1;
+    assert!(matches!(
+        TrailTuningSampleV1::decode(&nonzero_reserved),
+        Err(TrailTelemetryError::InvalidReserved(_))
+    ));
+    assert!(matches!(
+        TrailTuningSampleV1::decode(&bytes[..30]),
+        Err(TrailTelemetryError::InvalidLength { .. })
+    ));
+
     // Flag/mask disagreement is rejected.
     let mut mismatched_flags = bytes;
     mismatched_flags[4] &= !FLAG_RUNNING;

@@ -53,7 +53,7 @@ fn rolling_contact_preserves_the_legacy_plant_path() {
     let initial = state(0.3, 3.0);
     let applied = loads(5.0);
     let dt = step_size(0.002);
-    let contact = ContactState::new(plant, initial, limit(0.8));
+    let contact = ContactState::try_new(plant, initial, limit(0.8)).unwrap();
 
     assert_eq!(contact.mode(), ContactMode::Rolling);
     assert_eq!(contact.wheel_speed(), initial.speed());
@@ -76,7 +76,7 @@ fn traction_limit_causes_wheel_slip_then_resticks_after_torque_release() {
     let plant = Plant::default();
     let surface = limit(0.2);
     let dt = step_size(0.002);
-    let mut contact = ContactState::new(plant, state(0.0, 0.0), surface);
+    let mut contact = ContactState::try_new(plant, state(0.0, 0.0), surface).unwrap();
 
     contact = contact.step(loads(100.0), dt).unwrap();
     assert_eq!(contact.mode(), ContactMode::Slipping);
@@ -122,8 +122,8 @@ fn zero_speed_breakaway_friction_and_motion_mirror_with_torque_sign() {
     let surface = limit(0.2);
     let dt = step_size(0.002);
     let at_rest = state(0.0, 0.0);
-    let positive = ContactState::new(plant, at_rest, surface);
-    let negative = ContactState::new(plant, at_rest, surface);
+    let positive = ContactState::try_new(plant, at_rest, surface).unwrap();
+    let negative = ContactState::try_new(plant, at_rest, surface).unwrap();
 
     let positive_force = positive
         .evaluate(loads(100.0))
@@ -163,7 +163,7 @@ fn zero_speed_breakaway_friction_and_motion_mirror_with_torque_sign() {
 #[test]
 fn crest_flight_tracks_positive_gap_and_recontacts_the_surface() {
     let plant = crest();
-    let mut contact = ContactState::new(plant, state(0.0, 7.0), limit(0.8));
+    let mut contact = ContactState::try_new(plant, state(0.0, 7.0), limit(0.8)).unwrap();
     let dt = step_size(0.001);
 
     assert_eq!(contact.mode(), ContactMode::Airborne);
@@ -229,7 +229,7 @@ fn crest_flight_tracks_positive_gap_and_recontacts_the_surface() {
 )]
 fn airborne_motor_torque_spins_wheel_without_tire_force_or_axle_kick() {
     let plant = crest();
-    let initial = ContactState::new(plant, state(0.0, 7.0), limit(0.8));
+    let initial = ContactState::try_new(plant, state(0.0, 7.0), limit(0.8)).unwrap();
     assert_eq!(initial.mode(), ContactMode::Airborne);
     let torque_nm = 100.0;
     let dt = step_size(0.002);
@@ -287,9 +287,9 @@ fn airborne_motor_torque_spins_wheel_without_tire_force_or_axle_kick() {
 fn crest_contact_is_mirror_symmetric_and_stable_across_time_steps() {
     let plant = crest();
     let friction = limit(0.8);
-    let mut forward = ContactState::new(plant, state(0.0, 7.0), friction);
-    let mut reverse = ContactState::new(plant, state(0.0, -7.0), friction);
-    let mut coarse = ContactState::new(plant, state(0.0, 7.0), friction);
+    let mut forward = ContactState::try_new(plant, state(0.0, 7.0), friction).unwrap();
+    let mut reverse = ContactState::try_new(plant, state(0.0, -7.0), friction).unwrap();
+    let mut coarse = ContactState::try_new(plant, state(0.0, 7.0), friction).unwrap();
     let fine_dt = step_size(0.001);
     let coarse_dt = step_size(0.002);
 

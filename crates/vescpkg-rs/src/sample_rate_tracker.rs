@@ -111,6 +111,18 @@ impl SampleRateTrackingPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrackerRunMode {
+    Idle,
+    Running,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrackerCalibration {
+    Calibrating,
+    Settled,
+}
+
 /// Time-weighted observed sample rate with stability-gated filter updates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SampleRateTracker {
@@ -118,8 +130,8 @@ pub struct SampleRateTracker {
     frequency: SampleRate,
     filter_frequency: SampleRate,
     time_constant: f32,
-    calibrating: bool,
-    running: bool,
+    run_mode: TrackerRunMode,
+    calibration: TrackerCalibration,
     last_reading: Option<SampleRate>,
     last_reading_ticks: SystemInstant,
 }
@@ -137,8 +149,8 @@ impl SampleRateTracker {
             frequency,
             filter_frequency: frequency,
             time_constant: estimator_time_constant(policy.cutoff()),
-            calibrating: true,
-            running: false,
+            run_mode: TrackerRunMode::Idle,
+            calibration: TrackerCalibration::Calibrating,
             last_reading: None,
             last_reading_ticks: now,
         }
@@ -149,7 +161,7 @@ impl SampleRateTracker {
         self.frequency = frequency;
         self.last_reading = None;
         self.last_reading_ticks = now;
-        self.calibrating = true;
+        self.calibration = TrackerCalibration::Calibrating;
     }
 
     /// Incorporate one observed sample period weighted by the elapsed time it covers.
@@ -179,11 +191,20 @@ impl SampleRateTracker {
         policy: SampleRateTrackingPolicy,
     ) -> Option<SampleRate> {
         self.time_constant = estimator_time_constant(policy.cutoff());
-        if !self.running && running {
-            self.last_reading = None;
-            self.last_reading_ticks = now;
+        let next_mode = if running {
+            TrackerRunMode::Running
+        } else {
+            TrackerRunMode::Idle
+        };
+        match (self.run_mode, next_mode) {
+            (TrackerRunMode::Idle, TrackerRunMode::Running) => {
+                self.last_reading = None;
+                self.last_reading_ticks = now;
+            }
+            (TrackerRunMode::Idle, TrackerRunMode::Idle)
+            | (TrackerRunMode::Running, TrackerRunMode::Idle | TrackerRunMode::Running) => {}
         }
-        self.running = running;
+        self.run_mode = next_mode;
 
         if now.wrapping_duration_since(self.last_reading_ticks)
             <= reading_period(policy.settle_seconds()).saturating_to_ticks()
@@ -204,8 +225,12 @@ impl SampleRateTracker {
             return None;
         }
 
-        let allow_reconfigure = running || self.calibrating;
-        self.calibrating = false;
+        let allow_reconfigure = match (self.run_mode, self.calibration) {
+            (TrackerRunMode::Running, _)
+            | (TrackerRunMode::Idle, TrackerCalibration::Calibrating) => true,
+            (TrackerRunMode::Idle, TrackerCalibration::Settled) => false,
+        };
+        self.calibration = TrackerCalibration::Settled;
         if !allow_reconfigure {
             return None;
         }

@@ -601,7 +601,7 @@ fn system_tick_duration_arithmetic_stays_typed() {
 fn propulsion_gain_validates_positive_finite_values() {
     let gain = PropulsionGain::try_from(0.042).expect("positive finite gain");
     assert_f32_eq!(gain.as_m_s2_per_a(), 0.042);
-    assert_f32_eq!(f32::from(gain), 0.042);
+    assert_f32_eq!(gain.as_m_s2_per_a(), 0.042);
     assert_eq!(
         PropulsionGain::try_from(f32::NAN),
         Err(PropulsionGainError::NonFinite)

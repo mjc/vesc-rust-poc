@@ -146,6 +146,14 @@ impl BiquadLowPass {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum WindowSchedule {
+    #[default]
+    Unconfigured,
+    Steady,
+    Pending(u16),
+}
+
 /// Fixed-storage motor speed and acceleration tracker.
 ///
 /// The acceleration value is the rolling average of successive ERPM/s rates;
@@ -159,8 +167,7 @@ pub struct MotorKinematics<const N: usize> {
     history: [RpmPerSecond; N],
     next: u16,
     window: u16,
-    pending_window: u16,
-    configured: bool,
+    window_schedule: WindowSchedule,
 }
 
 /// Cutoff-based configuration for a fixed-storage motor kinematics tracker.
@@ -215,8 +222,7 @@ impl<const N: usize> Default for MotorKinematics<N> {
             history: [RpmPerSecond::ZERO; N],
             next: 0,
             window: 1,
-            pending_window: 0,
-            configured: false,
+            window_schedule: WindowSchedule::Unconfigured,
         }
     }
 }
@@ -228,12 +234,14 @@ impl<const N: usize> MotorKinematics<N> {
     pub fn default_in_place() -> impl pin_init::Init<Self, core::convert::Infallible> {
         pin_init::init_from_closure(|mut slot: pin_init::PinUninit<'_, Self>| {
             let ptr = slot.get_mut().as_mut_ptr();
-            // SAFETY: Every field in `MotorKinematics` (`Rpm`, `Ratio`, `[Rpm; N]`, `usize`)
-            // has a valid all-zero representation matching `Default::default()` except `window`,
-            // which is explicitly initialized to `1` immediately after zeroing.
+            // SAFETY: Every field in `MotorKinematics` (`Rpm`, `Ratio`, `RpmPerSecond`,
+            // `[RpmPerSecond; N]`, `u16`) has a valid all-zero representation matching
+            // `Default::default()` except `window` and `window_schedule`, which are
+            // explicitly initialized immediately after zeroing.
             unsafe {
                 ptr.write_bytes(0, 1);
                 core::ptr::addr_of_mut!((*ptr).window).write(1);
+                core::ptr::addr_of_mut!((*ptr).window_schedule).write(WindowSchedule::Unconfigured);
                 Ok(slot.init_ok())
             }
         })
@@ -252,15 +260,19 @@ impl<const N: usize> MotorKinematics<N> {
         }
         self.absolute_speed_smoothing = absolute_speed_smoothing;
         let window = u16::try_from(window.clamp(1, N)).unwrap_or(u16::MAX);
-        if !self.configured {
-            self.window = window;
-            self.pending_window = 0;
-            self.configured = true;
-            self.reset_acceleration();
-        } else if window == self.window {
-            self.pending_window = 0;
-        } else if self.pending_window == 0 {
-            self.pending_window = window;
+        match self.window_schedule {
+            WindowSchedule::Unconfigured => {
+                self.window = window;
+                self.window_schedule = WindowSchedule::Steady;
+                self.reset_acceleration();
+            }
+            WindowSchedule::Steady | WindowSchedule::Pending(_) => {
+                if window == self.window {
+                    self.window_schedule = WindowSchedule::Steady;
+                } else if let WindowSchedule::Steady = self.window_schedule {
+                    self.window_schedule = WindowSchedule::Pending(window);
+                }
+            }
         }
     }
 
@@ -284,9 +296,11 @@ impl<const N: usize> MotorKinematics<N> {
         let divisor = f32::from(self.window);
         self.average += (current - previous) / divisor;
 
-        if self.pending_window > 0 && self.next.saturating_add(1) == self.window {
+        if let WindowSchedule::Pending(pending_window) = self.window_schedule
+            && self.next.saturating_add(1) == self.window
+        {
             let max_window = u16::try_from(N).unwrap_or(u16::MAX);
-            let new_window = self.pending_window.clamp(1, max_window);
+            let new_window = pending_window.clamp(1, max_window);
             let old_len = usize::from(self.window);
             let new_len = usize::from(new_window);
             if new_window < self.window {
@@ -305,7 +319,7 @@ impl<const N: usize> MotorKinematics<N> {
                 added.fill(self.average);
             }
             self.window = new_window;
-            self.pending_window = 0;
+            self.window_schedule = WindowSchedule::Steady;
         }
 
         let next = self.next.saturating_add(1);
@@ -314,10 +328,10 @@ impl<const N: usize> MotorKinematics<N> {
 
     /// Clear acceleration history while retaining speed smoothing state.
     pub fn reset_acceleration(&mut self) {
-        if self.pending_window > 0 {
+        if let WindowSchedule::Pending(pending_window) = self.window_schedule {
             let max_window = u16::try_from(N).unwrap_or(u16::MAX);
-            self.window = self.pending_window.clamp(1, max_window);
-            self.pending_window = 0;
+            self.window = pending_window.clamp(1, max_window);
+            self.window_schedule = WindowSchedule::Steady;
         }
         self.average = RpmPerSecond::ZERO;
         self.history.fill(RpmPerSecond::ZERO);
@@ -439,10 +453,19 @@ pub fn angle_step(speed: AngularVelocity, elapsed: VescSeconds) -> Angle {
     }
 }
 
-/// Return Refloat's frequency-normalized exponential smoothing coefficient.
+/// Return Refloat's frequency-normalized exponential smoothing coefficient,
+/// or `0.0` when either frequency is non-finite or not strictly positive.
 #[must_use]
 pub fn ema_alpha(cutoff: Frequency, update_rate: SampleRate) -> f32 {
-    let omega = (2.0 * core::f32::consts::PI * cutoff.as_hertz() / update_rate.as_hertz()).min(0.5);
+    let cutoff_hz = cutoff.as_hertz();
+    let rate_hz = update_rate.as_hertz();
+    if !cutoff_hz.is_finite() || cutoff_hz <= 0.0 || !rate_hz.is_finite() || rate_hz <= 0.0 {
+        return 0.0;
+    }
+    let omega = (2.0 * core::f32::consts::PI * cutoff_hz / rate_hz).min(0.5);
+    if !omega.is_finite() || omega <= 0.0 {
+        return 0.0;
+    }
     omega - 0.5 * omega * omega
 }
 
@@ -926,6 +949,19 @@ mod tests {
             ),
             super::ema_alpha(Frequency::from_hertz(2.0), SampleRate::from_hertz(32.0))
         );
+        for invalid in [0.0, -5.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_f32_eq!(
+                super::ema_alpha(
+                    Frequency::from_hertz(invalid),
+                    SampleRate::from_hertz(500.0)
+                ),
+                0.0
+            );
+            assert_f32_eq!(
+                super::ema_alpha(Frequency::from_hertz(10.0), SampleRate::from_hertz(invalid)),
+                0.0
+            );
+        }
     }
 
     #[cfg(feature = "in-place-init")]

@@ -52,9 +52,9 @@ const END: u32 = 1250;
 const LIMIT: f64 = 60.0;
 
 #[derive(Debug, Clone, Copy)]
-enum Mode {
+enum Mode<'a> {
     Refloat,
-    RefloatRolling,
+    RefloatRolling(&'a str),
     Trail,
     Ride,
     RideTransient,
@@ -66,12 +66,52 @@ enum Mode {
     Study(momentum::Policy, momentum::Stress),
 }
 
-impl Mode {
+impl<'a> Mode<'a> {
     fn end(self, case: Case) -> u32 {
         if let Self::Study(..) = self {
             case.end().max(2500)
         } else {
             case.end()
+        }
+    }
+
+    const fn rolling_binary(self) -> Option<&'a str> {
+        match self {
+            Self::RefloatRolling(binary) => Some(binary),
+            Self::Refloat
+            | Self::Trail
+            | Self::Ride
+            | Self::RideTransient
+            | Self::Keel
+            | Self::Predictive
+            | Self::Coupled
+            | Self::Impedance(_)
+            | Self::Support(_)
+            | Self::Study(..) => None,
+        }
+    }
+
+    fn ride(self) -> keel_core::ride::Ride {
+        if let Self::RideTransient = self {
+            keel_core::ride::Ride::default().with_transient_support()
+        } else {
+            keel_core::ride::Ride::default()
+        }
+    }
+
+    const fn is_coupled(self) -> bool {
+        match self {
+            Self::Coupled => true,
+            Self::Refloat
+            | Self::RefloatRolling(_)
+            | Self::Trail
+            | Self::Ride
+            | Self::RideTransient
+            | Self::Keel
+            | Self::Predictive
+            | Self::Impedance(_)
+            | Self::Support(_)
+            | Self::Study(..) => false,
         }
     }
 }
@@ -133,7 +173,7 @@ impl Case {
         START
             + match self.maneuver {
                 Maneuver::Bump | Maneuver::Probe => 50,
-                _ => 350,
+                Maneuver::Coast | Maneuver::Accelerate | Maneuver::Brake => 350,
             }
     }
 }
@@ -320,13 +360,13 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         tick: u32,
         inertial: Option<(f64, f64, f64)>,
         motor: Option<(f64, f64)>,
-        mode: Mode,
+        mode: Mode<'_>,
     ) -> SensorPair {
         if let Mode::Ride
         | Mode::RideTransient
         | Mode::Support(_)
         | Mode::Trail
-        | Mode::RefloatRolling = mode
+        | Mode::RefloatRolling(_) = mode
         {
             if N < 2 {
                 (
@@ -347,7 +387,13 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         }
     }
 
-    fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> Option<f64> {
+    fn command(
+        &mut self,
+        tick: u32,
+        state: PlantState,
+        plant: Plant,
+        mode: Mode<'_>,
+    ) -> Option<f64> {
         let deck = state.deck().as_radians();
         let deck_rate = state.deck_rate().as_radians_per_second();
         let wheel_speed = self
@@ -419,7 +465,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                         .expect("finite simulation input"),
                 )
             }
-            Mode::RefloatRolling => {
+            Mode::RefloatRolling(_) => {
                 let oracle = self
                     .rolling_oracle
                     .as_mut()
@@ -428,7 +474,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                 oracle.current_values(pitch, rate, rotor, iq, duty, volts)[0]
             }
             Mode::Predictive | Mode::Coupled => {
-                self.prediction.coupled = matches_mode_coupled(mode);
+                self.prediction.coupled = mode.is_coupled();
                 assert_eq!(
                     angle.tick, speed.tick,
                     "predictive fixture requires aligned sensors"
@@ -441,18 +487,6 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             }
             Mode::Study(..) => unreachable!(),
         })
-    }
-}
-
-#[expect(
-    clippy::match_like_matches_macro,
-    reason = "matches! is restricted to tests in this fixture"
-)]
-fn matches_mode_coupled(mode: Mode) -> bool {
-    if let Mode::Coupled = mode {
-        true
-    } else {
-        false
     }
 }
 
@@ -509,13 +543,17 @@ fn ride_command(
     ))
 }
 
-fn run<const N: usize, const R: usize>(case: Case, mode: Mode, record: impl FnMut(Row)) -> Score {
+fn run<const N: usize, const R: usize>(
+    case: Case,
+    mode: Mode<'_>,
+    record: impl FnMut(Row),
+) -> Score {
     trial::<N, R>(case, mode, riders::Profile::Original, record)
 }
 
 fn trial<const N: usize, const R: usize>(
     case: Case,
-    mode: Mode,
+    mode: Mode<'_>,
     profile: riders::Profile,
     record: impl FnMut(Row),
 ) -> Score {
@@ -600,7 +638,7 @@ impl Score {
 fn prepare_tick_loads<const N: usize, const R: usize>(
     rig: &mut Experiment<N, R>,
     case: Case,
-    mode: Mode,
+    mode: Mode<'_>,
     tick: u32,
     state: PlantState,
     plant: Plant,
@@ -614,7 +652,14 @@ fn prepare_tick_loads<const N: usize, const R: usize>(
     }
     let needs_observation = match mode {
         Mode::Ride | Mode::RideTransient | Mode::Support(_) => true,
-        _ => rig.conditions.contact_model == ContactModel::Tire,
+        Mode::Refloat
+        | Mode::RefloatRolling(_)
+        | Mode::Trail
+        | Mode::Keel
+        | Mode::Predictive
+        | Mode::Coupled
+        | Mode::Impedance(_)
+        | Mode::Study(..) => rig.conditions.contact_model == ContactModel::Tire,
     };
     if needs_observation {
         // Sample before computing the command, with the previous interval's torque.
@@ -671,7 +716,7 @@ impl Score {
 
 fn trial_on<const N: usize, const R: usize>(
     case: Case,
-    mode: Mode,
+    mode: Mode<'_>,
     profile: riders::Profile,
     plant: Plant,
     end: u32,
@@ -690,14 +735,14 @@ fn trial_on<const N: usize, const R: usize>(
 
 fn trial_with<const N: usize, const R: usize>(
     case: Case,
-    mode: Mode,
+    mode: Mode<'_>,
     profile: riders::Profile,
     plant: Plant,
     end: u32,
     conditions: Conditions,
     record: impl FnMut(Row),
 ) -> Score {
-    trial_with_oracle::<N, R>(case, profile, plant, end, conditions, (mode, None), record)
+    trial_with_oracle::<N, R>(case, profile, plant, end, conditions, mode, record)
 }
 
 pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
@@ -706,14 +751,9 @@ pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
     plant: Plant,
     end: u32,
     conditions: Conditions,
-    controller: (Mode, Option<&str>),
+    mode: Mode<'_>,
     mut record: impl FnMut(Row),
 ) -> Score {
-    let (mode, rolling_binary) = controller;
-    assert_eq!(
-        matches!(mode, Mode::RefloatRolling),
-        rolling_binary.is_some()
-    );
     let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt");
     let friction_limit = FrictionLimit::try_new(0.8).expect("valid friction");
     let Some((state, initial_speed)) = initial_state(case, conditions) else {
@@ -738,18 +778,22 @@ pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
     };
     let mut rider = riders::Rider::new(profile);
     let contact = if conditions.contact_model == ContactModel::Tire {
-        Some(ContactState::new(plant, state, friction_limit))
+        match ContactState::try_new(plant, state, friction_limit) {
+            Ok(contact) => Some(contact),
+            Err(error) => {
+                let mut score = Score::default();
+                score.reject(0, InvalidDetail::PlantEvaluate(error));
+                return score;
+            }
+        }
     } else {
         None
     };
     let mut rig = Experiment::<N, R> {
         conditions,
-        ride: if matches!(mode, Mode::RideTransient) {
-            keel_core::ride::Ride::default().with_transient_support()
-        } else {
-            keel_core::ride::Ride::default()
-        },
-        rolling_oracle: rolling_binary
+        ride: mode.ride(),
+        rolling_oracle: mode
+            .rolling_binary()
             .map(|binary| rolling::Oracle::new(binary, conditions.limit_fixture.is_symmetric_35())),
         contact,
         ..Experiment::default()
@@ -780,9 +824,9 @@ pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
 }
 
 #[derive(Clone, Copy)]
-struct TrialContext {
+struct TrialContext<'a> {
     case: Case,
-    mode: Mode,
+    mode: Mode<'a>,
     plant: Plant,
     end: u32,
     conditions: Conditions,
@@ -798,7 +842,7 @@ struct TrialProgress {
 }
 
 fn simulate_trials<const N: usize, const R: usize>(
-    context: &TrialContext,
+    context: &TrialContext<'_>,
     progress: &mut TrialProgress,
     rig: &mut Experiment<N, R>,
     rider: &mut riders::Rider,
@@ -900,7 +944,7 @@ fn simulate_trials<const N: usize, const R: usize>(
     }
 }
 
-fn bench_current(mode: Mode, delivered_mean: f64, loads: AppliedLoads, radius: f64) -> f64 {
+fn bench_current(mode: Mode<'_>, delivered_mean: f64, loads: AppliedLoads, radius: f64) -> f64 {
     if let Mode::Study(momentum::Policy::KnownForce, _) = mode {
         delivered_mean + loads.force().as_newtons() * radius / KT
     } else {

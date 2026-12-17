@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -384,7 +385,7 @@ fn raw_command_timeout_does_not_retry_the_request() {
 #[test]
 fn firmware_preflight_retries_a_transient_failure_and_stops_on_fatal() {
     let mut attempts = 0;
-    let result = retry_unless_fatal(3, Duration::ZERO, || {
+    let result = retry_unless_fatal(NonZeroUsize::new(3).expect("3"), Duration::ZERO, || {
         attempts += 1;
         if attempts == 2 {
             Ok(())
@@ -396,10 +397,11 @@ fn firmware_preflight_retries_a_transient_failure_and_stops_on_fatal() {
     assert_eq!(attempts, 2);
 
     let mut fatal_attempts = 0;
-    let fatal: Result<(), &str> = retry_unless_fatal(5, Duration::ZERO, || {
-        fatal_attempts += 1;
-        Err(RetryOutcome::Fatal("poisoned session"))
-    });
+    let fatal: Result<(), &str> =
+        retry_unless_fatal(NonZeroUsize::new(5).expect("5"), Duration::ZERO, || {
+            fatal_attempts += 1;
+            Err(RetryOutcome::Fatal("poisoned session"))
+        });
     assert_eq!(fatal, Err("poisoned session"));
     assert_eq!(fatal_attempts, 1);
 }
@@ -431,7 +433,7 @@ fn disconnect_aborts_retries_on_first_attempt() {
     drop(tx);
     let mut attempts = 0;
 
-    let error = retry_unless_fatal(5, Duration::ZERO, || {
+    let error = retry_unless_fatal(NonZeroUsize::new(5).expect("5"), Duration::ZERO, || {
         attempts += 1;
         recv_packet_until(
             &rx,
@@ -650,7 +652,58 @@ fn serial_disconnect_and_write_failure_abort_and_mark_session_unusable() {
     assert_eq!(io_err.step(), VescClientFailure::Disconnect);
     assert!(io_err.to_string().contains("disconnected"));
     assert!(io_err_session.is_unusable());
+    let unusable_cmd = io_err_session
+        .receive_command_packet(COMM_FW_VERSION, Duration::from_secs(1))
+        .expect_err("unusable session rejects receive_command_packet");
+    assert_eq!(unusable_cmd.step(), VescClientFailure::Disconnect);
+    let unusable_unsolicited = io_err_session
+        .receive_unsolicited_packet(Duration::from_secs(1))
+        .expect_err("unusable session rejects receive_unsolicited_packet");
+    assert_eq!(unusable_unsolicited.step(), VescClientFailure::Disconnect);
+    let unusable_app = io_err_session
+        .receive_app_data_with::<(), ()>(Duration::from_secs(1), |_| AppDataReply::Ignore)
+        .expect_err("unusable session rejects receive_app_data_with");
+    assert!(matches!(
+        unusable_app,
+        AppDataExchangeError::Client(err) if err.step() == VescClientFailure::Disconnect
+    ));
     io_err_session.disconnect().expect("close broken session");
+}
+
+#[test]
+fn large_timeouts_do_not_panic_and_error_source_chains_client_error() {
+    use std::error::Error as _;
+
+    let err = AppDataExchangeError::<&'static str>::Client(crate::error::VescClientError::new(
+        VescClientFailure::ReplyTimeout,
+        "timed out",
+    ));
+    assert!(err.source().is_some());
+    assert!(
+        AppDataExchangeError::<&'static str>::Rejected("bad")
+            .source()
+            .is_none()
+    );
+
+    let (host_to_dev_tx, _host_to_dev_rx) = mpsc::channel();
+    let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel();
+    dev_to_host_tx
+        .send(encode_packet(&[COMM_CUSTOM_APP_DATA, 0x2a]).expect("encode"))
+        .expect("send reply");
+    let mut session = VescSession::from_stream(
+        Box::new(ChannelReader::new(
+            dev_to_host_rx,
+            Duration::from_millis(10),
+        )),
+        Box::new(ChannelWriter { tx: host_to_dev_tx }),
+    );
+    let decoded = session
+        .receive_app_data_with(Duration::MAX, |payload| {
+            AppDataReply::<Vec<u8>, ()>::Match(payload.to_vec())
+        })
+        .expect("Duration::MAX should not panic");
+    assert_eq!(decoded, [0x2a]);
+    session.disconnect().expect("close");
 }
 
 #[test]

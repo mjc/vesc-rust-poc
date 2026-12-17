@@ -16,6 +16,9 @@ fn firmware_imu_exposes_vectors_and_derotated_samples() {
     assert!(imu.is_ready());
     imu.set_yaw(Angle::from_radians(0.5));
     assert!((imu.yaw().as_radians() - 0.5).abs() < 1.0e-6);
+    imu.set_yaw(Angle::from_radians(f32::NAN));
+    imu.set_yaw(Angle::from_radians(f32::INFINITY));
+    assert!((imu.yaw().as_radians() - 0.5).abs() < 1.0e-6);
     firmware.set_imu_attitude(
         Angle::from_radians(0.1),
         Angle::from_radians(-0.2),

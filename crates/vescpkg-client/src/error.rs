@@ -96,4 +96,11 @@ impl<E: fmt::Display> fmt::Display for AppDataExchangeError<E> {
     }
 }
 
-impl<E: fmt::Display + fmt::Debug> std::error::Error for AppDataExchangeError<E> {}
+impl<E: fmt::Display + fmt::Debug> std::error::Error for AppDataExchangeError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Client(error) => Some(error),
+            Self::Rejected(_) => None,
+        }
+    }
+}

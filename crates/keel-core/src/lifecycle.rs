@@ -277,6 +277,12 @@ impl Bench {
     pub fn tick(&mut self, f: Frame, now: SystemInstant, issued: Current) -> Decision {
         self.tick_with(f, now, issued, Controller::update)
     }
+
+    /// Check from the independent recorder clock, even if callbacks stop.
+    /// A resumed stream must pass the full release sequence.
+    pub fn expire(&mut self, now: SystemInstant) -> Option<Stop> {
+        self.expire_with(now, |_| Controller::default())
+    }
 }
 
 impl Handtest {
@@ -322,6 +328,12 @@ impl Handtest {
         )
     }
 
+    /// Check from the independent recorder clock, even if callbacks stop.
+    /// A resumed stream must pass the full release sequence, preserving board parameters.
+    pub fn expire(&mut self, now: SystemInstant) -> Option<Stop> {
+        self.expire_with(now, Ride::cleared)
+    }
+
     /// Refloat `MODE_HANDTEST` phase-current ceiling.
     pub const CURRENT_LIMIT: Current = Current::from_amps(7.0);
 
@@ -353,8 +365,11 @@ impl<C: Default> Fixture<C> {
         issued: Current,
     ) -> Result<ValidatedFixtureFrame, Stop> {
         let acquired = parse_fresh_timestamp(now, f.acquired)?;
-        if let Some(reason) = self.expire(now) {
-            return Err(reason);
+        if self
+            .last_arrival
+            .is_some_and(|last| now.wrapping_duration_since(last) > MAX_GAP)
+        {
+            return Err(Stop::Timing);
         }
         // Firmware measures dt before attitude processing. Callback timestamps
         // include variable dispatch latency. Bound each interval independently
@@ -494,14 +509,14 @@ pub use protection::{
 };
 
 impl<C: Default> Fixture<C> {
-    /// Check from the independent recorder clock, even if callbacks stop.
-    /// A resumed stream must pass the full release sequence.
-    pub fn expire(&mut self, now: SystemInstant) -> Option<Stop> {
+    fn expire_with(&mut self, now: SystemInstant, clear: impl FnOnce(&C) -> C) -> Option<Stop> {
         if self
             .last_arrival
             .is_some_and(|last| now.wrapping_duration_since(last) > MAX_GAP)
         {
+            let controller = clear(&self.controller);
             *self = Self::default();
+            self.controller = controller;
             Some(Stop::Timing)
         } else {
             None

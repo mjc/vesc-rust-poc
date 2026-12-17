@@ -106,12 +106,17 @@ fn explicit_size_report_artifacts_resolve_through_package_plan() {
         (
             ExplicitArtifacts::Elf(PathBuf::from("device.elf")),
             Some(PathBuf::from("device.elf")),
+            None,
             VescpkgInput::None,
         ),
         (
             ExplicitArtifacts::Vescpkg(expected_archive.clone()),
             None,
-            VescpkgInput::Required(expected_archive.clone()),
+            Some(compare.clone()),
+            VescpkgInput::Required {
+                path: expected_archive.clone(),
+                compare_path: Some(compare.clone()),
+            },
         ),
         (
             ExplicitArtifacts::ElfAndVescpkg {
@@ -119,11 +124,15 @@ fn explicit_size_report_artifacts_resolve_through_package_plan() {
                 vescpkg: expected_archive.clone(),
             },
             Some(PathBuf::from("device.elf")),
-            VescpkgInput::Required(expected_archive),
+            Some(compare.clone()),
+            VescpkgInput::Required {
+                path: expected_archive,
+                compare_path: Some(compare.clone()),
+            },
         ),
     ];
 
-    for (artifacts, elf_path, vescpkg) in cases {
+    for (artifacts, elf_path, compare_arg, vescpkg) in cases {
         let (plan, build_first) = PackageBuildPlan::from_size_report_input(
             SizeReportInput::Explicit {
                 package: "explicit-input".to_owned(),
@@ -134,21 +143,32 @@ fn explicit_size_report_artifacts_resolve_through_package_plan() {
         assert!(!build_first);
 
         let request = plan
-            .size_report_request(
-                None,
-                build_first,
-                Some(compare.clone()),
-                12,
-                PackageCompression::Fast,
-            )
+            .size_report_request(None, build_first, compare_arg, 12, PackageCompression::Fast)
             .expect("explicit artifact report request");
 
         assert_eq!(request.elf_path, elf_path);
         assert_eq!(request.vescpkg, vescpkg);
-        assert_eq!(request.compare_vescpkg_path, Some(compare.clone()));
         assert_eq!(request.top_symbols_limit, 12);
         assert_eq!(request.compression, PackageCompression::Fast);
     }
+
+    let (elf_only_plan, build_first) = PackageBuildPlan::from_size_report_input(
+        SizeReportInput::Explicit {
+            package: "explicit-input".to_owned(),
+            artifacts: ExplicitArtifacts::Elf(PathBuf::from("device.elf")),
+        },
+        PackageCompression::Fast,
+    );
+    let compare_err = elf_only_plan
+        .size_report_request(
+            None,
+            build_first,
+            Some(compare),
+            12,
+            PackageCompression::Fast,
+        )
+        .expect_err("--compare with --elf only must fail");
+    assert!(compare_err.contains("--compare"), "{compare_err}");
 }
 
 #[test]

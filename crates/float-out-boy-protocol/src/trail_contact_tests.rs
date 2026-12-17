@@ -188,6 +188,27 @@ fn contact_sample_round_trips_latched_fallback_and_sentinels() {
     assert!((fb.accel_norm_min_g.unwrap() - 0.95).abs() <= 0.001);
     assert!((fb.f_z_world_max_mps2.unwrap() - 9.81).abs() <= 0.01);
     assert!(dec_fb.held_dir.is_nan());
+
+    let mut conflicting_meta = fallback_sample.encode();
+    conflicting_meta[8] |= 0x20;
+    conflicting_meta[9] |= 0x10;
+    assert_eq!(
+        TrailContactSampleV1::decode(&conflicting_meta),
+        Err(TrailContactError::InvalidMeta(u16::from_le_bytes([
+            conflicting_meta[8],
+            conflicting_meta[9],
+        ])))
+    );
+
+    let mut non_latched_low_g = fallback_sample.encode();
+    non_latched_low_g[8] |= 0x10;
+    assert_eq!(
+        TrailContactSampleV1::decode(&non_latched_low_g),
+        Err(TrailContactError::InvalidMeta(u16::from_le_bytes([
+            non_latched_low_g[8],
+            non_latched_low_g[9],
+        ])))
+    );
 }
 
 #[test]

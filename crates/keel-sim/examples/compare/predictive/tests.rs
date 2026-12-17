@@ -4,7 +4,7 @@ use core::f64::consts::TAU;
 
 // Use the same two-tick acquisition and three-tick command delays as the
 // coupled plant. Capture the *previous* interval current alongside motion.
-fn step(rig: &mut Experiment<2, 0>, tick: u32, state: PlantState, mode: Mode) -> (f64, f64) {
+fn step(rig: &mut Experiment<2, 0>, tick: u32, state: PlantState, mode: Mode<'_>) -> (f64, f64) {
     let requested = rig
         .command(tick, state, Plant::default_fixture(), mode)
         .unwrap();

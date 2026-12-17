@@ -129,7 +129,7 @@ impl TransientSupport {
         self.update_drive_state(sample.vertical, eq_signed, dt);
 
         let assistance = match sample.contact {
-            ContactInput::Active(Assistance::Active(factor)) => factor.clamp(0.0, 1.0),
+            ContactInput::Active(Assistance::Active(factor)) => factor.as_ratio(),
             ContactInput::Active(Assistance::Off) | ContactInput::Released => 0.0,
         };
         let base_share =

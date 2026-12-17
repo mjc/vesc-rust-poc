@@ -59,13 +59,27 @@ pub enum HapticPlayback<T> {
     Play(T),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HapticPlaybackMode {
+    PlayingChangeable,
+    PlayingLocked,
+    SilentLocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HapticPlayerState<T> {
+    Idle,
+    Active {
+        kind: T,
+        started_at: SystemInstant,
+        mode: HapticPlaybackMode,
+    },
+}
+
 /// Fixed-state pulse sequencer for one package-defined haptic feedback kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HapticPulsePlayer<T> {
-    active: Option<T>,
-    timer: SystemInstant,
-    is_playing: bool,
-    can_change_pattern: bool,
+    state: HapticPlayerState<T>,
 }
 
 impl<T> Default for HapticPulsePlayer<T> {
@@ -79,10 +93,7 @@ impl<T> HapticPulsePlayer<T> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            active: None,
-            timer: SystemInstant::from_ticks(0),
-            is_playing: false,
-            can_change_pattern: true,
+            state: HapticPlayerState::Idle,
         }
     }
 }
@@ -95,50 +106,83 @@ impl<T: Copy + Eq> HapticPulsePlayer<T> {
         now: SystemInstant,
         pattern_for: impl FnOnce(T) -> HapticPulsePattern,
     ) -> HapticPlayback<T> {
-        if requested != self.active && self.can_change_pattern {
-            self.active = requested;
-            self.timer = now;
-        }
-
-        let next_playing = match self.active {
-            None => {
-                self.can_change_pattern = true;
-                None
-            }
-            Some(active) => match pattern_for(active) {
-                HapticPulsePattern::Continuous => {
-                    self.can_change_pattern = true;
-                    Some(active)
-                }
-                HapticPulsePattern::Repeating { beat, beats } => {
-                    let beat_ticks = beat.as_ticks();
-                    let cycle_ticks = beat_ticks.saturating_mul(beats.get());
-                    let tone_ticks = now
-                        .wrapping_duration_since(self.timer)
-                        .as_ticks()
-                        .checked_rem(cycle_ticks)
-                        .unwrap_or_default();
-                    let current_beat = tone_ticks / beat_ticks;
-                    let omitted_off_beat = beats.get().saturating_sub(2);
-                    self.can_change_pattern = !self.is_playing && current_beat == 0;
-                    if current_beat.is_multiple_of(2)
-                        && (omitted_off_beat == 0 || current_beat != omitted_off_beat)
-                    {
-                        Some(active)
-                    } else {
-                        None
-                    }
-                }
+        let (active_kind, started_at, was_playing, can_change_pattern) = match self.state {
+            HapticPlayerState::Idle => (None, now, false, true),
+            HapticPlayerState::Active {
+                kind,
+                started_at,
+                mode,
+            } => match mode {
+                HapticPlaybackMode::PlayingChangeable => (Some(kind), started_at, true, true),
+                HapticPlaybackMode::PlayingLocked => (Some(kind), started_at, true, false),
+                HapticPlaybackMode::SilentLocked => (Some(kind), started_at, false, false),
             },
         };
 
-        let playback = match (self.is_playing, next_playing) {
-            (_, Some(kind)) => HapticPlayback::Play(kind),
-            (true, None) => HapticPlayback::Stop,
-            (false, None) => HapticPlayback::Silent,
+        let (selected_kind, selected_started_at) = if requested != active_kind && can_change_pattern
+        {
+            (requested, now)
+        } else {
+            (active_kind, started_at)
         };
-        self.is_playing = next_playing.is_some();
-        playback
+
+        let Some(active) = selected_kind else {
+            self.state = HapticPlayerState::Idle;
+            return if was_playing {
+                HapticPlayback::Stop
+            } else {
+                HapticPlayback::Silent
+            };
+        };
+
+        match pattern_for(active) {
+            HapticPulsePattern::Continuous => {
+                self.state = HapticPlayerState::Active {
+                    kind: active,
+                    started_at: selected_started_at,
+                    mode: HapticPlaybackMode::PlayingChangeable,
+                };
+                HapticPlayback::Play(active)
+            }
+            HapticPulsePattern::Repeating { beat, beats } => {
+                let beat_ticks = beat.as_ticks();
+                let cycle_ticks = beat_ticks.saturating_mul(beats.get());
+                let tone_ticks = now
+                    .wrapping_duration_since(selected_started_at)
+                    .as_ticks()
+                    .checked_rem(cycle_ticks)
+                    .unwrap_or_default();
+                let current_beat = tone_ticks / beat_ticks;
+                let omitted_off_beat = beats.get().saturating_sub(2);
+                let boundary_changeable = !was_playing && current_beat == 0;
+                let is_on = current_beat.is_multiple_of(2)
+                    && (omitted_off_beat == 0 || current_beat != omitted_off_beat);
+                if is_on {
+                    let mode = if boundary_changeable {
+                        HapticPlaybackMode::PlayingChangeable
+                    } else {
+                        HapticPlaybackMode::PlayingLocked
+                    };
+                    self.state = HapticPlayerState::Active {
+                        kind: active,
+                        started_at: selected_started_at,
+                        mode,
+                    };
+                    HapticPlayback::Play(active)
+                } else {
+                    self.state = HapticPlayerState::Active {
+                        kind: active,
+                        started_at: selected_started_at,
+                        mode: HapticPlaybackMode::SilentLocked,
+                    };
+                    if was_playing {
+                        HapticPlayback::Stop
+                    } else {
+                        HapticPlayback::Silent
+                    }
+                }
+            }
+        }
     }
 }
 

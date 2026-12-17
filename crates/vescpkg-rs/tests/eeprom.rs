@@ -558,3 +558,21 @@ fn deferred_write_tokens_gate_start_and_preserve_revision_tracking() {
     assert_eq!(state.stored_revision(), Some(2));
     assert_eq!(state.status(), DeferredPersistenceStatus::Clean);
 }
+
+#[test]
+fn deferred_persistence_tokens_survive_moving_state_between_begin_and_finish() {
+    let mut state = DeferredPersistence::new();
+    state.request(42_u32);
+    let (value, write_token) = begin(&mut state);
+    assert_eq!(value, 42);
+
+    let mut moved_to_heap = Box::new(state);
+    finish(&mut moved_to_heap, write_token, WriteOutcome::Stored);
+    assert_eq!(moved_to_heap.stored_revision(), Some(1));
+    assert_eq!(moved_to_heap.status(), DeferredPersistenceStatus::Clean);
+
+    let read_token = begin_read(&mut moved_to_heap);
+    let mut moved_back_to_stack = *moved_to_heap;
+    finish_read(&mut moved_back_to_stack, read_token);
+    assert!(!moved_back_to_stack.is_busy());
+}

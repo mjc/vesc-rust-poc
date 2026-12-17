@@ -328,7 +328,7 @@ fn repeats(eligible: &[&Comparison]) -> [String; 3] {
                 let first = eligible[i];
                 let second = eligible[j];
                 if first.key.2 != second.key.2
-                    || !matches!(first.choice.as_str(), "X" | "Y")
+                    || (first.choice != "X" && first.choice != "Y")
                     || first.choice != second.choice
                 {
                     continue;

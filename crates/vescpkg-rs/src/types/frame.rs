@@ -111,6 +111,14 @@ impl<U> Vec3<BodyFrame, U> {
     pub fn rotate_to_world(self, quat: ImuQuaternion) -> Vec3<WorldFrame, U> {
         Vec3::new(rotate_vec_by_quat(quat, self.0))
     }
+
+    /// Rotate from IMU body frame into world frame (`+z` up), returning `None`
+    /// if `quat` is zero, non-finite, or degenerate.
+    #[inline]
+    #[must_use]
+    pub fn try_rotate_to_world(self, quat: ImuQuaternion) -> Option<Vec3<WorldFrame, U>> {
+        try_rotate_vec_by_quat(quat, self.0).map(Vec3::new)
+    }
 }
 
 #[cfg(feature = "math")]
@@ -120,6 +128,14 @@ impl<U> Vec3<WorldFrame, U> {
     #[must_use]
     pub fn rotate_to_body(self, quat: ImuQuaternion) -> Vec3<BodyFrame, U> {
         Vec3::new(rotate_vec_by_quat_conj(quat, self.0))
+    }
+
+    /// Rotate from world frame into IMU body frame (`R_bw^T = R(q*)`),
+    /// returning `None` if `quat` is zero, non-finite, or degenerate.
+    #[inline]
+    #[must_use]
+    pub fn try_rotate_to_body(self, quat: ImuQuaternion) -> Option<Vec3<BodyFrame, U>> {
+        try_rotate_vec_by_quat_conj(quat, self.0).map(Vec3::new)
     }
 }
 
@@ -328,18 +344,30 @@ pub(crate) fn rotate_vec_by_unit_quat(unit_wxyz: [f32; 4], v: [f32; 3]) -> [f32;
 #[cfg(feature = "math")]
 #[inline]
 #[must_use]
+fn try_rotate_vec_by_quat(quat: ImuQuaternion, v: [f32; 3]) -> Option<[f32; 3]> {
+    let unit = quat.normalized_wxyz()?;
+    Some(rotate_vec_by_unit_quat(unit, v))
+}
+
+#[cfg(feature = "math")]
+#[inline]
+#[must_use]
+fn try_rotate_vec_by_quat_conj(quat: ImuQuaternion, v: [f32; 3]) -> Option<[f32; 3]> {
+    try_rotate_vec_by_quat(quat.conjugate(), v)
+}
+
+#[cfg(feature = "math")]
+#[inline]
+#[must_use]
 fn rotate_vec_by_quat(quat: ImuQuaternion, v: [f32; 3]) -> [f32; 3] {
-    let Some(unit) = quat.normalized_wxyz() else {
-        return v;
-    };
-    rotate_vec_by_unit_quat(unit, v)
+    try_rotate_vec_by_quat(quat, v).unwrap_or(v)
 }
 
 #[cfg(feature = "math")]
 #[inline]
 #[must_use]
 fn rotate_vec_by_quat_conj(quat: ImuQuaternion, v: [f32; 3]) -> [f32; 3] {
-    rotate_vec_by_quat(quat.conjugate(), v)
+    try_rotate_vec_by_quat_conj(quat, v).unwrap_or(v)
 }
 
 /// Rotate body-frame gyro rates into world frame and extract vertical yaw rate (`+z` up).
@@ -422,6 +450,16 @@ mod tests {
         for (a, b) in omega_b.as_array().into_iter().zip(omega_rt.as_array()) {
             assert!((a - b).abs() < 1.0e-5, "a={a} b={b}");
         }
+
+        let zero_q = ImuQuaternion::from_components(
+            ImuQuaternionW::new(0.0),
+            ImuQuaternionX::new(0.0),
+            ImuQuaternionY::new(0.0),
+            ImuQuaternionZ::new(0.0),
+        );
+        assert!(accel_g.try_rotate_to_world(zero_q).is_none());
+        assert!(world_mps2.try_rotate_to_body(zero_q).is_none());
+        assert!(accel_g.try_rotate_to_world(q).is_some());
     }
 
     #[cfg(feature = "math")]

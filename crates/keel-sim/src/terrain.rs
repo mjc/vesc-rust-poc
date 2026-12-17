@@ -318,14 +318,15 @@ impl GradeProfile {
     }
 
     /// Sample elevation, slope angle, and curvature at signed arc-length `position`.
+    ///
+    /// Non-finite positions return a flat zero sample.
     #[must_use]
     pub fn sample(self, position: Distance) -> TrackSample {
+        if !position.is_finite() {
+            return TrackSample::FLAT;
+        }
         match self {
-            Self::Flat => TrackSample {
-                elevation: Distance::ZERO,
-                angle: Angle::ZERO,
-                curvature: Curvature::ZERO,
-            },
+            Self::Flat => TrackSample::FLAT,
             Self::Constant(grade) => sample_constant_grade(grade, position),
             Self::Ramped { grade, transition } => transition
                 .exit()
@@ -409,6 +410,13 @@ pub struct TrackSample {
 }
 
 impl TrackSample {
+    /// Flat level sample at zero elevation and curvature.
+    pub const FLAT: Self = Self {
+        elevation: Distance::ZERO,
+        angle: Angle::ZERO,
+        curvature: Curvature::ZERO,
+    };
+
     /// Return the track elevation at the sampled position.
     #[must_use]
     pub const fn elevation(self) -> Distance {
@@ -501,8 +509,13 @@ impl TerrainProfile {
     }
 
     /// Sample elevation, slope angle, and curvature at signed arc-length `position`.
+    ///
+    /// Non-finite positions return [`TrackSample::FLAT`].
     #[must_use]
     pub fn sample(self, position: Distance) -> TrackSample {
+        if !position.is_finite() {
+            return TrackSample::FLAT;
+        }
         let base = self.grade.sample(position);
         match self.feature {
             Some(feature) => superimpose_feature(base, feature, position),
@@ -577,7 +590,7 @@ fn superimpose_feature(
 ) -> TrackSample {
     let normalized =
         (position.as_meters() - feature.center().as_meters()) / feature.length().as_meters();
-    if normalized.abs() >= 0.5 {
+    if !normalized.is_finite() || normalized.abs() >= 0.5 {
         return base;
     }
     // cos^4 has continuous height, slope and curvature at both ends.

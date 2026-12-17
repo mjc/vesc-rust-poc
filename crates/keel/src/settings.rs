@@ -444,20 +444,19 @@ impl KeelSettings {
         self.max_voltage().as_volts()
     }
 
-    #[must_use]
-    pub(crate) const fn resistance_ohm(&self) -> f32 {
-        self.resistance().as_ohms()
-    }
-
-    /// Parse a wire equilibrium mode discriminant (`0 = Physical`, `1 = Integral`).
+    /// Parse a stored equilibrium mode discriminant.
     pub(crate) const fn parse_equilibrium_mode(
         raw: u8,
     ) -> Result<EquilibriumMode, ConfigParseError> {
-        match raw {
-            0 => Ok(EquilibriumMode::Physical),
-            1 => Ok(EquilibriumMode::Integral),
-            _ => Err(ConfigParseError::InvalidEquilibriumMode),
+        match keel_protocol::EquilibriumMode::from_wire_id(raw) {
+            Some(mode) => Ok(mode),
+            None => Err(ConfigParseError::InvalidEquilibriumMode),
         }
+    }
+
+    #[must_use]
+    pub(crate) const fn resistance_ohm(&self) -> f32 {
+        self.resistance().as_ohms()
     }
 
     /// Parse raw fields from stored (`KL02` or VESC Tool) representations.
@@ -478,19 +477,10 @@ impl KeelSettings {
 
     /// Parse a `KEEL\x02` app-data `0x0b` configuration write against the active settings.
     pub(crate) fn parse_app_data_edit(
-        eq: u8,
-        payload: &[u8],
+        mode: keel_protocol::EquilibriumMode,
+        decoded: keel_protocol::ConfigWritePayload,
         current: Self,
     ) -> Result<Self, ConfigParseError> {
-        if payload.len() != 49 {
-            return Err(ConfigParseError::InvalidLength);
-        }
-        let mode = Self::parse_equilibrium_mode(eq)?;
-        let decoded = super::wire::ConfigWritePayload::decode(payload)
-            .ok_or(ConfigParseError::InvalidLength)?;
-        if decoded.reserved_mode != 0 || decoded.reserved != [0; 2] {
-            return Err(ConfigParseError::NonZeroReserved);
-        }
         let board = BoardParams::parse(RawBoardParams {
             radius_m: decoded.radius_m,
             kt_nm_per_a: decoded.kt_nm_per_a,

@@ -35,21 +35,26 @@ pub enum AttitudeStep {
     Rejected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CentripetalState {
+    Uninitialized,
+    Active {
+        quaternion: [f32; 4],
+        last_speed_mps: f32,
+    },
+}
+
 /// Keel attitude estimator with centripetal and longitudinal acceleration compensation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CentripetalAttitude {
-    quaternion: [f32; 4],
-    initialized: bool,
-    last_speed_mps: f32,
+    state: CentripetalState,
     kp: f32,
 }
 
 impl Default for CentripetalAttitude {
     fn default() -> Self {
         Self {
-            quaternion: [1.0, 0.0, 0.0, 0.0],
-            initialized: false,
-            last_speed_mps: 0.0,
+            state: CentripetalState::Uninitialized,
             kp: 0.3,
         }
     }
@@ -111,11 +116,18 @@ impl CentripetalAttitude {
         if !self.update(gyro_rad_s, accel_g, speed_mps, dt_s, fw_quat) {
             return AttitudeStep::Rejected;
         }
+        let u = keel_up(self.quaternion());
+        let yz = u[1] * u[1] + u[2] * u[2];
+        let pitch_rate_rad_s = if yz <= 0.0 {
+            0.0
+        } else {
+            -(gyro_rad_s[1] * u[2] - gyro_rad_s[2] * u[1]) / crate::sqrt(yz)
+        };
         AttitudeStep::Updated(AttitudeEstimate {
-            pitch_rad: self.pitch_rad(),
-            roll_rad: self.roll_rad(),
-            vertical_mps2: self.vertical_mps2(accel_g),
-            pitch_rate_rad_s: self.pitch_rate_rad_s(gyro_rad_s),
+            pitch_rad: crate::asin(u[0].clamp(-1.0, 1.0)),
+            roll_rad: crate::atan2(u[1], u[2]),
+            vertical_mps2: KEEL_GRAVITY * (keel_dot(u, accel_g) - 1.0),
+            pitch_rate_rad_s,
         })
     }
 
@@ -127,9 +139,10 @@ impl CentripetalAttitude {
         if !speed_mps.is_finite() {
             return false;
         }
-        self.quaternion = q;
-        self.last_speed_mps = speed_mps;
-        self.initialized = true;
+        self.state = CentripetalState::Active {
+            quaternion: q,
+            last_speed_mps: speed_mps,
+        };
         true
     }
     /// Synchronize from typed firmware orientation and speed.
@@ -148,23 +161,33 @@ impl CentripetalAttitude {
     /// Whether a valid initial quaternion has been received.
     #[must_use]
     pub const fn is_initialized(&self) -> bool {
-        self.initialized
+        match self.state {
+            CentripetalState::Uninitialized => false,
+            CentripetalState::Active { .. } => true,
+        }
     }
     /// Current normalized quaternion.
     #[must_use]
     pub const fn quaternion(&self) -> [f32; 4] {
-        self.quaternion
+        match self.state {
+            CentripetalState::Uninitialized => [1.0, 0.0, 0.0, 0.0],
+            CentripetalState::Active { quaternion, .. } => quaternion,
+        }
     }
     /// Current orientation as a typed firmware quaternion.
     #[must_use]
     pub fn orientation(&self) -> ImuOrientation {
-        orientation_from_quaternion(self.quaternion)
+        orientation_from_quaternion(self.quaternion())
     }
     /// Configure the proportional correction gain.
     pub fn set_kp(&mut self, kp: f32) {
-        if kp.is_finite() && kp >= 0.0 {
-            self.kp = kp;
-        }
+        let _ = self.try_set_kp(kp);
+    }
+    /// Validate and configure the proportional correction gain.
+    pub fn try_set_kp(&mut self, kp: f32) -> Result<(), AhrsParameterError> {
+        validate_nonnegative(kp)?;
+        self.kp = kp;
+        Ok(())
     }
     /// Update from raw gyro (rad/s), acceleration (g), speed (m/s), elapsed seconds, and firmware quaternion.
     #[allow(
@@ -180,21 +203,27 @@ impl CentripetalAttitude {
         dt: f32,
         firmware_q: [f32; 4],
     ) -> bool {
-        if !self.initialized
-            || !gyro.iter().chain(accel_g.iter()).all(|v| v.is_finite())
+        if !gyro.iter().chain(accel_g.iter()).all(|v| v.is_finite())
             || !speed_mps.is_finite()
             || !dt.is_finite()
             || dt <= 0.0
             || dt > 0.02
         {
-            return self.sync(firmware_q, speed_mps);
+            return false;
         }
+        let (quaternion, last_speed_mps) = match &mut self.state {
+            CentripetalState::Uninitialized => return self.sync(firmware_q, speed_mps),
+            CentripetalState::Active {
+                quaternion,
+                last_speed_mps,
+            } => (quaternion, last_speed_mps),
+        };
         let gyro_norm = crate::sqrt(keel_dot(gyro, gyro));
         if speed_mps.abs() < 0.2
             && gyro_norm < 0.2
             && let Some(target) = keel_normalize(firmware_q)
         {
-            let [w, x, y, z] = self.quaternion;
+            let [w, x, y, z] = *quaternion;
             let [gx, gy, gz] = gyro;
             let integrated = [
                 w + 0.5 * dt * (-x * gx - y * gy - z * gz),
@@ -206,30 +235,28 @@ impl CentripetalAttitude {
             if !norm.is_finite() || norm <= 0.0 {
                 return false;
             }
-            self.quaternion = integrated.map(|v| v / norm);
+            let integrated = integrated.map(|v| v / norm);
             let blend = (self.kp * dt).clamp(0.0, 1.0);
-            let alignment: f32 = self.quaternion.iter().zip(target).map(|(a, b)| a * b).sum();
+            let alignment: f32 = integrated.iter().zip(target).map(|(a, b)| a * b).sum();
             let target = if alignment < 0.0 {
                 target.map(|v| -v)
             } else {
                 target
             };
-            let mixed = core::array::from_fn(|i| {
-                self.quaternion[i] + blend * (target[i] - self.quaternion[i])
-            });
+            let mixed =
+                core::array::from_fn(|i| integrated[i] + blend * (target[i] - integrated[i]));
             let norm = crate::sqrt(mixed.iter().map(|v| v * v).sum());
             if !norm.is_finite() || norm <= 0.0 {
                 return false;
             }
-            self.quaternion = mixed.map(|v| v / norm);
-            self.last_speed_mps = speed_mps;
+            *quaternion = mixed.map(|v| v / norm);
+            *last_speed_mps = speed_mps;
             return true;
         }
-        let u = keel_up(self.quaternion);
+        let u = keel_up(*quaternion);
         let yz = u[1] * u[1] + u[2] * u[2];
         let omega_z = keel_dot(gyro, u);
-        let dv_dt = ((speed_mps - self.last_speed_mps) / dt).clamp(-12.0, 12.0);
-        self.last_speed_mps = speed_mps;
+        let dv_dt = ((speed_mps - *last_speed_mps) / dt).clamp(-12.0, 12.0);
         let mut rates = gyro;
         if yz >= 0.01 {
             let inv_h = 1.0 / crate::sqrt(yz);
@@ -251,7 +278,7 @@ impl CentripetalAttitude {
                 }
             }
         }
-        let [w, x, y, z] = self.quaternion;
+        let [w, x, y, z] = *quaternion;
         let [gx, gy, gz] = rates;
         let next = [
             w + 0.5 * dt * (-x * gx - y * gy - z * gz),
@@ -263,7 +290,8 @@ impl CentripetalAttitude {
         if !norm.is_finite() || norm <= 0.0 {
             return false;
         }
-        self.quaternion = next.map(|v| v / norm);
+        *quaternion = next.map(|v| v / norm);
+        *last_speed_mps = speed_mps;
         true
     }
     /// Integrate one typed IMU sample.
@@ -306,7 +334,7 @@ impl CentripetalAttitude {
     /// Nose-down positive Keel pitch in radians.
     #[must_use]
     pub fn pitch_rad(&self) -> f32 {
-        crate::asin(keel_up(self.quaternion)[0].clamp(-1.0, 1.0))
+        crate::asin(keel_up(self.quaternion())[0].clamp(-1.0, 1.0))
     }
     /// Nose-down positive typed pitch angle.
     #[must_use]
@@ -316,7 +344,7 @@ impl CentripetalAttitude {
     /// Right-wing-down positive roll in radians.
     #[must_use]
     pub fn roll_rad(&self) -> f32 {
-        let u = keel_up(self.quaternion);
+        let u = keel_up(self.quaternion());
         crate::atan2(u[1], u[2])
     }
     /// Right-wing-down positive typed roll angle.
@@ -327,7 +355,7 @@ impl CentripetalAttitude {
     /// Exact Euler pitch derivative for raw body gyro in rad/s.
     #[must_use]
     pub fn pitch_rate_rad_s(&self, gyro: [f32; 3]) -> f32 {
-        let u = keel_up(self.quaternion);
+        let u = keel_up(self.quaternion());
         let yz = u[1] * u[1] + u[2] * u[2];
         if yz <= 0.0 {
             0.0
@@ -350,7 +378,7 @@ impl CentripetalAttitude {
     /// World vertical acceleration with gravity removed, in m/s².
     #[must_use]
     pub fn vertical_mps2(&self, accel_g: [f32; 3]) -> f32 {
-        KEEL_GRAVITY * (keel_dot(keel_up(self.quaternion), accel_g) - 1.0)
+        KEEL_GRAVITY * (keel_dot(keel_up(self.quaternion()), accel_g) - 1.0)
     }
     /// World vertical acceleration with gravity removed.
     #[must_use]
@@ -405,6 +433,35 @@ mod centripetal_tests {
             [1.0, 0.0, 0.0, 0.0],
         );
         assert_eq!(rejected, AttitudeStep::Rejected);
+    }
+
+    #[test]
+    fn bad_dt_preserves_state_and_returns_false_and_try_set_kp_validates() {
+        let mut attitude = CentripetalAttitude::default();
+        assert_eq!(
+            attitude.try_set_kp(f32::NAN),
+            Err(super::AhrsParameterError::NonFinite)
+        );
+        assert_eq!(
+            attitude.try_set_kp(-0.1),
+            Err(super::AhrsParameterError::Negative)
+        );
+        assert_eq!(attitude.try_set_kp(0.5), Ok(()));
+
+        let synced = quat(12.0_f32.to_radians(), -8.0_f32.to_radians(), 0.1);
+        assert!(attitude.sync(synced, 2.5));
+        let expected_q = attitude.quaternion();
+        for bad_dt in [0.0, -0.01, 0.03, f32::NAN, f32::INFINITY] {
+            assert!(!attitude.update(
+                [0.2, 0.3, -0.1],
+                [0.0, 0.0, 1.0],
+                3.0,
+                bad_dt,
+                [1.0, 0.0, 0.0, 0.0],
+            ));
+            assert_eq!(attitude.quaternion(), expected_q);
+            assert!(attitude.is_initialized());
+        }
     }
 
     fn quat(pitch: f32, roll: f32, yaw: f32) -> [f32; 4] {
@@ -719,6 +776,16 @@ impl AxisMahony {
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
+        let gyro_axes = sample.angular_rate().map_axes(|roll, pitch, yaw| {
+            [
+                roll.angular_velocity().as_radians_per_second(),
+                pitch.angular_velocity().as_radians_per_second(),
+                yaw.angular_velocity().as_radians_per_second(),
+            ]
+        });
+        if !gyro_axes.into_iter().all(f32::is_finite) {
+            return;
+        }
         let gyro = self.gyro_with_accel_correction(
             sample.angular_rate(),
             sample.acceleration(),
@@ -832,6 +899,13 @@ impl AxisMahony {
         smoothing: Ratio,
         falloff: f32,
     ) -> f32 {
+        if !magnitude.as_g().is_finite()
+            || !smoothing.as_ratio().is_finite()
+            || !falloff.is_finite()
+            || falloff < 0.0
+        {
+            return 0.0;
+        }
         self.accel_magnitude =
             self.accel_magnitude * smoothing.complement() + magnitude * smoothing;
         (1.0 - falloff * crate::sqrt((self.accel_magnitude.as_g() - 1.0).abs())).max(0.0)
@@ -967,6 +1041,9 @@ impl Ahrs {
             sample.angular_rate().pitch().as_radians_per_second(),
             sample.angular_rate().yaw().as_radians_per_second(),
         );
+        if !gx.is_finite() || !gy.is_finite() || !gz.is_finite() {
+            return self.orientation();
+        }
         let (q0, q1, q2, q3) = (
             self.quaternion[0],
             self.quaternion[1],
@@ -1090,6 +1167,9 @@ impl Madgwick {
             sample.angular_rate().pitch().as_radians_per_second(),
             sample.angular_rate().yaw().as_radians_per_second(),
         );
+        if !gx.is_finite() || !gy.is_finite() || !gz.is_finite() {
+            return self.orientation();
+        }
         let (q0, q1, q2, q3) = (
             self.quaternion[0],
             self.quaternion[1],

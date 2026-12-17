@@ -313,8 +313,11 @@ fn build_package_bytes(
             descriptor
         }
         None => format!(
-            "import QtQuick 2.15\n\nItem {{\n    property string pkgName: \"{}\"\n    property string pkgDescriptionMd: \"README.md\"\n    property string pkgLisp: \"code.lisp\"\n    property string pkgQml: \"{qml_path}\"\n    property bool pkgQmlIsFullscreen: {}\n    property string pkgOutput: \"{artifact_name}.vescpkg\"\n}}\n",
-            package.display_name, package.qml_fullscreen,
+            "import QtQuick 2.15\n\nItem {{\n    property string pkgName: \"{}\"\n    property string pkgDescriptionMd: \"README.md\"\n    property string pkgLisp: \"code.lisp\"\n    property string pkgQml: \"{}\"\n    property bool pkgQmlIsFullscreen: {}\n    property string pkgOutput: \"{}.vescpkg\"\n}}\n",
+            qml_escape_string(&package.display_name),
+            qml_escape_string(qml_path),
+            package.qml_fullscreen,
+            qml_escape_string(artifact_name),
         ),
     };
     validate_descriptor_fullscreen(&descriptor, package.qml_fullscreen)?;
@@ -334,6 +337,26 @@ fn build_package_bytes(
         },
     )
     .map_err(BuildError::from)
+}
+
+fn qml_escape_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => {
+                use std::fmt::Write as _;
+                let code = u32::from(ch);
+                let _ = write!(out, "\\u{code:04x}");
+            }
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 fn validate_descriptor_artifacts(

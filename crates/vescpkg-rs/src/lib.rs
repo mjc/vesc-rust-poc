@@ -666,8 +666,8 @@ pub mod thread;
 pub use advanced_foc::{AdvancedFoc, AdvancedFocError};
 pub use commands::{CommandError, CommandReplyHandler, CommandReplyLease, Commands};
 pub use gpio::{
-    AnalogGpioLease, AnalogPin, DigitalGpioLease, DigitalOutputLevel, DigitalPin, Gpio, GpioError,
-    GpioMode, Input, Output, Unconfigured,
+    AnalogGpioLease, AnalogPin, DigitalGpioLease, DigitalInputMode, DigitalOutputLevel,
+    DigitalOutputMode, DigitalPin, Gpio, GpioError, GpioMode, Input, Output, Unconfigured,
 };
 pub use pwm::{
     PwmCallback, PwmCallbackError, PwmCallbackHandler, PwmCallbackLease, TypedPwmCallbackLease,

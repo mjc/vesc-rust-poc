@@ -346,8 +346,13 @@ fn dma_buffer_rolls_back_failed_setup_and_retains_storage_until_safe_teardown() 
     assert!(!buffer.storage.is_empty());
     assert!(!buffer.teardown(|| false));
     assert!(!buffer.storage.is_empty());
+    assert!(!buffer.setup(9, |_| panic!("setup must not run while stopped"), || {}));
     assert!(buffer.teardown(|| true));
     assert!(buffer.storage.is_empty());
+
+    assert!(buffer.setup(9, |_| true, || {}));
+    assert!(!buffer.setup(9, |_| panic!("setup must not run while running"), || {}));
+    assert!(buffer.teardown(|| true));
 }
 
 static WS2812_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

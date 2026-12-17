@@ -50,18 +50,31 @@ fn handler_at_offset(offset: usize) -> ExtensionHandler {
     unsafe { core::mem::transmute(offset) }
 }
 
+#[derive(Clone, Copy)]
+enum RegistrationMode {
+    Accept,
+    Reject,
+}
+
 #[rstest]
-#[case::firmware_reject(crate::extension_name!("ext-rust-reject"), "reject", 1_usize)]
-#[case::success(crate::extension_name!("ext-rust-ok"), "accept", 1_usize)]
+#[case::firmware_reject(
+    crate::extension_name!("ext-rust-reject"),
+    RegistrationMode::Reject,
+    1_usize
+)]
+#[case::success(
+    crate::extension_name!("ext-rust-ok"),
+    RegistrationMode::Accept,
+    1_usize
+)]
 fn register_extension_reports_outcome(
     #[case] name: crate::ExtensionName,
-    #[case] mode: &'static str,
+    #[case] mode: RegistrationMode,
     #[case] expected_add_calls: usize,
 ) {
-    let bindings = if mode == "reject" {
-        FakeBindings::rejecting()
-    } else {
-        FakeBindings::new()
+    let bindings = match mode {
+        RegistrationMode::Reject => FakeBindings::rejecting(),
+        RegistrationMode::Accept => FakeBindings::new(),
     };
     let lifecycle = PackageLifecycle::new(&bindings);
     let descriptor = ExtensionDescriptor::from_handler(name, stub_handler);
@@ -69,29 +82,50 @@ fn register_extension_reports_outcome(
     let result = lifecycle.register_extension(descriptor);
 
     match mode {
-        "reject" => assert_eq!(result, Err(ExtensionRegistrationError::FirmwareRejected)),
-        "accept" => assert_eq!(result, Ok(())),
-        other => panic!("unexpected mode: {other}"),
+        RegistrationMode::Reject => {
+            assert_eq!(result, Err(ExtensionRegistrationError::FirmwareRejected));
+        }
+        RegistrationMode::Accept => assert_eq!(result, Ok(())),
     }
     assert_eq!(bindings.add_calls.get(), expected_add_calls);
 }
 
 #[rstest]
-#[case::resolve_handler_offset(crate::extension_name!("ext-test"), 0x31_usize, 0x2000_u32, "accept", true, 0x2031_usize)]
-#[case::preserve_loaded_handler(crate::extension_name!("ext-loaded"), 0x2031_usize, 0x2000_u32, "accept", true, 0x2031_usize)]
-#[case::firmware_reject(crate::extension_name!("ext-c-probe-v12"), 0_usize, 0x2000_u32, "reject", false, 0_usize)]
+#[case::resolve_handler_offset(
+    crate::extension_name!("ext-test"),
+    0x31_usize,
+    0x2000_u32,
+    RegistrationMode::Accept,
+    true,
+    0x2031_usize
+)]
+#[case::preserve_loaded_handler(
+    crate::extension_name!("ext-loaded"),
+    0x2031_usize,
+    0x2000_u32,
+    RegistrationMode::Accept,
+    true,
+    0x2031_usize
+)]
+#[case::firmware_reject(
+    crate::extension_name!("ext-c-probe-v12"),
+    0_usize,
+    0x2000_u32,
+    RegistrationMode::Reject,
+    false,
+    0_usize
+)]
 fn register_extension_from_image_reports_outcome(
     #[case] name: crate::ExtensionName,
     #[case] handler_address: usize,
     #[case] base_addr: u32,
-    #[case] mode: &'static str,
+    #[case] mode: RegistrationMode,
     #[case] check_registered_pointers: bool,
     #[case] expected_last_handler: usize,
 ) {
-    let bindings = if mode == "reject" {
-        FakeBindings::rejecting()
-    } else {
-        FakeBindings::new()
+    let bindings = match mode {
+        RegistrationMode::Reject => FakeBindings::rejecting(),
+        RegistrationMode::Accept => FakeBindings::new(),
     };
     let lifecycle = PackageLifecycle::new(&bindings);
     let handler = if handler_address == 0 {
@@ -111,16 +145,15 @@ fn register_extension_from_image_reports_outcome(
     let result = unsafe { lifecycle.register_extension_from_image(image, descriptor) };
 
     match mode {
-        "accept" => assert_eq!(result, Ok(())),
-        "reject" => assert_eq!(result, Err(ExtensionRegistrationError::FirmwareRejected)),
-        other => panic!("unexpected mode: {other}"),
+        RegistrationMode::Accept => assert_eq!(result, Ok(())),
+        RegistrationMode::Reject => {
+            assert_eq!(result, Err(ExtensionRegistrationError::FirmwareRejected));
+            assert_eq!(bindings.add_calls.get(), 1);
+        }
     }
     if check_registered_pointers {
         assert_eq!(bindings.last_name.get(), name.as_cstr().as_ptr() as usize);
         assert_eq!(bindings.last_handler.get(), expected_last_handler);
-    }
-    if mode == "reject" {
-        assert_eq!(bindings.add_calls.get(), 1);
     }
 }
 

@@ -1217,3 +1217,192 @@ fn duty_is_reported_only_after_fault_traction_and_voltage_vetoes() {
         Err(RollingLimit::Duty)
     ));
 }
+
+#[test]
+fn supply_limit_with_params_handles_one_sided_bounds_and_zero_charge() {
+    let supply = supply(RawSupply {
+        discharge: Current::from_amps(18.0),
+        charge: Current::ZERO,
+        resistance: Resistance::from_ohms(0.04),
+    });
+    let one_sided = Bounds::parse(-10.0, 0.0).unwrap();
+    let params = crate::ride::BoardParams::pint();
+
+    assert_eq!(
+        supply.limit_with_params(one_sided, 57.0, 20.0, params),
+        None
+    );
+    for omega in [0.0, -20.0] {
+        let limited = supply
+            .limit_with_params(one_sided, 57.0, omega, params)
+            .expect("discharge/zero-emf direction remains feasible");
+        assert!(limited.low() < limited.high());
+        assert!((limited.high() - 0.0).abs() < f32::EPSILON);
+    }
+}
+
+#[test]
+fn handtest_expire_preserves_custom_board_params() {
+    use crate::ride::{BoardParams, EquilibriumMode, RawBoardParams};
+
+    let params = BoardParams::parse(RawBoardParams {
+        mode: EquilibriumMode::Integral,
+        posture_gain_deg_per_grade: 12.0,
+        radius_m: 0.15,
+        kt_nm_per_a: 0.72,
+        mass_kg: 95.0,
+        ..BoardParams::pint().to_raw()
+    })
+    .expect("valid board params");
+    let mut handtest = Handtest::with_params(params);
+    let mut f = frame();
+    f.sample.pitch = Angle::ZERO;
+    f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(20));
+    assert_eq!(
+        handtest.tick(f, f.acquired, Current::ZERO),
+        Decision::Waiting
+    );
+    assert_eq!(
+        handtest.expire(f.acquired.wrapping_add(TickDuration::from_ticks(31))),
+        Some(Stop::Timing)
+    );
+    assert_eq!(handtest.controller.params(), params);
+    assert_eq!(handtest.controller.mode(), EquilibriumMode::Integral);
+}
+
+#[test]
+fn unloaded_safe_rejects_open_thermistor_and_boundary_readings_and_low_duty_envelope_assesses() {
+    let env = envelope(RawEnvelope {
+        drive: Current::from_amps(25.0),
+        brake: Current::from_amps(15.0),
+        min_voltage: Voltage::from_volts(48.0),
+        max_voltage: Voltage::from_volts(65.0),
+        max_motor_temp: Temperature::from_degrees_celsius(80.0),
+        max_fet_temp: Temperature::from_degrees_celsius(70.0),
+        max_abs_duty: 0.04,
+    });
+    let base = RawElectrical {
+        volts: Voltage::from_volts(56.0),
+        motor_temp: Temperature::from_degrees_celsius(25.0),
+        fet_temp: Temperature::from_degrees_celsius(30.0),
+        duty: 0.01,
+        traction: true,
+        firmware_fault: false,
+    };
+    assert!(env.unloaded_safe(electrical(base)));
+
+    for bad in [
+        RawElectrical {
+            motor_temp: Temperature::from_degrees_celsius(-100.0),
+            ..base
+        },
+        RawElectrical {
+            fet_temp: Temperature::from_degrees_celsius(-100.0),
+            ..base
+        },
+        RawElectrical {
+            motor_temp: Temperature::from_degrees_celsius(80.0),
+            ..base
+        },
+        RawElectrical {
+            fet_temp: Temperature::from_degrees_celsius(70.0),
+            ..base
+        },
+        RawElectrical {
+            volts: Voltage::from_volts(48.0),
+            ..base
+        },
+        RawElectrical {
+            volts: Voltage::from_volts(65.0),
+            ..base
+        },
+        RawElectrical { duty: 0.04, ..base },
+    ] {
+        assert!(!env.unloaded_safe(electrical(bad)));
+    }
+
+    let sup = supply(RawSupply {
+        discharge: Current::from_amps(20.0),
+        charge: Current::from_amps(5.0),
+        resistance: Resistance::from_ohms(0.04),
+    });
+    let params = crate::ride::BoardParams::pint();
+    let speed = Speed::from_meters_per_second(1.0);
+    let (_, strict_margin) = env
+        .assess_rolling(electrical(base), sup, speed, params)
+        .expect("max_abs_duty = 0.04 should assess cleanly");
+    assert!(strict_margin.as_ratio() > 0.0);
+
+    let (_, margin_with_brake, brake_margin) = env
+        .assess_rolling_with_brake_margin(electrical(base), sup, speed, params)
+        .expect("brake margin assessment should succeed");
+    assert_eq!(brake_margin, BrakeMargin::Full);
+    assert!((margin_with_brake.as_ratio() - strict_margin.as_ratio()).abs() < f32::EPSILON);
+
+    let at_ceiling = electrical(RawElectrical { duty: 0.04, ..base });
+    assert_eq!(
+        env.assess_rolling(at_ceiling, sup, speed, params).err(),
+        Some(RollingLimit::Duty)
+    );
+    let (_, ride_margin, _) = env
+        .assess_rolling_for_ride(at_ceiling, sup, speed, params)
+        .expect("ride mode warns without duty cutoff");
+    assert_eq!(ride_margin, Ratio::ZERO);
+}
+
+#[test]
+fn rolling_limit_names_match_all_eighteen_variants() {
+    let cases: &[(RollingLimit, &[u8])] = &[
+        (RollingLimit::Invalid, b"invalid"),
+        (RollingLimit::Firmware, b"firmware"),
+        (RollingLimit::OutputDisabled, b"output_disabled"),
+        (RollingLimit::Calibration, b"calibration"),
+        (RollingLimit::ImuInitializing, b"imu_initializing"),
+        (RollingLimit::Traction, b"traction"),
+        (RollingLimit::UnderVoltage, b"under_voltage"),
+        (RollingLimit::OverVoltage, b"over_voltage"),
+        (RollingLimit::MotorTemperature, b"motor_temp"),
+        (RollingLimit::FetTemperature, b"fet_temp"),
+        (RollingLimit::Supply, b"supply"),
+        (RollingLimit::Bounds, b"bounds"),
+        (RollingLimit::RequestedCurrent, b"requested_current"),
+        (RollingLimit::HandtestCurrent, b"handtest_current"),
+        (RollingLimit::BrakeAuthority, b"brake_authority"),
+        (RollingLimit::Bms, b"bms"),
+        (RollingLimit::Unloaded, b"unloaded"),
+        (RollingLimit::Duty, b"duty"),
+    ];
+    assert_eq!(cases.len(), 18);
+    for &(limit, expected) in cases {
+        assert_eq!(limit.name(), expected);
+    }
+}
+
+#[test]
+fn rolling_expire_uses_glitch_budget_when_engaged_and_clears_pitch_target_when_unloaded() {
+    let (mut runtime, f) = rolling_engaged();
+    assert!(runtime.pitch_target().is_some());
+    assert_eq!(
+        runtime.expire(f.acquired.wrapping_add(TickDuration::from_ticks(50))),
+        None
+    );
+    assert_eq!(
+        runtime.expire(f.acquired.wrapping_add(TickDuration::from_ticks(100))),
+        None
+    );
+    assert_eq!(
+        runtime.expire(f.acquired.wrapping_add(TickDuration::from_ticks(101))),
+        Some(Stop::Timing)
+    );
+    assert_eq!(runtime.pitch_target(), None);
+
+    let (mut runtime, mut f) = rolling_engaged();
+    f.protection = Protection::Unloaded;
+    f.sample.dt = VescSeconds::from_seconds(0.001);
+    f.acquired = f.acquired.wrapping_add(TickDuration::from_ticks(10));
+    assert_eq!(
+        runtime.tick(f, f.acquired, Ratio::ZERO),
+        Decision::Request(Current::ZERO)
+    );
+    assert_eq!(runtime.pitch_target(), None);
+}

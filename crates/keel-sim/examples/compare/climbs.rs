@@ -9,19 +9,19 @@ use keel_sim::{
 
 use super::{CRUISE, Case, DT, Exit, Experiment, KT, LIMIT, Mode};
 #[derive(Clone, Copy, Debug)]
-struct Trim {
-    mode: Mode,
+struct Trim<'a> {
+    mode: Mode<'a>,
     pitch: f64,
     lean: f64,
     ankle: f64,
     iq: f64,
 }
 
-impl Trim {
+impl<'a> Trim<'a> {
     // At constant speed the motor supplies the gravity load at the rim.
     // Invert only the steady *measured* response to find the deck angle.
     // Reject a missing or discontinuous root rather than assuming one.
-    fn solve(case: Case, mode: Mode, plant: Plant) -> Option<Self> {
+    fn solve(case: Case, mode: Mode<'a>, plant: Plant) -> Option<Self> {
         let grade = plant.terrain().grade().nominal_grade();
         let torque = plant.total_mass().as_kilograms()
             * GRAVITY.as_meters_per_second_squared()
@@ -330,7 +330,7 @@ fn compare<const R: usize>(case: Case, plant: Plant, trim: Trim, prefix: &str) {
 }
 
 pub(super) fn report(paired: bool) {
-    let controllers: &[(Mode, &str)] = if paired {
+    let controllers: &[(Mode<'_>, &str)] = if paired {
         &[
             (Mode::Predictive, "Predictive,"),
             (Mode::Coupled, "Coupled,"),

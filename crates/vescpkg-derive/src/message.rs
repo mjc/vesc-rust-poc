@@ -30,7 +30,7 @@ impl MessageContainerIr {
                 continue;
             }
             attr.parse_nested_meta(|meta| {
-                let key = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
+                let key = meta.path.get_ident().map(ToString::to_string).ok_or_else(|| syn::Error::new(meta.path.span(), "attribute name must be an identifier"))?;
                 if !seen.insert(key.clone()) {
                     return Err(syn::Error::new(meta.path.span(), format!("duplicate `{key}` attribute")));
                 }
@@ -324,7 +324,7 @@ fn expand_enum(
             &format!("__VescMessage{enum_name}{variant_name}{index}"),
             Span::mixed_site(),
         );
-        let (helper_data, encode_pattern, decode_construct, field_len) = match &variant.fields {
+        let (_helper_data, _encode_pattern, _decode_construct, field_len) = match &variant.fields {
             Fields::Unit => (
                 quote!(struct #helper_name;),
                 quote!(Self::#variant_name),
@@ -361,18 +361,7 @@ fn expand_enum(
                     .first()
                     .ok_or_else(|| syn::Error::new(variant.span(), "expected one tuple field"))?;
                 let ty = &field.ty;
-                if WirePrim::from_type(ty).is_none()
-                    && matches!(ty, Type::Path(path) if path.qself.is_none())
-                    && FieldAttrs::parse(&field.attrs).is_ok_and(|attrs| {
-                        attrs.nested
-                            || (attrs.wire.is_none()
-                                && attrs.scale.is_none()
-                                && !attrs.float32_auto
-                                && attrs.encode.is_none()
-                                && attrs.decode.is_none()
-                                && attrs.try_decode.is_none())
-                    })
-                {
+                if is_direct_nested_tuple(ty, &field.attrs) {
                     (
                         quote!(),
                         quote!(Self::#variant_name(__vesc_value)),
@@ -449,10 +438,10 @@ fn expand_enum(
             }
             Fields::Unnamed(fields)
                 if fields.unnamed.len() == 1
-                    && fields.unnamed.first().is_some_and(|field| {
-                        WirePrim::from_type(&field.ty).is_none()
-                            && matches!(&field.ty, Type::Path(path) if path.qself.is_none())
-                    }) =>
+                    && fields
+                        .unnamed
+                        .first()
+                        .is_some_and(|field| is_direct_nested_tuple(&field.ty, &field.attrs)) =>
             {
                 quote! { let _ = __vesc_value.encode(__vesc_rest)?; }
             }
@@ -469,10 +458,10 @@ fn expand_enum(
             Fields::Unit => quote!(::core::option::Option::Some(Self::#variant_name)),
             Fields::Unnamed(fields)
                 if fields.unnamed.len() == 1
-                    && fields.unnamed.first().is_some_and(|field| {
-                        WirePrim::from_type(&field.ty).is_none()
-                            && matches!(&field.ty, Type::Path(path) if path.qself.is_none())
-                    }) =>
+                    && fields
+                        .unnamed
+                        .first()
+                        .is_some_and(|field| is_direct_nested_tuple(&field.ty, &field.attrs)) =>
             {
                 let field = fields
                     .unnamed
@@ -487,7 +476,6 @@ fn expand_enum(
         };
         let allow_trailing = container.allow_trailing;
         decode_arms.push(quote! { if __vesc_rest.get(..#tag_size) == Some(&[#(#tag_bytes),*][..]) { let __vesc_variant_rest = __vesc_rest.get(#tag_size..)?; let __vesc_len = #field_len; if __vesc_variant_rest.len() >= __vesc_len && (#allow_trailing || __vesc_variant_rest.len() == __vesc_len) { let __vesc_payload_bytes = __vesc_variant_rest.get(..__vesc_len)?; return #nested_decode; } } });
-        let _ = (helper_data, encode_pattern, decode_construct);
     }
     let max_len = lengths
         .into_iter()
@@ -505,6 +493,26 @@ fn expand_enum(
         /// Decode a tagged variant from bytes.
         #[must_use] pub fn decode(__vesc_bytes: &[u8]) -> ::core::option::Option<Self> { #prefix_check let __vesc_rest = __vesc_rest; #(#decode_arms)* ::core::option::Option::None }
     } })
+}
+
+fn is_direct_nested_tuple(ty: &Type, attrs: &[Attribute]) -> bool {
+    let is_simple_path = match ty {
+        Type::Path(path) => path.qself.is_none(),
+        _ => false,
+    };
+    if WirePrim::from_type(ty).is_some() || !is_simple_path {
+        return false;
+    }
+    FieldAttrs::parse(attrs).is_ok_and(|attrs| {
+        attrs.nested
+            || (attrs.wire.is_none()
+                && attrs.scale.is_none()
+                && attrs.offset.is_none()
+                && !attrs.float32_auto
+                && attrs.encode.is_none()
+                && attrs.decode.is_none()
+                && attrs.try_decode.is_none())
+    })
 }
 
 fn plan_field(field: &Field) -> Result<MessageFieldIr<'_>> {

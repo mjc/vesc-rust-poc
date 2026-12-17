@@ -717,7 +717,11 @@ fn reduced_voltage_or_thermal_margin_vetoes_braking_without_a_retry() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+#[expect(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    reason = "the simulation keeps its complete output and motion trace in one scenario"
+)]
 fn simulated_free_spin_braking_slows_the_wheel_without_a_release_gap() {
     use keel_sim::units::{Current as SimCurrent, Seconds};
     use keel_sim::{CurrentAuthority, Drive, FiniteCurrent, MotorLag, TimeStep};

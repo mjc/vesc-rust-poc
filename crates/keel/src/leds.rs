@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::control::ArmedMode;
 use vescpkg_rs::Ratio;
 use vescpkg_rs::stm32::ws2812::{OutputDrive, OutputPin, Ws2812Strip, encode_byte};
 
@@ -41,6 +42,7 @@ const DATA_PULSES: usize = LED_COUNT.saturating_mul(24);
 const MAX_PULSES: usize = DATA_PULSES.saturating_add(1);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(test)]
 pub(crate) enum LedActivity {
     Disarmed {
         footpads: FootpadState,
@@ -56,10 +58,57 @@ pub(crate) enum LedActivity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct StatusLedSnapshot {
-    pub(crate) activity: LedActivity,
-    pub(crate) fault: bool,
-    pub(crate) battery_fraction: Ratio,
+pub(crate) enum StatusLedSnapshot {
+    Fault,
+    Disarmed {
+        footpads: FootpadState,
+        battery: Ratio,
+    },
+    ArmedIdle {
+        footpads: FootpadState,
+        battery: Ratio,
+    },
+    DrivingWarning,
+    DrivingNormal {
+        mode: ArmedMode,
+        footpads: FootpadState,
+    },
+}
+
+impl StatusLedSnapshot {
+    #[cfg(test)]
+    pub(crate) const fn from_activity(activity: LedActivity, fault: bool, battery: Ratio) -> Self {
+        if fault {
+            return Self::Fault;
+        }
+        match activity {
+            LedActivity::Disarmed { footpads } => Self::Disarmed { footpads, battery },
+            LedActivity::ArmedIdle { footpads } => Self::ArmedIdle { footpads, battery },
+            LedActivity::Driving { warning: true, .. } => Self::DrivingWarning,
+            LedActivity::Driving {
+                ride_mode,
+                warning: false,
+                footpads,
+            } => Self::DrivingNormal {
+                mode: if ride_mode {
+                    ArmedMode::Ride
+                } else {
+                    ArmedMode::Handtest
+                },
+                footpads,
+            },
+        }
+    }
+
+    const fn is_fault(self) -> bool {
+        match self {
+            Self::Fault => true,
+            Self::Disarmed { .. }
+            | Self::ArmedIdle { .. }
+            | Self::DrivingWarning
+            | Self::DrivingNormal { .. } => false,
+        }
+    }
 }
 
 const OFF: [u8; 3] = [0, 0, 0];
@@ -73,8 +122,8 @@ struct FootpadFade {
 }
 
 impl FootpadFade {
-    fn update(&mut self, activity: LedActivity, fault: bool, now: vescpkg_rs::SystemInstant) {
-        if fault {
+    fn update(&mut self, snapshot: StatusLedSnapshot, now: vescpkg_rs::SystemInstant) {
+        if snapshot.is_fault() {
             self.left = 0.0;
             self.right = 0.0;
             self.last_update = Some(now);
@@ -85,21 +134,29 @@ impl FootpadFade {
             .and_then(|previous| now.checked_duration_since(previous))
             .map_or(0.0, |duration| duration.as_vesc_seconds().as_seconds());
         self.last_update = Some(now);
-        let targets = footpad_targets(activity);
+        let targets = footpad_targets(snapshot);
         self.left = rate_limit(self.left, if targets.0 { 1.0 } else { 0.0 }, dt);
         self.right = rate_limit(self.right, if targets.1 { 1.0 } else { 0.0 }, dt);
     }
 }
 
-fn footpad_targets(activity: LedActivity) -> (bool, bool) {
-    let state = match activity {
-        LedActivity::Disarmed { footpads } | LedActivity::ArmedIdle { footpads } => footpads,
-        LedActivity::Driving {
-            ride_mode: true,
+fn footpad_targets(snapshot: StatusLedSnapshot) -> (bool, bool) {
+    let state = match snapshot {
+        StatusLedSnapshot::Disarmed { footpads, .. }
+        | StatusLedSnapshot::ArmedIdle { footpads, .. } => footpads,
+        StatusLedSnapshot::DrivingNormal {
+            mode: ArmedMode::Ride,
             footpads,
-            warning: false,
-        } if matches!(footpads, FootpadState::Left | FootpadState::Right) => footpads,
-        LedActivity::Driving { .. } => FootpadState::None,
+        } => match footpads {
+            FootpadState::Left | FootpadState::Right => footpads,
+            FootpadState::None | FootpadState::Both => FootpadState::None,
+        },
+        StatusLedSnapshot::Fault
+        | StatusLedSnapshot::DrivingWarning
+        | StatusLedSnapshot::DrivingNormal {
+            mode: ArmedMode::Handtest,
+            ..
+        } => FootpadState::None,
     };
     (
         state.bits() & FootpadState::Left.bits() != 0,
@@ -118,10 +175,10 @@ fn rate_limit(current: f32, target: f32, elapsed_seconds: f32) -> f32 {
 
 #[cfg(test)]
 pub(crate) fn encode_status_bar(snapshot: StatusLedSnapshot, out: &mut [[u8; 3]; LED_COUNT]) {
-    let (left, right) = if snapshot.fault {
+    let (left, right) = if snapshot.is_fault() {
         (false, false)
     } else {
-        footpad_targets(snapshot.activity)
+        footpad_targets(snapshot)
     };
     let levels = (if left { 1.0 } else { 0.0 }, if right { 1.0 } else { 0.0 });
     encode_status_bar_with_levels(snapshot, levels, out);
@@ -133,20 +190,20 @@ fn encode_status_bar_with_levels(
     out: &mut [[u8; 3]; LED_COUNT],
 ) {
     out.fill(OFF);
-    if snapshot.fault {
-        out.fill([255, 0, 0]);
-        return;
-    }
-    match snapshot.activity {
-        LedActivity::Disarmed { .. } => {
-            let (lit, soc_color) = battery_soc_pixels(snapshot.battery_fraction);
+    match snapshot {
+        StatusLedSnapshot::Fault => {
+            out.fill([255, 0, 0]);
+            return;
+        }
+        StatusLedSnapshot::Disarmed { battery, .. } => {
+            let (lit, soc_color) = battery_soc_pixels(battery);
             for pixel in out.iter_mut().take(lit) {
                 let [r, g, b] = soc_color;
                 *pixel = [r / 4, g / 4, b / 4];
             }
         }
-        LedActivity::ArmedIdle { .. } => {
-            let (lit, soc_color) = battery_soc_pixels(snapshot.battery_fraction);
+        StatusLedSnapshot::ArmedIdle { battery, .. } => {
+            let (lit, soc_color) = battery_soc_pixels(battery);
             let half = LED_COUNT / 2;
             for (index, pixel) in out.iter_mut().enumerate() {
                 if index >= half.saturating_sub(lit / 2)
@@ -156,27 +213,23 @@ fn encode_status_bar_with_levels(
                 }
             }
         }
-        LedActivity::Driving { warning: true, .. } => out.fill([255, 72, 0]),
-        LedActivity::Driving {
-            warning: false,
-            ride_mode,
-            ..
-        } => {
+        StatusLedSnapshot::DrivingWarning => out.fill([255, 72, 0]),
+        StatusLedSnapshot::DrivingNormal { mode, .. } => {
             // Low-current mint indicator; ride mode slightly shifts the hue.
-            out.fill(if ride_mode {
+            out.fill(if mode == ArmedMode::Ride {
                 [42, 89, 65]
             } else {
                 [48, 80, 64]
             });
         }
     }
-    let overlay_allowed = matches!(
-        snapshot.activity,
-        LedActivity::Disarmed { .. }
-            | LedActivity::ArmedIdle { .. }
-            | LedActivity::Driving { warning: false, .. }
-    );
-    if !snapshot.fault && overlay_allowed && (sensor_levels.0 > 0.0 || sensor_levels.1 > 0.0) {
+    let overlay_allowed = match snapshot {
+        StatusLedSnapshot::Disarmed { .. }
+        | StatusLedSnapshot::ArmedIdle { .. }
+        | StatusLedSnapshot::DrivingNormal { .. } => true,
+        StatusLedSnapshot::Fault | StatusLedSnapshot::DrivingWarning => false,
+    };
+    if overlay_allowed && (sensor_levels.0 > 0.0 || sensor_levels.1 > 0.0) {
         let blend = sensor_levels.0.max(sensor_levels.1);
         for (index, pixel) in out.iter_mut().enumerate() {
             let (level, inner) = if index < LED_COUNT / 2 {
@@ -203,6 +256,7 @@ fn scale_color(color: [u8; 3], brightness: f32) -> [u8; 3] {
 fn blend_color(base: [u8; 3], overlay: [u8; 3], blend: f32) -> [u8; 3] {
     let [base_red, base_green, base_blue] = base;
     let [overlay_red, overlay_green, overlay_blue] = overlay;
+    let blend = blend.clamp(0.0, 1.0);
     [
         blend_channel(base_red, overlay_red, blend),
         blend_channel(base_green, overlay_green, blend),
@@ -211,6 +265,7 @@ fn blend_color(base: [u8; 3], overlay: [u8; 3], blend: f32) -> [u8; 3] {
 }
 
 fn blend_channel(base: u8, overlay: u8, blend: f32) -> u8 {
+    let blend = blend.clamp(0.0, 1.0);
     let base = f32::from(base);
     let overlay = f32::from(overlay);
     vesc_protocol::buffer::saturating_trunc_f32_to_u8(overlay * blend + base * (1.0 - blend))
@@ -294,8 +349,7 @@ impl StatusLeds {
         snapshot: StatusLedSnapshot,
         now: vescpkg_rs::SystemInstant,
     ) -> bool {
-        self.footpad_fade
-            .update(snapshot.activity, snapshot.fault, now);
+        self.footpad_fade.update(snapshot, now);
         let StripState::Open(strip) = &mut self.strip else {
             return false;
         };
@@ -326,10 +380,10 @@ impl FootpadFade {
 
 #[cfg(test)]
 fn encode_pulses(snapshot: StatusLedSnapshot, pulses: &mut [u16]) -> bool {
-    let (left, right) = if snapshot.fault {
+    let (left, right) = if snapshot.is_fault() {
         (false, false)
     } else {
-        footpad_targets(snapshot.activity)
+        footpad_targets(snapshot)
     };
     let levels = (if left { 1.0 } else { 0.0 }, if right { 1.0 } else { 0.0 });
     encode_pulses_with_levels(snapshot, levels, pulses)

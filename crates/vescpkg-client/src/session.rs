@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
@@ -26,16 +27,38 @@ use crate::target::LoopbackTarget;
 use crate::uart::{PacketDecoder, build_command_packet, encode_packet};
 
 const FW_VERSION_TIMEOUT: Duration = Duration::from_secs(8);
-const FW_VERSION_OPEN_ATTEMPTS: usize = 3;
+const FW_VERSION_OPEN_ATTEMPTS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(2);
 const FW_VERSION_OPEN_RETRY_DELAY: Duration = Duration::from_millis(750);
 const UNSOLICITED_PACKET_QUEUE_CAPACITY: usize = 64;
 
-const COMM_FW_VERSION: u8 = 0;
-const COMM_CUSTOM_APP_DATA: u8 = 36;
-const COMM_GET_CUSTOM_CONFIG: u8 = 93;
-const COMM_LISP_ERASE_CODE: u8 = 132;
-const COMM_LISP_SET_RUNNING: u8 = 133;
-const COMM_LISP_GET_STATS: u8 = 134;
+/// VESC command ID for querying firmware identity (`COMM_FW_VERSION`).
+pub const COMM_FW_VERSION: u8 = 0;
+/// VESC command ID for storing app configuration (`COMM_SET_APPCONF`).
+pub const COMM_SET_APPCONF: u8 = 16;
+/// VESC command ID for reading app configuration (`COMM_GET_APPCONF`).
+pub const COMM_GET_APPCONF: u8 = 17;
+/// VESC command ID for custom app-data exchange (`COMM_CUSTOM_APP_DATA`).
+pub const COMM_CUSTOM_APP_DATA: u8 = 36;
+/// VESC command ID for selective setup telemetry (`COMM_GET_VALUES_SETUP_SELECTIVE`).
+pub const COMM_GET_VALUES_SETUP_SELECTIVE: u8 = 51;
+/// VESC command ID for reading custom package config (`COMM_GET_CUSTOM_CONFIG`).
+pub const COMM_GET_CUSTOM_CONFIG: u8 = 93;
+/// VESC command ID for reading the QML App UI (`COMM_GET_QML_UI_APP`).
+pub const COMM_GET_QML_UI_APP: u8 = 118;
+/// VESC command ID for erasing the QML App UI (`COMM_QMLUI_ERASE`).
+pub const COMM_QMLUI_ERASE: u8 = 120;
+/// VESC command ID for writing QML App UI chunks (`COMM_QMLUI_WRITE`).
+pub const COMM_QMLUI_WRITE: u8 = 121;
+/// VESC command ID for writing Lisp code chunks (`COMM_LISP_WRITE_CODE`).
+pub const COMM_LISP_WRITE_CODE: u8 = 131;
+/// VESC command ID for erasing Lisp code (`COMM_LISP_ERASE_CODE`).
+pub const COMM_LISP_ERASE_CODE: u8 = 132;
+/// VESC command ID for starting/stopping the Lisp VM (`COMM_LISP_SET_RUNNING`).
+pub const COMM_LISP_SET_RUNNING: u8 = 133;
+/// VESC command ID for querying Lisp runtime stats (`COMM_LISP_GET_STATS`).
+pub const COMM_LISP_GET_STATS: u8 = 134;
+/// VESC command ID for updating app configuration in RAM only (`COMM_SET_APPCONF_NO_STORE`).
+pub const COMM_SET_APPCONF_NO_STORE: u8 = 149;
 
 /// VESC hardware family reported by `COMM_FW_VERSION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +129,7 @@ impl FirmwareVersion {
 pub struct FirmwareVersionInfo {
     version: FirmwareVersion,
     hw_name: String,
-    uuid: Vec<u8>,
+    uuid: [u8; 12],
     hw_type: HardwareType,
     custom_config_num: u8,
     qml_app_flags: u8,
@@ -140,8 +163,14 @@ impl FirmwareVersionInfo {
 
     /// Returns the controller UUID bytes reported by firmware.
     #[must_use]
-    pub fn uuid(&self) -> &[u8] {
+    pub const fn uuid(&self) -> &[u8] {
         &self.uuid
+    }
+
+    /// Returns the fixed 12-byte controller UUID array reported by firmware.
+    #[must_use]
+    pub const fn uuid_bytes(&self) -> [u8; 12] {
+        self.uuid
     }
 
     /// Returns the hardware family reported by firmware.
@@ -283,7 +312,7 @@ where
     ))
 }
 
-fn shared_ble_runtime() -> Result<&'static Runtime, VescClientError> {
+pub(crate) fn shared_ble_runtime() -> Result<&'static Runtime, VescClientError> {
     static CLIENT_RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
     CLIENT_RUNTIME
         .get_or_init(|| {
@@ -419,6 +448,9 @@ impl VescSession {
         &mut self,
         timeout: Duration,
     ) -> Result<Option<Vec<u8>>, VescClientError> {
+        if self.session_unusable {
+            return Err(session_unusable_error(VescClientFailure::Disconnect));
+        }
         if let Some(packet) = self.unsolicited_packets.pop_front() {
             return Ok(Some(packet));
         }
@@ -427,7 +459,7 @@ impl VescSession {
             &mut self.decoder,
             &mut self.unsolicited_packets,
             &mut self.dropped_unsolicited_packets,
-            Instant::now() + timeout,
+            Instant::now().checked_add(timeout),
         )
         .map_err(|outcome| match outcome {
             RetryOutcome::Fatal(error) => {
@@ -486,10 +518,7 @@ impl VescSession {
     /// unusable or writing fails.
     pub fn send_packet_bytes(&mut self, packet: &[u8]) -> Result<(), VescClientError> {
         if self.session_unusable {
-            return Err(VescClientError::new(
-                VescClientFailure::Write,
-                "transport session is unusable after a write failure or disconnect and cannot safely retry",
-            ));
+            return Err(session_unusable_error(VescClientFailure::Write));
         }
         let result = match &mut self.link {
             SessionLink::Ble {
@@ -540,6 +569,9 @@ impl VescSession {
         expected_command: u8,
         timeout: Duration,
     ) -> Result<Vec<u8>, VescClientError> {
+        if self.session_unusable {
+            return Err(session_unusable_error(VescClientFailure::Disconnect));
+        }
         self.recv_packet_outcome(expected_command, timeout)
             .map_err(|outcome| match outcome {
                 RetryOutcome::Fatal(error) | RetryOutcome::Retryable(error) => error,
@@ -609,7 +641,20 @@ impl VescSession {
     ///
     /// Returns [`VescClientError`] if writing fails, the reply times out, or the reply is invalid.
     pub fn lisp_stats(&mut self) -> Result<LispStatsReport, VescClientError> {
-        let reply = self.send_command(&[COMM_LISP_GET_STATS], COMM_LISP_GET_STATS)?;
+        self.lisp_stats_with_timeout(FW_VERSION_TIMEOUT)
+    }
+
+    /// Queries Lisp runtime statistics (`COMM_LISP_GET_STATS`, 134) within `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VescClientError`] if writing fails, the reply times out, or the reply is invalid.
+    pub fn lisp_stats_with_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<LispStatsReport, VescClientError> {
+        let reply =
+            self.send_command_with_timeout(&[COMM_LISP_GET_STATS], COMM_LISP_GET_STATS, timeout)?;
         parse_lisp_stats(&reply)
     }
 
@@ -740,7 +785,12 @@ impl VescSession {
         timeout: Duration,
         mut classifier: impl FnMut(&[u8]) -> AppDataReply<T, E>,
     ) -> Result<T, AppDataExchangeError<E>> {
-        let deadline = Instant::now() + timeout;
+        if self.session_unusable {
+            return Err(AppDataExchangeError::Client(session_unusable_error(
+                VescClientFailure::Disconnect,
+            )));
+        }
+        let deadline = Instant::now().checked_add(timeout);
         let outcome = recv_matching_until(
             &self.responses,
             &mut self.decoder,
@@ -782,11 +832,20 @@ impl VescSession {
     }
 
     fn send_command(&mut self, payload: &[u8], command: u8) -> Result<Vec<u8>, VescClientError> {
+        self.send_command_with_timeout(payload, command, FW_VERSION_TIMEOUT)
+    }
+
+    fn send_command_with_timeout(
+        &mut self,
+        payload: &[u8],
+        command: u8,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, VescClientError> {
         self.clear_packet_state();
         let packet = encode_packet(payload)
             .map_err(|error| VescClientError::new(VescClientFailure::Write, error.to_string()))?;
         self.send_packet_bytes(&packet)?;
-        self.receive_command_packet(command, FW_VERSION_TIMEOUT)
+        self.receive_command_packet(command, timeout)
     }
 
     fn query_fw_info(&mut self) -> Result<FirmwareVersionInfo, VescClientError> {
@@ -801,7 +860,7 @@ impl VescSession {
 
     fn query_fw_info_with_retries(
         &mut self,
-        attempts: usize,
+        attempts: NonZeroUsize,
         retry_delay: Duration,
         mut on_retry: impl FnMut(usize, usize),
     ) -> Result<FirmwareVersionInfo, VescClientError> {
@@ -809,7 +868,7 @@ impl VescSession {
         retry_unless_fatal(attempts, retry_delay, || {
             attempt += 1;
             if attempt > 1 {
-                on_retry(attempt, attempts);
+                on_retry(attempt, attempts.get());
             }
             self.clear_packet_state();
             self.query_fw_info().map_err(|error| {
@@ -827,19 +886,26 @@ impl VescSession {
         expected_command: u8,
         timeout: Duration,
     ) -> Result<Vec<u8>, RetryOutcome<VescClientError>> {
-        let result = recv_packet_until(
+        let result = recv_packet_until_deadline(
             &self.responses,
             &mut self.decoder,
             &mut self.unsolicited_packets,
             &mut self.dropped_unsolicited_packets,
             expected_command,
-            Instant::now() + timeout,
+            Instant::now().checked_add(timeout),
         );
         if let Err(RetryOutcome::Fatal(_)) = &result {
             self.session_unusable = true;
         }
         result
     }
+}
+
+fn session_unusable_error(step: VescClientFailure) -> VescClientError {
+    VescClientError::new(
+        step,
+        "transport session is unusable after a write failure or disconnect and cannot safely retry",
+    )
 }
 
 enum FrameDecision<T, E> {
@@ -860,16 +926,22 @@ fn recv_matching_until<T, E>(
     decoder: &mut PacketDecoder,
     unsolicited_packets: &mut VecDeque<Vec<u8>>,
     dropped_unsolicited_packets: &mut u64,
-    deadline: Instant,
+    deadline: Option<Instant>,
     mut classify: impl FnMut(&[u8]) -> FrameDecision<T, E>,
 ) -> Result<T, RecvError<E>> {
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(RecvError::Timeout);
-        }
+        let recv_result = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(RecvError::Timeout);
+                }
+                responses.recv_timeout(remaining)
+            }
+            None => responses.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
 
-        let bytes = match responses.recv_timeout(remaining) {
+        let bytes = match recv_result {
             Ok(bytes) => bytes,
             Err(RecvTimeoutError::Timeout) => return Err(RecvError::Timeout),
             Err(RecvTimeoutError::Disconnected) => {
@@ -908,6 +980,7 @@ fn recv_matching_until<T, E>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn recv_packet_until(
     responses: &Receiver<Vec<u8>>,
     decoder: &mut PacketDecoder,
@@ -915,6 +988,24 @@ pub(crate) fn recv_packet_until(
     dropped_unsolicited_packets: &mut u64,
     expected_command: u8,
     deadline: Instant,
+) -> Result<Vec<u8>, RetryOutcome<VescClientError>> {
+    recv_packet_until_deadline(
+        responses,
+        decoder,
+        unsolicited_packets,
+        dropped_unsolicited_packets,
+        expected_command,
+        Some(deadline),
+    )
+}
+
+fn recv_packet_until_deadline(
+    responses: &Receiver<Vec<u8>>,
+    decoder: &mut PacketDecoder,
+    unsolicited_packets: &mut VecDeque<Vec<u8>>,
+    dropped_unsolicited_packets: &mut u64,
+    expected_command: u8,
+    deadline: Option<Instant>,
 ) -> Result<Vec<u8>, RetryOutcome<VescClientError>> {
     match recv_matching_until::<Vec<u8>, std::convert::Infallible>(
         responses,
@@ -952,17 +1043,23 @@ fn receive_unsolicited_packet_until(
     decoder: &mut PacketDecoder,
     unsolicited_packets: &mut VecDeque<Vec<u8>>,
     dropped_unsolicited_packets: &mut u64,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<Option<Vec<u8>>, RetryOutcome<VescClientError>> {
     loop {
         if let Some(packet) = unsolicited_packets.pop_front() {
             return Ok(Some(packet));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-        let bytes = match responses.recv_timeout(remaining) {
+        let recv_result = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(None);
+                }
+                responses.recv_timeout(remaining)
+            }
+            None => responses.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let bytes = match recv_result {
             Ok(bytes) => bytes,
             Err(RecvTimeoutError::Timeout) => return Ok(None),
             Err(RecvTimeoutError::Disconnected) => {
@@ -1013,26 +1110,34 @@ pub(crate) fn clear_response_state(
     decoder.clear();
 }
 
+/// Outcome returned by a retryable operation passed to [`retry_unless_fatal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RetryOutcome<E> {
+pub enum RetryOutcome<E> {
+    /// Failure is transient and may be retried up to the attempt budget.
     Retryable(E),
+    /// Failure is terminal; stop retrying immediately and return `E`.
     Fatal(E),
 }
 
-pub(crate) fn retry_unless_fatal<T, E>(
-    attempts: usize,
+/// Retries `operation` up to `attempts` times unless it returns [`RetryOutcome::Fatal`].
+///
+/// # Errors
+///
+/// Returns the first [`RetryOutcome::Fatal`] error or the final [`RetryOutcome::Retryable`] error
+/// once all `attempts` are exhausted.
+pub fn retry_unless_fatal<T, E>(
+    attempts: NonZeroUsize,
     retry_delay: Duration,
     mut operation: impl FnMut() -> Result<T, RetryOutcome<E>>,
 ) -> Result<T, E> {
-    let total = attempts.max(1);
-    let mut attempt = 0_usize;
+    let mut remaining = attempts.get();
     loop {
-        attempt += 1;
         match operation() {
             Ok(value) => return Ok(value),
             Err(RetryOutcome::Fatal(error)) => return Err(error),
             Err(RetryOutcome::Retryable(error)) => {
-                if attempt >= total {
+                remaining -= 1;
+                if remaining == 0 {
                     return Err(error);
                 }
                 if !retry_delay.is_zero() {
@@ -1055,10 +1160,12 @@ pub(crate) fn parse_fw_version_info(
 
     let version = FirmwareVersion::new(read_i8(&mut reader)?, read_i8(&mut reader)?);
     let hw_name = read_string(&mut reader)?.to_owned();
-    let uuid = reader
+    let uuid_slice = reader
         .read_slice(12)
-        .map_err(|_| malformed_reply("truncated VESC reply"))?
-        .to_vec();
+        .map_err(|_| malformed_reply("truncated VESC reply"))?;
+    let uuid: [u8; 12] = uuid_slice
+        .try_into()
+        .map_err(|_| malformed_reply("truncated VESC reply"))?;
     let _is_paired = read_i8(&mut reader)?;
     let _is_test_fw = read_i8(&mut reader)?;
     let hw_type = HardwareType::from_raw(read_i8(&mut reader)?);
@@ -1100,10 +1207,13 @@ pub(crate) fn parse_lisp_stats(response: &[u8]) -> Result<LispStatsReport, VescC
     })
 }
 
-pub(crate) fn parse_simple_ack(
-    response: &[u8],
-    expected_command: u8,
-) -> Result<bool, VescClientError> {
+/// Parses a standard VESC command ACK frame `[command, ack_flag]`.
+///
+/// # Errors
+///
+/// Returns [`VescClientError`] with [`VescClientFailure::ProtocolDecode`] if the reply is
+/// truncated or does not begin with `expected_command`.
+pub fn parse_simple_ack(response: &[u8], expected_command: u8) -> Result<bool, VescClientError> {
     let mut reader = BeReader::new(response);
     if read_u8(&mut reader)? != expected_command {
         return Err(malformed_reply("unexpected VESC reply"));

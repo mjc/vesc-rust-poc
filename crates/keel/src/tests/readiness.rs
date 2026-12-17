@@ -120,10 +120,7 @@ fn faulted_sample_reaches_diagnostics_without_starting_control_or_warnings() {
                     ..
                 }
             ));
-            assert_eq!(
-                s.active_fault_code,
-                fault.active_and_wire_code().1.wire_code()
-            );
+            assert_eq!(s.active_fault_code, fault.active_and_wire_code().1);
             assert_eq!(s.fault_events, 1);
         })
         .unwrap();

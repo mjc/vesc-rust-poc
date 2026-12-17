@@ -1,6 +1,7 @@
 //! Integration tests for importing shared Keel recordings into the simulator.
 
 use keel_sim::recording::TraceRecording;
+use keel_trace::{TraceActionMarker, TraceStopState};
 use vescpkg_rs_units::mechanics::{Current, Seconds};
 
 const TRACE_CSV: &str = "# snapshot_id=42 count=3 stop_stage=false stop_reason=0\ntime_ticks,dt_s,cmd_age_ticks,pitch_rad,rate_rad_s,speed_mps,erpm,iq_a,cmd_a,adc0_v,adc1_v\n4294967280,0.002,, -0.25,-0.1,1.5,100,-3,2,1.2,1.3\n44,0.002,3,0.5,0.2,-2,-200,4,-5,2.1,2.2\n64,0.002,4,-0.75,-0.3,3,300,-6,7,3.1,3.2\n";
@@ -29,7 +30,8 @@ fn recording_import_preserves_signs_identity_and_wrapping_time_order() {
     assert_eq!(first.commanded_motor_current, Current::from_amps(2.0));
     assert_eq!(first.command_age_ticks, None);
     assert_eq!(first.command_time, None);
-    assert_eq!(first.target_pitch, None);
+    assert_eq!(first.action, None);
+    assert_eq!(recording.stop(), TraceStopState::Running);
     assert_eq!(second.command_age_ticks, Some(3));
     assert!((second.speed.as_meters_per_second() + 2.0).abs() < 1e-9);
     assert!((second.pitch.as_radians() - 0.5).abs() < 1e-9);
@@ -66,17 +68,11 @@ fn aligned_v2_import_keeps_target_sign_and_command_time_before_capture_start() {
     let [first, second, third] = recording.samples() else {
         panic!("fixture row count");
     };
-    assert_eq!(
-        first.target_pitch,
-        Some(vescpkg_rs_units::mechanics::Angle::from_radians(-0.125))
-    );
+    assert_eq!(first.action, Some(TraceActionMarker::TargetPitch(-0.125)));
     assert_eq!(first.command_time, Some(Seconds::from_seconds(-0.002)));
     assert_eq!(second.command_time, None);
     assert_eq!(third.command_time, None);
-    assert_eq!(
-        third.target_pitch,
-        Some(vescpkg_rs_units::mechanics::Angle::from_radians(0.25))
-    );
+    assert_eq!(third.action, Some(TraceActionMarker::TargetPitch(0.25)));
 }
 
 #[test]
@@ -86,13 +82,11 @@ fn aligned_output_markers_import_as_typed_brake_and_park_state() {
     let [braking, parked] = recording.samples() else {
         panic!("fixture row count");
     };
-    assert_eq!(braking.target_pitch, None);
-    assert_eq!(braking.brake_current, Some(Current::from_amps(6.0)));
-    assert_eq!(braking.park_zero_duty, None);
+    assert!(recording.stop().is_stopped());
+    assert_eq!(recording.stop().wire_code(), 8);
+    assert_eq!(braking.action, Some(TraceActionMarker::Brake(6.0)));
     assert_eq!(braking.measured_motor_current, Current::from_amps(2.0));
     assert_eq!(braking.commanded_motor_current, Current::from_amps(0.0));
     assert_eq!(braking.command_time, Some(Seconds::from_seconds(-0.001)));
-    assert_eq!(parked.target_pitch, None);
-    assert_eq!(parked.brake_current, None);
-    assert_eq!(parked.park_zero_duty, Some(true));
+    assert_eq!(parked.action, Some(TraceActionMarker::ParkZeroDuty));
 }

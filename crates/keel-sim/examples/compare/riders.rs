@@ -62,7 +62,7 @@ impl Profile {
                     1. / leverage
                 }
             }
-            _ => 1.,
+            Self::Original | Self::Ramp | Self::Lag | Self::Capped | Self::Combined => 1.,
         }
     }
 
@@ -76,7 +76,13 @@ impl Profile {
                 let gain = ((f64::from(edge) + 0.5) / f64::from(width)).min(1.);
                 gain * f64::from(duration) / f64::from(duration - width)
             }
-            _ => 1.,
+            Self::Original
+            | Self::Reduced
+            | Self::AllReduced
+            | Self::InertiaMatched
+            | Self::OpenLoop
+            | Self::Lag
+            | Self::Capped => 1.,
         }
     }
 }
@@ -103,7 +109,13 @@ impl Rider {
                 self.activation += change;
                 command - change * (0.030 / DT)
             }
-            _ => command,
+            Profile::Original
+            | Profile::Reduced
+            | Profile::AllReduced
+            | Profile::InertiaMatched
+            | Profile::OpenLoop
+            | Profile::Ramp
+            | Profile::Capped => command,
         }
     }
 
@@ -154,7 +166,14 @@ impl Rider {
         let scale = self.profile.feedback(plant);
         let target = match self.profile {
             Profile::AllReduced | Profile::InertiaMatched => target * scale,
-            _ => target,
+            Profile::Original
+            | Profile::Reduced
+            | Profile::OpenLoop
+            | Profile::Ramp
+            | Profile::Lag
+            | Profile::Capped
+            | Profile::Combined
+            | Profile::CombinedReduced => target,
         };
         let weight = plant.rider().mass().as_kilograms() * GRAVITY.as_meters_per_second_squared();
         let request = weight
@@ -165,7 +184,13 @@ impl Rider {
                 let cap = weight * 0.05;
                 request.clamp(-cap, cap)
             }
-            _ => request,
+            Profile::Original
+            | Profile::Reduced
+            | Profile::AllReduced
+            | Profile::InertiaMatched
+            | Profile::OpenLoop
+            | Profile::Ramp
+            | Profile::Lag => request,
         };
         AppliedLoads::try_new(
             Torque::ZERO,
@@ -254,7 +279,7 @@ pub(super) fn report_one<const N: usize, const R: usize>(
     key: &str,
     case: Case,
     profile: Profile,
-    mode: Mode,
+    mode: Mode<'_>,
 ) {
     let mut motion = Motion::default();
     let s = trial::<N, R>(case, mode, profile, |r| {

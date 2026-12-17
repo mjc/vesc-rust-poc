@@ -385,8 +385,11 @@ impl PackageBuildPlan {
         }
     }
 
-    fn requires_cargo_root(&self) -> bool {
-        matches!(self, Self::Cargo(_))
+    const fn requires_cargo_root(&self) -> bool {
+        match self {
+            Self::Cargo(_) => true,
+            Self::ExplicitSizeReport { .. } | Self::InspectArchive(_) => false,
+        }
     }
 
     fn build(&self, root: &std::path::Path) -> Result<PathBuf, String> {
@@ -422,20 +425,34 @@ impl PackageBuildPlan {
         match self {
             Self::ExplicitSizeReport { package, artifacts } => {
                 let (label_path, elf_path, vescpkg) = match artifacts {
-                    super::ExplicitArtifacts::Elf(path) => (
-                        path.clone(),
-                        Some(path.clone()),
-                        size_report::VescpkgInput::None,
-                    ),
+                    super::ExplicitArtifacts::Elf(path) => {
+                        if compare_vescpkg_path.is_some() {
+                            return Err(
+                                "`--compare` requires a current `.vescpkg` archive (pass `--vescpkg <PATH>` or `--build`)"
+                                    .to_owned(),
+                            );
+                        }
+                        (
+                            path.clone(),
+                            Some(path.clone()),
+                            size_report::VescpkgInput::None,
+                        )
+                    }
                     super::ExplicitArtifacts::Vescpkg(path) => (
                         path.clone(),
                         None,
-                        size_report::VescpkgInput::Required(path.clone()),
+                        size_report::VescpkgInput::Required {
+                            path: path.clone(),
+                            compare_path: compare_vescpkg_path,
+                        },
                     ),
                     super::ExplicitArtifacts::ElfAndVescpkg { elf, vescpkg } => (
                         elf.clone(),
                         Some(elf.clone()),
-                        size_report::VescpkgInput::Required(vescpkg.clone()),
+                        size_report::VescpkgInput::Required {
+                            path: vescpkg.clone(),
+                            compare_path: compare_vescpkg_path,
+                        },
                     ),
                 };
                 let label = label_path.file_name().map_or_else(
@@ -447,7 +464,6 @@ impl PackageBuildPlan {
                     elf_path,
                     flat_bin_path: None,
                     vescpkg,
-                    compare_vescpkg_path,
                     top_symbols_limit,
                     compression,
                 })
@@ -459,21 +475,22 @@ impl PackageBuildPlan {
                 let paths = self
                     .resolve_artifacts(root, build_first)
                     .map_err(|error| error.to_string())?;
-                let has_compare = compare_vescpkg_path.is_some();
-                let vescpkg = match (paths.vescpkg_path, has_compare) {
-                    (Some(path), true) => size_report::VescpkgInput::Required(path),
-                    (Some(path), false) => size_report::VescpkgInput::Optional(path),
-                    (None, true) => {
+                let vescpkg = match (paths.vescpkg_path, compare_vescpkg_path) {
+                    (Some(path), Some(compare_path)) => size_report::VescpkgInput::Required {
+                        path,
+                        compare_path: Some(compare_path),
+                    },
+                    (Some(path), None) => size_report::VescpkgInput::Optional(path),
+                    (None, Some(_)) => {
                         return Err("no up-to-date staged `.vescpkg` matches the current build (re-run with `--build` or pass `--vescpkg` explicitly for `--compare`)".to_owned());
                     }
-                    (None, false) => size_report::VescpkgInput::None,
+                    (None, None) => size_report::VescpkgInput::None,
                 };
                 Ok(size_report::SizeReportRequest {
                     label: format!("{} ({})", paths.display_name, paths.package_name),
                     elf_path: Some(paths.elf_path),
                     flat_bin_path: paths.flat_bin_path,
                     vescpkg,
-                    compare_vescpkg_path,
                     top_symbols_limit,
                     compression,
                 })
@@ -599,6 +616,11 @@ pub(super) fn run_package_run(command: PackageRunArgs) -> ExitCode {
     }
 }
 
+enum WatchInstallMode {
+    BuildOnly,
+    AutoInstall(crate::loopback::LoopbackTarget),
+}
+
 pub(super) fn run_watch(args: WatchArgs) -> ExitCode {
     let WatchArgs {
         build,
@@ -608,7 +630,15 @@ pub(super) fn run_watch(args: WatchArgs) -> ExitCode {
         skip_qml,
         plain_progress,
     } = args;
-    let plan = PackageBuildPlan::from_build_args(build);
+    let compression = build.compression;
+    let options = build::BuildOptions {
+        package: build.package,
+        manifest_path: build.manifest_path,
+        target: build.target,
+        profile: build.profile,
+        features: build.features,
+        compression,
+    };
     let root = match std::env::current_dir() {
         Ok(root) => root,
         Err(error) => {
@@ -616,33 +646,27 @@ pub(super) fn run_watch(args: WatchArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let roots = match plan
-        .cargo_options()
-        .and_then(|options| build::package_watch_roots(&root, options))
-    {
+    let roots = match build::package_watch_roots(&root, &options) {
         Ok(roots) => roots,
         Err(error) => {
             eprintln!("watch failed to resolve package inputs: {error}");
             return ExitCode::FAILURE;
         }
     };
-    let target = if auto_install {
+    let install_mode = if auto_install {
         match device.try_into_loopback_target() {
-            Ok(target) => Some(target),
+            Ok(target) => WatchInstallMode::AutoInstall(target),
             Err(error) => {
                 eprintln!("watch --auto-install requires a valid device target: {error}");
                 return ExitCode::FAILURE;
             }
         }
     } else {
-        None
+        WatchInstallMode::BuildOnly
     };
-    let options = plan
-        .cargo_options()
-        .expect("watch package plan is Cargo-backed");
     let install_options = package_install::PackageInstallOptions {
         skip_qml,
-        compression: options.compression,
+        compression,
         plain_progress,
     };
     let mut snapshot = match InputSnapshot::capture(&roots) {
@@ -655,10 +679,9 @@ pub(super) fn run_watch(args: WatchArgs) -> ExitCode {
 
     eprintln!("watch: building selected package");
     report_watch_cycle(run_watch_cycle(
-        &plan,
+        &options,
         &root,
-        auto_install,
-        target.as_ref(),
+        &install_mode,
         install_options,
     ));
 
@@ -695,30 +718,29 @@ pub(super) fn run_watch(args: WatchArgs) -> ExitCode {
         snapshot = stable;
         eprintln!("watch: package inputs changed; rebuilding selected package");
         report_watch_cycle(run_watch_cycle(
-            &plan,
+            &options,
             &root,
-            auto_install,
-            target.as_ref(),
+            &install_mode,
             install_options,
         ));
     }
 }
 
 fn run_watch_cycle(
-    plan: &PackageBuildPlan,
+    options: &build::BuildOptions,
     root: &std::path::Path,
-    auto_install: bool,
-    target: Option<&crate::loopback::LoopbackTarget>,
-    options: package_install::PackageInstallOptions,
+    install_mode: &WatchInstallMode,
+    install_options: package_install::PackageInstallOptions,
 ) -> Result<PathBuf, WatchCycleError> {
-    let build = || plan.build(root);
-    let install = |path: &std::path::Path| {
-        let target = target.expect("auto-install target is resolved before watch cycle");
-        package_install::install_over_ble_with_options(path, target.clone(), options)
-            .map(|report| eprintln!("watch: installed {}", report.package_name))
-            .map_err(|error| error.to_string())
-    };
-    build_then_maybe_install(auto_install, build, install)
+    let build = || build::build_package(root, options).map_err(|error| error.to_string());
+    match install_mode {
+        WatchInstallMode::BuildOnly => build_then_maybe_install(false, build, |_| Ok(())),
+        WatchInstallMode::AutoInstall(target) => build_then_maybe_install(true, build, |path| {
+            package_install::install_over_ble_with_options(path, target.clone(), install_options)
+                .map(|report| eprintln!("watch: installed {}", report.package_name))
+                .map_err(|error| error.to_string())
+        }),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

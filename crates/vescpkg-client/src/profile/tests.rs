@@ -38,6 +38,14 @@ fn profile_name_validates_bounds_characters_and_case_normalization() {
         ProfileName::parse(&"a".repeat(65)),
         Err(ProfileError::InvalidName { .. })
     ));
+    assert!(matches!(
+        ProfileName::parse("11111111-1111-4111-8111-111111111111"),
+        Err(ProfileError::InvalidName { .. })
+    ));
+    assert!(matches!(
+        ProfileName::parse("11111111111141118111111111111111"),
+        Err(ProfileError::InvalidName { .. })
+    ));
 }
 
 #[test]
@@ -61,6 +69,14 @@ fn profile_route_rejects_auto_and_empty_selectors() {
         })),
         Err(ProfileError::InvalidRoute(_))
     ));
+    assert!(matches!(
+        ProfileRoute::serial_port("   "),
+        Err(ProfileError::InvalidRoute(_))
+    ));
+    assert!(matches!(
+        ProfileRoute::ble(BleSelector::Name(String::new())),
+        Err(ProfileError::InvalidRoute(_))
+    ));
 }
 
 #[test]
@@ -75,10 +91,11 @@ fn store_persists_round_trip_and_preserves_stable_id_across_rename() {
     let added_id = store
         .add(
             ProfileName::parse("PintV").expect("name"),
-            ProfileRoute::Ble(BleSelector::NameAndAddress {
+            ProfileRoute::ble(BleSelector::NameAndAddress {
                 name: "VESC BLE UART".to_owned(),
                 address: "AA:BB:CC:DD:EE:FF".to_owned(),
-            }),
+            })
+            .expect("valid ble route"),
             Some(uuid),
             Some("ADV200".to_owned()),
         )
@@ -89,7 +106,7 @@ fn store_persists_round_trip_and_preserves_stable_id_across_rename() {
     assert!(matches!(
         store.add(
             ProfileName::parse("pintv").expect("name"),
-            ProfileRoute::Usb,
+            ProfileRoute::usb(),
             None,
             None,
         ),
@@ -191,7 +208,7 @@ fn resolution_detects_stale_and_ambiguous_profiles_before_session_opening() {
     store
         .add(
             ProfileName::parse("ble-generic").expect("name"),
-            ProfileRoute::Ble(BleSelector::Name("VESC BLE UART".to_owned())),
+            ProfileRoute::ble(BleSelector::Name("VESC BLE UART".to_owned())).expect("ble route"),
             None,
             None,
         )
@@ -199,7 +216,8 @@ fn resolution_detects_stale_and_ambiguous_profiles_before_session_opening() {
     store
         .add(
             ProfileName::parse("missing-port").expect("name"),
-            ProfileRoute::SerialPort("/vescpkg-nonexistent-serial-port-test".to_owned()),
+            ProfileRoute::serial_port("/vescpkg-nonexistent-serial-port-test")
+                .expect("serial route"),
             None,
             None,
         )
@@ -271,7 +289,7 @@ fn device_args_resolves_profile_and_rejects_route_conflicts() {
     store
         .add(
             ProfileName::parse("shop-usb").expect("name"),
-            ProfileRoute::SerialPort("/dev/cu.usbmodem303".to_owned()),
+            ProfileRoute::serial_port("/dev/cu.usbmodem303").expect("serial route"),
             None,
             None,
         )
@@ -294,4 +312,16 @@ fn device_args_resolves_profile_and_rejects_route_conflicts() {
         TestCli::try_parse_from(["app", "--device-profile", "shop-usb", "--port", "/dev/tty0"])
             .is_err()
     );
+}
+
+#[test]
+fn profile_io_error_preserves_underlying_source() {
+    use std::error::Error as _;
+
+    let dir = unique_temp_store_path("io-source");
+    std::fs::create_dir_all(&dir).expect("create directory at store path");
+    let err = ProfileStore::load(&dir).expect_err("reading directory as file should fail");
+    assert!(matches!(err, ProfileError::Io { .. }));
+    assert!(err.source().is_some());
+    let _ = std::fs::remove_dir_all(dir.parent().expect("parent dir"));
 }

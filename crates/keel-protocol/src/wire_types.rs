@@ -132,6 +132,22 @@ pub struct ConfigWritePayload {
     pub reserved: [u8; 2],
 }
 
+impl ConfigWritePayload {
+    /// Decode the fixed payload and enforce its reserved-byte invariant.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`super::DecodeError::Shape`] when `bytes` does not have the expected length, or
+    /// [`super::DecodeError::Reserved`] when any reserved byte is non-zero.
+    pub fn decode_validated(bytes: &[u8]) -> Result<Self, super::DecodeError> {
+        let value = Self::decode(bytes).ok_or(super::DecodeError::Shape)?;
+        if value.reserved_mode != 0 || value.reserved != [0; 2] {
+            return Err(super::DecodeError::Reserved);
+        }
+        Ok(value)
+    }
+}
+
 /// Diagnostics response (`KEEL\x02\x0c`).
 #[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
 #[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 12], endian = "le")]

@@ -23,7 +23,14 @@ impl fmt::Display for LoopbackTransportError {
     }
 }
 
-impl std::error::Error for LoopbackTransportError {}
+impl std::error::Error for LoopbackTransportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Protocol(error) => Some(error),
+            Self::Device(_) => None,
+        }
+    }
+}
 
 /// Successful loopback run summary.
 #[derive(Debug, Clone, PartialEq, Eq)]

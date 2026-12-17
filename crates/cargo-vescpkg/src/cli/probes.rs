@@ -88,14 +88,7 @@ pub(super) fn run_raw_message(command: RawMessageArgs) -> ExitCode {
             eprintln!("raw message reply received, but disconnect failed: {error}");
             ExitCode::FAILURE
         }
-        Err(error)
-            if matches!(
-                error.step(),
-                package_transport::VescClientFailure::Write
-                    | package_transport::VescClientFailure::ReplyTimeout
-                    | package_transport::VescClientFailure::ProtocolDecode
-            ) =>
-        {
+        Err(error) if matches_unknown_raw_outcome(error.step()) => {
             eprintln!("raw message failed; device outcome is unknown: {error}");
             ExitCode::FAILURE
         }
@@ -103,6 +96,19 @@ pub(super) fn run_raw_message(command: RawMessageArgs) -> ExitCode {
             eprintln!("raw message failed before request completion: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+const fn matches_unknown_raw_outcome(step: package_transport::VescClientFailure) -> bool {
+    match step {
+        package_transport::VescClientFailure::Write
+        | package_transport::VescClientFailure::ReplyTimeout
+        | package_transport::VescClientFailure::ProtocolDecode => true,
+        package_transport::VescClientFailure::Discovery
+        | package_transport::VescClientFailure::Connect
+        | package_transport::VescClientFailure::MtuServiceSetup
+        | package_transport::VescClientFailure::FirmwareHandshake
+        | package_transport::VescClientFailure::Disconnect => false,
     }
 }
 
@@ -207,10 +213,19 @@ pub(super) fn run_firmware_values(command: DeviceArgs) -> ExitCode {
 }
 
 pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
-    let updated = command.set_live.is_some();
-    let settings = command
-        .set_live
-        .map(|values| package_transport::FirmwareImuSettings::new(values[0], values[1], values[2]));
+    let action = match (command.set_live.as_deref(), command.store) {
+        (None, _) => deploy::ImuAction::Read,
+        (Some(&[kp, ki, decay]), false) => {
+            deploy::ImuAction::SetLive(package_transport::FirmwareImuSettings::new(kp, ki, decay))
+        }
+        (Some(&[kp, ki, decay]), true) => {
+            deploy::ImuAction::Store(package_transport::FirmwareImuSettings::new(kp, ki, decay))
+        }
+        (Some(_), _) => {
+            eprintln!("firmware IMU failed: expected 3 float values for --set-live");
+            return ExitCode::FAILURE;
+        }
+    };
     let target = match command.device.try_into_loopback_target() {
         Ok(target) => target,
         Err(error) => {
@@ -218,9 +233,9 @@ pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match deploy::run_firmware_imu_probe(target, settings, command.store) {
+    match deploy::run_firmware_imu_probe(target, action) {
         Ok(settings) => {
-            let outcome = firmware_imu_outcome(updated, command.store);
+            let outcome = firmware_imu_outcome(action);
             println!(
                 "firmware IMU {outcome}: mahony-kp={} mahony-ki={} acceleration-confidence-decay={}",
                 settings.mahony_kp(),
@@ -236,13 +251,11 @@ pub(super) fn run_firmware_imu(command: FirmwareImuArgs) -> ExitCode {
     }
 }
 
-const fn firmware_imu_outcome(updated: bool, store: bool) -> &'static str {
-    if !updated {
-        "read only"
-    } else if store {
-        "store request acknowledged; live readback matches"
-    } else {
-        "accepted in RAM"
+const fn firmware_imu_outcome(action: deploy::ImuAction) -> &'static str {
+    match action {
+        deploy::ImuAction::Read => "read only",
+        deploy::ImuAction::SetLive(_) => "accepted in RAM",
+        deploy::ImuAction::Store(_) => "store request acknowledged; live readback matches",
     }
 }
 
@@ -314,6 +327,12 @@ fn format_target_summary(target: &loopback::LoopbackTarget) -> String {
         format!("port={port}")
     } else if target.is_usb_auto() {
         "transport=usb".to_owned()
+    } else if let (Some(name), Some(address)) = (target.ble_name(), target.address()) {
+        format!("device={name} address={address}")
+    } else if let Some(address) = target.address() {
+        format!("address={address}")
+    } else if let Some(name) = target.ble_name() {
+        format!("device={name}")
     } else {
         format!(
             "device={} service={}",

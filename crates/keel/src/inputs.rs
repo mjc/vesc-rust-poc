@@ -89,9 +89,10 @@ fn project(q: [f32; 4], acc: [f32; 3], gy: f32, gz: f32) -> (f32, f32) {
     vescpkg_rs::CentripetalAttitude::project_exact(q, acc, gy, gz)
 }
 
-fn ride_duty_limit(configured: f32) -> f32 {
-    if configured.is_finite() && configured > 0.0 {
-        configured.min(MAX_RIDE_DUTY)
+fn ride_duty_limit(configured: Ratio) -> f32 {
+    let value = configured.as_ratio();
+    if value.is_finite() && value > 0.0 {
+        value.min(MAX_RIDE_DUTY)
     } else {
         MAX_RIDE_DUTY
     }
@@ -128,7 +129,7 @@ struct MotorLimitsObservation {
     brake_current: Current,
     motor_temp: Temperature,
     fet_temp: Temperature,
-    duty: f32,
+    duty: Ratio,
 }
 
 impl MotorLimitsObservation {
@@ -146,7 +147,7 @@ impl MotorLimitsObservation {
             brake_current: telemetry.brake_current_limit().current(),
             motor_temp: telemetry.motor_temperature_limit_start().temperature(),
             fet_temp: telemetry.mosfet_temperature_limit_start().temperature(),
-            duty: telemetry.duty_cycle_limit().ratio().as_ratio(),
+            duty: telemetry.duty_cycle_limit().ratio(),
         }
     }
 }
@@ -323,10 +324,6 @@ impl Reading {
     ) -> CapturedReading {
         let imu_state = fw.imu();
         let readiness = imu_state.readiness();
-        let (ready, firmware_imu) = match readiness {
-            ImuReadiness::Initializing(handle) => (false, handle),
-            ImuReadiness::Ready(ready) => (true, ready.as_imu()),
-        };
         let telemetry = fw.telemetry();
         let limits = MotorLimitsObservation::read(telemetry);
         let firmware_fault = telemetry.firmware_fault();
@@ -369,8 +366,7 @@ impl Reading {
         CapturedReading {
             acquired,
             inertial,
-            firmware_imu,
-            ready,
+            readiness,
             limits,
             firmware_fault,
             erpm,
@@ -390,8 +386,7 @@ impl Reading {
 struct CapturedReading {
     acquired: vescpkg_rs::SystemInstant,
     inertial: InertialSample,
-    firmware_imu: FirmwareImu,
-    ready: bool,
+    readiness: ImuReadiness,
     limits: MotorLimitsObservation,
     firmware_fault: vescpkg_rs::FirmwareFault,
     erpm: Rpm,
@@ -414,14 +409,13 @@ impl CapturedReading {
         generation: u32,
         observer: &mut CentripetalAttitude,
     ) -> Reading {
-        let attitude = if self.ready {
-            self.inertial.attitude(self.firmware_imu, observer)
-        } else {
-            self.inertial.diagnostic(self.firmware_imu, observer)
+        let (attitude, ready) = match self.readiness {
+            ImuReadiness::Initializing(imu) => (self.inertial.diagnostic(imu, observer), false),
+            ImuReadiness::Ready(imu) => (self.inertial.attitude(imu.as_imu(), observer), true),
         };
         let [ax, ay, az] = self.inertial.accel_g;
         let accel_g2 = ax * ax + ay * ay + az * az;
-        let firmware_reason = if !self.ready {
+        let firmware_reason = if !ready {
             Some(RollingLimit::ImuInitializing)
         } else if self.firmware_fault.active_and_wire_code().0 {
             Some(RollingLimit::Firmware)

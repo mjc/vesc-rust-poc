@@ -34,7 +34,7 @@ impl ConfigContainerIr {
                 continue;
             }
             attr.parse_nested_meta(|meta| {
-                let key = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
+                let key = meta.path.get_ident().map(ToString::to_string).ok_or_else(|| syn::Error::new(meta.path.span(), "attribute name must be an identifier"))?;
                 if !seen.insert(key.clone()) {
                     return Err(syn::Error::new(meta.path.span(), format!("duplicate `{key}` attribute")));
                 }
@@ -277,26 +277,26 @@ impl FieldWidth<'_> {
 fn check_reserved_field_name(ident: &Ident, has_image: bool) -> Result<()> {
     let raw = ident.to_string();
     let name = raw.strip_prefix("r#").unwrap_or(&raw);
-    let always_reserved = matches!(
-        name,
-        "new"
-            | "image"
-            | "as_bytes"
-            | "as_bytes_mut"
-            | "editor"
-            | "view"
-            | "edit"
-            | "edit_bytes"
-            | "decode_from_image"
-            | "encode_to_image"
-            | "from_serialized"
-            | "from_raw_bytes"
-            | "to_image"
-            | "encode"
-            | "copy_from_raw_bytes"
-            | "write_payload_bytes"
-    );
-    let image_reserved = has_image && matches!(name, "from_image" | "inner" | "inner_mut");
+    let always_reserved = [
+        "new",
+        "image",
+        "as_bytes",
+        "as_bytes_mut",
+        "editor",
+        "view",
+        "edit",
+        "edit_bytes",
+        "decode_from_image",
+        "encode_to_image",
+        "from_serialized",
+        "from_raw_bytes",
+        "to_image",
+        "encode",
+        "copy_from_raw_bytes",
+        "write_payload_bytes",
+    ]
+    .contains(&name);
+    let image_reserved = has_image && ["from_image", "inner", "inner_mut"].contains(&name);
     if always_reserved || image_reserved {
         return Err(syn::Error::new(
             ident.span(),

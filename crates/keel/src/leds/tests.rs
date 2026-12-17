@@ -2,13 +2,17 @@ use super::*;
 use vescpkg_rs::stm32::ws2812::{ONE_PULSE, ZERO_PULSE};
 
 const fn snapshot() -> StatusLedSnapshot {
-    StatusLedSnapshot {
-        activity: LedActivity::Disarmed {
+    StatusLedSnapshot::from_activity(
+        LedActivity::Disarmed {
             footpads: FootpadState::None,
         },
-        fault: false,
-        battery_fraction: Ratio::from_ratio_const(0.5),
-    }
+        false,
+        Ratio::from_ratio_const(0.5),
+    )
+}
+
+const fn status(activity: LedActivity, fault: bool, battery: Ratio) -> StatusLedSnapshot {
+    StatusLedSnapshot::from_activity(activity, fault, battery)
 }
 
 #[test]
@@ -44,13 +48,13 @@ fn pad_overlay_blends_by_the_stronger_sensor_and_uses_saved_lights_on_brightness
 
     let mut pixels = [[0; 3]; LED_COUNT];
     encode_status_bar_with_levels(
-        StatusLedSnapshot {
-            activity: LedActivity::ArmedIdle {
+        status(
+            LedActivity::ArmedIdle {
                 footpads: FootpadState::Left,
             },
-            fault: false,
-            battery_fraction: Ratio::from_ratio_const(0.5),
-        },
+            false,
+            Ratio::from_ratio_const(0.5),
+        ),
         (0.5, 0.0),
         &mut pixels,
     );
@@ -69,55 +73,55 @@ fn footpad_fades_use_elapsed_time_and_warnings_faults_and_disarm_suppress_overla
         footpads: FootpadState::Both,
     };
     let mut fade = FootpadFade::default();
-    fade.update(left, false, SystemInstant::from_ticks(0));
-    fade.update(left, false, SystemInstant::from_ticks(1_000));
+    fade.update(
+        status(left, false, Ratio::ZERO),
+        SystemInstant::from_ticks(0),
+    );
+    fade.update(
+        status(left, false, Ratio::ZERO),
+        SystemInstant::from_ticks(1_000),
+    );
     assert_eq!(fade.levels(), (1.0, 1.0));
 
     fade.update(
-        LedActivity::ArmedIdle {
-            footpads: FootpadState::Left,
-        },
-        false,
+        status(
+            LedActivity::ArmedIdle {
+                footpads: FootpadState::Left,
+            },
+            false,
+            Ratio::ZERO,
+        ),
         SystemInstant::from_ticks(1_100),
     );
     assert!((fade.right - 0.9).abs() < 0.001);
 
     let mut pixels = [[0; 3]; LED_COUNT];
-    let warning = StatusLedSnapshot {
-        activity: LedActivity::Driving {
+    let warning = status(
+        LedActivity::Driving {
             ride_mode: true,
             warning: true,
             footpads: FootpadState::Both,
         },
-        ..snapshot()
-    };
+        false,
+        Ratio::ZERO,
+    );
     encode_status_bar_with_levels(warning, fade.levels(), &mut pixels);
     assert_eq!(pixels, [[255, 72, 0]; LED_COUNT]);
-    encode_status_bar_with_levels(
-        StatusLedSnapshot {
-            fault: true,
-            ..warning
-        },
-        fade.levels(),
-        &mut pixels,
-    );
+    encode_status_bar_with_levels(StatusLedSnapshot::Fault, fade.levels(), &mut pixels);
     assert_eq!(pixels, [[255, 0, 0]; LED_COUNT]);
 
     fade.update(
-        LedActivity::Disarmed {
-            footpads: FootpadState::Both,
-        },
-        false,
+        status(
+            LedActivity::Disarmed {
+                footpads: FootpadState::Both,
+            },
+            false,
+            Ratio::ZERO,
+        ),
         SystemInstant::from_ticks(1_200),
     );
     assert_eq!(fade.levels(), (1.0, 1.0));
-    fade.update(
-        LedActivity::Disarmed {
-            footpads: FootpadState::None,
-        },
-        true,
-        SystemInstant::from_ticks(1_300),
-    );
+    fade.update(StatusLedSnapshot::Fault, SystemInstant::from_ticks(1_300));
     assert_eq!(fade.levels(), (0.0, 0.0));
 }
 
@@ -131,11 +135,7 @@ fn disarmed_pads_indicate_pressure_without_motor_engagement() {
         (FootpadState::Both, true, true),
     ] {
         encode_status_bar(
-            StatusLedSnapshot {
-                activity: LedActivity::Disarmed { footpads },
-                fault: false,
-                battery_fraction: Ratio::ZERO,
-            },
+            status(LedActivity::Disarmed { footpads }, false, Ratio::ZERO),
             &mut pixels,
         );
         assert_eq!(pixels[0] == [0, 38, 51], expected_left);
@@ -146,33 +146,31 @@ fn disarmed_pads_indicate_pressure_without_motor_engagement() {
 #[test]
 fn status_colors_cover_priority_and_modes() {
     let mut pixels = [[0; 3]; LED_COUNT];
-    encode_status_bar(
-        StatusLedSnapshot {
-            fault: true,
-            ..snapshot()
-        },
-        &mut pixels,
-    );
+    encode_status_bar(StatusLedSnapshot::Fault, &mut pixels);
     assert_eq!(pixels, [[255, 0, 0]; LED_COUNT]);
 
     encode_status_bar(
-        StatusLedSnapshot {
-            activity: LedActivity::Driving {
+        status(
+            LedActivity::Driving {
                 ride_mode: false,
                 warning: true,
                 footpads: FootpadState::Both,
             },
-            ..snapshot()
-        },
+            false,
+            Ratio::ZERO,
+        ),
         &mut pixels,
     );
     assert_eq!(pixels, [[255, 72, 0]; LED_COUNT]);
 
     encode_status_bar(
-        StatusLedSnapshot {
-            battery_fraction: Ratio::from_ratio_const(0.3),
-            ..snapshot()
-        },
+        status(
+            LedActivity::Disarmed {
+                footpads: FootpadState::None,
+            },
+            false,
+            Ratio::from_ratio_const(0.3),
+        ),
         &mut pixels,
     );
     assert_eq!(pixels[0], [55, 37, 0]);
@@ -180,60 +178,64 @@ fn status_colors_cover_priority_and_modes() {
     assert_eq!(pixels[4], OFF);
 
     encode_status_bar(
-        StatusLedSnapshot {
-            activity: LedActivity::ArmedIdle {
+        status(
+            LedActivity::ArmedIdle {
                 footpads: FootpadState::Left,
             },
-            ..snapshot()
-        },
+            false,
+            Ratio::from_ratio_const(0.5),
+        ),
         &mut pixels,
     );
     assert_eq!(pixels[..4], [[0, 38, 51]; 4]);
     assert_eq!(pixels[4], [0, 23, 31]);
     encode_status_bar(
-        StatusLedSnapshot {
-            activity: LedActivity::ArmedIdle {
+        status(
+            LedActivity::ArmedIdle {
                 footpads: FootpadState::Right,
             },
-            ..snapshot()
-        },
+            false,
+            Ratio::from_ratio_const(0.5),
+        ),
         &mut pixels,
     );
     assert_eq!(pixels[5], [0, 23, 31]);
     assert_eq!(pixels[6..], [[0, 38, 51]; 4]);
     encode_status_bar(
-        StatusLedSnapshot {
-            activity: LedActivity::ArmedIdle {
+        status(
+            LedActivity::ArmedIdle {
                 footpads: FootpadState::Both,
             },
-            ..snapshot()
-        },
+            false,
+            Ratio::from_ratio_const(0.5),
+        ),
         &mut pixels,
     );
     assert_eq!(&pixels[..4], &[[0, 38, 51]; 4]);
     assert_eq!(pixels[4..6], [[0, 23, 31]; 2]);
     assert_eq!(&pixels[6..], &[[0, 38, 51]; 4]);
     encode_status_bar(
-        StatusLedSnapshot {
-            activity: LedActivity::ArmedIdle {
+        status(
+            LedActivity::ArmedIdle {
                 footpads: FootpadState::None,
             },
-            battery_fraction: Ratio::ZERO,
-            ..snapshot()
-        },
+            false,
+            Ratio::ZERO,
+        ),
         &mut pixels,
     );
     assert_eq!(pixels, [OFF; LED_COUNT]);
 
     encode_status_bar(
-        StatusLedSnapshot {
-            activity: LedActivity::Driving {
+        status(
+            LedActivity::Driving {
                 ride_mode: false,
                 warning: false,
                 footpads: FootpadState::None,
             },
-            ..snapshot()
-        },
+            false,
+            Ratio::ZERO,
+        ),
         &mut pixels,
     );
     assert!(
@@ -247,10 +249,7 @@ fn status_colors_cover_priority_and_modes() {
 #[test]
 fn pulse_encoding_uses_expected_length_and_timings() {
     let mut pulses = [0_u16; DATA_PULSES];
-    let snapshot = StatusLedSnapshot {
-        fault: true,
-        ..snapshot()
-    };
+    let snapshot = StatusLedSnapshot::Fault;
     assert!(encode_pulses(snapshot, &mut pulses));
     assert_eq!(pulses.len(), LED_COUNT * 24);
     assert_eq!(ZERO_PULSE, 31);
@@ -278,14 +277,15 @@ fn starts_closed_and_paint_is_a_noop() {
 fn driving_ride_mode_keeps_its_existing_color() {
     let mut pixels = [[0; 3]; LED_COUNT];
     encode_status_bar(
-        StatusLedSnapshot {
-            activity: LedActivity::Driving {
+        status(
+            LedActivity::Driving {
                 ride_mode: true,
                 warning: false,
                 footpads: FootpadState::None,
             },
-            ..snapshot()
-        },
+            false,
+            Ratio::ZERO,
+        ),
         &mut pixels,
     );
     assert_eq!(pixels, [[42, 89, 65]; LED_COUNT]);
@@ -294,19 +294,21 @@ fn driving_ride_mode_keeps_its_existing_color() {
 #[test]
 fn ride_pad_sensors_light_their_own_blue_half_without_hiding_warnings() {
     let mut pixels = [[0; 3]; LED_COUNT];
-    let driving = |pad_left, pad_right, warning| StatusLedSnapshot {
-        activity: LedActivity::Driving {
-            ride_mode: true,
-            warning,
-            footpads: match (pad_left, pad_right) {
-                (false, false) => FootpadState::None,
-                (true, false) => FootpadState::Left,
-                (false, true) => FootpadState::Right,
-                (true, true) => FootpadState::Both,
+    let driving = |pad_left, pad_right, warning| {
+        status(
+            LedActivity::Driving {
+                ride_mode: true,
+                warning,
+                footpads: match (pad_left, pad_right) {
+                    (false, false) => FootpadState::None,
+                    (true, false) => FootpadState::Left,
+                    (false, true) => FootpadState::Right,
+                    (true, true) => FootpadState::Both,
+                },
             },
-        },
-        fault: false,
-        battery_fraction: Ratio::ZERO,
+            false,
+            Ratio::ZERO,
+        )
     };
 
     encode_status_bar(driving(true, false, false), &mut pixels);
@@ -325,12 +327,6 @@ fn ride_pad_sensors_light_their_own_blue_half_without_hiding_warnings() {
     encode_status_bar(driving(false, false, false), &mut pixels);
     assert_eq!(pixels, [[42, 89, 65]; LED_COUNT]);
 
-    encode_status_bar(
-        StatusLedSnapshot {
-            fault: true,
-            ..driving(true, true, true)
-        },
-        &mut pixels,
-    );
+    encode_status_bar(StatusLedSnapshot::Fault, &mut pixels);
     assert_eq!(pixels, [[255, 0, 0]; LED_COUNT]);
 }

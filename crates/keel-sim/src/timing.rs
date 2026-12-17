@@ -27,9 +27,10 @@ impl<T, const N: usize> Delay<T, N> {
         if N == 0 {
             return input;
         }
-        let old = core::mem::replace(&mut self.slots[self.next], input);
+        let slot = self.slots.get_mut(self.next)?;
+        let old = core::mem::replace(slot, input);
         self.next += 1;
-        if self.next == N {
+        if self.next >= N {
             self.next = 0;
         }
         old

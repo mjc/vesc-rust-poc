@@ -83,10 +83,10 @@ impl WirePrim {
     }
 
     pub(crate) const fn is_scaled_int(self) -> bool {
-        matches!(
-            self,
-            Self::U8 | Self::I8 | Self::U16 | Self::I16 | Self::U32 | Self::I32
-        )
+        match self {
+            Self::Bool | Self::F32 => false,
+            Self::U8 | Self::I8 | Self::U16 | Self::I16 | Self::U32 | Self::I32 => true,
+        }
     }
 
     pub(crate) fn rust_type(self) -> TokenStream {
@@ -269,7 +269,11 @@ pub(crate) fn parse_f32_expr(input: ParseStream<'_>, positive_only: bool) -> Res
                 needs_const_check: false,
             })
         }
-        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => match unary.expr.as_ref() {
+        Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Neg(_),
+            expr,
+            ..
+        }) => match expr.as_ref() {
             Expr::Lit(ExprLit {
                 lit: Lit::Float(lit),
                 ..

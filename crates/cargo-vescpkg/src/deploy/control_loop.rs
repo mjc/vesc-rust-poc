@@ -143,7 +143,18 @@ impl std::fmt::Display for ControlLoopProbeError {
     }
 }
 
-impl std::error::Error for ControlLoopProbeError {}
+impl std::error::Error for ControlLoopProbeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Transport(error) => Some(error),
+            Self::InvalidResponse(_)
+            | Self::TickDidNotAdvance { .. }
+            | Self::OutputDidNotChange { .. }
+            | Self::TimingUnavailable
+            | Self::SetpointMismatch { .. } => None,
+        }
+    }
+}
 
 /// Opens BLE and probes the installed no-actuation control-loop package.
 ///

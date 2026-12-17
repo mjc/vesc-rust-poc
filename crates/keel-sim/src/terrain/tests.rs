@@ -334,3 +334,22 @@ fn mirrored_grade_negates_grade_and_preserves_feature() {
     assert!((mirrored.grade().nominal_grade().angle().as_radians() + 0.06).abs() < 1e-15);
     assert_eq!(mirrored.feature(), Some(feature));
 }
+
+#[test]
+fn non_finite_sample_positions_return_flat_track_sample() {
+    let grade = GradeAngle::try_new(Angle::from_radians(0.05)).expect("valid grade");
+    let entry = GradeEntry::try_new(Distance::from_meters(5.0)).expect("valid entry");
+    let feature = SurfaceFeature::try_new(
+        Distance::from_meters(2.0),
+        Distance::from_meters(4.0),
+        Distance::from_meters(0.03),
+    )
+    .expect("valid feature");
+    let profile = GradeProfile::ramped(grade, entry);
+    let terrain = TerrainProfile::try_new(profile, Some(feature)).expect("valid terrain");
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let pos = Distance::from_meters(bad);
+        assert_eq!(profile.sample(pos), TrackSample::FLAT);
+        assert_eq!(terrain.sample(pos), TrackSample::FLAT);
+    }
+}

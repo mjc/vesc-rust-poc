@@ -1,6 +1,6 @@
 use crate::session::{Diagnostics, PendingConfigWrite, Reading};
 use crate::{Session, Worker, config_store, control::ControlState, feedback};
-use crate::{control::ArmedMode, leds, rt_plot};
+use crate::{leds, rt_plot};
 use vescpkg_rs::{Firmware, Ratio, Voltage, WriteOutcome};
 
 pub(crate) fn status_led_snapshot(
@@ -13,21 +13,24 @@ pub(crate) fn status_led_snapshot(
     let footpads = reading.map_or(leds::FootpadState::None, |reading| {
         leds::FootpadState::from_adc(reading.adc)
     });
-    let activity = match control {
-        ControlState::Disarmed { .. } => leds::LedActivity::Disarmed { footpads },
-        ControlState::Driving { mode, .. } => leds::LedActivity::Driving {
-            ride_mode: mode == ArmedMode::Ride,
-            warning: warning_active,
+    if fault {
+        return leds::StatusLedSnapshot::Fault;
+    }
+    match control {
+        ControlState::Disarmed { .. } => leds::StatusLedSnapshot::Disarmed {
             footpads,
+            battery: battery_fraction,
         },
-        ControlState::Braking { .. } | ControlState::ArmedIdle { .. } => {
-            leds::LedActivity::ArmedIdle { footpads }
+        ControlState::Driving { .. } if warning_active => leds::StatusLedSnapshot::DrivingWarning,
+        ControlState::Driving { mode, .. } => {
+            leds::StatusLedSnapshot::DrivingNormal { mode, footpads }
         }
-    };
-    leds::StatusLedSnapshot {
-        activity,
-        fault,
-        battery_fraction,
+        ControlState::Braking { .. } | ControlState::ArmedIdle { .. } => {
+            leds::StatusLedSnapshot::ArmedIdle {
+                footpads,
+                battery: battery_fraction,
+            }
+        }
     }
 }
 
@@ -165,11 +168,11 @@ impl Worker {
         };
         self.battery_fraction = self.battery_fraction.lerp(target_battery, 0.1);
         let plot_sample = rt_plot::PlotSample {
-            pitch_deg: reading.map_or(0.0, |reading| reading.frame.sample.pitch.as_degrees()),
-            eq_amps: diagnostics.equilibrium.as_amps(),
-            att_amps: diagnostics.attitude.as_amps(),
-            margin: diagnostics.margin.as_ratio(),
-            pushback_deg: diagnostics.pushback.as_degrees(),
+            pitch: reading.map_or(crate::Angle::ZERO, |reading| reading.frame.sample.pitch),
+            equilibrium: diagnostics.equilibrium,
+            attitude: diagnostics.attitude,
+            margin: diagnostics.margin,
+            pushback: diagnostics.pushback,
         };
         let _ = self.plot.emit(fw.plot(), stamp, plot_sample);
         let _ = self.leds.paint(

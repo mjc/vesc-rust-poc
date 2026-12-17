@@ -20,10 +20,26 @@ impl BmsTemperature {
         Self(i32::from(i8::from_be_bytes([encoded])))
     }
 
-    /// Encode VESC's signed one-byte BMS temperature configuration.
+    /// Encode VESC's signed one-byte BMS temperature configuration, clamping to `[-128, 127]`.
     #[must_use]
     pub const fn to_config_byte(self) -> u8 {
-        self.0.to_le_bytes()[0]
+        if self.0 < i8::MIN as i32 {
+            i8::MIN.to_le_bytes()[0]
+        } else if self.0 > i8::MAX as i32 {
+            i8::MAX.to_le_bytes()[0]
+        } else {
+            self.0.to_le_bytes()[0]
+        }
+    }
+
+    /// Encode VESC's signed one-byte BMS temperature configuration when in `[-128, 127]`.
+    #[must_use]
+    pub const fn try_to_config_byte(self) -> Option<u8> {
+        if self.0 < i8::MIN as i32 || self.0 > i8::MAX as i32 {
+            None
+        } else {
+            Some(self.0.to_le_bytes()[0])
+        }
     }
 }
 
@@ -125,8 +141,7 @@ impl BmsPolicy {
     ///
     /// # Errors
     ///
-    /// Returns [`BmsPolicyError`] when any duration is non-finite or negative
-    /// (or when `stale_timeout` is not strictly positive).
+    /// Returns [`BmsPolicyError`] when any duration is non-finite or negative.
     pub fn try_new(
         startup_sample_age: VescSeconds,
         stale_timeout: VescSeconds,
@@ -334,19 +349,21 @@ impl BmsSample {
         bms_high_temperature: i32,
         message_age: f32,
     ) -> Option<Self> {
-        [cell_low_voltage, cell_high_voltage, message_age]
+        let valid = [cell_low_voltage, cell_high_voltage, message_age]
             .into_iter()
             .all(f32::is_finite)
-            .then(|| {
-                Self::new(
-                    Voltage::from_volts(cell_low_voltage),
-                    Voltage::from_volts(cell_high_voltage),
-                    BmsTemperature::from_degrees_celsius(cell_low_temperature),
-                    BmsTemperature::from_degrees_celsius(cell_high_temperature),
-                    BmsTemperature::from_degrees_celsius(bms_high_temperature),
-                    VescSeconds::from_seconds(message_age),
-                )
-            })
+            && message_age >= 0.0
+            && cell_low_voltage <= cell_high_voltage;
+        valid.then(|| {
+            Self::new(
+                Voltage::from_volts(cell_low_voltage),
+                Voltage::from_volts(cell_high_voltage),
+                BmsTemperature::from_degrees_celsius(cell_low_temperature),
+                BmsTemperature::from_degrees_celsius(cell_high_temperature),
+                BmsTemperature::from_degrees_celsius(bms_high_temperature),
+                VescSeconds::from_seconds(message_age),
+            )
+        })
     }
 }
 
@@ -926,5 +943,39 @@ mod tests {
         monitoring.disable();
         assert_eq!(monitoring.faults(), BmsFaults::empty());
         assert!(monitoring.monitor().is_none());
+    }
+
+    #[test]
+    fn telemetry_rejects_negative_age_and_inverted_voltages_and_temp_clamps() {
+        assert_eq!(
+            BmsSample::try_from_telemetry(3.2, 4.0, 20, 25, 30, -0.1),
+            None
+        );
+        assert_eq!(
+            BmsSample::try_from_telemetry(4.1, 4.0, 20, 25, 30, 0.0),
+            None
+        );
+        assert!(BmsSample::try_from_telemetry(4.0, 4.0, 20, 25, 30, 0.0).is_some());
+
+        assert_eq!(
+            BmsTemperature::from_degrees_celsius(200).to_config_byte(),
+            127_i8 as u8
+        );
+        assert_eq!(
+            BmsTemperature::from_degrees_celsius(-200).to_config_byte(),
+            (-128_i8) as u8
+        );
+        assert_eq!(
+            BmsTemperature::from_degrees_celsius(200).try_to_config_byte(),
+            None
+        );
+        assert_eq!(
+            BmsTemperature::from_degrees_celsius(-200).try_to_config_byte(),
+            None
+        );
+        assert_eq!(
+            BmsTemperature::from_degrees_celsius(-10).try_to_config_byte(),
+            Some((-10_i8) as u8)
+        );
     }
 }

@@ -885,15 +885,22 @@ mod tests {
     }
 
     #[test]
-    fn dma_half_word_buffer_retains_pointer_provenance() {
-        let dma_source = include_str!("circular_dma_pwm.rs");
-        let dma_buffer_owner = dma_source
-            .split("pub struct Stm32F4CircularDmaPwmConfig")
-            .next()
-            .expect("DMA buffer owner source");
+    fn dma_half_word_buffer_preserves_pointer_address_and_mutability() {
+        let heap = MockHeapGuard::new(0x33);
 
-        assert!(dma_buffer_owner.contains("pub struct DmaHalfWordBuffer"));
-        assert!(!dma_buffer_owner.contains("address: usize"));
-        assert!(!dma_buffer_owner.contains("without_provenance"));
+        let mut buffer = DmaHalfWordBuffer::new(4).expect("non-zero allocation succeeds");
+        let ro_addr = buffer.as_slice(4).expect("slice").as_ptr().addr();
+        let rw_words = buffer.as_mut_slice(4).expect("mutable slice");
+        assert_eq!(rw_words.as_ptr().addr(), ro_addr);
+
+        rw_words[0] = 0x1234;
+        rw_words[3] = 0x5678;
+
+        let after = buffer.as_slice(4).expect("slice after mutation");
+        assert_eq!(after.as_ptr().addr(), ro_addr);
+        assert_eq!(after, [0x1234_u16, 0, 0, 0x5678].as_slice());
+
+        buffer.release();
+        assert_eq!(heap.live_count(), 0);
     }
 }

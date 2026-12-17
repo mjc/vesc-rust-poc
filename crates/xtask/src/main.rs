@@ -238,8 +238,10 @@ impl SimpleTask {
 #[derive(Debug, PartialEq, Eq)]
 enum DeployTarget {
     Auto,
+    Profile(String),
     Device(String),
     Address(String),
+    DeviceAndAddress { device: String, address: String },
     Usb,
     Port(String),
 }
@@ -355,6 +357,11 @@ fn parse_deploy(rest: &[String]) -> Result<DeployInvocation, String> {
                 package = Some(value.clone());
                 forwarded_args.extend([arg.clone(), value]);
             }
+            "--device-profile" => {
+                let value = next_deploy_value(&mut args, arg)?;
+                target = set_deploy_target(target, DeployTarget::Profile(value.clone()))?;
+                forwarded_args.extend([arg.clone(), value]);
+            }
             "--device" => {
                 let value = next_deploy_value(&mut args, arg)?;
                 target = set_deploy_target(target, DeployTarget::Device(value.clone()))?;
@@ -382,6 +389,13 @@ fn parse_deploy(rest: &[String]) -> Result<DeployInvocation, String> {
                 package = Some(value_after_equals(arg, "--package")?);
                 forwarded_args.push(arg.clone());
             }
+            _ if arg.starts_with("--device-profile=") => {
+                target = set_deploy_target(
+                    target,
+                    DeployTarget::Profile(value_after_equals(arg, "--device-profile")?),
+                )?;
+                forwarded_args.push(arg.clone());
+            }
             _ if arg.starts_with("--device=") => {
                 target = set_deploy_target(
                     target,
@@ -403,8 +417,10 @@ fn parse_deploy(rest: &[String]) -> Result<DeployInvocation, String> {
                 )?;
                 forwarded_args.push(arg.clone());
             }
-            _ if arg.starts_with("-p") && !arg.starts_with("--") => {
-                package = Some(arg[2..].to_owned());
+            _ if arg.starts_with("-p") => {
+                if let Some(pkg) = arg.strip_prefix("-p") {
+                    package = Some(pkg.to_owned());
+                }
                 forwarded_args.push(arg.clone());
             }
             _ => forwarded_args.push(arg.clone()),
@@ -436,9 +452,13 @@ fn value_after_equals(arg: &str, flag: &str) -> Result<String, String> {
 }
 
 fn set_deploy_target(current: DeployTarget, next: DeployTarget) -> Result<DeployTarget, String> {
-    match current {
-        DeployTarget::Auto => Ok(next),
-        _ => Err("deploy accepts only one target selector".to_owned()),
+    match (current, next) {
+        (DeployTarget::Auto, next) => Ok(next),
+        (DeployTarget::Device(device), DeployTarget::Address(address))
+        | (DeployTarget::Address(address), DeployTarget::Device(device)) => {
+            Ok(DeployTarget::DeviceAndAddress { device, address })
+        }
+        _ => Err("deploy target flags cannot be combined".to_owned()),
     }
 }
 
@@ -798,8 +818,10 @@ fn build_deploy_args(
                     );
                 }
             },
-            DeployTarget::Device(_)
+            DeployTarget::Profile(_)
+            | DeployTarget::Device(_)
             | DeployTarget::Address(_)
+            | DeployTarget::DeviceAndAddress { .. }
             | DeployTarget::Usb
             | DeployTarget::Port(_) => {}
         }
@@ -879,7 +901,148 @@ fn run_safe_example_check(root: &Path) -> Result<(), String> {
 }
 
 fn has_forbid_or_deny_unsafe(source: &str) -> bool {
-    source.contains("#![forbid(unsafe_code)]") || source.contains("#![deny(unsafe_code)]")
+    let stripped = strip_rust_comments_and_strings(source);
+    let compact: String = stripped
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect();
+    compact.contains("#![forbid(unsafe_code)]") || compact.contains("#![deny(unsafe_code)]")
+}
+
+fn strip_rust_comments_and_strings(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut idx = 0;
+
+    while idx < bytes.len() {
+        // Line comment `//...`
+        if bytes.get(idx..idx + 2) == Some(b"//") {
+            idx += 2;
+            while idx < bytes.len() && bytes[idx] != b'\n' {
+                idx += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Nested block comment `/* ... */`
+        if bytes.get(idx..idx + 2) == Some(b"/*") {
+            idx += 2;
+            let mut depth = 1usize;
+            while idx < bytes.len() && depth > 0 {
+                if bytes.get(idx..idx + 2) == Some(b"/*") {
+                    depth += 1;
+                    idx += 2;
+                } else if bytes.get(idx..idx + 2) == Some(b"*/") {
+                    depth -= 1;
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        // Raw string literal `r"..."` / `r#"..."#` / `br#"..."#` / `cr#"..."#`
+        if let Some((prefix_len, hashes)) = raw_string_prefix(bytes, idx) {
+            idx += prefix_len;
+            while idx < bytes.len() {
+                if bytes[idx] == b'"' {
+                    let closing_end = idx + 1 + hashes;
+                    if bytes
+                        .get(idx + 1..closing_end)
+                        .is_some_and(|slice| slice.iter().all(|&b| b == b'#'))
+                    {
+                        idx = closing_end;
+                        break;
+                    }
+                }
+                idx += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Normal or byte/C string literal `"..."`
+        if bytes[idx] == b'"' {
+            idx += 1;
+            while idx < bytes.len() {
+                if bytes[idx] == b'\\' {
+                    idx = (idx + 2).min(bytes.len());
+                } else if bytes[idx] == b'"' {
+                    idx += 1;
+                    break;
+                } else {
+                    idx += 1;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        // Character literal `'x'` / `'\n'` (avoid swallowing lifetimes like `'a`)
+        if bytes[idx] == b'\''
+            && let Some(char_lit_len) = char_literal_len(bytes, idx)
+        {
+            idx += char_lit_len;
+            out.push(' ');
+            continue;
+        }
+
+        if let Some(ch) = source.get(idx..).and_then(|s| s.chars().next()) {
+            out.push(ch);
+            idx += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn raw_string_prefix(bytes: &[u8], idx: usize) -> Option<(usize, usize)> {
+    let prev_is_ident = idx
+        .checked_sub(1)
+        .and_then(|p| bytes.get(p))
+        .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_');
+    if prev_is_ident {
+        return None;
+    }
+    let after_prefix = if bytes.get(idx) == Some(&b'r') {
+        1
+    } else if bytes.get(idx..idx + 2) == Some(b"br") || bytes.get(idx..idx + 2) == Some(b"cr") {
+        2
+    } else {
+        return None;
+    };
+    let mut pos = idx + after_prefix;
+    let mut hashes = 0usize;
+    while bytes.get(pos) == Some(&b'#') {
+        hashes += 1;
+        pos += 1;
+    }
+    (bytes.get(pos) == Some(&b'"')).then_some((pos + 1 - idx, hashes))
+}
+
+fn char_literal_len(bytes: &[u8], idx: usize) -> Option<usize> {
+    let after_quote = idx + 1;
+    if bytes.get(after_quote) == Some(&b'\\') {
+        let mut pos = after_quote + 2;
+        while pos < bytes.len() && pos <= idx + 12 {
+            if bytes[pos] == b'\'' {
+                return Some(pos + 1 - idx);
+            }
+            if bytes[pos] == b'\n' {
+                return None;
+            }
+            pos += 1;
+        }
+        None
+    } else if let Some(&ch) = bytes.get(after_quote)
+        && ch != b'\''
+        && ch != b'\n'
+        && bytes.get(after_quote + 1) == Some(&b'\'')
+    {
+        Some(3)
+    } else {
+        None
+    }
 }
 
 fn contains_sys_crate_reference(text: &str) -> bool {
@@ -1044,7 +1207,9 @@ fn verify_thumb_dispatch(manifest: &str, disassembly: &str) -> Result<(), String
 fn line_has_exact_offset(line: &str, expected_offset: &str) -> bool {
     let mut rest = line;
     while let Some(pos) = rest.find(expected_offset) {
-        let tail = &rest[pos + expected_offset.len()..];
+        let Some(tail) = rest.get(pos + expected_offset.len()..) else {
+            break;
+        };
         if !tail
             .bytes()
             .next()
@@ -1351,6 +1516,20 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
     fn safe_example_checks_pass_on_workspace_examples() {
         assert!(has_forbid_or_deny_unsafe("#![forbid(unsafe_code)]\n"));
         assert!(has_forbid_or_deny_unsafe("#![deny(unsafe_code)]\n"));
+        assert!(has_forbid_or_deny_unsafe(
+            "// comment\n#![forbid(unsafe_code)]\n"
+        ));
+        assert!(!has_forbid_or_deny_unsafe("// #![forbid(unsafe_code)]\n"));
+        assert!(!has_forbid_or_deny_unsafe("/* #![deny(unsafe_code)] */\n"));
+        assert!(!has_forbid_or_deny_unsafe(
+            "/* outer /* inner */ #![forbid(unsafe_code)] */\n"
+        ));
+        assert!(!has_forbid_or_deny_unsafe(
+            "const S: &str = \"#![forbid(unsafe_code)]\";\n"
+        ));
+        assert!(!has_forbid_or_deny_unsafe(
+            "const R: &str = r#\"#![deny(unsafe_code)]\"#;\n"
+        ));
         assert!(!has_forbid_or_deny_unsafe("fn main() {}\n"));
         assert!(contains_sys_crate_reference("vescpkg-rs-sys = \"0.1\""));
         assert!(contains_sys_crate_reference("use vescpkg_rs_sys::raw;"));
@@ -1405,11 +1584,48 @@ pub(crate) const ALL_SLOTS: [crate::VescIfSlot; 7] = [
         }
         assert!(parse_args(&["deploy".to_owned(), "--device".to_owned()]).is_err());
         assert!(parse_args(&["deploy".to_owned(), "--address".to_owned()]).is_err());
+        assert!(parse_args(&["deploy".to_owned(), "--device-profile".to_owned()]).is_err());
+        let combined = parse_args(&[
+            "deploy".to_owned(),
+            "--device=one".to_owned(),
+            "--address=two".to_owned(),
+        ])
+        .expect("combined --device and --address");
+        match combined {
+            Task::Deploy(invocation) => assert_eq!(
+                invocation.target,
+                DeployTarget::DeviceAndAddress {
+                    device: "one".to_owned(),
+                    address: "two".to_owned(),
+                }
+            ),
+            task => panic!("expected deploy task, got {task:?}"),
+        }
+        let profile = parse_args(&[
+            "deploy".to_owned(),
+            "--device-profile=bench-pintv".to_owned(),
+        ])
+        .expect("profile deploy invocation");
+        match profile {
+            Task::Deploy(invocation) => assert_eq!(
+                invocation.target,
+                DeployTarget::Profile("bench-pintv".to_owned())
+            ),
+            task => panic!("expected deploy task, got {task:?}"),
+        }
         assert!(
             parse_args(&[
                 "deploy".to_owned(),
+                "--device-profile=bench".to_owned(),
                 "--device=one".to_owned(),
-                "--address=two".to_owned(),
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "deploy".to_owned(),
+                "--usb".to_owned(),
+                "--device=one".to_owned(),
             ])
             .is_err()
         );
