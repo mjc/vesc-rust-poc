@@ -107,10 +107,12 @@ impl Default for Case {
 
 impl Case {
     fn plant(self) -> Plant {
+        let board = BoardMechanics::default_fixture();
+        let rider_mass_kg = self.mass - board.mass().as_kilograms();
         Plant::new(
-            BoardMechanics::default_fixture(),
+            board,
             RiderMechanics::default_fixture()
-                .try_with_mass(Mass::from_kilograms(self.mass - 15.0))
+                .try_with_mass(Mass::from_kilograms(rider_mass_kg))
                 .expect("valid rider mass"),
             TerrainProfile::flat(),
         )
@@ -1161,6 +1163,16 @@ fn main() {
             };
             return support::report_contact(binary, fixture);
         }
+        [arg, binary] if arg == "--support-loads" => {
+            return support::report_loads(binary, support::LimitFixture::Original);
+        }
+        [arg, flag, fixture, binary] if arg == "--support-loads" && flag == "--limit-fixture" => {
+            let Some(fixture) = support::LimitFixture::parse(fixture) else {
+                eprintln!("--limit-fixture must be 55-35 or 35");
+                std::process::exit(2);
+            };
+            return support::report_loads(binary, fixture);
+        }
         [arg] if arg == "--impedance" => return impedance::report(),
         [arg, rider, board, height, radius] if arg == "--forward" => {
             let setup = match impedance::ForwardSetup::parse([rider, board, height, radius]) {
@@ -1180,7 +1192,7 @@ fn main() {
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support [REFLOAT_BINARY] | --support-contact REFLOAT_BINARY | --support-contact --limit-fixture 55-35|35 REFLOAT_BINARY | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support [REFLOAT_BINARY] | --support-contact REFLOAT_BINARY | --support-contact --limit-fixture 55-35|35 REFLOAT_BINARY | --support-loads REFLOAT_BINARY | --support-loads --limit-fixture 55-35|35 REFLOAT_BINARY | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }

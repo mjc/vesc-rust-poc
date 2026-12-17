@@ -1,7 +1,8 @@
 //! Host-only support shaping around the existing ride command.
 use super::{
-    Case, Conditions, ContactMode, ContactModel, DT, LIMIT, Maneuver, Mode, Row, RunOutcome, START,
-    Score, Settlement, flags, riders::Profile, status, terrain::Terrain, trial_with_oracle,
+    BoardMechanics, Case, Conditions, ContactMode, ContactModel, DT, LIMIT, Maneuver, Mode, Row,
+    RunOutcome, START, Score, Settlement, flags, riders::Profile, status, terrain::Terrain,
+    trial_with_oracle,
 };
 
 #[cfg(test)]
@@ -90,6 +91,13 @@ struct Scenario {
     profile: Profile,
     terrain: Terrain,
     holdout: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LoadScenario {
+    scenario: Scenario,
+    rider_mass_kg: f64,
+    board_mass_kg: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -396,11 +404,32 @@ impl Run {
     }
 }
 
-fn compare(s: Scenario, binary: Option<&str>, contact_model: bool, fixture: LimitFixture) {
+fn compare(
+    s: Scenario,
+    binary: Option<&str>,
+    contact_model: bool,
+    fixture: LimitFixture,
+    load: Option<(f64, f64)>,
+) {
     let case = s.case;
-    let key = format!(
-        "{:?},{:?},{:?},{},{},{}",
-        s.profile, case.maneuver, s.terrain, case.direction, case.mass, s.holdout
+    let key = load.map_or_else(
+        || {
+            format!(
+                "{:?},{:?},{:?},{},{},{}",
+                s.profile, case.maneuver, s.terrain, case.direction, case.mass, s.holdout
+            )
+        },
+        |(rider_mass_kg, board_mass_kg)| {
+            format!(
+                "{:?},{:?},{:?},{direction},{rider_mass_kg},{board_mass_kg},{total_mass_kg},{}",
+                s.profile,
+                case.maneuver,
+                s.terrain,
+                s.holdout,
+                direction = case.direction,
+                total_mass_kg = case.mass,
+            )
+        },
     );
     let baseline = s.run(Mode::Ride, None, contact_model, fixture);
     let reference = s.run(Mode::Refloat, None, contact_model, fixture);
@@ -488,12 +517,62 @@ fn scenarios() -> Vec<Scenario> {
     scenarios
 }
 
+fn load_scenarios() -> Vec<LoadScenario> {
+    let board_mass_kg = BoardMechanics::default_fixture().mass().as_kilograms();
+    let rider_masses_kg = [97. - board_mass_kg, 97., 113.];
+    let mut scenarios = Vec::with_capacity(24);
+    for profile in [Profile::Original, Profile::Reduced] {
+        for rider_mass_kg in rider_masses_kg {
+            let total_mass_kg = rider_mass_kg + board_mass_kg;
+            for direction in [1., -1.] {
+                for (maneuver, terrain) in [
+                    (Maneuver::Accelerate, Terrain::Uphill),
+                    (Maneuver::Brake, Terrain::Crest),
+                ] {
+                    scenarios.push(LoadScenario {
+                        scenario: Scenario {
+                            case: Case {
+                                maneuver,
+                                direction,
+                                mass: total_mass_kg,
+                                rider_rate_gain: 0.05,
+                                ..Case::default()
+                            },
+                            profile,
+                            terrain,
+                            holdout: true,
+                        },
+                        rider_mass_kg,
+                        board_mass_kg,
+                    });
+                }
+            }
+        }
+    }
+    scenarios
+}
+
 pub(super) fn report(binary: Option<&str>) {
     report_with_contact(binary, false, LimitFixture::Original);
 }
 
 pub(super) fn report_contact(binary: &str, fixture: LimitFixture) {
     report_with_contact(Some(binary), true, fixture);
+}
+
+pub(super) fn report_loads(binary: &str, fixture: LimitFixture) {
+    println!(
+        "policy,maneuver,terrain,direction,rider_kg,board_kg,total_kg,holdout,variant,status,peak_deg,constrained_ms,delta_speed_mps,rms_ankle_nm,onset_ms,peak_jerk_mps3,release_peak_deg,release_speed_drift_mps,release_impulse_ns,settle_ms,vs_keel,vs_refloat,slip_ms,airborne_ms,recontacts,first_event,first_event_ms,first_lift_ms,first_touchdown_ms,peak_gap_mm,peak_slip_mps,final_contact_mode,contact_settled,contact_end"
+    );
+    for load in load_scenarios() {
+        compare(
+            load.scenario,
+            Some(binary),
+            true,
+            fixture,
+            Some((load.rider_mass_kg, load.board_mass_kg)),
+        );
+    }
 }
 
 fn report_with_contact(binary: Option<&str>, contact_model: bool, fixture: LimitFixture) {
@@ -506,6 +585,6 @@ fn report_with_contact(binary: Option<&str>, contact_model: bool, fixture: Limit
         println!("{header}");
     }
     for scenario in scenarios() {
-        compare(scenario, binary, contact_model, fixture);
+        compare(scenario, binary, contact_model, fixture, None);
     }
 }

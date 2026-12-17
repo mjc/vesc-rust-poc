@@ -160,6 +160,56 @@ fn matched_contact_limit_selects_35_amp_holdouts_and_preserves_the_60_amp_base()
 }
 
 #[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "load fixtures compare exact masses and limit constants"
+)]
+fn support_load_report_covers_bidirectional_holdouts_and_heavier_riders() {
+    let scenarios = load_scenarios();
+    let board_mass_kg = BoardMechanics::default_fixture().mass().as_kilograms();
+    assert_eq!(scenarios.len(), 24);
+    assert_eq!(board_mass_kg, 15.);
+
+    for load in &scenarios {
+        assert_eq!(load.scenario.case.mass, load.rider_mass_kg + board_mass_kg);
+        assert_eq!(load.board_mass_kg, board_mass_kg);
+        assert!(load.scenario.holdout);
+        assert!(matches!(
+            load.scenario.case.maneuver,
+            Maneuver::Accelerate | Maneuver::Brake
+        ));
+        assert!(matches!(
+            load.scenario.terrain,
+            Terrain::Uphill | Terrain::Crest
+        ));
+        let conditions = load.scenario.conditions(true, LimitFixture::Original);
+        assert_eq!(conditions.speed_m_s, 5.);
+        assert_eq!(conditions.limit_a, 35.);
+        assert!(conditions.jitter);
+        assert_eq!(conditions.contact_model, ContactModel::Tire);
+    }
+
+    for rider_mass_kg in [97. - board_mass_kg, 97., 113.] {
+        for direction in [1., -1.] {
+            for profile in [Profile::Original, Profile::Reduced] {
+                for maneuver in [Maneuver::Accelerate, Maneuver::Brake] {
+                    assert!(scenarios.iter().any(|load| {
+                        load.rider_mass_kg == rider_mass_kg
+                            && load.scenario.case.direction == direction
+                            && matches!(
+                                (load.scenario.profile, profile),
+                                (Profile::Original, Profile::Original)
+                                    | (Profile::Reduced, Profile::Reduced)
+                            )
+                            && load.scenario.case.maneuver == maneuver
+                    }));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn contact_metrics_report_events_slip_and_an_unresolved_final_mode() {
     let sample = |mode, gap_m, wheel_speed_m_s, axle_speed_m_s| ContactSample {
         mode,

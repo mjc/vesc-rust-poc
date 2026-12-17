@@ -308,6 +308,88 @@ def support_contact(binary: Path, compare: Path, fixture: str | None = None) -> 
         raise ValueError(f"Pinned Refloat wheelslip detector did not trigger and clear: {transitions}")
 
 
+def support_loads(binary: Path, compare: Path, fixture: str | None = None) -> None:
+    env = os.environ.copy()
+    env.pop("KEEL_COMPARE_ZERO_KI", None)
+    env["KEEL_COMPARE_WHEELSLIP"] = "1"
+    check_rolling(binary, env)
+    command = [compare.resolve(), "--support-loads"]
+    if fixture is not None:
+        if fixture not in ("55-35", "35"):
+            raise ValueError(f"Unknown matched limit fixture: {fixture}")
+        command += ["--limit-fixture", fixture]
+    command.append(str(binary.resolve()))
+    output = subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    if output.returncode:
+        raise RuntimeError(output.stderr)
+
+    rows = list(csv.DictReader(output.stdout.splitlines()))
+    columns = (
+        "policy",
+        "maneuver",
+        "terrain",
+        "direction",
+        "rider_kg",
+        "board_kg",
+        "total_kg",
+        "holdout",
+    )
+    case_keys = [tuple(row[column] for column in columns) for row in rows]
+    board_masses = {float(row["board_kg"]) for row in rows}
+    if len(board_masses) != 1:
+        raise ValueError(f"Expected one fixture board mass, got {sorted(board_masses)}")
+    board_mass = next(iter(board_masses))
+    expected = {
+        (
+            policy,
+            maneuver,
+            terrain,
+            direction,
+            f"{rider:g}",
+            f"{board_mass:g}",
+            f"{total:g}",
+            "true",
+        )
+        for policy in ("Original", "Reduced")
+        for direction in ("1", "-1")
+        for maneuver, terrain in (("Accelerate", "Uphill"), ("Brake", "Crest"))
+        for rider, total in (
+            (97.0 - board_mass, 97.0),
+            (97.0, 97.0 + board_mass),
+            (113.0, 113.0 + board_mass),
+        )
+    }
+    if len(rows) != 240 or len(set(case_keys)) != 24 or set(case_keys) != expected:
+        raise ValueError(
+            f"Expected 24 unique heavy-load cases and 240 report rows; "
+            f"got {len(set(case_keys))} cases and {len(rows)} rows"
+        )
+    expected_variants = (
+        "Keel",
+        "RefloatLevel",
+        "TrailFeel",
+        "RefloatRolling",
+        "FirmQuick",
+        "FirmGradual",
+        "LightQuick",
+        "LightGradual",
+        "SlowRelease",
+        "ExtraDamping",
+    )
+    for variant in expected_variants:
+        variant_rows = [row for row in rows if row["variant"] == variant]
+        keys = [tuple(row[column] for column in columns) for row in variant_rows]
+        if len(keys) != 24 or len(set(keys)) != 24 or set(keys) != expected:
+            raise ValueError(f"Expected 24 matched {variant} reference rows, got {len(keys)}")
+    sys.stdout.write(output.stdout)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         if len(sys.argv) == 5 and sys.argv[1] == "--rolling":
@@ -328,6 +410,12 @@ if __name__ == "__main__":
         elif len(sys.argv) == 5 and sys.argv[1] == "--support-contact-fixture":
             binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
             support_contact(binary, Path(sys.argv[3]), sys.argv[4])
+        elif len(sys.argv) == 4 and sys.argv[1] == "--support-loads":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support_loads(binary, Path(sys.argv[3]))
+        elif len(sys.argv) == 5 and sys.argv[1] == "--support-loads":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support_loads(binary, Path(sys.argv[3]), sys.argv[4])
         elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
             check(build(Path(sys.argv[1]), Path(directory)))
         else:
@@ -336,4 +424,5 @@ if __name__ == "__main__":
                      "    or python3 verify.py --support REFLOAT_REPO COMPARE_BINARY\n"
                      "    or python3 verify.py --support-contact REFLOAT_REPO COMPARE_BINARY\n"
                      "    or python3 verify.py --support-contact-fixture REFLOAT_REPO COMPARE_BINARY 55-35|35\n"
+                     "    or python3 verify.py --support-loads REFLOAT_REPO COMPARE_BINARY [55-35|35]\n"
                      "    or python3 verify.py --rolling REFLOAT_REPO COMPARE_BINARY OUTPUT_DIR")
