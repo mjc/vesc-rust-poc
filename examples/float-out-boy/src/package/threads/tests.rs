@@ -851,7 +851,7 @@ fn parked_ocv_payloads() -> FloatOutBoyAllDataPayloads {
 
 #[test]
 fn ocv_startup_probe_requires_sampled_telemetry_and_true_zero_standstill() {
-    let now = TimestampTicks::from_ticks(1);
+    let now = SystemInstant::from_ticks(1);
     let mut unsampled = FloatOutBoyPackageState::default();
     assert_eq!(
         unsampled.all_data_payloads().ride_state().run_state(),
@@ -874,7 +874,7 @@ fn ocv_startup_probe_requires_sampled_telemetry_and_true_zero_standstill() {
         ));
         moving.mark_motor_telemetry_sampled();
         assert!(!moving.is_wheel_stationary());
-        assert!(!moving.ocv_startup_probe_due(TimestampTicks::from_ticks(60_001)));
+        assert!(!moving.ocv_startup_probe_due(SystemInstant::from_ticks(60_001)));
     }
     for speed_mps in [0.1, -0.1] {
         let mut moving = FloatOutBoyPackageState::new(
@@ -883,13 +883,13 @@ fn ocv_startup_probe_requires_sampled_telemetry_and_true_zero_standstill() {
         );
         moving.mark_motor_telemetry_sampled();
         assert!(!moving.is_wheel_stationary());
-        assert!(!moving.ocv_startup_probe_due(TimestampTicks::from_ticks(60_001)));
+        assert!(!moving.ocv_startup_probe_due(SystemInstant::from_ticks(60_001)));
     }
 }
 
 #[test]
 fn ocv_enable_and_save_wait_for_the_wheel_to_stop_even_when_disengaged() {
-    let now = TimestampTicks::from_ticks(60_001);
+    let now = SystemInstant::from_ticks(60_001);
     for moving in [
         parked_ocv_payloads().with_electrical_speed(ElectricalSpeed::new(
             Rpm::from_revolutions_per_minute(-1500.0),
@@ -908,7 +908,7 @@ fn ocv_enable_and_save_wait_for_the_wheel_to_stop_even_when_disengaged() {
 
 #[test]
 fn ocv_ram_only_startup_enable_triggers_persistence_retry_without_ride() {
-    let now = TimestampTicks::from_ticks(60_001);
+    let now = SystemInstant::from_ticks(60_001);
     let mut saved_state = FloatOutBoyPackageState::new(parked_ocv_payloads());
     saved_state.mark_motor_telemetry_sampled();
     saved_state
@@ -1005,23 +1005,23 @@ fn parked_ocv_save_arms_initial_save_and_waits_for_rest_qualification() {
     let firmware = FirmwareTest::new();
     let mut state = FloatOutBoyPackageState::new(parked_ocv_payloads());
     state.mark_motor_telemetry_sampled();
-    let t0 = TimestampTicks::from_ticks(10_000);
+    let t0 = SystemInstant::from_ticks(10_000);
     state.refresh_running_epochs(t0);
     assert_eq!(
-        state.parked_ocv_action_ready(TimestampTicks::from_ticks(20_001)),
+        state.parked_ocv_action_ready(SystemInstant::from_ticks(20_001)),
         None
     );
 
     state.apply_ocv_probe_outcome(OcvProbeOutcome::TransientFailure, t0);
-    assert!(!state.ocv_startup_probe_due(TimestampTicks::from_ticks(20_000)));
-    assert!(state.ocv_startup_probe_due(TimestampTicks::from_ticks(60_001)));
+    assert!(!state.ocv_startup_probe_due(SystemInstant::from_ticks(20_000)));
+    assert!(state.ocv_startup_probe_due(SystemInstant::from_ticks(60_001)));
 
     firmware.set_terminal_reply(b"OCV enable (saved)\n");
     let supported = super::probe_ocv_support(firmware.commands(), firmware.threads());
     assert_eq!(supported, OcvProbeOutcome::SupportedSaved);
-    state.apply_ocv_probe_outcome(supported, TimestampTicks::from_ticks(60_001));
+    state.apply_ocv_probe_outcome(supported, SystemInstant::from_ticks(60_001));
 
-    let t_park_1s = TimestampTicks::from_ticks(20_001);
+    let t_park_1s = SystemInstant::from_ticks(20_001);
     let Some(ParkedOcvAction::Save {
         generation: initial_gen,
     }) = state.parked_ocv_action_ready(t_park_1s)
@@ -1035,15 +1035,15 @@ fn parked_ocv_save_arms_initial_save_and_waits_for_rest_qualification() {
     assert_eq!(state.parked_ocv_action_ready(t_park_1s), None);
     state.complete_parked_ocv_save(
         initial_gen,
-        TimestampTicks::from_ticks(30_002),
+        SystemInstant::from_ticks(30_002),
         Ok(TerminalProbeOutcome::Matched),
     );
 
     assert_eq!(
-        state.parked_ocv_action_ready(TimestampTicks::from_ticks(360_000)),
+        state.parked_ocv_action_ready(SystemInstant::from_ticks(360_000)),
         None
     );
-    let t_park_35s = TimestampTicks::from_ticks(360_001);
+    let t_park_35s = SystemInstant::from_ticks(360_001);
     let Some(ParkedOcvAction::CheckRest {
         generation: rest_check_gen,
     }) = state.parked_ocv_action_ready(t_park_35s)
@@ -1069,22 +1069,22 @@ fn parked_ocv_rest_save_retries_busy_and_noreply_before_settling_idle() {
     state.mark_motor_telemetry_sampled();
     state.apply_ocv_probe_outcome(
         OcvProbeOutcome::SupportedSaved,
-        TimestampTicks::from_ticks(1),
+        SystemInstant::from_ticks(1),
     );
     state.mark_ocv_parked_save_needed();
     let Some(ParkedOcvAction::Save {
         generation: initial_gen,
-    }) = state.parked_ocv_action_ready(TimestampTicks::from_ticks(20_001))
+    }) = state.parked_ocv_action_ready(SystemInstant::from_ticks(20_001))
     else {
         panic!("initial save armed");
     };
     state.complete_parked_ocv_save(
         initial_gen,
-        TimestampTicks::from_ticks(20_001),
+        SystemInstant::from_ticks(20_001),
         Ok(TerminalProbeOutcome::Matched),
     );
 
-    let t_rest = TimestampTicks::from_ticks(360_001);
+    let t_rest = SystemInstant::from_ticks(360_001);
     let Some(ParkedOcvAction::CheckRest {
         generation: rest_check_gen,
     }) = state.parked_ocv_action_ready(t_rest)
@@ -1108,10 +1108,10 @@ fn parked_ocv_rest_save_retries_busy_and_noreply_before_settling_idle() {
     assert_eq!(state.parked_ocv_action_ready(t_rest), None);
     state.complete_parked_ocv_save(
         rest_gen,
-        TimestampTicks::from_ticks(370_002),
+        SystemInstant::from_ticks(370_002),
         Ok(TerminalProbeOutcome::NoReply),
     );
-    let t_retry_2 = TimestampTicks::from_ticks(380_003);
+    let t_retry_2 = SystemInstant::from_ticks(380_003);
     assert_eq!(
         state.parked_ocv_action_ready(t_retry_2),
         Some(ParkedOcvAction::Save {
@@ -1122,7 +1122,7 @@ fn parked_ocv_rest_save_retries_busy_and_noreply_before_settling_idle() {
     assert_eq!(rest_outcome, Ok(TerminalProbeOutcome::Matched));
     state.complete_parked_ocv_save(rest_gen, t_retry_2, rest_outcome);
     assert_eq!(
-        state.parked_ocv_action_ready(TimestampTicks::from_ticks(700_000)),
+        state.parked_ocv_action_ready(SystemInstant::from_ticks(700_000)),
         None
     );
     assert_eq!(firmware.command_packet_count(), 2);
@@ -1132,12 +1132,12 @@ fn parked_ocv_rest_save_retries_busy_and_noreply_before_settling_idle() {
 fn stale_ocv_save_generation_and_exhausted_retries_do_not_clobber_state() {
     let mut state = FloatOutBoyPackageState::new(parked_ocv_payloads());
     state.mark_motor_telemetry_sampled();
-    let t0 = TimestampTicks::from_ticks(10_000);
+    let t0 = SystemInstant::from_ticks(10_000);
     state.apply_ocv_probe_outcome(crate::package::state::OcvProbeOutcome::SupportedSaved, t0);
     state.mark_ocv_parked_save_needed();
     let Some(crate::package::state::ParkedOcvAction::Save {
         generation: old_gen,
-    }) = state.parked_ocv_action_ready(TimestampTicks::from_ticks(20_001))
+    }) = state.parked_ocv_action_ready(SystemInstant::from_ticks(20_001))
     else {
         panic!("initial save armed");
     };
@@ -1146,18 +1146,18 @@ fn stale_ocv_save_generation_and_exhausted_retries_do_not_clobber_state() {
     state.mark_ocv_parked_save_needed();
     let Some(crate::package::state::ParkedOcvAction::Save {
         generation: new_gen,
-    }) = state.parked_ocv_action_ready(TimestampTicks::from_ticks(20_002))
+    }) = state.parked_ocv_action_ready(SystemInstant::from_ticks(20_002))
     else {
         panic!("re-armed save");
     };
     assert_ne!(new_gen, old_gen);
     state.complete_parked_ocv_save(
         old_gen,
-        TimestampTicks::from_ticks(20_003),
+        SystemInstant::from_ticks(20_003),
         Ok(vescpkg_rs::TerminalProbeOutcome::Matched),
     );
     assert_eq!(
-        state.parked_ocv_action_ready(TimestampTicks::from_ticks(20_004)),
+        state.parked_ocv_action_ready(SystemInstant::from_ticks(20_004)),
         Some(crate::package::state::ParkedOcvAction::Save {
             generation: new_gen
         })
@@ -1167,15 +1167,15 @@ fn stale_ocv_save_generation_and_exhausted_retries_do_not_clobber_state() {
     for i in 0..3 {
         state.complete_parked_ocv_save(
             new_gen,
-            TimestampTicks::from_ticks(30_000 + i * 20_000),
+            SystemInstant::from_ticks(30_000 + i * 20_000),
             Ok(vescpkg_rs::TerminalProbeOutcome::NoReply),
         );
     }
     assert_eq!(
-        state.parked_ocv_action_ready(TimestampTicks::from_ticks(120_000)),
+        state.parked_ocv_action_ready(SystemInstant::from_ticks(120_000)),
         None
     );
-    let t_rest = TimestampTicks::from_ticks(360_001);
+    let t_rest = SystemInstant::from_ticks(360_001);
     let Some(crate::package::state::ParkedOcvAction::CheckRest {
         generation: rest_check_gen,
     }) = state.parked_ocv_action_ready(t_rest)
@@ -1199,7 +1199,7 @@ fn stale_ocv_save_generation_and_exhausted_retries_do_not_clobber_state() {
         Ok(vescpkg_rs::TerminalProbeOutcome::Matched),
     );
     assert_eq!(
-        state.parked_ocv_action_ready(TimestampTicks::from_ticks(500_000)),
+        state.parked_ocv_action_ready(SystemInstant::from_ticks(500_000)),
         None
     );
 }
@@ -1208,23 +1208,23 @@ fn stale_ocv_save_generation_and_exhausted_retries_do_not_clobber_state() {
 fn ocv_rest_check_exhaustion_settles_to_idle_and_rejection_marks_unsupported() {
     let mut state = FloatOutBoyPackageState::new(parked_ocv_payloads());
     state.mark_motor_telemetry_sampled();
-    let t0 = TimestampTicks::from_ticks(10_000);
+    let t0 = SystemInstant::from_ticks(10_000);
     state.apply_ocv_probe_outcome(crate::package::state::OcvProbeOutcome::SupportedSaved, t0);
     state.mark_ocv_parked_save_needed();
     let Some(crate::package::state::ParkedOcvAction::Save { generation }) =
-        state.parked_ocv_action_ready(TimestampTicks::from_ticks(20_000))
+        state.parked_ocv_action_ready(SystemInstant::from_ticks(20_000))
     else {
         panic!("initial save armed");
     };
     state.complete_parked_ocv_save(
         generation,
-        TimestampTicks::from_ticks(20_000),
+        SystemInstant::from_ticks(20_000),
         Ok(TerminalProbeOutcome::Matched),
     );
 
     let mut check_time = 360_001_u32;
     for _ in 0..20 {
-        let now = TimestampTicks::from_ticks(check_time);
+        let now = SystemInstant::from_ticks(check_time);
         let Some(crate::package::state::ParkedOcvAction::CheckRest {
             generation: check_gen,
         }) = state.parked_ocv_action_ready(now)
@@ -1239,7 +1239,7 @@ fn ocv_rest_check_exhaustion_settles_to_idle_and_rejection_marks_unsupported() {
         check_time = check_time.saturating_add(160_000);
     }
     assert_eq!(
-        state.parked_ocv_action_ready(TimestampTicks::from_ticks(check_time + 200_000)),
+        state.parked_ocv_action_ready(SystemInstant::from_ticks(check_time + 200_000)),
         None
     );
 
@@ -1251,29 +1251,29 @@ fn ocv_rest_check_exhaustion_settles_to_idle_and_rejection_marks_unsupported() {
     reject_state.mark_ocv_parked_save_needed();
     let Some(crate::package::state::ParkedOcvAction::Save {
         generation: init_gen,
-    }) = reject_state.parked_ocv_action_ready(TimestampTicks::from_ticks(20_000))
+    }) = reject_state.parked_ocv_action_ready(SystemInstant::from_ticks(20_000))
     else {
         panic!("initial save armed");
     };
     reject_state.complete_parked_ocv_save(
         init_gen,
-        TimestampTicks::from_ticks(20_000),
+        SystemInstant::from_ticks(20_000),
         Ok(TerminalProbeOutcome::Matched),
     );
     let Some(crate::package::state::ParkedOcvAction::CheckRest {
         generation: check_gen,
-    }) = reject_state.parked_ocv_action_ready(TimestampTicks::from_ticks(360_001))
+    }) = reject_state.parked_ocv_action_ready(SystemInstant::from_ticks(360_001))
     else {
         panic!("rest check armed");
     };
     reject_state.complete_parked_ocv_rest_check(
         check_gen,
-        TimestampTicks::from_ticks(360_001),
+        SystemInstant::from_ticks(360_001),
         Ok(vescpkg_rs::TerminalProbeBranchOutcome::Rejected),
     );
     reject_state.mark_ocv_parked_save_needed();
     assert_eq!(
-        reject_state.parked_ocv_action_ready(TimestampTicks::from_ticks(500_000)),
+        reject_state.parked_ocv_action_ready(SystemInstant::from_ticks(500_000)),
         None
     );
 }
@@ -1365,7 +1365,7 @@ fn failed_aux_backup_cools_down_without_starving_ocv_housekeeping() {
         assert_eq!(state.aux_backup_failures(), 1);
         assert!(state.aux_backup_due(OdometerMeters::from_meters(1_201)));
         assert_eq!(
-            state.parked_ocv_action_ready(TimestampTicks::from_ticks(100_000)),
+            state.parked_ocv_action_ready(SystemInstant::from_ticks(100_000)),
             None
         );
     })
@@ -1409,7 +1409,7 @@ fn failed_aux_backup_cools_down_without_starving_ocv_housekeeping() {
     assert_eq!(&cmd_buf[1..save_len], b"batt_soc ocv save");
     pkg.with_state(|state| {
         assert_eq!(
-            state.parked_ocv_action_ready(TimestampTicks::from_ticks(1_000_000)),
+            state.parked_ocv_action_ready(SystemInstant::from_ticks(1_000_000)),
             None
         );
     })
@@ -1420,22 +1420,22 @@ fn failed_aux_backup_cools_down_without_starving_ocv_housekeeping() {
 fn ocv_startup_probe_bounds_transient_and_unmatched_retries_before_unsupported() {
     let mut state = FloatOutBoyPackageState::new(parked_ocv_payloads());
     state.mark_motor_telemetry_sampled();
-    let t0 = TimestampTicks::from_ticks(15_000);
+    let t0 = SystemInstant::from_ticks(15_000);
     state.mark_ocv_parked_save_needed();
     assert!(state.ocv_startup_probe_due(t0));
 
     // Initial failure + 2 cooldown retries keep probing retryable, then lock Unsupported.
     state.apply_ocv_probe_outcome(crate::package::state::OcvProbeOutcome::TransientFailure, t0);
-    assert!(!state.ocv_startup_probe_due(TimestampTicks::from_ticks(30_000)));
-    let t1 = TimestampTicks::from_ticks(70_000);
+    assert!(!state.ocv_startup_probe_due(SystemInstant::from_ticks(30_000)));
+    let t1 = SystemInstant::from_ticks(70_000);
     assert!(state.ocv_startup_probe_due(t1));
 
     state.apply_ocv_probe_outcome(crate::package::state::OcvProbeOutcome::TransientFailure, t1);
-    let t2 = TimestampTicks::from_ticks(130_000);
+    let t2 = SystemInstant::from_ticks(130_000);
     assert!(state.ocv_startup_probe_due(t2));
 
     state.apply_ocv_probe_outcome(crate::package::state::OcvProbeOutcome::TransientFailure, t2);
-    let t_later = TimestampTicks::from_ticks(1_000_000);
+    let t_later = SystemInstant::from_ticks(1_000_000);
     assert!(!state.ocv_startup_probe_due(t_later));
     assert_eq!(state.parked_ocv_action_ready(t_later), None);
 

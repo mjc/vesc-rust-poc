@@ -507,8 +507,7 @@ impl FloatOutBoyPackageState {
                 check_since,
                 checks,
             } => (checks < MAX_OCV_REST_CHECKS
-                && now.wrapping_duration_since(self.disengage_ticks)
-                    > PARKED_OCV_REST_CHECK_START
+                && now.wrapping_duration_since(self.disengage_ticks) > PARKED_OCV_REST_CHECK_START
                 && check_since.is_none_or(|since| {
                     now.wrapping_duration_since(since) > OCV_REST_CHECK_COOLDOWN
                 }))

@@ -60,7 +60,7 @@ fn validate_packet_len(packet: &[u8]) -> Result<u32, CommandError> {
 fn probe_timer_now() -> u32 {
     #[cfg(not(test))]
     {
-        crate::clock::FirmwareClock::new().timer_now().raw_ticks()
+        crate::clock::FirmwareClock::new().high_res_now().as_ticks()
     }
     #[cfg(test)]
     {
@@ -72,7 +72,7 @@ fn probe_timer_elapsed_secs(started: u32) -> f32 {
     #[cfg(not(test))]
     {
         crate::clock::FirmwareClock::new()
-            .timer_elapsed_since(crate::TimerInstant::from_raw(started))
+            .high_res_elapsed_since(crate::HighResInstant::from_ticks(started))
             .as_seconds()
     }
     #[cfg(test)]
@@ -936,6 +936,10 @@ impl RawCommandReplyLease {
         // before unregistering the firmware callback pointer.
         before_unregister();
         // Even if `commands_unregister_reply_func` is absent (`false`), `reply_state`
+        // is already disarmed. On stock BLDC firmware, `commands_process_packet`
+        // replaces the global `send_func` and `commands_unregister_reply_func` clears
+        // a matching pointer rather than restoring a prior transport route; keep
+        // internal probes bounded and run them only when idle/stationary.
         // is already disarmed and its generation tag has advanced, so any late firmware
         // call fails closed and the next `commands_process_packet` overwrites the slot.
         let _unregistered = unregister(reply_fn);
@@ -1029,7 +1033,12 @@ mod tests {
         let elapsed_us = TEST_PROBE_TIMER_US
             .load(Ordering::Acquire)
             .wrapping_sub(started);
-        crate::tick_count_as_seconds(elapsed_us, 1_000_000.0)
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "test probe timer intervals fit in f32 seconds"
+        )]
+        let seconds = (f64::from(elapsed_us) / 1_000_000.0) as f32;
+        seconds
     }
 
     struct Handler;
