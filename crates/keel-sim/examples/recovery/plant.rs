@@ -226,6 +226,51 @@ pub(crate) struct Scenario {
     pub(crate) profile: StimulusProfile,
 }
 
+/// Physical plant perturbations relative to the controller's assumed nominal model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlantPerturbation {
+    /// Multiplier on physical wheel radius (`1.0` = nominal `0.1325 m`).
+    pub(crate) radius_scale: f64,
+    /// Multiplier on physical motor torque constant (`1.0` = nominal `0.62775 Nm/A`).
+    pub(crate) kt_scale: f64,
+    /// Aerodynamic drag coefficient (`a_aero = c_aero * v * |v|`, in `m^-1`).
+    pub(crate) aero_drag_inv_m: f64,
+}
+
+impl PlantPerturbation {
+    pub(crate) const NOMINAL: Self = Self {
+        radius_scale: 1.0,
+        kt_scale: 1.0,
+        aero_drag_inv_m: 0.0,
+    };
+}
+
+/// Terrain load and bump schedule for actuator-level path contribution tests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TerrainEvent {
+    /// Single or double resisting impact pulse (e.g. 50 ms at 3.0 m/s^2).
+    ImpactPulse {
+        start: u32,
+        duration: u32,
+        resistance_mps2: f64,
+        second_start: Option<u32>,
+    },
+    /// Sustained climb releasing over a smooth crest window (`crest_ticks`).
+    Crest {
+        climb_start: u32,
+        crest_start: u32,
+        crest_ticks: u32,
+        climb_mps2: f64,
+    },
+    /// Smooth grade reversal from `from_mps2` to `to_mps2` over `transition_ticks`.
+    GradeReversal {
+        transition_start: u32,
+        transition_ticks: u32,
+        from_mps2: f64,
+        to_mps2: f64,
+    },
+}
+
 /// Scripted time-varying stimulus schedule for a run.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum StimulusProfile {
@@ -287,6 +332,8 @@ pub(crate) enum StimulusProfile {
         extra_resistance_mps2: f64,
         rough_pulse_mps2: f64,
     },
+    /// Structured terrain impact, crest, or grade reversal at zero rider acceleration demand.
+    Terrain(TerrainEvent),
 }
 
 fn cosine_ramp(tick: u32, start: u32, duration: u32) -> f64 {
@@ -468,6 +515,54 @@ impl Scenario {
                 }
             }
             StimulusProfile::CarveManeuver { .. } => self.eval_carve_input(tick, dir, rolling),
+            StimulusProfile::Terrain(event) => Self::eval_terrain_input(event, tick, dir, rolling),
+        }
+    }
+
+    fn eval_terrain_input(event: TerrainEvent, tick: u32, dir: f64, rolling: f64) -> ManeuverInput {
+        let extra = match event {
+            TerrainEvent::ImpactPulse {
+                start,
+                duration,
+                resistance_mps2,
+                second_start,
+            } => {
+                let first = tick >= start && tick < start + duration;
+                let second = second_start.is_some_and(|s2| tick >= s2 && tick < s2 + duration);
+                if first || second {
+                    resistance_mps2
+                } else {
+                    0.0
+                }
+            }
+            TerrainEvent::Crest {
+                climb_start,
+                crest_start,
+                crest_ticks,
+                climb_mps2,
+            } => {
+                if tick < climb_start {
+                    0.0
+                } else if tick < crest_start {
+                    climb_mps2
+                } else {
+                    climb_mps2 * (1.0 - cosine_ramp(tick, crest_start, crest_ticks))
+                }
+            }
+            TerrainEvent::GradeReversal {
+                transition_start,
+                transition_ticks,
+                from_mps2,
+                to_mps2,
+            } => {
+                let frac = cosine_ramp(tick, transition_start, transition_ticks);
+                from_mps2 + (to_mps2 - from_mps2) * frac
+            }
+        };
+        ManeuverInput {
+            accel_demand_mps2: 0.0,
+            resistance_mps2: rolling + dir * extra,
+            lateral_g: 0.0,
         }
     }
 
@@ -616,18 +711,21 @@ struct PlantState {
     sensor_ring: [RawSample; SENSOR_HISTORY_LEN],
     last_valid_obs: Option<DelayedObservation>,
     drive_gain: f64,
+    aero_drag_inv_m: f64,
     time_ms: f64,
     saturated_ticks: u32,
     actuator_limited_ticks: u32,
 }
 
 impl PlantState {
-    fn new(scenario: Scenario) -> Self {
+    fn new(scenario: Scenario, perturbation: PlantPerturbation) -> Self {
         let speed_mps = scenario.direction.sign() * scenario.initial_speed_mps;
-        let drive_gain = KT_NM_PER_A / (scenario.mass_kg * RADIUS_M);
+        let drive_gain = (KT_NM_PER_A * perturbation.kt_scale)
+            / (scenario.mass_kg * RADIUS_M * perturbation.radius_scale);
         let init_input = scenario.scripted_input(0);
+        let init_aero = perturbation.aero_drag_inv_m * speed_mps * speed_mps.abs();
         let cap = scenario.electrical.phase_limit_a();
-        let init_iq = (init_input.resistance_mps2 / drive_gain).clamp(-cap, cap);
+        let init_iq = ((init_input.resistance_mps2 + init_aero) / drive_gain).clamp(-cap, cap);
         let initial_sample = RawSample {
             time_ms: 0.0,
             pitch_rad: 0.0,
@@ -645,6 +743,7 @@ impl PlantState {
             sensor_ring: [initial_sample; SENSOR_HISTORY_LEN],
             last_valid_obs: None,
             drive_gain,
+            aero_drag_inv_m: perturbation.aero_drag_inv_m,
             time_ms: 0.0,
             saturated_ticks: 0,
             actuator_limited_ticks: 0,
@@ -792,7 +891,9 @@ impl PlantState {
         }
         self.applied_a = next_applied_a;
 
-        let realized_accel_mps2 = self.drive_gain * self.applied_a - input.resistance_mps2;
+        let aero_res = self.aero_drag_inv_m * self.speed_mps * self.speed_mps.abs();
+        let total_resistance = input.resistance_mps2 + aero_res;
+        let realized_accel_mps2 = self.drive_gain * self.applied_a - total_resistance;
         let pitch_accel_rad_s2 = GRAVITY_MPS2 * self.pitch_rad + realized_accel_mps2
             - input.accel_demand_mps2
             - scenario.damping_s_inv * self.rate_rad_s;
@@ -854,9 +955,20 @@ impl PlantState {
 pub(crate) fn run_isolated<C: RecoveryController>(
     scenario: Scenario,
     controller: &mut C,
+    on_step: impl FnMut(StepRecord),
+) -> RunSummary {
+    run_isolated_with_perturbation(scenario, PlantPerturbation::NOMINAL, controller, on_step)
+}
+
+/// Run an isolated simulation with explicit plant parameter perturbations (`radius_scale`,
+/// `kt_scale`, `aero_drag_inv_m`) while keeping the controller's assumed parameters separate.
+pub(crate) fn run_isolated_with_perturbation<C: RecoveryController>(
+    scenario: Scenario,
+    perturbation: PlantPerturbation,
+    controller: &mut C,
     mut on_step: impl FnMut(StepRecord),
 ) -> RunSummary {
-    let mut state = PlantState::new(scenario);
+    let mut state = PlantState::new(scenario, perturbation);
     let mut peak_pitch_deg = 0.0_f64;
     let mut peak_rate_deg_s = 0.0_f64;
     let mut peak_emitted_a = 0.0_f64;

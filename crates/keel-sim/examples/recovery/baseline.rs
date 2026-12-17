@@ -254,6 +254,17 @@ pub(crate) enum Ablation {
     /// Keep braking tilt active during braking intent, but immediately discard any
     /// stale braking angle once braking ends or feedback crosses into drive.
     DiscardStaleBrake,
+    /// Remove only transient bump lead (`r_transient * load_bump_gain`) from load angle.
+    NoBumpLead,
+    /// Remove only steady load feedforward (`ff_load_gain * r_slow`).
+    NoSteadyFf,
+    /// Remove only transient hit feedforward (`ff_hit_gain * r_transient`).
+    NoHitFf,
+    /// Keep only sustained load angle (`base_deg` from `r_slow`), disabling bump lead and FF.
+    SustainedAngleOnly,
+    /// Single non-overlapping sustained + transient decomposition (`base_deg` from `r_slow`
+    /// plus `ff_hit` from `r_transient`, removing overlapping `bump_deg` and `ff_load`).
+    CleanSustainedTransient,
 }
 
 impl Ablation {
@@ -276,6 +287,16 @@ impl Ablation {
         Self::NoOptional,
     ];
 
+    pub(crate) const LOAD_PATHS: [Self; 7] = [
+        Self::Full,
+        Self::NoOptional,
+        Self::NoBumpLead,
+        Self::NoSteadyFf,
+        Self::NoHitFf,
+        Self::SustainedAngleOnly,
+        Self::CleanSustainedTransient,
+    ];
+
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Full => "full",
@@ -289,6 +310,11 @@ impl Ablation {
             Self::NoLaunchGuard => "no_launch_guard",
             Self::ContinuousDownhill => "continuous_downhill",
             Self::DiscardStaleBrake => "discard_stale_brake",
+            Self::NoBumpLead => "no_bump_lead",
+            Self::NoSteadyFf => "no_steady_ff",
+            Self::NoHitFf => "no_hit_ff",
+            Self::SustainedAngleOnly => "sustained_angle_only",
+            Self::CleanSustainedTransient => "clean_sustained_transient",
         }
     }
 }
@@ -346,6 +372,10 @@ impl TrailBaselineAdapter {
             sched_weight: 0.0,
             ff_current: 0.0,
         }
+    }
+
+    pub(crate) const fn last_r_transient(&self) -> f64 {
+        self.r_fast - self.r_slow
     }
 
     /// Evaluate the settled downhill load target angle (signed in world nose-up frame)
@@ -525,12 +555,16 @@ impl TrailBaselineAdapter {
         } else {
             eff_slow * t.load_gain_down
         };
-        let bump_deg =
-            if matches!(ablation, Ablation::ContinuousDownhill) && sample.r_transient < 0.0 {
-                0.0
-            } else {
-                sample.r_transient * t.load_bump_gain
-            };
+        let bump_deg = if matches!(
+            ablation,
+            Ablation::NoBumpLead | Ablation::SustainedAngleOnly | Ablation::CleanSustainedTransient
+        ) || (matches!(ablation, Ablation::ContinuousDownhill)
+            && sample.r_transient < 0.0)
+        {
+            0.0
+        } else {
+            sample.r_transient * t.load_bump_gain
+        };
         let min_deg = if launch_guard || matches!(ablation, Ablation::NoDownhillAngle) {
             0.0
         } else {
@@ -775,16 +809,27 @@ impl RecoveryController for TrailBaselineAdapter {
             (BASE_KP, BASE_RATE, BASE_KI)
         };
 
-        let ff_target = if enable_ff && !hard_mask {
-            let amps_per_mps2 = self.mass_kg * RADIUS_M / KT_NM_PER_A;
-            let raw = self.held_dir
-                * amps_per_mps2
-                * (self.tuning.ff_load_gain * r_slow + self.tuning.ff_hit_gain * r_transient)
-                * speed_scale;
-            raw.clamp(-25.0, 25.0)
-        } else {
-            0.0
-        };
+        let ff_target =
+            if enable_ff && !matches!(self.ablation, Ablation::SustainedAngleOnly) && !hard_mask {
+                let amps_per_mps2 = self.mass_kg * RADIUS_M / KT_NM_PER_A;
+                let steady_term = if matches!(
+                    self.ablation,
+                    Ablation::NoSteadyFf | Ablation::CleanSustainedTransient
+                ) {
+                    0.0
+                } else {
+                    self.tuning.ff_load_gain * r_slow
+                };
+                let hit_term = if matches!(self.ablation, Ablation::NoHitFf) {
+                    0.0
+                } else {
+                    self.tuning.ff_hit_gain * r_transient
+                };
+                let raw = self.held_dir * amps_per_mps2 * (steady_term + hit_term) * speed_scale;
+                raw.clamp(-25.0, 25.0)
+            } else {
+                0.0
+            };
         let max_ff_step = 250.0 * obs.dt_s;
         self.ff_current += (ff_target - self.ff_current).clamp(-max_ff_step, max_ff_step);
 
