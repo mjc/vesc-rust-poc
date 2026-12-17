@@ -350,7 +350,7 @@ pub(crate) fn run_downhill_eval_table() {
                         );
                     let onset_str = onset_ms.map_or_else(String::new, |ms| format!("{ms:.1}"));
                     println!(
-                        "{probe},{},{},{},true,{onset_str},{peak_abs:.4},{final_deg:.4},0.0000,0.0000,0.0000",
+                        "{probe},{},{},{},true,{onset_str},{peak_abs:.4},{final_deg:.4},,,",
                         preset.name(),
                         ablation.name(),
                         direction.label(),
@@ -361,69 +361,79 @@ pub(crate) fn run_downhill_eval_table() {
     }
 
     for (label, scenario, assumed_mass_kg) in continuous_downhill_edge_scenarios() {
+        let (window_start, window_end) = match scenario.profile {
+            StimulusProfile::DownhillWithDemand {
+                demand_start,
+                demand_end,
+                ..
+            } => (demand_start, demand_end),
+            _ => (
+                scenario.duration_ticks.saturating_sub(1_000),
+                scenario.duration_ticks,
+            ),
+        };
         for ablation in ablations {
             let mut ctrl =
                 TrailBaselineAdapter::new(TrailPreset::Balanced, ablation, assumed_mass_kg);
-            let mut min_pitch = f64::INFINITY;
-            let mut max_pitch = f64::NEG_INFINITY;
-            let mut rate_sq_sum = 0.0_f64;
-            let mut count = 0_u32;
-            let summary = run_isolated(scenario, &mut ctrl, |row| {
-                if row.tick >= scenario.duration_ticks.saturating_sub(1_000) {
-                    min_pitch = min_pitch.min(row.pitch_deg);
-                    max_pitch = max_pitch.max(row.pitch_deg);
-                    rate_sq_sum += row.rate_deg_s * row.rate_deg_s;
-                    count = count.saturating_add(1);
-                }
-            });
-            let p2p = if min_pitch.is_finite() {
-                max_pitch - min_pitch
-            } else {
-                0.0
-            };
-            let rms = if count > 0 {
-                (rate_sq_sum / f64::from(count)).sqrt()
-            } else {
-                0.0
-            };
-            println!(
-                "{label},balanced,{},{},{},,0.0000,{:.4},{p2p:.4},{rms:.4},{:.4}",
+            print_edge_eval_row(
+                label,
+                "balanced",
                 ablation.name(),
-                scenario.direction.label(),
-                summary.completed(),
-                summary.final_pitch_deg,
-                summary.peak_pitch_deg,
+                scenario,
+                window_start,
+                window_end,
+                &mut ctrl,
             );
         }
         let mut keel = KeelRideAdapter::new(assumed_mass_kg, true);
-        let mut min_pitch = f64::INFINITY;
-        let mut max_pitch = f64::NEG_INFINITY;
-        let mut rate_sq_sum = 0.0_f64;
-        let mut count = 0_u32;
-        let summary = run_isolated(scenario, &mut keel, |row| {
-            if row.tick >= scenario.duration_ticks.saturating_sub(1_000) {
-                min_pitch = min_pitch.min(row.pitch_deg);
-                max_pitch = max_pitch.max(row.pitch_deg);
-                rate_sq_sum += row.rate_deg_s * row.rate_deg_s;
-                count = count.saturating_add(1);
-            }
-        });
-        let p2p = if min_pitch.is_finite() {
-            max_pitch - min_pitch
-        } else {
-            0.0
-        };
-        let rms = if count > 0 {
-            (rate_sq_sum / f64::from(count)).sqrt()
-        } else {
-            0.0
-        };
-        println!(
-            "{label},keel_transient,production,{},{},,0.0000,{:.4},{p2p:.4},{rms:.4},{:.4}",
-            scenario.direction.label(),
-            summary.completed(),
-            summary.final_pitch_deg,
-            summary.peak_pitch_deg,
+        print_edge_eval_row(
+            label,
+            "keel_transient",
+            "production",
+            scenario,
+            window_start,
+            window_end,
+            &mut keel,
         );
     }
+}
+
+fn print_edge_eval_row<C: RecoveryController>(
+    label: &str,
+    controller: &str,
+    ablation: &str,
+    scenario: Scenario,
+    window_start: u32,
+    window_end: u32,
+    ctrl: &mut C,
+) {
+    let mut min_pitch = f64::INFINITY;
+    let mut max_pitch = f64::NEG_INFINITY;
+    let mut rate_sq_sum = 0.0_f64;
+    let mut count = 0_u32;
+    let summary = run_isolated(scenario, ctrl, |row| {
+        if row.tick >= window_start && row.tick < window_end {
+            min_pitch = min_pitch.min(row.pitch_deg);
+            max_pitch = max_pitch.max(row.pitch_deg);
+            rate_sq_sum += row.rate_deg_s * row.rate_deg_s;
+            count = count.saturating_add(1);
+        }
+    });
+    let p2p = if min_pitch.is_finite() {
+        max_pitch - min_pitch
+    } else {
+        0.0
+    };
+    let rms = if count > 0 {
+        (rate_sq_sum / f64::from(count)).sqrt()
+    } else {
+        0.0
+    };
+    println!(
+        "{label},{controller},{ablation},{},{},,,{:.4},{p2p:.4},{rms:.4},{:.4}",
+        scenario.direction.label(),
+        summary.completed(),
+        summary.final_pitch_deg,
+        summary.peak_pitch_deg,
+    );
 }

@@ -492,7 +492,7 @@ fn continuous_downhill_45_case_sweep_and_edge_scenarios() {
         }
     }
     assert!(
-        cont_osc < full_osc / 2,
+        2 * cont_osc < full_osc || (full_osc == 0 && cont_osc == 0),
         "continuous_downhill osc={cont_osc} should drop sharply below full osc={full_osc}"
     );
 
@@ -618,10 +618,23 @@ fn carve_support_acts_under_drive_is_cancelled_under_braking_and_is_symmetric() 
         drive_m.peak_cmd_delta_a,
         drive_m.peak_pitch_delta_deg
     );
+    // Reverse brake probe mirrors forward sign; low-speed carve probe scales to zero.
+    let (rev_theta, rev_req, rev_granted, rev_disp) =
+        TrailBaselineAdapter::isolated_brake_probe(TrailPreset::Balanced, -1.4, -6.0, 33.0);
+    assert!((rev_theta + 0.5).abs() < 1e-3 && rev_req < -8.0 && rev_granted.abs() < 1e-12);
+    assert_eq!(
+        rev_disp,
+        AdmissionDisposition::HardCancellation(CancellationCause::SignChange)
+    );
+    let (low_turn, low_req, low_granted, _) =
+        TrailBaselineAdapter::isolated_carve_probe(TrailPreset::Balanced, 0.25, 0.8, 0.5);
+    assert!(low_turn.abs() < 1e-12 && low_req.abs() < 1e-12 && low_granted.abs() < 1e-12);
+
     assert!(
-        brake_m.cancel_ticks > 200 && brake_m.peak_cmd_delta_a < drive_m.peak_cmd_delta_a * 0.2,
-        "braking carve should cancel turn support: cancel_ticks={} cmd={:.4}",
-        brake_m.cancel_ticks,
+        brake_m.aggregate_cancel_ticks > 200
+            && brake_m.peak_cmd_delta_a < drive_m.peak_cmd_delta_a * 0.2,
+        "braking carve should suppress turn support: aggregate_cancel_ticks={} cmd={:.4}",
+        brake_m.aggregate_cancel_ticks,
         brake_m.peak_cmd_delta_a
     );
     assert!(

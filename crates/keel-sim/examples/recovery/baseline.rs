@@ -452,6 +452,10 @@ impl TrailBaselineAdapter {
         measured_iq_a: f64,
     ) -> (f64, f64, f64, AdmissionDisposition) {
         let mut ctrl = Self::new(preset, Ablation::Full, 85.0);
+        if speed_mps.abs() > 0.3 {
+            ctrl.held_dir = speed_mps.signum();
+        }
+        let speed_scale = ((speed_mps.abs() - 0.8) / 1.5).clamp(0.0, 1.0);
         // Settle the braking tilt filter at constant braking current before sampling admission.
         let obs = DelayedObservation {
             dt_s: 0.002,
@@ -472,10 +476,11 @@ impl TrailBaselineAdapter {
         for _ in 0..400 {
             let _ = ctrl.step_brake_tilt(obs, false);
         }
+        let effective_angle_deg = ctrl.held_dir * ctrl.theta_brake * speed_scale;
         let feedback_a = BASE_KP * (-pitch_deg) * TORQUE_SCALE;
-        let requested_brake_a = BASE_KP * ctrl.theta_brake * TORQUE_SCALE;
+        let requested_brake_a = BASE_KP * effective_angle_deg * TORQUE_SCALE;
         let (_, granted_a, disp) = Self::admit_optional(obs, feedback_a, requested_brake_a);
-        (ctrl.theta_brake, requested_brake_a, granted_a, disp)
+        (effective_angle_deg, requested_brake_a, granted_a, disp)
     }
 
     /// Evaluate an isolated open-loop carve probe (`lateral_g`, `speed_mps`, `pitch_err_deg`,
@@ -488,6 +493,10 @@ impl TrailBaselineAdapter {
         drive_pitch_err_deg: f64,
     ) -> (f64, f64, f64, AdmissionDisposition) {
         let mut ctrl = Self::new(preset, Ablation::Full, 85.0);
+        if speed_mps.abs() > 0.3 {
+            ctrl.held_dir = speed_mps.signum();
+        }
+        let speed_scale = ((speed_mps.abs() - 0.8) / 1.5).clamp(0.0, 1.0);
         let obs = DelayedObservation {
             dt_s: 0.002,
             pitch_rad: (-drive_pitch_err_deg).to_radians(),
@@ -507,12 +516,11 @@ impl TrailBaselineAdapter {
         for _ in 0..400 {
             let _ = ctrl.step_turn_tilt(obs, false);
         }
+        let effective_angle_deg = ctrl.held_dir * ctrl.theta_turn * speed_scale;
         let feedback_a = BASE_KP * drive_pitch_err_deg * TORQUE_SCALE;
-        let requested_turn_a = BASE_KP * ctrl.theta_turn * TORQUE_SCALE;
-        // Under real feedback-magnitude capping (when optional current cannot exceed
-        // opposing/neutral drive margin), record both raw admission and drive-aligned grant.
+        let requested_turn_a = BASE_KP * effective_angle_deg * TORQUE_SCALE;
         let (_, granted_a, disp) = Self::admit_optional(obs, feedback_a, requested_turn_a);
-        (ctrl.theta_turn, requested_turn_a, granted_a, disp)
+        (effective_angle_deg, requested_turn_a, granted_a, disp)
     }
 
     fn raw_load_target_deg(

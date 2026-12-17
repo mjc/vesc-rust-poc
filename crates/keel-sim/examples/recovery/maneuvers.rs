@@ -12,9 +12,9 @@ use super::{
     },
 };
 
-pub(crate) const BRAKE_HEADER: &str = "scenario,controller,ablation,delay_ms,damping_s_inv,direction,completed,intent_end_ms,fb_cross_ms,brake_opt_impulse_as,release_opt_impulse_as,brake_peak_cmd_diff_a,release_peak_cmd_diff_a,release_peak_diff_ms,brake_peak_pitch_diff_deg,release_peak_pitch_diff_deg,brake_decel_diff_mps2";
+pub(crate) const BRAKE_HEADER: &str = "scenario,controller,ablation,delay_ms,damping_s_inv,direction,completed,intent_end_ms,fb_cross_ms,brake_opt_impulse_as,release_opt_impulse_as,brake_peak_cmd_diff_a,release_peak_cmd_diff_a,release_peak_diff_ms,brake_peak_pitch_diff_deg,release_peak_pitch_diff_deg,brake_decel_diff_mps2,probe_angle_deg,probe_req_a,probe_granted_a,probe_disposition";
 
-pub(crate) const CARVE_HEADER: &str = "scenario,controller,ablation,direction,completed,peak_req_turn_deg,mean_granted_opt_a,opt_impulse_as,peak_pitch_delta_deg,mean_pitch_delta_deg,peak_cmd_delta_a,speed_drift_delta_mps,exit_pitch_delta_deg,cancel_ticks";
+pub(crate) const CARVE_HEADER: &str = "scenario,controller,ablation,direction,completed,peak_req_turn_deg,mean_granted_opt_a,opt_impulse_as,peak_pitch_delta_deg,mean_pitch_delta_deg,peak_cmd_delta_a,speed_drift_delta_mps,exit_pitch_delta_deg,aggregate_cancel_ticks,probe_req_a,probe_granted_a,probe_disposition";
 
 /// Tick window bounds for the smooth braking-and-release schedule (`500 Hz`).
 const BRAKE_START_TICK: u32 = 250; // 0.5 s
@@ -219,15 +219,15 @@ fn compare_brake_runs(
     }
 }
 
+fn fmt_opt_f64(v: Option<f64>, prec: usize) -> String {
+    v.map_or_else(String::new, |x| format!("{x:.prec$}"))
+}
+
 fn print_brake_row(scenario: Scenario, controller: &str, ablation: &str, m: BrakeReleaseMetrics) {
-    let intent_end = m
-        .intent_end_ms
-        .map_or_else(String::new, |v| format!("{v:.1}"));
-    let fb_cross = m
-        .fb_cross_ms
-        .map_or_else(String::new, |v| format!("{v:.1}"));
+    let intent_end = fmt_opt_f64(m.intent_end_ms, 1);
+    let fb_cross = fmt_opt_f64(m.fb_cross_ms, 1);
     println!(
-        "{},{controller},{ablation},{},{:.1},{},{},{intent_end},{fb_cross},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{:.4}",
+        "{},{controller},{ablation},{},{:.1},{},{},{intent_end},{fb_cross},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{:.4},,,,",
         scenario.name,
         scenario.sensors.imu_delay_ticks.saturating_mul(2),
         scenario.damping_s_inv,
@@ -244,13 +244,39 @@ fn print_brake_row(scenario: Scenario, controller: &str, ablation: &str, m: Brak
     );
 }
 
+fn print_keel_brake_row(scenario: Scenario, run: &CapturedRun) {
+    let dir = scenario.direction.sign();
+    let release_start = usize::try_from(RELEASE_START_TICK).unwrap_or(0);
+    let release_end = usize::try_from(RELEASE_WINDOW_END_TICK)
+        .unwrap_or(0)
+        .min(run.demand_mps2.len());
+    let mut intent_end_ms = None;
+    for i in release_start..release_end {
+        if run.demand_mps2[i] * dir >= 0.0 {
+            intent_end_ms = Some(f64::from(u32::try_from(i - release_start).unwrap_or(0)) * 2.0);
+            break;
+        }
+    }
+    let intent_end = fmt_opt_f64(intent_end_ms, 1);
+    // Leave unobserved optional telemetry and paired-delta columns empty rather than
+    // reporting a self-comparison as zero.
+    println!(
+        "{},keel_transient,production,{},{:.1},{},{},{intent_end},,,,,,,,,,,,,",
+        scenario.name,
+        scenario.sensors.imu_delay_ticks.saturating_mul(2),
+        scenario.damping_s_inv,
+        scenario.direction.label(),
+        run.completed,
+    );
+}
+
 /// Run the isolated braking probe, 45-case fast-release sweep, and slow/coast/reverse/descent/carve checks.
 pub(crate) fn run_brake_release_table() {
     println!("{BRAKE_HEADER}");
     let (theta_deg, req_a, granted_a, disp) =
         TrailBaselineAdapter::isolated_brake_probe(TrailPreset::Balanced, 1.4, 6.0, -33.0);
     println!(
-        "isolated_brake_probe,balanced,{disp},0,0.0,forward,true,,,{granted_a:.4},0.0000,{req_a:.4},0.0000,0.0,{theta_deg:.4},0.0000,0.0000",
+        "isolated_brake_probe,balanced,isolated_probe,0,0.0,forward,true,,,,,,,,,,,{theta_deg:.4},{req_a:.4},{granted_a:.4},{disp}",
     );
 
     // 45 fast-release cases: 5 presets x 3 delays (2/4/8 ms) x 3 damping levels (0/1.5/4.0).
@@ -335,8 +361,7 @@ pub(crate) fn run_brake_release_table() {
         }
         let mut keel = KeelRideAdapter::new(scenario.mass_kg, true);
         let k_run = capture_run(scenario, &mut keel);
-        let k_metrics = compare_brake_runs(scenario.direction, &k_run, &k_run);
-        print_brake_row(scenario, "keel_transient", "production", k_metrics);
+        print_keel_brake_row(scenario, &k_run);
     }
 }
 
@@ -352,7 +377,7 @@ pub(crate) struct CarveMetrics {
     pub(crate) peak_cmd_delta_a: f64,
     pub(crate) speed_drift_delta_mps: f64,
     pub(crate) exit_pitch_delta_deg: f64,
-    pub(crate) cancel_ticks: u32,
+    pub(crate) aggregate_cancel_ticks: u32,
 }
 
 /// Construct a 0.25 g carve scenario at 6 m/s.
@@ -465,7 +490,7 @@ fn compare_carve_runs(
         peak_cmd_delta_a,
         speed_drift_delta_mps,
         exit_pitch_delta_deg,
-        cancel_ticks,
+        aggregate_cancel_ticks: cancel_ticks,
     }
 }
 
@@ -582,7 +607,7 @@ pub(crate) fn run_carve_table() {
             pitch_err_deg,
         );
         println!(
-            "{label},balanced,{disp},forward,true,{turn_deg:.4},{granted_a:.4},0.0000,0.0000,0.0000,{req_a:.4},0.0000,0.0000,0",
+            "{label},balanced,isolated_probe,forward,true,{turn_deg:.4},,,,,,,,,{req_a:.4},{granted_a:.4},{disp}",
         );
     }
 
@@ -596,7 +621,7 @@ pub(crate) fn run_carve_table() {
         for &preset in presets {
             let m = measure_carve(scenario, preset);
             println!(
-                "{},{},full_vs_no_turn,{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{}",
+                "{},{},full_vs_no_turn,{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},,,",
                 scenario.name,
                 preset.name(),
                 scenario.direction.label(),
@@ -609,26 +634,17 @@ pub(crate) fn run_carve_table() {
                 m.peak_cmd_delta_a,
                 m.speed_drift_delta_mps,
                 m.exit_pitch_delta_deg,
-                m.cancel_ticks,
+                m.aggregate_cancel_ticks,
             );
         }
         let mut keel = KeelRideAdapter::new(scenario.mass_kg, true);
         let k_run = capture_run(scenario, &mut keel);
-        let k_m = compare_carve_runs(scenario.direction, &k_run, &k_run);
+        // Leave unobserved optional telemetry and paired-delta columns empty for Keel.
         println!(
-            "{},keel_transient,production,{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{}",
+            "{},keel_transient,production,{},{},,,,,,,,,,,,",
             scenario.name,
             scenario.direction.label(),
-            k_m.completed,
-            k_m.peak_req_turn_deg,
-            k_m.mean_granted_opt_a,
-            k_m.opt_impulse_as,
-            k_m.peak_pitch_delta_deg,
-            k_m.mean_pitch_delta_deg,
-            k_m.peak_cmd_delta_a,
-            k_m.speed_drift_delta_mps,
-            k_m.exit_pitch_delta_deg,
-            k_m.cancel_ticks,
+            k_run.completed,
         );
     }
 }
