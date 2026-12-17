@@ -10,6 +10,7 @@ use vescpkg_client::{BleSelector, DeviceTarget};
 use crate::package_format::PackageCompression;
 
 mod discovery;
+mod doctor;
 mod extensions;
 mod init;
 mod packages;
@@ -36,22 +37,24 @@ struct Cli {
 enum Command {
     /// List external companions available on PATH without running them.
     Extensions(ExtensionsArgs),
+    /// Check host Rust, ARM toolchain, and companion readiness without touching hardware.
+    Doctor(doctor::DoctorArgs),
     /// Discover nearby VESC BLE and USB serial devices.
     Scan(discovery::ScanArgs),
     /// Compile, audit, assemble, and validate a package artifact.
     Check(BuildArgs),
     Build(BuildArgs),
-    #[command(name = "elf-audit")]
+    #[command(name = "elf-audit", visible_alias = "audit")]
     ElfAudit(ElfAuditArgs),
-    #[command(name = "size-report")]
+    #[command(name = "size-report", visible_alias = "size")]
     SizeReport(SizeReportArgs),
     /// Rebuild a Cargo package after its inputs change.
     Watch(WatchArgs),
     /// Validate and summarize a `.vescpkg` archive without connecting to a device.
     Inspect(InspectArgs),
-    /// Create a new Rust VESC package from the minimal native template.
+    /// Create a new Rust VESC package from a built-in native template (`minimal`, `monitor`, or `worker`).
     New(init::NewArgs),
-    /// Initialize the minimal native VESC package in an existing directory.
+    /// Initialize a Rust VESC package scaffold in an existing directory without overwriting files.
     Init(init::InitArgs),
     #[command(name = "package-pack")]
     PackagePack(PackagePackArgs),
@@ -509,6 +512,7 @@ where
 fn run_command(command: Command) -> ExitCode {
     match command {
         Command::Extensions(args) => extensions::run_discovery(args.json),
+        Command::Doctor(args) => doctor::run_doctor(args),
         Command::Scan(args) => discovery::run_scan(args),
         Command::Check(args) => packages::run_check(args),
         Command::Build(args) => packages::run_build(args),

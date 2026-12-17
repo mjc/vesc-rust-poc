@@ -144,22 +144,24 @@ fn selects_any_single_binary_package_from_cargo_metadata() {
     assert_eq!(package.target_name, "minimal-package");
     assert_eq!(package.display_name, "Minimal package");
     assert_eq!(package.payload_kind, PayloadKind::Binary);
+    assert!(package.audit_builtins);
     assert!(!package.deny_panic);
 }
 
 #[test]
-fn parses_deny_panic_package_metadata() {
+fn parses_explicit_audit_builtins_opt_out_and_deny_panic_metadata() {
     let metadata = json!({
         "packages": [{
             "name": "minimal-package",
             "id": "path+file:///tmp/minimal-package#0.1.0",
             "version": "0.1.0",
             "targets": [{"name": "minimal-package", "kind": ["bin"]}],
-            "metadata": {"vescpkg": {"deny-panic": true}}
+            "metadata": {"vescpkg": {"audit-builtins": false, "deny-panic": true}}
         }]
     });
 
     let package = select_package(&metadata, "minimal-package").expect("package metadata");
+    assert!(!package.audit_builtins);
     assert!(package.deny_panic);
 }
 

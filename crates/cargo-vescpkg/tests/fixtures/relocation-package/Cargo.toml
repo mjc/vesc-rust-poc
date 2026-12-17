@@ -11,6 +11,8 @@ crate-type = ["staticlib"]
 
 [package.metadata.vescpkg]
 name = "Relocation rejection fixture"
+# Explicitly opts out of strict default auditing to exercise non-strict GOT/image-offset staticlib rejection paths.
+audit-builtins = false
 
 [features]
 clean = []

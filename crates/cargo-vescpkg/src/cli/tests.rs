@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-use super::init::{InitArgs, NewArgs};
+use super::doctor::DoctorArgs;
+use super::init::{InitArgs, NewArgs, PackageTemplate, SdkSourceArgs};
 use super::{
     BuildArgs, Command, DeployArgs, DeviceArgs, InspectArgs, PackageCompression, PackageEraseArgs,
     PackageInstallArgs, PackagePackArgs, discovery::ScanOutputFormat, parse_args,
@@ -163,45 +164,76 @@ fn parse_args_builds_host_only_package_inspection() {
 
 #[test]
 fn parse_args_supports_new_and_init_package_commands() {
-    let Command::New(NewArgs {
-        name,
-        path,
-        sdk_path,
-    }) = parse_args([
+    let Command::New(NewArgs { name, path, sdk }) = parse_args([
         "cargo-vescpkg",
         "new",
         "my-package",
         "--path",
         "packages/my-package",
+        "--template",
+        "worker",
         "--sdk-path",
         "../vesc-rust-poc",
     ])
-    .expect("parse new command")
-    else {
+    .expect("parse new command") else {
         panic!("expected new command");
     };
     assert_eq!(name, "my-package");
     assert_eq!(path, Some(PathBuf::from("packages/my-package")));
-    assert_eq!(sdk_path, Some(PathBuf::from("../vesc-rust-poc")));
+    assert_eq!(
+        sdk,
+        SdkSourceArgs {
+            template: PackageTemplate::Worker,
+            sdk_path: Some(PathBuf::from("../vesc-rust-poc")),
+            sdk_git: None,
+            sdk_rev: None,
+            sdk_branch: None,
+            sdk_tag: None,
+        }
+    );
 
-    let Command::Init(InitArgs {
-        path,
-        name,
-        sdk_path,
-    }) = parse_args([
+    let Command::Init(InitArgs { path, name, sdk }) = parse_args([
         "cargo-vescpkg",
         "init",
         "existing-dir",
         "--name",
         "existing-package",
+        "--template",
+        "monitor",
+        "--sdk-git",
+        "https://example.invalid/vesc-rust-poc.git",
+        "--sdk-rev",
+        "abc1234",
     ])
-    .expect("parse init command")
-    else {
+    .expect("parse init command") else {
         panic!("expected init command");
     };
     assert_eq!(path, Some(PathBuf::from("existing-dir")));
     assert_eq!(name.as_deref(), Some("existing-package"));
-    assert_eq!(sdk_path, None);
+    assert_eq!(
+        sdk,
+        SdkSourceArgs {
+            template: PackageTemplate::Monitor,
+            sdk_path: None,
+            sdk_git: Some("https://example.invalid/vesc-rust-poc.git".to_owned()),
+            sdk_rev: Some("abc1234".to_owned()),
+            sdk_branch: None,
+            sdk_tag: None,
+        }
+    );
+
+    assert_eq!(
+        parse_args(["cargo-vescpkg", "doctor", "--json"]).expect("parse doctor"),
+        Command::Doctor(DoctorArgs { json: true })
+    );
+    assert!(matches!(
+        parse_args(["cargo-vescpkg", "audit", "-p", "demo"]).expect("parse audit alias"),
+        Command::ElfAudit(_)
+    ));
+    assert!(matches!(
+        parse_args(["cargo-vescpkg", "size", "-p", "demo"]).expect("parse size alias"),
+        Command::SizeReport(_)
+    ));
 }
 
 #[test]
