@@ -15,6 +15,7 @@ use crate::balance::{Bounds, Observation, relax};
 pub(crate) use board_params::KT;
 pub use board_params::{
     BoardParams, BoardParamsError, EquilibriumMode, PostureGain, RADIUS, RawBoardParams,
+    RawVehicleProfile, VehicleProfile,
 };
 pub(crate) use observer::{Assistance, ContactInput};
 use observer::{EquilibriumTracker, ValidatedSample};
@@ -96,6 +97,21 @@ fn attitude_feedback_current(
         + rate_current
 }
 
+/// Contributions before output filtering and projection onto current bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControlAllocation {
+    /// Sustaining-load equilibrium phase current.
+    pub equilibrium: Current,
+    /// Attitude feedback phase current, including rate damping.
+    pub attitude: Current,
+    /// Nose-up offset subtracted from the nose-down pitch reference.
+    pub posture_target: Angle,
+    /// Total sustaining resistance divided by weight, in equivalent grade units.
+    pub total_load_grade: f32,
+    /// Fraction of load supported by grade evidence, or one when posture is disabled.
+    pub grade_confidence: Ratio,
+}
+
 /// One continuous engagement. All observations use the nose-down positive frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Ride {
@@ -107,6 +123,7 @@ pub struct Ride {
     filtered: Current,
     last_equilibrium: Current,
     last_attitude: Current,
+    last_posture: Angle,
     last_pitch_target: Option<Angle>,
 }
 
@@ -138,6 +155,7 @@ impl Ride {
             filtered: Current::ZERO,
             last_equilibrium: Current::ZERO,
             last_attitude: Current::ZERO,
+            last_posture: Angle::ZERO,
             last_pitch_target: None,
         }
     }
@@ -209,6 +227,35 @@ impl Ride {
             fresh = fresh.with_transient_support();
         }
         fresh
+    }
+
+    /// Clear engagement history while retaining the vehicle and controller settings.
+    pub fn clear(&mut self) {
+        *self = self.cleared();
+    }
+
+    /// Contributions from the most recent validated balance step.
+    #[must_use]
+    pub const fn last_allocation(&self) -> ControlAllocation {
+        ControlAllocation {
+            equilibrium: self.last_equilibrium,
+            attitude: self.last_attitude,
+            posture_target: self.last_posture,
+            total_load_grade: self.estimated_load_ratio(),
+            grade_confidence: self.equilibrium.grade_confidence(self.posture_gain()),
+        }
+    }
+
+    /// Last equilibrium current before output filtering.
+    #[must_use]
+    pub const fn last_equilibrium(&self) -> Current {
+        self.equilibrium_current()
+    }
+
+    /// Last attitude current before output filtering.
+    #[must_use]
+    pub const fn last_attitude(&self) -> Current {
+        self.attitude_current()
     }
 
     /// Last equilibrium current contribution (physical load estimate or
@@ -316,7 +363,7 @@ impl Ride {
             }
             Some(self.step_validated(sample, context))
         } else {
-            *self = self.cleared();
+            self.clear();
             None
         }
     }
@@ -360,6 +407,7 @@ impl Ride {
             rate_current,
             torque_scale,
         );
+        self.last_posture = equilibrium.posture;
         self.last_attitude = attitude;
         self.last_equilibrium = equilibrium_current;
 

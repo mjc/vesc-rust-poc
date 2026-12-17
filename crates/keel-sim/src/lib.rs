@@ -7,6 +7,7 @@
 
 pub mod contact;
 pub mod dynamics;
+pub mod euc;
 pub mod integrator;
 pub mod recording;
 pub mod state;

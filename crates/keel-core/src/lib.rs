@@ -39,6 +39,11 @@ pub mod balance;
 pub mod lifecycle;
 pub mod ride;
 
+pub use lifecycle::engagement::{
+    BoardFootpadPolicy, EngagementPolicy, EngagementStatus, EucEngagement, EucEngagementPolicy,
+    EucLiftSwitch, EucModeSwitch, VehicleFrame, VehicleLifecycle,
+};
+pub use ride::{ControlAllocation, RawVehicleProfile, VehicleProfile};
 pub use vescpkg_rs_units::{SystemInstant, TickDuration};
 
 /// Local first move in amps for a fresh predictive solve about upright.

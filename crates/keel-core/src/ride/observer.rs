@@ -249,6 +249,7 @@ pub(super) struct EquilibriumOutput {
 pub(super) struct PhysicalObserver {
     speed: Speed,
     load_n: f32,
+    terrain_n: f32,
     vertical_bias: VerticalBiasTracker,
     slip: SlipState,
     last_roll_rad: Option<f32>,
@@ -356,11 +357,41 @@ impl PhysicalObserver {
         Self {
             speed: Speed::ZERO,
             load_n: 0.0,
+            terrain_n: 0.0,
             vertical_bias: VerticalBiasTracker::new(),
             slip: SlipState::Tracking,
             last_roll_rad: None,
             equilibrium_weight: 1.0,
         }
+    }
+
+    const fn grade_confidence(&self, gain: f32) -> Ratio {
+        if gain == 0.0 || self.load_n == 0.0 {
+            Ratio::FULL
+        } else {
+            Ratio::clamped(self.terrain_n / self.load_n)
+        }
+    }
+
+    fn track_terrain(&mut self, input: KinematicsInput, measured: f32, initial: bool) {
+        // A rolling start has no preceding vertical history. Preserve the initial
+        // climb assumption, then use only vertical motion to add terrain load.
+        // The torque observer may reduce this estimate as resistance disappears.
+        let terrain = if initial {
+            measured
+        } else {
+            self.terrain_n
+                + kinematic_load_change(KinematicsInput {
+                    load_n: self.terrain_n,
+                    ..input
+                })
+        };
+        let limit = input.weight_n * observer::MAX_EQUIVALENT_GRADE;
+        self.terrain_n = crate::clamp_f32(
+            terrain,
+            measured.min(self.load_n).min(0.0).max(-limit),
+            measured.max(self.load_n).max(0.0).min(limit),
+        );
     }
 
     pub(super) fn seed_speed(&mut self, speed: Speed) {
@@ -370,6 +401,7 @@ impl PhysicalObserver {
     pub(super) fn reset_load(&mut self, speed: Speed) {
         self.speed = speed;
         self.load_n = 0.0;
+        self.terrain_n = 0.0;
         self.equilibrium_weight = 1.0;
     }
 
@@ -413,6 +445,7 @@ impl PhysicalObserver {
         let roll_rate_rad_s = self
             .last_roll_rad
             .map_or(0.0, |prev| ((roll_rad - prev) / dt_s).abs());
+        let initial = self.last_roll_rad.is_none();
         self.last_roll_rad = Some(roll_rad);
 
         let vertical_conf = vertical_confidence(sample.roll);
@@ -433,7 +466,7 @@ impl PhysicalObserver {
                     roll_rate_rad_s,
                     sample.dt,
                 );
-                let change = kinematic_load_change(KinematicsInput {
+                let input = KinematicsInput {
                     weight_n,
                     load_n: self.load_n,
                     az_mps2: az.as_meters_per_second_squared(),
@@ -443,8 +476,12 @@ impl PhysicalObserver {
                     speed_mps: v.as_meters_per_second(),
                     vertical_conf,
                     bank_stable,
-                });
+                };
+                let change = kinematic_load_change(input);
                 let measured = wheel_momentum_load(params, sample.iq, dv_mps, dt_s, rolling);
+                if params.posture_gain_deg_per_grade() > 0.0 {
+                    self.track_terrain(input, measured, initial);
+                }
                 let lead = match assistance {
                     Assistance::Active(_) => {
                         kinematic_lead_current(params, change, dt_s, vertical_conf).scaled_by(opt)
@@ -483,9 +520,10 @@ impl PhysicalObserver {
         let amps = Current::from_amps(
             crate::clamp_f32(eq_amps + lead.as_amps(), eq_low, eq_high) * self.equilibrium_weight,
         );
+        let gain = params.posture_gain_deg_per_grade();
         let posture = Angle::from_degrees(
-            params.posture_gain_deg_per_grade()
-                * (self.load_n / weight_n)
+            gain * (self.load_n / weight_n)
+                * self.grade_confidence(gain).as_ratio()
                 * opt
                 * self.equilibrium_weight,
         );
@@ -558,6 +596,14 @@ pub(super) enum EquilibriumTracker {
 }
 
 impl EquilibriumTracker {
+    #[must_use]
+    pub(super) const fn grade_confidence(&self, gain: f32) -> Ratio {
+        match self {
+            Self::Physical { observer, .. } => observer.grade_confidence(gain),
+            Self::Integral(_) => Ratio::FULL,
+        }
+    }
+
     #[must_use]
     pub(super) const fn for_mode(mode: EquilibriumMode) -> Self {
         match mode {
