@@ -68,8 +68,12 @@ fn measured_effort_and_onset_are_observable_for_a_completed_acceleration() {
         terrain: Terrain::Level,
         holdout: false,
     };
-    let metrics =
-        Variant::ALL.map(|variant| scenario.run(Mode::Support(variant)).measure(case).unwrap());
+    let metrics = Variant::ALL.map(|variant| {
+        scenario
+            .run(Mode::Support(variant), None)
+            .measure(case)
+            .unwrap()
+    });
     assert!(
         metrics
             .iter()
@@ -77,4 +81,27 @@ fn measured_effort_and_onset_are_observable_for_a_completed_acceleration() {
     );
     assert!((metrics[0].effort - metrics[2].effort).abs() > 1e-9);
     assert!((metrics[0].response - metrics[1].response).abs() > 1e-9);
+}
+
+#[test]
+fn upstream_option_covers_the_same_48_cases_including_reverse_and_crest_exits() {
+    let scenarios = scenarios();
+    assert_eq!(scenarios.len(), 48);
+    assert!(scenarios.iter().any(|scenario| {
+        (scenario.case.mass - 97.).abs() < 1e-9
+            && scenario.case.direction.is_sign_negative()
+            && scenario.holdout
+            && matches!(scenario.terrain, Terrain::Crest)
+            && scenario.case.maneuver == Maneuver::Brake
+    }));
+    assert!(scenarios.iter().any(|scenario| {
+        (scenario.case.mass - 85.).abs() < 1e-9
+            && matches!(scenario.terrain, Terrain::Crest)
+            && scenario.case.direction.is_sign_positive()
+    }));
+    assert!(scenarios.iter().any(|scenario| {
+        (scenario.case.mass - 85.).abs() < 1e-9
+            && matches!(scenario.terrain, Terrain::Crest)
+            && scenario.case.direction.is_sign_negative()
+    }));
 }

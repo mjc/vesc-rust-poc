@@ -35,6 +35,7 @@ cargo run -p keel-sim --release --example compare -- --support > support.csv
 cargo run -p keel-sim --release --example turns -- --qualify-demo > handling.csv
 target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 python3 crates/keel-sim/examples/compare/refloat/verify.py --effort "$REFLOAT" "$target_dir/release/examples/compare" > rolling-effort.csv
+python3 crates/keel-sim/examples/compare/refloat/verify.py --support "$REFLOAT" "$target_dir/release/examples/compare" > support-upstream.csv
 ```
 
 - **Effort.** Compare entry, hold, release and recovery for each rider policy and
@@ -54,8 +55,13 @@ python3 crates/keel-sim/examples/compare/refloat/verify.py --effort "$REFLOAT" "
   Two more runs change release to 120 ms or add 2 A/(rad/s) damping to the
   firm, quick variant. The simulated offset is limited to ±1 A and clears at
   4° pitch, 0.5 rad/s pitch rate or 30 A of base demand. Check both rider
-  policies and keep incomplete cases visible. Blank fields indicate missing
-  measurements.
+  policies and keep incomplete cases visible. The 85 kg and 97 kg values are
+  total system mass, including the 15 kg board. `RefloatLevel` stays in the
+  output as a level-loop reference; with the verifier command, support
+  variants' `vs_refloat` guard compares against full `RefloatRolling`. Both
+  controllers share the host motor's ±60 A limit, reduced to ±35 A for the
+  97 kg holdout. The upstream C controller also keeps its internal 55 A drive
+  and 35 A brake limits. Blank fields indicate missing measurements.
 - **Handling.** The demo uses prescribed paths and synthetic observations.
   Measuring initiation requires an independent cue. Line error needs a measured
   trajectory and a reference path. Pitch alone cannot establish steering response.

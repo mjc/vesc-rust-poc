@@ -134,6 +134,19 @@ enum Finish {
 }
 
 const POUND: f64 = 0.453_592_37;
+
+pub(super) fn electrical_telemetry(rotor_rate: f64, iq: f64, resistance_ohm: f64) -> (f64, f64) {
+    let motor_torque = KT * iq;
+    let watts = motor_torque * rotor_rate + 1.5 * resistance_ohm * iq * iq;
+    let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
+    let estimated_duty = (KT * rotor_rate + 0.06 * iq) / volts;
+    let duty = if estimated_duty.is_finite() {
+        estimated_duty.clamp(-1.0, 1.0)
+    } else {
+        estimated_duty
+    };
+    (duty, volts)
+}
 const SUPPLY: RawSupply = RawSupply {
     discharge: vesc_units::Current::from_amps(22.),
     charge: vesc_units::Current::from_amps(6.),
@@ -929,20 +942,13 @@ fn capture(
         vesc_units::Speed::from_meters_per_second(rotor_rate as f32 * keel_core::ride::RADIUS);
     let motor_torque = loads.motor().as_newton_meters();
     let iq = motor_torque / KT;
-    // Power-consistent terminal voltage for 58 V open circuit, 0.1 ohm pack.
-    let watts =
-        motor_torque * rotor_rate + 1.5 * f64::from(config.supply.resistance_ohm()) * iq * iq;
-    let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
+    // Power-consistent terminal voltage for 58 V open circuit.
     let gyro = imu.gyro().as_radians_per_second();
-    let estimated_duty = ((KT * rotor_rate + 0.06 * iq) / volts) as f32;
-    let duty = if estimated_duty.is_finite() {
-        estimated_duty.clamp(-1.0, 1.0)
-    } else {
-        estimated_duty
-    };
+    let (duty, volts) =
+        electrical_telemetry(rotor_rate, iq, f64::from(config.supply.resistance_ohm()));
     let electrical = Electrical::parse(RawElectrical {
         volts: vesc_units::Voltage::from_volts(volts as f32),
-        duty,
+        duty: duty as f32,
         motor_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         fet_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         traction: true,
@@ -1311,13 +1317,13 @@ fn controller_input<const S: usize>(controller: &Controller, frame: Frame, tick:
     input
 }
 
-struct Oracle {
+pub(super) struct Oracle {
     child: std::process::Child,
     output: std::io::BufReader<std::process::ChildStdout>,
 }
 
 impl Oracle {
-    fn new(path: &str) -> Self {
+    pub(super) fn new(path: &str) -> Self {
         use std::process::{Command, Stdio};
         let mut child = Command::new(path)
             .stdin(Stdio::piped())
@@ -1329,30 +1335,70 @@ impl Oracle {
     }
 
     fn current(&mut self, s: Observation, e: Electrical) -> [f64; 4] {
-        use std::io::{BufRead, Write};
         let rotor = s.speed.as_meters_per_second() / keel_core::ride::RADIUS
             - s.rate.as_radians_per_second();
         let erpm = rotor * 15. * 60. / core::f32::consts::TAU;
+        self.exchange(
+            f64::from(s.pitch.as_radians()),
+            f64::from(s.rate.as_radians_per_second()),
+            f64::from(erpm),
+            f64::from(s.iq.as_amps()),
+            f64::from(e.duty()),
+            f64::from(e.volts()),
+        )
+    }
+
+    pub(super) fn current_values(
+        &mut self,
+        pitch: f64,
+        rate: f64,
+        rotor: f64,
+        iq: f64,
+        duty: f64,
+        volts: f64,
+    ) -> [f64; 4] {
+        let erpm = rotor * 15. * 60. / f64::from(core::f32::consts::TAU);
+        self.exchange(pitch, rate, erpm, iq, duty, volts)
+    }
+
+    fn exchange(
+        &mut self,
+        pitch: f64,
+        rate: f64,
+        erpm: f64,
+        iq: f64,
+        duty: f64,
+        volts: f64,
+    ) -> [f64; 4] {
+        use std::io::{BufRead, Write};
         writeln!(
             self.child.stdin.as_mut().unwrap(),
-            "{} {} {erpm} {} {} {}",
-            s.pitch.as_radians(),
-            s.rate.as_radians_per_second(),
-            s.iq.as_amps(),
-            e.duty(),
-            e.volts()
+            "{pitch} {rate} {erpm} {iq} {duty} {volts}"
         )
-        .unwrap();
+        .expect("write pinned Refloat input");
         let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
+        self.output
+            .read_line(&mut line)
+            .expect("read pinned Refloat output");
         let mut words = line.split_whitespace();
-        let values = std::array::from_fn(|_| words.next().unwrap().parse::<f64>().unwrap());
+        let values = std::array::from_fn(|_| {
+            words
+                .next()
+                .expect("complete pinned Refloat output")
+                .parse::<f64>()
+                .expect("numeric pinned Refloat output")
+        });
         assert!(words.next().is_none() && values.iter().all(|v| v.is_finite()));
         values
     }
 
-    fn finish(mut self) {
+    pub(super) fn finish(mut self) {
         drop(self.child.stdin.take());
-        assert!(self.child.wait().unwrap().success());
+        assert!(
+            self.child
+                .wait()
+                .expect("wait for pinned Refloat")
+                .success()
+        );
     }
 }

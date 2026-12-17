@@ -50,6 +50,7 @@ const LIMIT: f64 = 60.0;
 #[derive(Debug, Clone, Copy)]
 enum Mode {
     Refloat,
+    RefloatRolling,
     Trail,
     Ride,
     Keel,
@@ -236,6 +237,7 @@ struct Experiment<const N: usize, const R: usize> {
     bench: momentum::Bench<N>,
     filter: impedance::Filter,
     support: support::Filter,
+    rolling_oracle: Option<rolling::Oracle>,
     invalid_detail: Option<InvalidDetail>,
 }
 
@@ -284,24 +286,25 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         // Ride needs one capture tick for attitude, rotor and interval current.
         // Buffer the faster stream until its counterpart arrives. Refloat
         // consumes each channel as soon as it arrives.
-        let (imu, motor) = if let Mode::Ride | Mode::Support(_) | Mode::Trail = mode {
-            if N < 2 {
-                (
-                    self.imu_at_encoder_delay.sample(tick, inertial),
-                    self.encoder.sample(tick, motor),
-                )
+        let (imu, motor) =
+            if let Mode::Ride | Mode::Support(_) | Mode::Trail | Mode::RefloatRolling = mode {
+                if N < 2 {
+                    (
+                        self.imu_at_encoder_delay.sample(tick, inertial),
+                        self.encoder.sample(tick, motor),
+                    )
+                } else {
+                    (
+                        self.imu.sample(tick, inertial),
+                        self.encoder_at_imu_delay.sample(tick, motor),
+                    )
+                }
             } else {
                 (
                     self.imu.sample(tick, inertial),
-                    self.encoder_at_imu_delay.sample(tick, motor),
+                    self.encoder.sample(tick, motor),
                 )
-            }
-        } else {
-            (
-                self.imu.sample(tick, inertial),
-                self.encoder.sample(tick, motor),
-            )
-        };
+            };
         let (Some(angle), Some(speed)) = (imu, motor) else {
             return Some(0.0);
         };
@@ -341,6 +344,14 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                     refloat::StepInput::try_new(pitch, rate, erpm, DT)
                         .expect("finite simulation input"),
                 )
+            }
+            Mode::RefloatRolling => {
+                let oracle = self
+                    .rolling_oracle
+                    .as_mut()
+                    .expect("--support requires the pinned Refloat binary");
+                let (duty, volts) = rolling::electrical_telemetry(rotor, iq, 0.04);
+                oracle.current_values(pitch, rate, rotor, iq, duty, volts)[0]
             }
             Mode::Predictive | Mode::Coupled => {
                 self.prediction.coupled = matches_mode_coupled(mode);
@@ -599,22 +610,35 @@ fn trial_with<const N: usize, const R: usize>(
     plant: Plant,
     end: u32,
     conditions: Conditions,
+    record: impl FnMut(Row),
+) -> Score {
+    trial_with_oracle::<N, R>(case, profile, plant, end, conditions, (mode, None), record)
+}
+
+pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
+    case: Case,
+    profile: riders::Profile,
+    plant: Plant,
+    end: u32,
+    conditions: Conditions,
+    controller: (Mode, Option<&str>),
     mut record: impl FnMut(Row),
 ) -> Score {
+    let (mode, rolling_binary) = controller;
+    assert_eq!(
+        matches!(mode, Mode::RefloatRolling),
+        rolling_binary.is_some()
+    );
     let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt");
     let friction_limit = FrictionLimit::try_new(0.8).expect("valid friction");
-    let initial_speed = conditions.speed_m_s * case.direction;
-    let Ok(mut state) = PlantState::at_rest()
-        .try_with_speed(Speed::from_meters_per_second(initial_speed))
-        .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)))
-    else {
-        let mut score = Score::default();
-        score.reject(0, InvalidDetail::RejectedAt("initial_state"));
-        return score;
+    let (mut state, initial_speed) = match initial_state(case, conditions) {
+        Ok(initial) => initial,
+        Err(score) => return score,
     };
     let mut rider = riders::Rider::new(profile);
     let mut rig = Experiment::<N, R> {
         conditions,
+        rolling_oracle: rolling_binary.map(rolling::Oracle::new),
         ..Experiment::default()
     };
     let mut score = Score::default();
@@ -691,6 +715,9 @@ fn trial_with<const N: usize, const R: usize>(
         };
         state = next;
     }
+    if let Some(oracle) = rig.rolling_oracle.take() {
+        oracle.finish();
+    }
     score.finalize(
         state.speed().as_meters_per_second() - initial_speed,
         squares,
@@ -699,6 +726,20 @@ fn trial_with<const N: usize, const R: usize>(
         in_band,
         case.release(),
     )
+}
+
+fn initial_state(case: Case, conditions: Conditions) -> Result<(PlantState, f64), Score> {
+    let initial_speed = conditions.speed_m_s * case.direction;
+    let state = PlantState::at_rest()
+        .try_with_speed(Speed::from_meters_per_second(initial_speed))
+        .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)));
+    if let Ok(state) = state {
+        Ok((state, initial_speed))
+    } else {
+        let mut score = Score::default();
+        score.reject(0, InvalidDetail::RejectedAt("initial_state"));
+        Err(score)
+    }
 }
 
 struct Delta {
@@ -887,7 +928,8 @@ fn main() {
         [arg] if arg == "--effort" => return rolling::effort_report(None),
         [arg, binary] if arg == "--effort" => return rolling::effort_report(Some(binary)),
         [arg] if arg == "--response" => return response::report(),
-        [arg] if arg == "--support" => return support::report(),
+        [arg] if arg == "--support" => return support::report(None),
+        [arg, binary] if arg == "--support" => return support::report(Some(binary)),
         [arg] if arg == "--impedance" => return impedance::report(),
         [arg, rider, board, height, radius] if arg == "--forward" => {
             let setup = match impedance::ForwardSetup::parse([rider, board, height, radius]) {
@@ -907,7 +949,7 @@ fn main() {
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support [REFLOAT_BINARY] | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }

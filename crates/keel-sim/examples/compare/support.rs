@@ -1,7 +1,7 @@
 //! Host-only support shaping around the existing ride command.
 use super::{
     Case, Conditions, DT, Maneuver, Mode, Row, RunOutcome, START, Score, Settlement, flags,
-    riders::Profile, status, terrain::Terrain, trial_with,
+    riders::Profile, status, terrain::Terrain, trial_with_oracle,
 };
 
 #[cfg(test)]
@@ -98,7 +98,7 @@ struct Run {
 }
 
 impl Scenario {
-    fn run(self, mode: Mode) -> Run {
+    fn run(self, mode: Mode, binary: Option<&str>) -> Run {
         let mut rows = Vec::new();
         let conditions = if self.holdout {
             Conditions {
@@ -110,13 +110,13 @@ impl Scenario {
         } else {
             Conditions::default()
         };
-        let score = trial_with::<2, 0>(
+        let score = trial_with_oracle::<2, 0>(
             self.case,
-            mode,
             self.profile,
             self.terrain.model(self.case),
             2500,
             conditions,
+            (mode, binary),
             |row| rows.push(row),
         );
         Run { score, rows }
@@ -241,15 +241,15 @@ impl Run {
     }
 }
 
-fn compare(s: Scenario) {
+fn compare(s: Scenario, binary: Option<&str>) {
     let case = s.case;
     let key = format!(
         "{:?},{:?},{:?},{},{},{}",
         s.profile, case.maneuver, s.terrain, case.direction, case.mass, s.holdout
     );
-    let baseline = s.run(Mode::Ride);
-    let reference = s.run(Mode::Refloat);
-    let trail = s.run(Mode::Trail);
+    let baseline = s.run(Mode::Ride, None);
+    let reference = s.run(Mode::Refloat, None);
+    let trail = s.run(Mode::Trail, None);
     for (name, run) in [
         ("Keel", &baseline),
         ("RefloatLevel", &reference),
@@ -257,21 +257,24 @@ fn compare(s: Scenario) {
     ] {
         println!("{key},{name},{},,", run.fields(case));
     }
+    let rolling_reference = binary.map(|binary| s.run(Mode::RefloatRolling, Some(binary)));
+    if let Some(run) = &rolling_reference {
+        println!("{key},RefloatRolling,{},,", run.fields(case));
+    }
+    let refloat_guard = rolling_reference.as_ref().unwrap_or(&reference);
     for variant in Variant::ALL {
-        let run = s.run(Mode::Support(variant));
+        let run = s.run(Mode::Support(variant), None);
         println!(
             "{key},{variant:?},{},{},{}",
             run.fields(case),
             run.guard(case, &baseline),
-            run.guard(case, &reference)
+            run.guard(case, refloat_guard)
         );
     }
 }
 
-pub(super) fn report() {
-    println!(
-        "policy,maneuver,terrain,direction,mass_kg,holdout,variant,status,peak_deg,constrained_ms,delta_speed_mps,rms_ankle_nm,onset_ms,peak_jerk_mps3,release_peak_deg,release_speed_drift_mps,release_impulse_ns,settle_ms,vs_keel,vs_refloat"
-    );
+fn scenarios() -> Vec<Scenario> {
+    let mut scenarios = Vec::with_capacity(48);
     for profile in [Profile::Original, Profile::Reduced] {
         for (mass, direction, holdout) in [(85., 1., false), (85., -1., false), (97., -1., true)] {
             for (maneuver, terrain) in [
@@ -291,7 +294,7 @@ pub(super) fn report() {
                     rider_rate_gain: 0.05,
                     ..Case::default()
                 };
-                compare(Scenario {
+                scenarios.push(Scenario {
                     case,
                     profile,
                     terrain,
@@ -299,5 +302,15 @@ pub(super) fn report() {
                 });
             }
         }
+    }
+    scenarios
+}
+
+pub(super) fn report(binary: Option<&str>) {
+    println!(
+        "policy,maneuver,terrain,direction,mass_kg,holdout,variant,status,peak_deg,constrained_ms,delta_speed_mps,rms_ankle_nm,onset_ms,peak_jerk_mps3,release_peak_deg,release_speed_drift_mps,release_impulse_ns,settle_ms,vs_keel,vs_refloat"
+    );
+    for scenario in scenarios() {
+        compare(scenario, binary);
     }
 }

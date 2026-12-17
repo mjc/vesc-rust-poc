@@ -202,6 +202,43 @@ def rolling(binary: Path, compare: Path, out: Path) -> None:
             print(f"{name},{road},{launch:.4f},{feature},{current:.3f},{effort:.3f},{cruise}")
 
 
+def support(binary: Path, compare: Path) -> None:
+    env = os.environ.copy()
+    env.pop("KEEL_COMPARE_ZERO_KI", None)
+    check_rolling(binary, env)
+    result = subprocess.run(
+        [compare.resolve(), "--support", str(binary.resolve())],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    rows = list(csv.DictReader(result.stdout.splitlines()))
+    columns = ("policy", "maneuver", "terrain", "direction", "mass_kg", "holdout")
+    rolling_rows = [row for row in rows if row["variant"] == "RefloatRolling"]
+    level_rows = [row for row in rows if row["variant"] == "RefloatLevel"]
+    rolling_keys = [
+        tuple(row[column] for column in columns)
+        for row in rolling_rows
+    ]
+    level_keys = [
+        tuple(row[column] for column in columns)
+        for row in level_rows
+    ]
+    if (
+        len(rolling_keys) != 48
+        or len(set(rolling_keys)) != 48
+        or len(level_keys) != 48
+        or len(set(level_keys)) != 48
+        or set(rolling_keys) != set(level_keys)
+    ):
+        raise ValueError(
+            f"Expected 48 matched RefloatRolling and RefloatLevel cases; "
+            f"got {len(rolling_keys)} rows/{len(set(rolling_keys))} unique and "
+            f"{len(level_keys)} rows/{len(set(level_keys))} unique"
+        )
+    sys.stdout.write(result.stdout)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         if len(sys.argv) == 5 and sys.argv[1] == "--rolling":
@@ -213,9 +250,13 @@ if __name__ == "__main__":
             env.pop("KEEL_COMPARE_ZERO_KI", None)
             check_rolling(binary, env)
             subprocess.run([Path(sys.argv[3]).resolve(), "--effort", binary], check=True, env=env)
+        elif len(sys.argv) == 4 and sys.argv[1] == "--support":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support(binary, Path(sys.argv[3]))
         elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
             check(build(Path(sys.argv[1]), Path(directory)))
         else:
             sys.exit("usage: compare --trace | python3 verify.py REFLOAT_REPO\n"
                      "    or python3 verify.py --effort REFLOAT_REPO COMPARE_BINARY\n"
+                     "    or python3 verify.py --support REFLOAT_REPO COMPARE_BINARY\n"
                      "    or python3 verify.py --rolling REFLOAT_REPO COMPARE_BINARY OUTPUT_DIR")
