@@ -16,6 +16,7 @@
 mod ble;
 pub mod discovery;
 pub mod error;
+pub mod profile;
 mod serial;
 pub mod session;
 pub mod target;
@@ -23,6 +24,11 @@ pub mod uart;
 
 pub use discovery::{DiscoveredDevice, DiscoveryTransport, discover_devices};
 pub use error::{AppDataExchangeError, AppDataReply, VescClientError, VescClientFailure};
+pub use profile::{
+    DeviceProfile, MAX_PROFILE_NAME_LEN, PROFILE_SCHEMA_VERSION, PROFILES_PATH_ENV, ProfileError,
+    ProfileId, ProfileName, ProfileRoute, ProfileStore, format_controller_uuid,
+    parse_controller_uuid,
+};
 pub use session::{
     FirmwareVersion, FirmwareVersionInfo, HardwareType, LispStatsReport, VescSession,
     open_vesc_session, open_vesc_session_with_status,

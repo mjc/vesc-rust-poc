@@ -878,6 +878,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
         ])
         .expect("loopback"),
         Command::Probe(DeviceArgs {
+            device_profile: None,
             device_name: Some("Floatwheel PintV".to_owned()),
             address: Some("AA:BB:CC:DD:EE:FF".to_owned()),
             port: None,
@@ -893,6 +894,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
         ])
         .expect("control-loop"),
         Command::ControlLoopProbe(DeviceArgs {
+            device_profile: None,
             device_name: Some("Floatwheel PintV".to_owned()),
             address: None,
             port: None,
@@ -919,6 +921,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
                 compression: PackageCompression::Zopfli,
             },
             device: DeviceArgs {
+                device_profile: None,
                 device_name: Some("Floatwheel PintV".to_owned()),
                 address: None,
                 port: None,
@@ -947,6 +950,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
                 compression: PackageCompression::Zopfli,
             },
             device: DeviceArgs {
+                device_profile: None,
                 device_name: None,
                 address: None,
                 port: None,
@@ -1079,6 +1083,7 @@ fn parse_args_maps_probe_and_package_commands() {
         Command::PackageInstall(PackageInstallArgs {
             package_path: "foo.vescpkg".into(),
             device: DeviceArgs {
+                device_profile: None,
                 device_name: None,
                 address: Some("AA:BB:CC:DD:EE:FF".to_owned()),
                 port: None,
@@ -1100,6 +1105,7 @@ fn parse_args_maps_probe_and_package_commands() {
         .expect("erase package"),
         Command::ErasePackage(PackageEraseArgs {
             device: DeviceArgs {
+                device_profile: None,
                 device_name: Some("VESC BLE UART".to_owned()),
                 address: None,
                 port: None,
@@ -1133,6 +1139,7 @@ fn parse_args_maps_deploy_package_and_device_flags() {
                 compression: PackageCompression::Zopfli,
             },
             device: DeviceArgs {
+                device_profile: None,
                 device_name: Some("VESC BLE UART".to_owned()),
                 address: None,
                 port: None,
@@ -1164,6 +1171,7 @@ fn parse_args_maps_deploy_package_and_device_flags() {
                 compression: PackageCompression::Fast,
             },
             device: DeviceArgs {
+                device_profile: None,
                 device_name: None,
                 address: None,
                 port: None,
@@ -1445,4 +1453,107 @@ fn motion_log_requires_a_fresh_destination_and_nonzero_count() {
     let with_file = args.into_iter().chain(["--output", "session.csv"]);
     assert!(parse_args(with_file.clone().chain(["--samples", "0"])).is_err());
     assert!(parse_args(with_file.chain(["--samples", "5"])).is_ok());
+}
+
+#[test]
+fn device_profile_cli_lifecycle_and_deploy_coexistence() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let store_path = temp_dir.path().join("profiles.json");
+    let store_str = store_path.to_str().expect("utf8 store path");
+
+    // Deploy accepts Cargo --profile alongside --device-profile without Clap flag collision.
+    let deploy_cmd = parse_args([
+        "cargo-vescpkg",
+        "deploy",
+        "-p",
+        "vesc-example-loopback",
+        "--profile",
+        "release",
+        "--device-profile",
+        "pintv",
+    ])
+    .expect("deploy with --profile and --device-profile");
+    let Command::Deploy(deploy) = deploy_cmd else {
+        panic!("expected Deploy");
+    };
+    assert_eq!(deploy.build.profile, "release");
+    assert_eq!(deploy.device.device_profile.as_deref(), Some("pintv"));
+
+    // Conflicting route + --device-profile is rejected at parse time.
+    assert!(
+        parse_args([
+            "cargo-vescpkg",
+            "deploy",
+            "-p",
+            "vesc-example-loopback",
+            "--device-profile",
+            "pintv",
+            "--usb",
+        ])
+        .is_err()
+    );
+
+    let run_profile = |extra: &[&str]| -> Result<String, String> {
+        let mut argv = vec!["cargo-vescpkg", "device", "profile", "--store", store_str];
+        argv.extend_from_slice(extra);
+        let Command::Device(dev) = parse_args(argv).expect("parse device profile") else {
+            panic!("expected Device");
+        };
+        let super::DeviceCommand::Profile(profile_args) = dev.command else {
+            panic!("expected DeviceCommand::Profile");
+        };
+        super::profiles::execute_profile_command(profile_args)
+    };
+
+    let added = run_profile(&[
+        "add",
+        "PintV",
+        "--device",
+        "VESC BLE UART",
+        "--address",
+        "AA:BB:CC:DD:EE:FF",
+        "--hw-name",
+        "ADV200",
+        "--controller-uuid",
+        "00112233445566778899aabb",
+        "--default",
+    ])
+    .expect("add PintV");
+    assert!(added.contains("Added device profile `PintV`"));
+
+    let listed = run_profile(&["list", "--json"]).expect("list --json");
+    let parsed_list: serde_json::Value = serde_json::from_str(&listed).expect("valid json");
+    assert_eq!(parsed_list["schema_version"], 1);
+    assert_eq!(parsed_list["profiles"].as_array().map(Vec::len), Some(1));
+    let stable_id = parsed_list["profiles"][0]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+
+    let renamed = run_profile(&["rename", "pintv", "shop-board"]).expect("rename");
+    assert!(renamed.contains(&stable_id));
+
+    let shown = run_profile(&["show", &stable_id, "--json"]).expect("show by id");
+    let parsed_show: serde_json::Value = serde_json::from_str(&shown).expect("valid show json");
+    assert_eq!(parsed_show["name"], "shop-board");
+    assert_eq!(parsed_show["hw_name"], "ADV200");
+
+    let resolved = run_profile(&["resolve", "shop-board", "--json"]).expect("resolve");
+    let parsed_res: serde_json::Value = serde_json::from_str(&resolved).expect("valid resolve");
+    assert_eq!(parsed_res["target_label"], "AA:BB:CC:DD:EE:FF");
+
+    // Stale serial port check fails explicitly before session opening.
+    run_profile(&[
+        "add",
+        "stale-usb",
+        "--port",
+        "/vescpkg-nonexistent-serial-port-cli-test",
+    ])
+    .expect("add stale-usb");
+    let stale_err = run_profile(&["resolve", "stale-usb", "--check-path"])
+        .expect_err("stale serial port must error");
+    assert!(stale_err.contains("is stale"), "got: {stale_err}");
+
+    let removed = run_profile(&["remove", "shop-board"]).expect("remove");
+    assert!(removed.contains("Removed device profile `shop-board`"));
 }

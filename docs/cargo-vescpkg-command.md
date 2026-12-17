@@ -16,6 +16,9 @@ Every device command accepts the same selectors:
 
 - no selector: use the first discovered peripheral advertising the VESC BLE
   UART service or one of the loopback compatibility names;
+- `--device-profile <name-or-id>`: resolve a saved user-owned profile from
+  `VESCPKG_PROFILES_PATH` or `~/.config/vescpkg/profiles.json` to its explicit
+  BLE or USB serial target before opening a session;
 - `--device <name>`: require a case-insensitive BLE local-name match;
 - `--address <address>`: require a case-insensitive address match;
 - `--device <name> --address <address>`: require both the case-insensitive
@@ -25,9 +28,9 @@ Every device command accepts the same selectors:
   `/dev/cu.usbmodem303` or `/dev/ttyACM0`).
 
 `--device` and `--address` can be combined to disambiguate devices that share a
-name. `--usb` and `--port` conflict with each other and with either BLE
-selector. Prefer an explicit selector whenever more than one controller is
-nearby.
+name. `--device-profile`, `--usb`, and `--port` conflict with each other and
+with either BLE selector. Prefer an explicit selector or saved profile whenever
+more than one controller is nearby.
 
 ## Command inventory
 
@@ -65,7 +68,13 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `custom-config` | compatibility alias | Same raw custom-config read as `device config custom read`, retaining its existing flags |
 | `firmware-values` | compatibility alias | Same odometer and uptime read as `device firmware values`, retaining its existing flags |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `device` | device operations | Group generic firmware, config, message, and QML operations; `device firmware` reads identity, setup values, and Lisp stats, with config, package-message, and QML commands in their own namespaces |
+| `device` | device operations | Group generic firmware, config, message, profile, and QML operations; `device firmware` reads identity, setup values, and Lisp stats, with config, package-message, saved profile, and QML commands in their own namespaces |
+| `device profile add` | host-only | Persist a named VESC device profile with a stable UUID and explicit BLE or USB serial route |
+| `device profile rename` | host-only | Rename a saved device profile by name or stable UUID while preserving its identity and default flag |
+| `device profile remove` | host-only | Remove a saved device profile by name or stable UUID |
+| `device profile list` | host-only | List all saved device profiles from the user-owned store (`--json` for structured output) |
+| `device profile show` | host-only | Show a single saved device profile by name or stable UUID (`--json` for structured output) |
+| `device profile resolve` | host-only | Resolve a saved device profile to its target route without opening a session (`--check-path` validates saved serial paths) |
 | `device firmware identity` | read-only | Read the connected controller's hardware name, firmware version, and controller UUID |
 | `device firmware values` | read-only | Read odometer and uptime from selective firmware setup values |
 | `device firmware lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |

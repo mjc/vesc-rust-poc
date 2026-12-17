@@ -235,21 +235,28 @@ impl From<&LoopbackTarget> for LoopbackTarget {
     }
 }
 
-/// Shared CLI flags for selecting a VESC BLE or USB serial device.
+/// Shared CLI flags for selecting a VESC BLE or USB serial device, or a saved profile.
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
 pub struct DeviceArgs {
+    /// Saved device profile name or stable UUID from the user profile store.
+    #[arg(
+        long = "device-profile",
+        value_name = "NAME_OR_ID",
+        conflicts_with_all = ["device_name", "address", "port", "usb"]
+    )]
+    pub device_profile: Option<String>,
     /// BLE device name to match during scan.
-    #[arg(long = "device", conflicts_with_all = ["port", "usb"])]
+    #[arg(long = "device", conflicts_with_all = ["device_profile", "port", "usb"])]
     pub device_name: Option<String>,
     /// BLE device address to match during scan.
-    #[arg(long, conflicts_with_all = ["port", "usb"])]
+    #[arg(long, conflicts_with_all = ["device_profile", "port", "usb"])]
     pub address: Option<String>,
     /// Serial device path to open directly instead of BLE.
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["device_name", "address", "usb"])]
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["device_profile", "device_name", "address", "usb"])]
     pub port: Option<String>,
     /// Auto-detect an attached USB VESC serial port.
-    #[arg(long, conflicts_with_all = ["device_name", "address", "port"])]
+    #[arg(long, conflicts_with_all = ["device_profile", "device_name", "address", "port"])]
     pub usb: bool,
 }
 
@@ -257,10 +264,56 @@ pub struct DeviceArgs {
 impl DeviceArgs {
     /// Validates the parsed flags and converts them into a typed [`DeviceTarget`].
     ///
+    /// When `--device-profile` is set, loads the default user [`crate::ProfileStore`] and resolves
+    /// the named profile before returning a [`DeviceTarget`].
+    ///
     /// # Errors
     ///
-    /// Returns a human-readable error if mutually exclusive route flags are combined.
+    /// Returns a human-readable error if mutually exclusive route flags are combined or if
+    /// the requested profile cannot be loaded or resolved.
     pub fn try_into_target(self) -> Result<DeviceTarget, String> {
+        if self.device_profile.is_some() {
+            let store =
+                crate::profile::ProfileStore::load_default().map_err(|error| error.to_string())?;
+            return self.try_into_target_with_store(&store);
+        }
+        self.try_into_direct_target()
+    }
+
+    /// Validates the parsed flags and converts them into a typed [`DeviceTarget`],
+    /// resolving `--device-profile` against the provided [`crate::ProfileStore`] without disk I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable error if mutually exclusive route flags are combined or if
+    /// `--device-profile` does not match a saved profile in `store`.
+    pub fn try_into_target_with_store(
+        self,
+        store: &crate::profile::ProfileStore,
+    ) -> Result<DeviceTarget, String> {
+        match (
+            self.device_profile,
+            self.port,
+            self.usb,
+            self.device_name,
+            self.address,
+        ) {
+            (Some(selector), None, false, None, None) => store
+                .resolve_target(&selector)
+                .map_err(|error| error.to_string()),
+            (None, port, usb, device_name, address) => Self {
+                device_profile: None,
+                device_name,
+                address,
+                port,
+                usb,
+            }
+            .try_into_direct_target(),
+            _ => Err("device route flags cannot be combined".to_owned()),
+        }
+    }
+
+    fn try_into_direct_target(self) -> Result<DeviceTarget, String> {
         match (self.port, self.usb, self.device_name, self.address) {
             (Some(port), false, None, None) => Ok(DeviceTarget::SerialPort(port)),
             (None, true, None, None) => Ok(DeviceTarget::Usb),
@@ -283,7 +336,8 @@ impl DeviceArgs {
     ///
     /// # Errors
     ///
-    /// Returns a human-readable error if mutually exclusive route flags are combined.
+    /// Returns a human-readable error if mutually exclusive route flags are combined or if
+    /// `--profile` cannot be resolved.
     pub fn try_into_loopback_target(self) -> Result<LoopbackTarget, String> {
         self.try_into_target()
             .map(DeviceTarget::into_loopback_target)

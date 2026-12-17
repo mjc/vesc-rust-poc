@@ -14,6 +14,7 @@ mod extensions;
 mod init;
 mod packages;
 mod probes;
+mod profiles;
 mod qml;
 
 #[cfg(test)]
@@ -112,6 +113,8 @@ enum DeviceCommand {
     Config(DeviceConfigArgs),
     Firmware(DeviceFirmwareArgs),
     Message(DeviceMessageArgs),
+    /// Manage saved user-owned VESC device profiles (add, rename, remove, list, show, resolve).
+    Profile(profiles::DeviceProfileArgs),
     Qml(DeviceQmlArgs),
 }
 
@@ -562,6 +565,7 @@ fn run_command(command: Command) -> ExitCode {
                 DeviceMessageCommand::AppData(args) => probes::run_custom_app_data(args),
                 DeviceMessageCommand::Raw(args) => probes::run_raw_message(args),
             },
+            DeviceCommand::Profile(args) => profiles::run_device_profile(args),
             DeviceCommand::Qml(qml) => match qml.command {
                 DeviceQmlCommand::Read(args) => qml::run_qml_read(&args),
             },
