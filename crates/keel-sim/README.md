@@ -15,6 +15,8 @@ cargo run -p keel-sim --release --example compare -- --terrain > terrain.csv
 cargo run -p keel-sim --release --example compare -- --impedance > impedance.csv
 cargo run -p keel-sim --release --example compare -- --climbs > climbs.csv
 cargo run -p keel-sim --release --example compare -- --climbs compare > grade-comparison.csv
+cargo run -p keel-sim --release --example recovery -- --summary > recovery.csv
+cargo run -p keel-sim --release --example recovery -- --trace heavy_accel_110kg > recovery-trace.csv
 ```
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
