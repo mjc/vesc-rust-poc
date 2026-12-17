@@ -13,19 +13,19 @@ use vescpkg_client::{
 };
 
 use super::{
-    BLE_RECONNECT_SETTLE_DELAY, BLE_WRITE_CHUNK_SIZE, CHUNK_SIZE, COMM_GET_APPCONF,
-    COMM_GET_CUSTOM_CONFIG, COMM_GET_QML_UI_APP, COMM_GET_VALUES_SETUP_SELECTIVE,
-    COMM_LISP_ERASE_CODE, COMM_LISP_SET_RUNNING, COMM_LISP_WRITE_CODE, COMM_QMLUI_ERASE,
-    COMM_QMLUI_WRITE, COMM_SET_APPCONF, COMM_SET_APPCONF_NO_STORE, ERASE_ATTEMPTS,
-    ERASE_RESPONSE_TIMEOUT, FIRMWARE_SETUP_ODOMETER_UPTIME_MASK, FirmwareImuSettings,
-    FirmwareSetupValues, FirmwareVersion, LispStats, POST_PACKAGE_INSTALL_SETTLE,
-    PlainUploadProgress, ProgressMode, QML_READ_ATTEMPTS, QML_READ_CHUNK_SIZE, QML_READ_MAX_SIZE,
-    QML_READ_TIMEOUT, QmlAppMetadata, RECOVERY_SET_RUNNING_TIMEOUT, RetryOutcome, StageReporter,
-    UPLOAD_RECONNECT_ATTEMPTS, WRITE_RESPONSE_TIMEOUT, WRITE_RETRIES, app_config_imu_ahrs_offset,
-    bar_style, build_lisp_upload_payload, build_qml_upload_payload, malformed_reply,
-    map_client_error, parse_firmware_imu_settings, parse_firmware_setup_values,
-    parse_qml_app_chunk, parse_simple_ack, parse_write_ack, patch_firmware_imu_settings,
-    retry_unless_fatal, spinner_style,
+    BLE_RECONNECT_SETTLE_DELAY, BLE_WRITE_CHUNK_SIZE, COMM_GET_APPCONF, COMM_GET_CUSTOM_CONFIG,
+    COMM_GET_QML_UI_APP, COMM_GET_VALUES_SETUP_SELECTIVE, COMM_LISP_ERASE_CODE,
+    COMM_LISP_SET_RUNNING, COMM_LISP_WRITE_CODE, COMM_QMLUI_ERASE, COMM_QMLUI_WRITE,
+    COMM_SET_APPCONF, COMM_SET_APPCONF_NO_STORE, ERASE_ATTEMPTS, ERASE_RESPONSE_TIMEOUT,
+    FIRMWARE_SETUP_ODOMETER_UPTIME_MASK, FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion,
+    LispStats, POST_PACKAGE_INSTALL_SETTLE, PlainUploadProgress, ProgressMode, QML_READ_ATTEMPTS,
+    QML_READ_CHUNK_SIZE, QML_READ_MAX_SIZE, QML_READ_TIMEOUT, QmlAppMetadata,
+    RECOVERY_SET_RUNNING_TIMEOUT, RetryOutcome, StageReporter, UPLOAD_RECONNECT_ATTEMPTS,
+    WRITE_RESPONSE_TIMEOUT, WRITE_RETRIES, app_config_imu_ahrs_offset, bar_style,
+    build_lisp_upload_payload, build_qml_upload_payload, malformed_reply, map_client_error,
+    parse_firmware_imu_settings, parse_firmware_setup_values, parse_qml_app_chunk,
+    parse_simple_ack, parse_write_ack, patch_firmware_imu_settings, retry_unless_fatal,
+    spinner_style, upload_chunk_size,
 };
 use crate::loopback::{LoopbackTarget, LoopbackTransportError};
 use crate::package_install::{PackageInstallError, PackageInstallTransport};
@@ -721,6 +721,11 @@ impl BtlePackageInstallTransport {
         }
 
         impl ResumableUploadOps for TransportUploadOps<'_> {
+            fn chunk_size(&self) -> Result<usize, PackageInstallError> {
+                self.transport
+                    .with_session(|session| Ok(upload_chunk_size(session.can_route())))
+            }
+
             fn write_chunk(&mut self, command_payload: &[u8]) -> Result<(), UploadChunkFailure> {
                 self.transport
                     .expect_write_ok(self.command, command_payload, WRITE_RESPONSE_TIMEOUT)
@@ -867,6 +872,7 @@ pub(super) struct UploadChunkFailure {
 }
 
 pub(super) trait ResumableUploadOps {
+    fn chunk_size(&self) -> Result<usize, PackageInstallError>;
     fn write_chunk(&mut self, command_payload: &[u8]) -> Result<(), UploadChunkFailure>;
     fn reconnect(&mut self) -> Result<(), PackageInstallError>;
     fn on_chunk_written(&mut self, bytes: usize);
@@ -927,8 +933,9 @@ pub(super) fn run_resumable_upload<Ops: ResumableUploadOps>(
     }
     let mut reconnect_attempts = 0_usize;
 
-    for (chunk_idx, chunk) in payload.chunks(CHUNK_SIZE).enumerate() {
-        let byte_offset = chunk_idx * CHUNK_SIZE;
+    let chunk_size = ops.chunk_size()?;
+    for (chunk_idx, chunk) in payload.chunks(chunk_size).enumerate() {
+        let byte_offset = chunk_idx * chunk_size;
         let wire_offset = u32::try_from(byte_offset).map_err(|_| {
             PackageInstallError::Device("upload offset exceeds 32-bit VESC wire field".to_owned())
         })?;

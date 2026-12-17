@@ -1224,6 +1224,7 @@ fn resumable_upload_recovers_after_failed_reconnects_and_respects_zero_budget() 
 
 #[derive(Debug, Default)]
 struct MockUploadOps {
+    can_node: Option<vescpkg_client::CanNodeId>,
     written_offsets: Vec<usize>,
     flash_bytes: Vec<u8>,
     bytes_committed: usize,
@@ -1234,6 +1235,13 @@ struct MockUploadOps {
 }
 
 impl super::ble::ResumableUploadOps for MockUploadOps {
+    fn chunk_size(&self) -> Result<usize, super::PackageInstallError> {
+        use vescpkg_client::CanRoute;
+        Ok(super::upload_chunk_size(
+            self.can_node.map_or(CanRoute::Local, CanRoute::Forwarded),
+        ))
+    }
+
     fn write_chunk(
         &mut self,
         command_payload: &[u8],
@@ -1278,6 +1286,40 @@ impl super::ble::ResumableUploadOps for MockUploadOps {
         self.reconnect_logs
             .push((attempt, max_attempts, byte_offset, total_bytes));
     }
+}
+
+#[test]
+fn forwarded_upload_resumes_with_room_for_can_header() {
+    use super::{CAN_CHUNK_SIZE, upload_chunk_size};
+    use vescpkg_client::{CanNodeId, CanRoute};
+
+    const { assert!(1 + 4 + CAN_CHUNK_SIZE <= vesc_protocol::can::CAN_FORWARD_MAX_INNER_LEN) };
+    assert_eq!(upload_chunk_size(CanRoute::Local), CHUNK_SIZE);
+    assert_eq!(
+        upload_chunk_size(CanRoute::Forwarded(CanNodeId::MAX)),
+        CAN_CHUNK_SIZE
+    );
+    let payload = vec![0xab; CAN_CHUNK_SIZE * 2 + 1];
+    let mut ops = MockUploadOps {
+        can_node: Some(CanNodeId::MAX),
+        ..MockUploadOps::default()
+    };
+    ops.fail_writes.push_back(Ok(()));
+    ops.fail_writes.push_back(Err((
+        true,
+        super::PackageInstallError::Device("write interrupted".to_owned()),
+    )));
+    super::ble::run_resumable_upload(&mut ops, &payload, "Uploading QML", 3).expect("resume");
+    assert_eq!(
+        ops.reconnect_logs,
+        vec![(1, 3, CAN_CHUNK_SIZE, payload.len())]
+    );
+    assert_eq!(
+        ops.written_offsets,
+        vec![0, CAN_CHUNK_SIZE, CAN_CHUNK_SIZE * 2]
+    );
+    assert_eq!(ops.bytes_committed, payload.len());
+    assert_eq!(ops.flash_bytes, payload);
 }
 
 #[test]

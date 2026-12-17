@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use vesc_protocol::can::{CanNodeId, CanRoute};
+
 use super::{
     PROFILE_SCHEMA_VERSION, ProfileError, ProfileId, ProfileName, ProfileRoute, ProfileStore,
     format_controller_uuid, parse_controller_uuid,
@@ -77,6 +79,105 @@ fn profile_route_rejects_auto_and_empty_selectors() {
         ProfileRoute::ble(BleSelector::Name(String::new())),
         Err(ProfileError::InvalidRoute(_))
     ));
+}
+
+#[test]
+fn can_profiles_require_one_explicit_bridge() {
+    for bridge in [
+        DeviceTarget::Auto,
+        DeviceTarget::SerialPort("  ".into()),
+        DeviceTarget::Usb
+            .with_can_node(CanNodeId::MIN)
+            .expect("first hop"),
+    ] {
+        assert!(matches!(
+            ProfileRoute::try_from_target(DeviceTarget::Can {
+                bridge: Box::new(bridge),
+                node: CanNodeId::MAX,
+            }),
+            Err(ProfileError::InvalidRoute(_))
+        ));
+    }
+}
+
+#[test]
+fn profile_json_distinguishes_local_routes_from_can_node_zero() {
+    let local = serde_json::json!({"kind": "usb"});
+    let route = ProfileRoute::from_json(&local).expect("legacy USB profile");
+    assert_eq!(route.can_route(), CanRoute::Local);
+    assert_eq!(route.can_node(), None);
+    assert_eq!(route.to_json(), local);
+    let forwarded = route.with_can_node(CanNodeId::MIN);
+    let json = serde_json::json!({"kind": "usb", "can_id": 0});
+    assert_eq!(forwarded.to_json(), json);
+    assert_eq!(ProfileRoute::from_json(&json), Ok(forwarded));
+
+    for invalid in [
+        "255", "256", "-1", "1.0", "true", "null", r#""7""#, "[]", "{}",
+    ] {
+        let value = serde_json::from_str(&format!(r#"{{"kind":"usb","can_id":{invalid}}}"#))
+            .expect("valid JSON");
+        assert!(
+            matches!(
+                ProfileRoute::from_json(&value),
+                Err(ProfileError::InvalidRoute(_))
+            ),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn discovery_pins_the_bridge_and_preserves_the_saved_can_node() {
+    let discovered = [
+        DiscoveredDevice::new(
+            DiscoveryTransport::UsbSerial,
+            None,
+            "/dev/tty0".into(),
+            None,
+            true,
+        ),
+        DiscoveredDevice::new(
+            DiscoveryTransport::Ble,
+            Some("Board".into()),
+            "AA:BB".into(),
+            None,
+            true,
+        ),
+    ];
+    for (bridge, pinned) in [
+        (
+            DeviceTarget::Usb,
+            DeviceTarget::SerialPort("/dev/tty0".into()),
+        ),
+        (
+            DeviceTarget::Ble(BleSelector::Name("Board".into())),
+            DeviceTarget::Ble(BleSelector::NameAndAddress {
+                name: "Board".into(),
+                address: "AA:BB".into(),
+            }),
+        ),
+    ] {
+        let target = bridge.with_can_node(CanNodeId::MAX).expect("one hop");
+        let route = ProfileRoute::try_from_target(target.clone()).expect("explicit bridge");
+        let mut store = ProfileStore::empty("profiles.json");
+        store
+            .add(
+                ProfileName::parse("board").expect("name"),
+                route,
+                None,
+                None,
+            )
+            .expect("profile");
+        assert_eq!(store.resolve_target("board"), Ok(target));
+        assert_eq!(
+            store.resolve_against_discovered("board", &discovered),
+            Ok(DeviceTarget::Can {
+                bridge: Box::new(pinned),
+                node: CanNodeId::MAX
+            })
+        );
+    }
 }
 
 #[test]
@@ -301,6 +402,36 @@ fn device_args_resolves_profile_and_rejects_route_conflicts() {
         parsed.device.try_into_target_with_store(&store),
         Ok(DeviceTarget::SerialPort("/dev/cu.usbmodem303".to_owned()))
     );
+
+    let args = TestCli::try_parse_from(["app", "--device-profile", "shop-usb", "--can-id", "0"])
+        .expect("profile bridge")
+        .device;
+    assert_eq!(
+        args.try_into_target_with_store(&store),
+        Ok(DeviceTarget::Can {
+            bridge: Box::new(DeviceTarget::SerialPort("/dev/cu.usbmodem303".to_owned())),
+            node: CanNodeId::MIN,
+        })
+    );
+    store
+        .add(
+            ProfileName::parse("remote").expect("name"),
+            ProfileRoute::usb().with_can_node(CanNodeId::MAX),
+            None,
+            None,
+        )
+        .expect("add remote");
+    let saved = TestCli::try_parse_from(["app", "--device-profile", "remote"])
+        .expect("saved CAN destination")
+        .device;
+    assert_eq!(
+        saved.try_into_target_with_store(&store),
+        DeviceTarget::Usb.with_can_node(CanNodeId::MAX)
+    );
+    let args = TestCli::try_parse_from(["app", "--device-profile", "remote", "--can-id", "0"])
+        .expect("parse flags")
+        .device;
+    assert!(args.try_into_target_with_store(&store).is_err());
 
     // Conflicting route flags with --device-profile are rejected at CLI parse time.
     assert!(TestCli::try_parse_from(["app", "--device-profile", "shop-usb", "--usb"]).is_err());

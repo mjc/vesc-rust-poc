@@ -3,7 +3,9 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use indicatif::{ProgressBar, ProgressStyle};
+use vesc_protocol::appconf::AppConfSchemaVersion;
 use vesc_protocol::{BeReader, BeWriter};
+use vescpkg_client::CanRoute;
 
 use crate::package_install::PackageInstallError;
 
@@ -47,6 +49,8 @@ const BLE_RECONNECT_SETTLE_DELAY: Duration = Duration::from_millis(300);
 // Largest chunk that keeps 1 command byte + 4 offset bytes + chunk payload
 // (512 B) inside VESC's PACKET_MAX_PL_LEN (512 B).
 const CHUNK_SIZE: usize = 507;
+// Forwarding adds the CAN command and node ID to each write.
+const CAN_CHUNK_SIZE: usize = 505;
 const BLE_WRITE_CHUNK_SIZE: usize = 20;
 // Source: third_party/vesc_tool/codeloader.cpp:423-432 and 780-789
 // writeChunk() retries chunk writes with int tries = 5.
@@ -66,8 +70,15 @@ const QML_READ_TIMEOUT: Duration = Duration::from_millis(1500);
 // VESC Tool `commands.cpp` requests and decodes setup values 20/21 as odometer metres and uptime ms.
 const FIRMWARE_SETUP_ODOMETER_UPTIME_MASK: u32 = (1 << 20) | (1 << 21);
 // Source: bldc/confgenerator.c at release_6_06@94b305ec and firmware 7.0.
-const APP_CONFIG_IMU_AHRS_OFFSET_6_06: usize = 226;
-const APP_CONFIG_IMU_AHRS_OFFSET_7_0: usize = 232;
+const APP_CONFIG_IMU_AHRS_OFFSET_6_06: usize = AppConfSchemaVersion::V6_06.imu_ahrs_offset();
+const APP_CONFIG_IMU_AHRS_OFFSET_7_0: usize = AppConfSchemaVersion::V7_00.imu_ahrs_offset();
+
+const fn upload_chunk_size(route: CanRoute) -> usize {
+    match route {
+        CanRoute::Local => CHUNK_SIZE,
+        CanRoute::Forwarded(_) => CAN_CHUNK_SIZE,
+    }
+}
 
 /// Runtime statistics returned by VESC's Lisp evaluator.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -6,6 +6,7 @@ use proptest::collection::vec;
 use proptest::prelude::{
     ProptestConfig, Strategy, any, prop_assert, prop_assert_eq, prop_oneof, proptest,
 };
+use vesc_protocol::can::CanNodeId;
 use vescpkg_client::{
     BleSelector, DeviceTarget, DiscoveredDevice, DiscoveryTransport, PacketDecoder,
     PacketEncodeError, ProfileError, ProfileId, ProfileName, ProfileRoute, ProfileStore,
@@ -443,6 +444,28 @@ proptest! {
 
             check_store_invariants(&store, &model, model_default)?;
         }
+    }
+
+    #[test]
+    fn can_profile_json_preserves_unicast_ids_and_rejects_broadcast(
+        route_kind in 0_u8..5,
+        id in 0_u8..=254,
+    ) {
+        let node = CanNodeId::try_new(id).expect("unicast id");
+        let bridge = slot_route(route_kind, usize::from(id));
+        let target = DeviceTarget::Can {bridge: Box::new(bridge.to_device_target()), node};
+        let mut store = ProfileStore::empty("profiles.json");
+        store.add(ProfileName::parse("board").expect("name"), bridge.with_can_node(node), None, None)
+            .expect("add CAN profile");
+        let mut json = store.to_json();
+        prop_assert_eq!(json["schema_version"].as_u64(), Some(1));
+        prop_assert_eq!(json["profiles"][0]["route"]["can_id"].as_u64(), Some(u64::from(id)));
+        let loaded = ProfileStore::from_json_str("profiles.json", &json.to_string()).expect("CAN profile");
+        prop_assert_eq!(loaded.resolve_target("board"), Ok(target));
+        prop_assert_eq!(loaded, store);
+        json["profiles"][0]["route"]["can_id"] = 255.into();
+        let result = ProfileStore::from_json_str("profiles.json", &json.to_string());
+        prop_assert!(matches!(result, Err(ProfileError::InvalidRoute(_))));
     }
 
     #[test]

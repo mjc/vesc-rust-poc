@@ -13,6 +13,12 @@ use btleplug::platform::{Peripheral, PeripheralId};
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time;
 use vesc_protocol::BeReader;
+pub use vesc_protocol::appconf::{COMM_GET_APPCONF_DEFAULT, COMM_REBOOT};
+use vesc_protocol::can::{
+    CAN_FORWARD_MAX_INNER_LEN, CAN_RX_BUFFER_MAX_LEN, CanForwardError, CanNodeId, CanRoute,
+    decode_ping_can_reply, encode_forward_can, encode_ping_can_request,
+};
+pub use vesc_protocol::can::{COMM_FORWARD_CAN, COMM_PING_CAN};
 
 use crate::ble::{
     AbortOnDropTask, BLE_DISCONNECT_TIMEOUT, ble_write_chunk_size, open_ble_session,
@@ -24,8 +30,9 @@ use crate::serial::{
     write_serial_packet,
 };
 use crate::target::LoopbackTarget;
-use crate::uart::{PacketDecoder, build_command_packet, encode_packet};
+use crate::uart::{PacketDecoder, encode_packet};
 
+const PING_CAN_TIMEOUT: Duration = Duration::from_secs(5);
 const FW_VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 const FW_VERSION_OPEN_ATTEMPTS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(2);
 const FW_VERSION_OPEN_RETRY_DELAY: Duration = Duration::from_millis(750);
@@ -137,6 +144,16 @@ pub struct FirmwareVersionInfo {
 }
 
 impl FirmwareVersionInfo {
+    /// Parses a decoded `COMM_FW_VERSION` reply payload (starting with `COMM_FW_VERSION`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VescClientError`] if the command byte does not match or required fields are
+    /// truncated or invalid UTF-8.
+    pub fn parse_reply(response: &[u8]) -> Result<Self, VescClientError> {
+        parse_fw_version_info(response)
+    }
+
     /// Returns the hardware name reported by the controller.
     #[must_use]
     pub fn hw_name(&self) -> &str {
@@ -295,21 +312,22 @@ where
     T: Into<LoopbackTarget>,
 {
     let target = target.into();
-    if target.is_serial() {
+    let session = if target.is_serial() {
         on_stage(&format!(
             "Opening serial port ({})",
             target.progress_label()
         ));
-        return open_serial_port_session(&target);
-    }
-
-    let runtime = shared_ble_runtime()?;
-    runtime.block_on(open_ble_session(
-        &target,
-        expected_peripheral_id,
-        runtime.handle().clone(),
-        on_stage,
-    ))
+        open_serial_port_session(&target)?
+    } else {
+        let runtime = shared_ble_runtime()?;
+        runtime.block_on(open_ble_session(
+            &target,
+            expected_peripheral_id,
+            runtime.handle().clone(),
+            on_stage,
+        ))?
+    };
+    Ok(session.with_can_route(target.can_route()))
 }
 
 pub(crate) fn shared_ble_runtime() -> Result<&'static Runtime, VescClientError> {
@@ -346,10 +364,14 @@ pub(crate) fn disconnect_ble(
         .map_err(|error| VescClientError::new(VescClientFailure::Disconnect, error.to_string()))
 }
 
-/// Reusable connection to one VESC over BLE or USB serial.
+/// Reusable connection to a VESC over BLE or USB serial.
+///
+/// Commands execute on the connected controller or on the CAN node selected by
+/// [`Self::can_route`]. The bridge forwards responses without a CAN header.
 #[derive(Debug)]
 pub struct VescSession {
     link: SessionLink,
+    can_route: CanRoute,
     responses: Receiver<Vec<u8>>,
     decoder: PacketDecoder,
     unsolicited_packets: VecDeque<Vec<u8>>,
@@ -362,6 +384,7 @@ impl VescSession {
     pub(crate) fn from_link(link: SessionLink, responses: Receiver<Vec<u8>>) -> Self {
         Self {
             link,
+            can_route: CanRoute::Local,
             responses,
             decoder: PacketDecoder::default(),
             unsolicited_packets: VecDeque::new(),
@@ -372,9 +395,34 @@ impl VescSession {
     }
 
     /// Creates a session backed by arbitrary host byte streams (for pipes or in-memory tests).
+    /// The initial destination is [`CanRoute::Local`]. Use [`Self::with_can_route`] to select a node.
     #[must_use]
     pub fn from_stream(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Self {
         open_serial_stream_session(reader, writer)
+    }
+
+    /// Returns the destination of subsequent commands.
+    #[must_use]
+    pub const fn can_route(&self) -> CanRoute {
+        self.can_route
+    }
+
+    /// Changes the command destination and clears the previous controller's cached identity.
+    ///
+    /// Finish outstanding exchanges before switching. Forwarded replies carry no node ID.
+    pub fn set_can_route(&mut self, route: CanRoute) {
+        if self.can_route != route {
+            self.clear_packet_state();
+            self.fw_info = None;
+            self.can_route = route;
+        }
+    }
+
+    /// Selects a command destination on the current connection.
+    #[must_use]
+    pub fn with_can_route(mut self, route: CanRoute) -> Self {
+        self.set_can_route(route);
+        self
     }
 
     /// Returns whether this session uses BLE rather than USB serial.
@@ -383,7 +431,7 @@ impl VescSession {
         self.link.is_ble()
     }
 
-    /// Returns whether a write error or disconnect has made this session unsafe for further I/O.
+    /// Returns whether a write error or disconnect prevents further I/O.
     #[must_use]
     pub const fn is_unusable(&self) -> bool {
         self.session_unusable
@@ -510,7 +558,8 @@ impl VescSession {
         );
     }
 
-    /// Sends pre-framed VESC UART packet bytes over the active transport.
+    /// Sends pre-framed VESC UART bytes unchanged over the active transport.
+    /// Use [`Self::send_command_bytes`] to apply the session's CAN route.
     ///
     /// # Errors
     ///
@@ -545,15 +594,57 @@ impl VescSession {
     ///
     /// # Errors
     ///
-    /// Returns [`VescClientError`] with [`VescClientFailure::Write`] when framing or writing fails.
+    /// Returns [`VescClientFailure::ProtocolDecode`] for a forwarded discovery request
+    /// or a forwarded command over 510 bytes including its command byte.
+    /// Framing or writing failures return [`VescClientFailure::Write`].
     pub fn send_command_bytes(
         &mut self,
         command: u8,
         payload: &[u8],
     ) -> Result<(), VescClientError> {
-        let packet = build_command_packet(command, payload)
+        let len = payload.len().saturating_add(1);
+        if !self.can_route.is_local() && len > CAN_FORWARD_MAX_INNER_LEN {
+            return Err(can_protocol_error(CanForwardError::InnerPacketTooLong {
+                actual: len,
+            }));
+        }
+        let mut inner = Vec::with_capacity(len);
+        inner.push(command);
+        inner.extend_from_slice(payload);
+        self.send_payload(self.can_route, &inner)
+    }
+
+    fn send_payload(&mut self, route: CanRoute, payload: &[u8]) -> Result<(), VescClientError> {
+        let mut forwarded = [0; CAN_RX_BUFFER_MAX_LEN];
+        let wire_payload = match route {
+            CanRoute::Local => payload,
+            CanRoute::Forwarded(node) => {
+                let len = encode_forward_can(node, payload, &mut forwarded)
+                    .map_err(can_protocol_error)?;
+                forwarded
+                    .get(..len)
+                    .ok_or_else(|| can_protocol_error(CanForwardError::OutputTooShort))?
+            }
+        };
+        let packet = encode_packet(wire_payload)
             .map_err(|error| VescClientError::new(VescClientFailure::Write, error.to_string()))?;
         self.send_packet_bytes(&packet)
+    }
+
+    /// Asks the local bridge for responding CAN nodes, preserving their wire order.
+    ///
+    /// Discovery bypasses the active route and waits up to five seconds for a reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VescClientError`] on transport failure, timeout, or an invalid reply
+    /// such as one containing the broadcast ID 255.
+    pub fn ping_can(&mut self) -> Result<Vec<CanNodeId>, VescClientError> {
+        self.clear_packet_state();
+        self.send_payload(CanRoute::Local, &encode_ping_can_request())?;
+        let reply = self.receive_command_packet(COMM_PING_CAN, PING_CAN_TIMEOUT)?;
+        let nodes = decode_ping_can_reply(&reply).map_err(can_protocol_error)?;
+        Ok(nodes.iter().collect())
     }
 
     /// Waits up to `timeout` for a decoded frame starting with `expected_command`.
@@ -842,16 +933,12 @@ impl VescSession {
         timeout: Duration,
     ) -> Result<Vec<u8>, VescClientError> {
         self.clear_packet_state();
-        let packet = encode_packet(payload)
-            .map_err(|error| VescClientError::new(VescClientFailure::Write, error.to_string()))?;
-        self.send_packet_bytes(&packet)?;
+        self.send_payload(self.can_route, payload)?;
         self.receive_command_packet(command, timeout)
     }
 
     fn query_fw_info(&mut self) -> Result<FirmwareVersionInfo, VescClientError> {
-        let request = encode_packet(&[COMM_FW_VERSION])
-            .map_err(|error| VescClientError::new(VescClientFailure::Write, error.to_string()))?;
-        self.send_packet_bytes(&request)?;
+        self.send_payload(self.can_route, &[COMM_FW_VERSION])?;
         let response = self.receive_command_packet(COMM_FW_VERSION, FW_VERSION_TIMEOUT)?;
         let info = parse_fw_version_info(&response)?;
         self.fw_info = Some(info.clone());
@@ -899,6 +986,10 @@ impl VescSession {
         }
         result
     }
+}
+
+fn can_protocol_error(error: impl std::fmt::Display) -> VescClientError {
+    VescClientError::new(VescClientFailure::ProtocolDecode, error.to_string())
 }
 
 fn session_unusable_error(step: VescClientFailure) -> VescClientError {

@@ -952,6 +952,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
         ])
         .expect("loopback"),
         Command::Probe(DeviceArgs {
+            can_id: None,
             device_profile: None,
             device_name: Some("Floatwheel PintV".to_owned()),
             address: Some("AA:BB:CC:DD:EE:FF".to_owned()),
@@ -968,6 +969,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
         ])
         .expect("control-loop"),
         Command::ControlLoopProbe(DeviceArgs {
+            can_id: None,
             device_profile: None,
             device_name: Some("Floatwheel PintV".to_owned()),
             address: None,
@@ -995,6 +997,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
                 compression: PackageCompression::Zopfli,
             },
             device: DeviceArgs {
+                can_id: None,
                 device_profile: None,
                 device_name: Some("Floatwheel PintV".to_owned()),
                 address: None,
@@ -1024,6 +1027,7 @@ fn parse_args_maps_commands_and_shared_device_flags() {
                 compression: PackageCompression::Zopfli,
             },
             device: DeviceArgs {
+                can_id: None,
                 device_profile: None,
                 device_name: None,
                 address: None,
@@ -1157,6 +1161,7 @@ fn parse_args_maps_probe_and_package_commands() {
         Command::PackageInstall(PackageInstallArgs {
             package_path: "foo.vescpkg".into(),
             device: DeviceArgs {
+                can_id: None,
                 device_profile: None,
                 device_name: None,
                 address: Some("AA:BB:CC:DD:EE:FF".to_owned()),
@@ -1179,6 +1184,7 @@ fn parse_args_maps_probe_and_package_commands() {
         .expect("erase package"),
         Command::ErasePackage(PackageEraseArgs {
             device: DeviceArgs {
+                can_id: None,
                 device_profile: None,
                 device_name: Some("VESC BLE UART".to_owned()),
                 address: None,
@@ -1213,6 +1219,7 @@ fn parse_args_maps_deploy_package_and_device_flags() {
                 compression: PackageCompression::Zopfli,
             },
             device: DeviceArgs {
+                can_id: None,
                 device_profile: None,
                 device_name: Some("VESC BLE UART".to_owned()),
                 address: None,
@@ -1245,6 +1252,7 @@ fn parse_args_maps_deploy_package_and_device_flags() {
                 compression: PackageCompression::Fast,
             },
             device: DeviceArgs {
+                can_id: None,
                 device_profile: None,
                 device_name: None,
                 address: None,
@@ -1530,6 +1538,71 @@ fn motion_log_requires_a_fresh_destination_and_nonzero_count() {
 }
 
 #[test]
+fn loopback_parses_unicast_can_id_and_rejects_broadcast() {
+    let Command::Probe(device) = parse_args([
+        "cargo",
+        "vescpkg",
+        "loopback",
+        "--port",
+        "/dev/ttyACM0",
+        "--can-id",
+        "42",
+    ])
+    .expect("loopback via CAN") else {
+        panic!("expected loopback");
+    };
+    assert_eq!(device.port.as_deref(), Some("/dev/ttyACM0"));
+    assert_eq!(
+        device.can_id,
+        Some(vescpkg_client::CanNodeId::try_new(42).expect("unicast"))
+    );
+    assert!(parse_args(["cargo", "vescpkg", "loopback", "--usb", "--can-id", "255"]).is_err());
+}
+
+fn run_profile_command(store_str: &str, extra: &[&str]) -> Result<String, String> {
+    let mut argv = vec!["cargo-vescpkg", "device", "profile", "--store", store_str];
+    argv.extend_from_slice(extra);
+    let Command::Device(dev) = parse_args(argv).expect("parse device profile") else {
+        panic!("expected Device");
+    };
+    let super::DeviceCommand::Profile(profile_args) = dev.command else {
+        panic!("expected DeviceCommand::Profile");
+    };
+    super::profiles::execute_profile_command(profile_args)
+}
+
+#[test]
+fn device_profile_round_trips_can_route() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let store_path = temp_dir.path().join("profiles.json");
+    let store_str = store_path.to_str().expect("utf8 store path");
+    let run_profile = |extra: &[&str]| run_profile_command(store_str, extra);
+    let route = "serial:/dev/ttyACM0,can_id=17";
+    let added = run_profile(&[
+        "add",
+        "secondary",
+        "--port",
+        "/dev/ttyACM0",
+        "--can-id",
+        "17",
+    ])
+    .expect("add CAN profile");
+    assert!(added.contains(route));
+    let listed = run_profile(&["list"]).expect("list CAN profile");
+    assert!(
+        listed
+            .lines()
+            .any(|line| line.starts_with("secondary") && line.contains(route))
+    );
+    let shown = run_profile(&["show", "secondary"]).expect("show CAN profile");
+    assert!(shown.contains(route));
+    let resolved = run_profile(&["resolve", "secondary", "--json"]).expect("resolve CAN profile");
+    let resolved: serde_json::Value = serde_json::from_str(&resolved).expect("resolve JSON");
+    assert_eq!(resolved["route"], route);
+    assert_eq!(resolved["target_label"], "/dev/ttyACM0 → CAN 17");
+}
+
+#[test]
 fn device_profile_cli_lifecycle_and_deploy_coexistence() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let store_path = temp_dir.path().join("profiles.json");
@@ -1567,17 +1640,7 @@ fn device_profile_cli_lifecycle_and_deploy_coexistence() {
         .is_err()
     );
 
-    let run_profile = |extra: &[&str]| -> Result<String, String> {
-        let mut argv = vec!["cargo-vescpkg", "device", "profile", "--store", store_str];
-        argv.extend_from_slice(extra);
-        let Command::Device(dev) = parse_args(argv).expect("parse device profile") else {
-            panic!("expected Device");
-        };
-        let super::DeviceCommand::Profile(profile_args) = dev.command else {
-            panic!("expected DeviceCommand::Profile");
-        };
-        super::profiles::execute_profile_command(profile_args)
-    };
+    let run_profile = |extra: &[&str]| run_profile_command(store_str, extra);
 
     let added = run_profile(&[
         "add",
@@ -1663,5 +1726,81 @@ fn parse_args_supports_device_monitor_formats_and_bounds() {
     assert!(
         parse_args(["cargo-vescpkg", "device", "monitor", "--interval-ms", "10"]).is_err(),
         "interval below 50 ms must be rejected"
+    );
+}
+
+#[test]
+fn device_can_scan_and_appconf_subcommands_parse() {
+    let Command::Device(can_cmd) = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "can",
+        "scan",
+        "--port",
+        "/dev/ttyACM0",
+        "--json",
+    ])
+    .expect("parse device can scan") else {
+        panic!("expected Device command");
+    };
+    let super::DeviceCommand::Can(can) = can_cmd.command else {
+        panic!("expected DeviceCommand::Can");
+    };
+    let super::can::DeviceCanCommand::Scan(scan) = can.command;
+    assert_eq!(scan.device.port.as_deref(), Some("/dev/ttyACM0"));
+    assert!(scan.json);
+
+    let Command::Device(app_cmd) = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "config",
+        "appconf",
+        "patch",
+        "--usb",
+        "--can-id",
+        "42",
+        "--set",
+        "controller_id=12",
+        "--dry-run",
+        "--mode",
+        "store-requested",
+        "--json",
+    ])
+    .expect("parse device config appconf patch") else {
+        panic!("expected Device command");
+    };
+    let super::DeviceCommand::Config(cfg) = app_cmd.command else {
+        panic!("expected DeviceCommand::Config");
+    };
+    let super::DeviceConfigCommand::AppConf(app) = cfg.command else {
+        panic!("expected DeviceConfigCommand::AppConf");
+    };
+    let super::appconf::DeviceAppConfCommand::Patch(patch) = app.command else {
+        panic!("expected DeviceAppConfCommand::Patch");
+    };
+    assert!(patch.device.usb);
+    assert_eq!(
+        patch.device.can_id(),
+        Some(vescpkg_client::CanNodeId::try_new(42).expect("valid can id"))
+    );
+    assert_eq!(patch.assignments, vec!["controller_id=12".to_owned()]);
+    assert!(patch.dry_run);
+    assert_eq!(patch.mode, super::appconf::CliWriteMode::StoreRequested);
+    assert!(patch.json);
+
+    assert!(
+        parse_args([
+            "cargo-vescpkg",
+            "device",
+            "config",
+            "appconf",
+            "verify-persistence",
+            "--expected",
+            "expected.json",
+            "--reboot",
+            "--post-reboot",
+        ])
+        .is_err(),
+        "--reboot and --post-reboot must conflict"
     );
 }

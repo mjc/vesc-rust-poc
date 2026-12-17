@@ -10,6 +10,8 @@ use vescpkg_client::{BleSelector, DeviceTarget};
 use crate::package_format::PackageCompression;
 use crate::package_transport::motion::{MonitorFormat, MonitorOptions, monitor};
 
+mod appconf;
+mod can;
 mod discovery;
 mod doctor;
 mod extensions;
@@ -114,6 +116,8 @@ struct DeviceCliArgs {
 
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceCommand {
+    /// Discover CAN-connected VESC nodes via the local bridge controller.
+    Can(can::DeviceCanArgs),
     Config(DeviceConfigArgs),
     Firmware(DeviceFirmwareArgs),
     Message(DeviceMessageArgs),
@@ -166,6 +170,9 @@ struct DeviceConfigArgs {
 
 #[derive(Debug, Clone, PartialEq, Subcommand)]
 enum DeviceConfigCommand {
+    /// Export, inspect, patch, import, or verify durable firmware `app_configuration`.
+    #[command(name = "appconf", visible_alias = "app")]
+    AppConf(appconf::DeviceAppConfArgs),
     Imu(FirmwareImuArgs),
     Custom(DeviceCustomConfigArgs),
 }
@@ -575,7 +582,9 @@ fn run_command(command: Command) -> ExitCode {
         Command::ControlLoopProbe(command) => probes::run_control_loop_probe(command),
         Command::ControlLoopDeploy(command) => packages::run_control_loop_deploy(command),
         Command::Device(command) => match command.command {
+            DeviceCommand::Can(args) => can::run_device_can(args),
             DeviceCommand::Config(config) => match config.command {
+                DeviceConfigCommand::AppConf(args) => appconf::run_device_appconf(args),
                 DeviceConfigCommand::Imu(args) => probes::run_firmware_imu(args),
                 DeviceConfigCommand::Custom(config) => match config.command {
                     DeviceCustomConfigCommand::Read(args) => probes::run_custom_config(args),
