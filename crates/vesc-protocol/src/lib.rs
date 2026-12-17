@@ -39,6 +39,8 @@ extern crate std;
 
 /// Fixed-shape VESC app-data request and header parsing.
 pub mod app_data;
+/// Versioned VESC firmware `app_configuration` interchange schemas and persistence-proof types.
+pub mod appconf;
 /// Restrained FOC-audio smoke-test wire helpers (opt-in feature `audio-smoke`).
 #[cfg(feature = "audio-smoke")]
 pub mod audio_smoke;
@@ -47,6 +49,8 @@ pub mod audio_smoke;
 pub mod ble_loopback;
 /// VESC firmware buffer-compatible primitive encoders and checked slice cursors.
 pub mod buffer;
+/// VESC CAN-target forwarding (`COMM_FORWARD_CAN`) and local bus discovery (`COMM_PING_CAN`).
+pub mod can;
 /// No-actuation control-loop probe and package wire helpers (opt-in feature `control-loop`).
 #[cfg(feature = "control-loop")]
 pub mod control_loop;

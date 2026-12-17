@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 use uuid::Uuid;
+use vesc_protocol::can::{CanNodeId, CanRoute};
 
 use crate::discovery::{DiscoveredDevice, DiscoveryTransport};
 use crate::target::{BleSelector, DeviceTarget};
@@ -191,7 +192,10 @@ impl fmt::Display for ProfileName {
 /// Unlike [`DeviceTarget`], a saved profile never stores wildcard [`DeviceTarget::Auto`],
 /// and constructors reject empty or whitespace-only selectors.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileRoute(ProfileRouteKind);
+pub struct ProfileRoute {
+    bridge: ProfileRouteKind,
+    can_route: CanRoute,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ProfileRouteKind {
@@ -201,10 +205,36 @@ enum ProfileRouteKind {
 }
 
 impl ProfileRoute {
+    const fn local(bridge: ProfileRouteKind) -> Self {
+        Self {
+            bridge,
+            can_route: CanRoute::Local,
+        }
+    }
+
+    /// Selects a CAN node behind the saved bridge, replacing any previous node.
+    #[must_use]
+    pub const fn with_can_node(mut self, node: CanNodeId) -> Self {
+        self.can_route = CanRoute::Forwarded(node);
+        self
+    }
+
+    /// Returns the saved command destination.
+    #[must_use]
+    pub const fn can_route(&self) -> CanRoute {
+        self.can_route
+    }
+
+    /// Returns the saved node ID, or `None` for the connected controller.
+    #[must_use]
+    pub const fn can_node(&self) -> Option<CanNodeId> {
+        self.can_route.target_node()
+    }
+
     /// Creates a route that auto-detects an attached USB VESC serial port.
     #[must_use]
     pub const fn usb() -> Self {
-        Self(ProfileRouteKind::Usb)
+        Self::local(ProfileRouteKind::Usb)
     }
 
     /// Creates a validated serial port route.
@@ -219,7 +249,9 @@ impl ProfileRoute {
                 "serial port path must not be empty".to_owned(),
             ));
         }
-        Ok(Self(ProfileRouteKind::SerialPort(trimmed.to_owned())))
+        Ok(Self::local(ProfileRouteKind::SerialPort(
+            trimmed.to_owned(),
+        )))
     }
 
     /// Creates a validated BLE peripheral route.
@@ -261,17 +293,29 @@ impl ProfileRoute {
                 }
             }
         };
-        Ok(Self(ProfileRouteKind::Ble(validated)))
+        Ok(Self::local(ProfileRouteKind::Ble(validated)))
     }
 
     /// Converts a [`DeviceTarget`] into a validated [`ProfileRoute`].
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::InvalidRoute`] if `target` is [`DeviceTarget::Auto`] or
-    /// contains an empty port path, BLE name, or BLE address.
+    /// Returns [`ProfileError::InvalidRoute`] for a wildcard bridge, nested CAN routes,
+    /// or an empty port path, BLE name, or BLE address.
     pub fn try_from_target(target: DeviceTarget) -> Result<Self, ProfileError> {
         match target {
+            DeviceTarget::Can { bridge, node } => {
+                Ok(Self::from_bridge(*bridge)?.with_can_node(node))
+            }
+            bridge => Self::from_bridge(bridge),
+        }
+    }
+
+    fn from_bridge(target: DeviceTarget) -> Result<Self, ProfileError> {
+        match target {
+            DeviceTarget::Can { .. } => Err(ProfileError::InvalidRoute(
+                "cannot forward through another CAN node".to_owned(),
+            )),
             DeviceTarget::Auto => Err(ProfileError::InvalidRoute(
                 "saved profile requires an explicit route (--device, --address, --port, or --usb)"
                     .to_owned(),
@@ -285,17 +329,28 @@ impl ProfileRoute {
     /// Converts this persisted route into the shared [`DeviceTarget`].
     #[must_use]
     pub fn to_device_target(&self) -> DeviceTarget {
-        match &self.0 {
+        let bridge = match &self.bridge {
             ProfileRouteKind::Usb => DeviceTarget::Usb,
             ProfileRouteKind::SerialPort(path) => DeviceTarget::SerialPort(path.clone()),
             ProfileRouteKind::Ble(selector) => DeviceTarget::Ble(selector.clone()),
+        };
+        self.target_via(bridge)
+    }
+
+    fn target_via(&self, bridge: DeviceTarget) -> DeviceTarget {
+        match self.can_route {
+            CanRoute::Local => bridge,
+            CanRoute::Forwarded(node) => DeviceTarget::Can {
+                bridge: Box::new(bridge),
+                node,
+            },
         }
     }
 
     /// Returns a human-readable summary of this route.
     #[must_use]
     pub fn summary(&self) -> String {
-        match &self.0 {
+        let bridge = match &self.bridge {
             ProfileRouteKind::Usb => "usb".to_owned(),
             ProfileRouteKind::SerialPort(path) => format!("serial:{path}"),
             ProfileRouteKind::Ble(BleSelector::Name(name)) => format!("ble:name={name}"),
@@ -305,11 +360,15 @@ impl ProfileRoute {
             ProfileRouteKind::Ble(BleSelector::NameAndAddress { name, address }) => {
                 format!("ble:name={name},address={address}")
             }
+        };
+        match self.can_route {
+            CanRoute::Local => bridge,
+            CanRoute::Forwarded(node) => format!("{bridge},can_id={node}"),
         }
     }
 
     fn to_json(&self) -> Value {
-        match &self.0 {
+        let mut route = match &self.bridge {
             ProfileRouteKind::Usb => serde_json::json!({ "kind": "usb" }),
             ProfileRouteKind::SerialPort(path) => serde_json::json!({
                 "kind": "serial_port",
@@ -330,7 +389,11 @@ impl ProfileRoute {
                     "address": address,
                 })
             }
+        };
+        if let Some(node) = self.can_node() {
+            route["can_id"] = Value::from(node.as_u8());
         }
+        route
     }
 
     fn from_json(value: &Value) -> Result<Self, ProfileError> {
@@ -338,28 +401,28 @@ impl ProfileRoute {
             .as_object()
             .ok_or_else(|| ProfileError::InvalidSchema("profile route must be an object".into()))?;
         let kind = required_str(obj, "kind")?;
-        match kind {
+        let route = match kind {
             "usb" => {
-                reject_unknown_keys(obj, &["kind"])?;
+                reject_unknown_keys(obj, &["kind", "can_id"])?;
                 Ok(Self::usb())
             }
             "serial_port" => {
-                reject_unknown_keys(obj, &["kind", "path"])?;
+                reject_unknown_keys(obj, &["kind", "path", "can_id"])?;
                 let path = required_str(obj, "path")?;
                 Self::serial_port(path)
             }
             "ble_name" => {
-                reject_unknown_keys(obj, &["kind", "name"])?;
+                reject_unknown_keys(obj, &["kind", "name", "can_id"])?;
                 let name = required_str(obj, "name")?;
                 Self::ble(BleSelector::Name(name.to_owned()))
             }
             "ble_address" => {
-                reject_unknown_keys(obj, &["kind", "address"])?;
+                reject_unknown_keys(obj, &["kind", "address", "can_id"])?;
                 let address = required_str(obj, "address")?;
                 Self::ble(BleSelector::Address(address.to_owned()))
             }
             "ble_name_and_address" => {
-                reject_unknown_keys(obj, &["kind", "name", "address"])?;
+                reject_unknown_keys(obj, &["kind", "name", "address", "can_id"])?;
                 let name = required_str(obj, "name")?;
                 let address = required_str(obj, "address")?;
                 Self::ble(BleSelector::NameAndAddress {
@@ -370,7 +433,18 @@ impl ProfileRoute {
             other => Err(ProfileError::InvalidSchema(format!(
                 "unknown profile route kind `{other}`"
             ))),
-        }
+        }?;
+        let Some(id) = obj.get("can_id") else {
+            return Ok(route);
+        };
+        let node = id
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .and_then(|n| CanNodeId::try_new(n).ok())
+            .ok_or_else(|| {
+                ProfileError::InvalidRoute("`can_id` must be an integer from 0 to 254".into())
+            })?;
+        Ok(route.with_can_node(node))
     }
 }
 
@@ -497,7 +571,7 @@ pub enum ProfileError {
         /// The rejected raw input.
         value: String,
     },
-    /// Profile route is missing or wildcard (`Auto`).
+    /// The profile has an invalid bridge selector or CAN destination.
     InvalidRoute(String),
     /// On-disk store JSON does not conform to the expected schema.
     InvalidSchema(String),
@@ -984,7 +1058,7 @@ impl ProfileStore {
     /// if the profile points to a serial port path that does not exist.
     pub fn resolve_target_checked(&self, selector: &str) -> Result<DeviceTarget, ProfileError> {
         let profile = self.get(selector)?;
-        if let ProfileRouteKind::SerialPort(path) = &profile.route.0
+        if let ProfileRouteKind::SerialPort(path) = &profile.route.bridge
             && !Path::new(path).exists()
         {
             return Err(ProfileError::StaleProfile {
@@ -1001,6 +1075,7 @@ impl ProfileStore {
     ///
     /// When a BLE name-only profile or USB auto profile uniquely matches one discovered
     /// device, the returned [`DeviceTarget`] is pinned to that exact address or serial path.
+    /// Discovery checks the physical bridge and preserves any saved CAN destination.
     ///
     /// # Errors
     ///
@@ -1142,7 +1217,7 @@ impl ProfileStore {
 }
 
 fn device_matches_route(device: &DiscoveredDevice, route: &ProfileRoute) -> bool {
-    match (device.transport(), &route.0) {
+    match (device.transport(), &route.bridge) {
         (DiscoveryTransport::UsbSerial, ProfileRouteKind::Usb) => device.matched_vesc_identifier(),
         (DiscoveryTransport::UsbSerial, ProfileRouteKind::SerialPort(path)) => {
             device.address_or_path() == path
@@ -1165,7 +1240,7 @@ fn device_matches_route(device: &DiscoveredDevice, route: &ProfileRoute) -> bool
 }
 
 fn pinned_target_from_match(route: &ProfileRoute, device: &DiscoveredDevice) -> DeviceTarget {
-    match &route.0 {
+    let bridge = match &route.bridge {
         ProfileRouteKind::Usb | ProfileRouteKind::SerialPort(_) => {
             DeviceTarget::SerialPort(device.address_or_path().to_owned())
         }
@@ -1178,7 +1253,8 @@ fn pinned_target_from_match(route: &ProfileRoute, device: &DiscoveredDevice) -> 
             }
             _ => DeviceTarget::Ble(BleSelector::Address(device.address_or_path().to_owned())),
         },
-    }
+    };
+    route.target_via(bridge)
 }
 
 fn non_empty_env(name: &str) -> Option<String> {

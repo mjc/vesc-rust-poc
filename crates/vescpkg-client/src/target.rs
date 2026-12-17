@@ -1,6 +1,7 @@
-//! Typed VESC BLE and USB serial target selection and optional CLI flags.
+//! Typed VESC BLE and USB serial targets, optional CAN forwarding, and CLI flags.
 
 use uuid::Uuid;
+use vesc_protocol::can::{CanNodeId, CanRoute};
 
 use crate::discovery::VESC_BLE_UART_SERVICE_UUID;
 
@@ -24,61 +25,76 @@ enum LoopbackRoute {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopbackTarget {
     route: LoopbackRoute,
+    can_route: CanRoute,
 }
 
 impl LoopbackTarget {
+    const fn local(route: LoopbackRoute) -> Self {
+        Self {
+            route,
+            can_route: CanRoute::Local,
+        }
+    }
+
+    /// Forwards commands through this bridge to `node`.
+    #[must_use]
+    pub const fn with_can_node(self, node: CanNodeId) -> Self {
+        self.with_can_route(CanRoute::Forwarded(node))
+    }
+
+    /// Selects the command destination while keeping the same transport.
+    #[must_use]
+    pub const fn with_can_route(mut self, route: CanRoute) -> Self {
+        self.can_route = route;
+        self
+    }
+
+    /// Returns the destination for commands sent through this bridge.
+    #[must_use]
+    pub const fn can_route(&self) -> CanRoute {
+        self.can_route
+    }
+
     /// Creates a target from broad device and service name hints.
     #[must_use]
     pub fn new(device_name_hint: impl Into<String>, service_name_hint: impl Into<String>) -> Self {
-        Self {
-            route: LoopbackRoute::BleHints {
-                device_name_hint: device_name_hint.into(),
-                service_name_hint: service_name_hint.into(),
-            },
-        }
+        Self::local(LoopbackRoute::BleHints {
+            device_name_hint: device_name_hint.into(),
+            service_name_hint: service_name_hint.into(),
+        })
     }
 
     /// Creates a target that must match the given BLE device name.
     #[must_use]
     pub fn named(device_name: impl Into<String>) -> Self {
-        Self {
-            route: LoopbackRoute::BleName(device_name.into()),
-        }
+        Self::local(LoopbackRoute::BleName(device_name.into()))
     }
 
     /// Creates a target that must match the given BLE address.
     #[must_use]
     pub fn addressed(address: impl Into<String>) -> Self {
-        Self {
-            route: LoopbackRoute::BleAddress(address.into()),
-        }
+        Self::local(LoopbackRoute::BleAddress(address.into()))
     }
 
     /// Creates a target that must match both the BLE device name and address.
     #[must_use]
     pub fn named_and_addressed(name: impl Into<String>, address: impl Into<String>) -> Self {
-        Self {
-            route: LoopbackRoute::BleNameAndAddress {
-                name: name.into(),
-                address: address.into(),
-            },
-        }
+        Self::local(LoopbackRoute::BleNameAndAddress {
+            name: name.into(),
+            address: address.into(),
+        })
     }
 
     /// Creates a target that opens the specified serial device path directly.
     #[must_use]
     pub fn serial_port(port: impl Into<String>) -> Self {
-        Self {
-            route: LoopbackRoute::SerialPort(port.into()),
-        }
+        Self::local(LoopbackRoute::SerialPort(port.into()))
     }
 
     /// Creates a target that auto-detects an attached USB VESC serial port.
     #[must_use]
     pub const fn usb() -> Self {
-        Self {
-            route: LoopbackRoute::UsbAuto,
-        }
+        Self::local(LoopbackRoute::UsbAuto)
     }
 
     /// Returns the preferred BLE device-name match hint, if one applies to this route.
@@ -204,13 +220,17 @@ impl LoopbackTarget {
     /// Returns a human-readable label describing the target route.
     #[must_use]
     pub fn progress_label(&self) -> String {
-        match &self.route {
+        let bridge = match &self.route {
             LoopbackRoute::SerialPort(port) => port.clone(),
             LoopbackRoute::UsbAuto => "USB VESC".to_owned(),
             LoopbackRoute::BleAddress(address)
             | LoopbackRoute::BleNameAndAddress { address, .. } => address.clone(),
             LoopbackRoute::BleName(name) => name.clone(),
             LoopbackRoute::BleHints { .. } => "VESC BLE UART".to_owned(),
+        };
+        match self.can_route {
+            CanRoute::Local => bridge,
+            CanRoute::Forwarded(node) => format!("{bridge} → CAN {node}"),
         }
     }
 
@@ -285,9 +305,50 @@ pub enum DeviceTarget {
     SerialPort(String),
     /// Connect to a BLE peripheral matching the selector.
     Ble(BleSelector),
+    /// Forward through one directly connected controller. Use [`Self::with_can_node`]
+    /// to validate the bridge when building a target.
+    Can {
+        /// Physical connection to the bridge.
+        bridge: Box<DeviceTarget>,
+        /// Unicast destination on the bridge's CAN bus.
+        node: CanNodeId,
+    },
 }
 
 impl DeviceTarget {
+    /// Selects a CAN node behind this physical bridge.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this target already forwards to a CAN node.
+    pub fn with_can_node(self, node: CanNodeId) -> Result<Self, String> {
+        if let Self::Can { .. } = self {
+            return Err("cannot forward through another CAN node".to_owned());
+        }
+        Ok(Self::Can {
+            bridge: Box::new(self),
+            node,
+        })
+    }
+
+    /// Returns the command destination for this target.
+    #[must_use]
+    pub const fn can_route(&self) -> CanRoute {
+        match self {
+            Self::Can { node, .. } => CanRoute::Forwarded(*node),
+            Self::Auto | Self::Usb | Self::SerialPort(_) | Self::Ble(_) => CanRoute::Local,
+        }
+    }
+
+    /// Returns the physical target used to open the transport.
+    #[must_use]
+    pub fn bridge_target(&self) -> &Self {
+        match self {
+            Self::Can { bridge, .. } => bridge,
+            Self::Auto | Self::Usb | Self::SerialPort(_) | Self::Ble(_) => self,
+        }
+    }
+
     /// Converts this typed route into a [`LoopbackTarget`] for opening a session.
     #[must_use]
     pub fn into_loopback_target(self) -> LoopbackTarget {
@@ -295,6 +356,7 @@ impl DeviceTarget {
             Self::Auto => LoopbackTarget::default(),
             Self::Usb => LoopbackTarget::usb(),
             Self::SerialPort(path) => LoopbackTarget::serial_port(path),
+            Self::Can { bridge, node } => bridge.into_loopback_target().with_can_node(node),
             Self::Ble(selector) => match selector {
                 BleSelector::Name(name) => LoopbackTarget::named(name),
                 BleSelector::Address(address) => LoopbackTarget::addressed(address),
@@ -347,10 +409,19 @@ pub struct DeviceArgs {
     /// Auto-detect an attached USB VESC serial port.
     #[arg(long, conflicts_with_all = ["device_profile", "device_name", "address", "port"])]
     pub usb: bool,
+    /// Forward commands to CAN node ID 0 through 254 via the selected bridge.
+    #[arg(long = "can-id", value_name = "ID")]
+    pub can_id: Option<CanNodeId>,
 }
 
 #[cfg(feature = "cli")]
 impl DeviceArgs {
+    /// Returns the node explicitly requested with `--can-id`.
+    #[must_use]
+    pub const fn can_id(&self) -> Option<CanNodeId> {
+        self.can_id
+    }
+
     /// Validates the parsed flags and converts them into a typed [`DeviceTarget`].
     ///
     /// When `--device-profile` is set, loads the default user [`crate::ProfileStore`] and resolves
@@ -359,14 +430,13 @@ impl DeviceArgs {
     /// # Errors
     ///
     /// Returns a human-readable error if mutually exclusive route flags are combined or if
-    /// the requested profile cannot be loaded or resolved.
+    /// the requested profile cannot be loaded, resolved, or used as a physical bridge.
     pub fn try_into_target(self) -> Result<DeviceTarget, String> {
-        if self.device_profile.is_some() {
-            let store =
-                crate::profile::ProfileStore::load_default().map_err(|error| error.to_string())?;
-            return self.try_into_target_with_store(&store);
-        }
-        self.try_into_direct_target()
+        self.resolve_target(|selector| {
+            crate::profile::ProfileStore::load_default()
+                .and_then(|store| store.resolve_target(selector))
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Validates the parsed flags and converts them into a typed [`DeviceTarget`],
@@ -375,49 +445,46 @@ impl DeviceArgs {
     /// # Errors
     ///
     /// Returns a human-readable error if mutually exclusive route flags are combined or if
-    /// `--device-profile` does not match a saved profile in `store`.
+    /// `--device-profile` is missing from `store` or already specifies a CAN node
+    /// when `--can-id` is supplied.
     pub fn try_into_target_with_store(
         self,
         store: &crate::profile::ProfileStore,
     ) -> Result<DeviceTarget, String> {
-        match (
+        self.resolve_target(|selector| {
+            store
+                .resolve_target(selector)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn resolve_target(
+        self,
+        resolve_profile: impl FnOnce(&str) -> Result<DeviceTarget, String>,
+    ) -> Result<DeviceTarget, String> {
+        let bridge = match (
             self.device_profile,
             self.port,
             self.usb,
             self.device_name,
             self.address,
         ) {
-            (Some(selector), None, false, None, None) => store
-                .resolve_target(&selector)
-                .map_err(|error| error.to_string()),
-            (None, port, usb, device_name, address) => Self {
-                device_profile: None,
-                device_name,
-                address,
-                port,
-                usb,
+            (Some(selector), None, false, None, None) => resolve_profile(&selector)?,
+            (None, Some(port), false, None, None) => DeviceTarget::SerialPort(port),
+            (None, None, true, None, None) => DeviceTarget::Usb,
+            (None, None, false, None, None) => DeviceTarget::Auto,
+            (None, None, false, Some(name), Some(address)) => {
+                DeviceTarget::Ble(BleSelector::NameAndAddress { name, address })
             }
-            .try_into_direct_target(),
-            _ => Err("device route flags cannot be combined".to_owned()),
-        }
-    }
-
-    fn try_into_direct_target(self) -> Result<DeviceTarget, String> {
-        match (self.port, self.usb, self.device_name, self.address) {
-            (Some(port), false, None, None) => Ok(DeviceTarget::SerialPort(port)),
-            (None, true, None, None) => Ok(DeviceTarget::Usb),
-            (None, false, None, None) => Ok(DeviceTarget::Auto),
-            (None, false, Some(name), Some(address)) => {
-                Ok(DeviceTarget::Ble(BleSelector::NameAndAddress {
-                    name,
-                    address,
-                }))
+            (None, None, false, Some(name), None) => DeviceTarget::Ble(BleSelector::Name(name)),
+            (None, None, false, None, Some(address)) => {
+                DeviceTarget::Ble(BleSelector::Address(address))
             }
-            (None, false, Some(name), None) => Ok(DeviceTarget::Ble(BleSelector::Name(name))),
-            (None, false, None, Some(address)) => {
-                Ok(DeviceTarget::Ble(BleSelector::Address(address)))
-            }
-            _ => Err("device route flags cannot be combined".to_owned()),
+            _ => return Err("device route flags cannot be combined".to_owned()),
+        };
+        match self.can_id {
+            Some(node) => bridge.with_can_node(node),
+            None => Ok(bridge),
         }
     }
 
@@ -426,7 +493,7 @@ impl DeviceArgs {
     /// # Errors
     ///
     /// Returns a human-readable error if mutually exclusive route flags are combined or if
-    /// `--profile` cannot be resolved.
+    /// `--device-profile` cannot be resolved for the requested destination.
     pub fn try_into_loopback_target(self) -> Result<LoopbackTarget, String> {
         self.try_into_target()
             .map(DeviceTarget::into_loopback_target)
@@ -435,7 +502,29 @@ impl DeviceArgs {
 
 #[cfg(test)]
 mod tests {
+    use vesc_protocol::can::{CanNodeId, CanRoute};
+
     use super::{BleSelector, DeviceTarget, LoopbackTarget};
+
+    #[test]
+    fn can_target_preserves_bridge_and_rejects_a_second_hop() {
+        let bridge = DeviceTarget::SerialPort("/dev/ttyACM0".to_owned());
+        assert_eq!(bridge.can_route(), CanRoute::Local);
+        assert_eq!(bridge.bridge_target(), &bridge);
+        let target = bridge
+            .clone()
+            .with_can_node(CanNodeId::MAX)
+            .expect("first hop");
+        assert_eq!(target.bridge_target(), &bridge);
+        assert_eq!(target.can_route(), CanRoute::Forwarded(CanNodeId::MAX));
+        assert!(target.clone().with_can_node(CanNodeId::MIN).is_err());
+        let loopback = target.into_loopback_target();
+        assert_eq!(loopback.can_route(), CanRoute::Forwarded(CanNodeId::MAX));
+        assert_eq!(
+            loopback.with_can_route(CanRoute::Local),
+            bridge.into_loopback_target()
+        );
+    }
 
     #[test]
     fn device_target_maps_all_routes_to_loopback_target() {
@@ -501,15 +590,59 @@ mod tests {
     }
 
     #[cfg(feature = "cli")]
+    #[derive(Debug, clap::Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        device: super::DeviceArgs,
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn can_id_accepts_unicast_ids_with_each_bridge_selector() {
+        use clap::Parser;
+
+        for (flags, bridge) in [
+            (&[][..], DeviceTarget::Auto),
+            (&["--usb"][..], DeviceTarget::Usb),
+            (
+                &["--port", "/dev/tty0"][..],
+                DeviceTarget::SerialPort("/dev/tty0".into()),
+            ),
+            (
+                &["--device", "Board"][..],
+                DeviceTarget::Ble(BleSelector::Name("Board".into())),
+            ),
+            (
+                &["--address", "AA:BB"][..],
+                DeviceTarget::Ble(BleSelector::Address("AA:BB".into())),
+            ),
+        ] {
+            for (id, node) in [("0", CanNodeId::MIN), ("254", CanNodeId::MAX)] {
+                let args = TestCli::try_parse_from(
+                    ["app", "--can-id", id]
+                        .into_iter()
+                        .chain(flags.iter().copied()),
+                )
+                .expect("unicast CAN id")
+                .device;
+                assert_eq!(args.can_id(), Some(node));
+                let target = args.try_into_target().expect("valid bridge");
+                assert_eq!(target.bridge_target(), &bridge);
+                assert_eq!(
+                    target.into_loopback_target().can_route(),
+                    CanRoute::Forwarded(node)
+                );
+            }
+        }
+        for id in ["255", "256", "-1", "1.5", "abc"] {
+            assert!(TestCli::try_parse_from(["app", "--can-id", id]).is_err());
+        }
+    }
+
+    #[cfg(feature = "cli")]
     #[test]
     fn device_args_parses_and_rejects_conflicting_flags() {
         use clap::Parser;
-
-        #[derive(Debug, Parser)]
-        struct TestCli {
-            #[command(flatten)]
-            device: super::DeviceArgs,
-        }
 
         let auto = TestCli::try_parse_from(["app"]).expect("default auto");
         assert_eq!(auto.device.try_into_target(), Ok(DeviceTarget::Auto));

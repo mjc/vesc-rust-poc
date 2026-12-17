@@ -7,6 +7,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use vesc_protocol::can::{CAN_FORWARD_MAX_INNER_LEN, CanNodeId, CanRoute};
+
 use crate::error::{AppDataExchangeError, AppDataReply, VescClientFailure};
 use crate::session::{
     FirmwareVersion, FirmwareVersionInfo, HardwareType, RetryOutcome, VescSession,
@@ -354,6 +356,141 @@ fn in_memory_serial_session_firmware_identity_confirm_and_app_data_round_trip() 
     session.disconnect().expect("close session");
 
     assert_eq!(device.join().expect("fake device"), 2);
+}
+
+#[test]
+fn forwarded_session_routes_commands_and_decodes_unwrapped_replies() {
+    let mut firmware = vec![0, 7, 1];
+    firmware.extend_from_slice(b"Board\0");
+    firmware.extend_from_slice(&[0; 19]);
+    let mut session = scripted_session([
+        (vec![34, 42, 0], firmware),
+        (vec![34, 42, 133, 1], vec![133, 1]),
+        (vec![34, 42, 200, 1, 2], vec![201, 3]),
+        (vec![34, 42, 36, 4], vec![36, 5, 6]),
+        (vec![133, 0], vec![133, 1]),
+    ]);
+    assert_eq!(session.can_route(), CanRoute::Local);
+    session.set_can_route(CanRoute::Forwarded(CanNodeId::try_new(42).expect("id")));
+    let info = session.firmware_version().expect("firmware reply");
+    assert_eq!(info.hw_name(), "Board");
+    assert_eq!(session.cached_firmware_version(), Some(&info));
+    session.lisp_set_running(true).expect("forwarded ACK");
+    assert_eq!(
+        session
+            .raw_command_exchange(200, &[1, 2], 201, Duration::from_secs(1))
+            .expect("raw reply"),
+        [201, 3]
+    );
+    assert_eq!(session.app_data_exchange(&[4]).expect("app data"), [5, 6]);
+    session.set_can_route(CanRoute::Local);
+    assert!(session.cached_firmware_version().is_none());
+    session.lisp_set_running(false).expect("local ACK");
+    session.disconnect().expect("disconnect");
+}
+
+fn scripted_session(script: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>) -> VescSession {
+    struct Responder {
+        tx: mpsc::Sender<Vec<u8>>,
+        script: VecDeque<(Vec<u8>, Vec<u8>)>,
+    }
+
+    impl Write for Responder {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let (expected, reply) = self.script.pop_front().expect("unexpected write");
+            assert_eq!(bytes, encode_packet(&expected).expect("encode request"));
+            self.tx
+                .send(encode_packet(&reply).expect("encode reply"))
+                .expect("connected");
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (tx, rx) = mpsc::channel();
+    VescSession::from_stream(
+        Box::new(ChannelReader::new(rx, Duration::from_millis(10))),
+        Box::new(Responder {
+            tx,
+            script: script.into_iter().collect(),
+        }),
+    )
+}
+
+#[test]
+fn can_forwarding_checks_inner_length_and_ping_before_writing() {
+    let (tx, rx) = mpsc::channel();
+    let (_device, replies) = mpsc::channel();
+    let mut session = VescSession::from_stream(
+        Box::new(ChannelReader::new(replies, Duration::from_millis(10))),
+        Box::new(ChannelWriter { tx }),
+    )
+    .with_can_route(CanRoute::Forwarded(CanNodeId::MIN));
+    let too_long = [1; CAN_FORWARD_MAX_INNER_LEN];
+    for error in [
+        session
+            .send_command_bytes(36, &too_long)
+            .expect_err("511 bytes"),
+        session
+            .send_command_bytes(62, &[])
+            .expect_err("local ping only"),
+    ] {
+        assert_eq!(error.step(), VescClientFailure::ProtocolDecode);
+    }
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert!(!session.is_unusable());
+    let max_payload = &too_long[1..];
+    session
+        .send_command_bytes(36, max_payload)
+        .expect("510 bytes");
+    let mut expected = vec![34, 0, 36];
+    expected.extend_from_slice(max_payload);
+    assert_eq!(
+        rx.try_recv().expect("one write"),
+        encode_packet(&expected).expect("frame")
+    );
+    session.set_can_route(CanRoute::Local);
+    session
+        .send_command_bytes(36, &too_long)
+        .expect("local command");
+    assert_eq!(
+        rx.try_recv().expect("local write"),
+        build_command_packet(36, &too_long).expect("local frame")
+    );
+    session.disconnect().expect("disconnect");
+}
+
+#[test]
+fn ping_can_always_uses_bridge_and_preserves_active_route() {
+    let route = CanRoute::Forwarded(CanNodeId::MAX);
+    let mut session = scripted_session([
+        (vec![62], vec![62]),
+        (vec![62], vec![62, 7, 42]),
+        (vec![62], vec![62, 42, 7, 42]),
+        (vec![62], vec![62, 255]),
+        (vec![34, 254, 133, 1], vec![133, 1]),
+    ])
+    .with_can_route(route);
+    assert!(session.ping_can().expect("no responders").is_empty());
+    let first = CanNodeId::try_new(7).expect("id");
+    let second = CanNodeId::try_new(42).expect("id");
+    assert_eq!(session.ping_can().expect("responders"), [first, second]);
+    assert_eq!(
+        session.ping_can().expect("wire order"),
+        [second, first, second]
+    );
+    assert_eq!(
+        session.ping_can().expect_err("broadcast id").step(),
+        VescClientFailure::ProtocolDecode
+    );
+    assert_eq!(session.can_route(), route);
+    session
+        .lisp_set_running(true)
+        .expect("forwarding still active");
+    session.disconnect().expect("disconnect");
 }
 
 #[test]

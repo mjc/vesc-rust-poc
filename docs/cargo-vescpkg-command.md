@@ -25,12 +25,47 @@ Every device command accepts the same selectors:
   BLE local-name and address to match;
 - `--usb`: auto-detect an attached USB VESC serial port;
 - `--port <path>`: open the specified serial device path directly (for example
-  `/dev/cu.usbmodem303` or `/dev/ttyACM0`).
+  `/dev/cu.usbmodem303` or `/dev/ttyACM0`);
+- `--can-id <0..=254>`: forward commands through the selected bridge controller
+  to unicast CAN node ID `0` through `254` (also accepted on
+  `cargo vescpkg device profile add <name> ... --can-id <ID>`).
 
 `--device` and `--address` can be combined to disambiguate devices that share a
 name. `--device-profile`, `--usb`, and `--port` conflict with each other and
 with either BLE selector. Prefer an explicit selector or saved profile whenever
 more than one controller is nearby.
+
+## CAN-target routing and bus scan
+
+Pass `--can-id <0..=254>` on any device-targeting command to reach a controller
+behind the directly connected BLE or USB bridge, or record `--can-id <ID>` in a
+saved profile with `cargo vescpkg device profile add <name> ... --can-id <ID>`.
+
+```console
+cargo run -p cargo-vescpkg -- device can scan --usb
+cargo run -p cargo-vescpkg -- device can scan --usb --json
+cargo run -p cargo-vescpkg -- device firmware identity --usb --can-id 2
+cargo run -p cargo-vescpkg -- device profile add rear-vesc --usb --can-id 2
+```
+
+`device can scan` sends `COMM_PING_CAN` (opcode `62`) directly to the bridge
+controller to list responding CAN node IDs in wire order (`--json` emits
+structured output). Because discovery is a local bridge operation, `device can
+scan` rejects `--can-id`.
+
+CAN forwarding enforces these wire and routing boundaries:
+
+- **Unicast only**: CAN ID `255` (broadcast) is rejected.
+- **Single hop only**: nested CAN-over-CAN targets are rejected (combining
+  `--can-id` with a `--device-profile` that already defines a CAN node fails
+  before opening a session).
+- **Forwarding header and payload caps**: `COMM_FORWARD_CAN` (opcode `34`)
+  prepends a 2-byte `[34, can_id]` header inside the 512-byte CAN reassembly
+  buffer, capping forwarded inner packets at 510 bytes (including the inner
+  command byte) and package upload chunks over CAN at 505 bytes (down from
+  507 bytes on a direct link).
+- **Unwrapped replies**: only outgoing requests carry the `[34, can_id]`
+  header; replies return unwrapped on the bridge link.
 
 ## Command inventory
 
@@ -69,9 +104,10 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `custom-config` | compatibility alias | Same raw custom-config read as `device config custom read`, retaining its existing flags |
 | `firmware-values` | compatibility alias | Same odometer and uptime read as `device firmware values`, retaining its existing flags |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `device` | device operations | Group generic firmware, config, message, monitor, profile, and QML operations; `device firmware` reads identity, setup values, and Lisp stats, with config, package-message, read-only monitor streaming, saved profile, and QML commands in their own namespaces |
+| `device` | device operations | Group generic CAN, firmware, config, message, monitor, profile, and QML operations; `device firmware` reads identity, setup values, and Lisp stats, with CAN scan, config, package-message, read-only monitor streaming, saved profile, and QML commands in their own namespaces |
+| `device can scan` | read-only | Query the directly connected bridge controller with `COMM_PING_CAN` (opcode `62`) and report responding CAN node IDs (`--json` for structured output); rejects `--can-id` |
 | `device monitor` | read-only | Poll selective firmware setup values (`COMM_GET_VALUES_SETUP_SELECTIVE`) at `--interval-ms` (`50–60000`, default `250`) and stream bus voltage, motor/input current, duty, ERPM, speed, fault code, controller ID, odometer, and uptime as `--format table\|jsonl\|csv` to stdout or a new `--output` file |
-| `device profile add` | host-only | Persist a named VESC device profile with a stable UUID and explicit BLE or USB serial route |
+| `device profile add` | host-only | Persist a named VESC device profile with a stable UUID, explicit BLE or USB serial route, and optional `--can-id <ID>` |
 | `device profile rename` | host-only | Rename a saved device profile by name or stable UUID while preserving its identity and default flag |
 | `device profile remove` | host-only | Remove a saved device profile by name or stable UUID |
 | `device profile list` | host-only | List all saved device profiles from the user-owned store (`--json` for structured output) |
@@ -80,6 +116,11 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `device firmware identity` | read-only | Read the connected controller's hardware name, firmware version, and controller UUID |
 | `device firmware values` | read-only | Read odometer and uptime from selective firmware setup values |
 | `device firmware lisp-stats` | read-only | Read LispBM CPU, heap, memory, stack, and result statistics |
+| `device config appconf export` | read-only | Export live (`COMM_GET_APPCONF`, `17`) or firmware-default (`--default`, `COMM_GET_APPCONF_DEFAULT`, `18`) `app_configuration` as schema-v1 JSON (`-o <PATH>` writes atomically) |
+| `device config appconf inspect` | host-only | Inspect a saved `app_configuration` schema-v1 JSON document offline with optional `--filter` and `--json` |
+| `device config appconf patch` | firmware-config-mutating (read-only with `--dry-run`) | Read live `app_configuration`, atomically apply `--set <FIELD=VALUE>` updates while preserving untouched and unknown wire bytes verbatim, and write via `--mode <live-only\|store-requested>` (supports `--dry-run`, `--save-expected <PATH>`, `--json`) |
+| `device config appconf import` | firmware-config-mutating (read-only with `--dry-run`) | Validate an `app_configuration` schema-v1 JSON `<FILE>` against the connected controller and write via `--mode <live-only\|store-requested>` (supports `--dry-run`, `--json`) |
+| `device config appconf verify-persistence` | read-only (reboots controller with `--reboot`) | Prove durable flash/EEPROM storage against `--expected <PATH>` via an independent post-reboot `COMM_GET_APPCONF` readback (`--reboot` with `--reconnect-delay-ms`, or `--post-reboot`; `--json` for structured output) |
 | `device config imu` | read-only or firmware-config-mutating | Read IMU gains, update them in RAM, or request storage of the firmware app config |
 | `device config custom read` | read-only | Fetch indexed raw custom-config bytes; print hex or atomically export the exact response bytes |
 | `device qml read` | read-only | Read QML app metadata and bytes, verify decompression, and optionally dump or compare the UI |
@@ -331,11 +372,86 @@ durably committed to EEPROM or flash. Reads without `--set-live` report
 `read only`. If an update exchange or its readback fails, the command reports
 that the device state may have changed and exits unsuccessfully.
 
-The firmware IMU operation uses known field offsets for firmware 6.06 and 7.0.
-The repository does not contain a versioned schema for importing and restoring
-the complete firmware application configuration, so the CLI does not expose a
-generic app-config import/export command. `device config custom read` exports
+The firmware IMU operation uses known field offsets for firmware `6.06` and
+`7.00`. For full `app_configuration` export, inspection, partial patching,
+import, and post-reboot persistence verification across those pinned schemas,
+use `cargo vescpkg device config appconf`. `device config custom read` exports
 the separate indexed custom-config payload.
+
+## Firmware `app_configuration` interchange
+
+`cargo vescpkg device config appconf` exports, inspects, patches, imports, and
+verifies firmware `app_configuration` images over direct BLE/USB connections or
+`--can-id` routes:
+
+```console
+cargo run -p cargo-vescpkg -- device config appconf export --usb -o appconf.json
+cargo run -p cargo-vescpkg -- device config appconf export --usb --default -o defaults.json
+cargo run -p cargo-vescpkg -- device config appconf inspect appconf.json --filter controller_id
+cargo run -p cargo-vescpkg -- device config appconf patch --usb --set controller_id=2 --dry-run
+cargo run -p cargo-vescpkg -- device config appconf patch --usb --set controller_id=2 --mode store-requested --save-expected expected.json
+cargo run -p cargo-vescpkg -- device config appconf import appconf.json --usb --mode live-only
+cargo run -p cargo-vescpkg -- device config appconf verify-persistence --usb --expected expected.json --reboot --reconnect-delay-ms 3000
+cargo run -p cargo-vescpkg -- device config appconf verify-persistence --usb --expected expected.json --post-reboot
+```
+
+### Subcommands
+
+- `export`: reads the active `app_configuration` (`COMM_GET_APPCONF`, opcode
+  `17`) or firmware defaults (`--default`, `COMM_GET_APPCONF_DEFAULT`, opcode
+  `18`) and writes a schema-v1 JSON interchange document to stdout or atomically
+  to `-o <PATH>`.
+- `inspect`: reads a saved schema-v1 JSON document offline without opening a
+  device session; pass `--filter` to narrow fields or `--json` for structured
+  output.
+- `patch`: reads the live configuration, atomically validates and applies each
+  `--set <FIELD=VALUE>` update over the full wire image, and writes according to
+  `--mode <live-only|store-requested>` (or diffs without writing under
+  `--dry-run`). Pass `--save-expected <PATH>` to save the candidate document for
+  a later `verify-persistence` check, and `--json` for structured output.
+- `import <FILE>`: validates a schema-v1 JSON file against the target
+  controller before any write, diffs against the live image, and writes
+  according to `--mode <live-only|store-requested>` (or diffs without writing
+  under `--dry-run`, `--json` for structured output).
+- `verify-persistence`: checks durable flash/EEPROM storage against
+  `--expected <PATH>` using an independent post-reboot readback. Pass
+  `--reboot` (issues `COMM_REBOOT`, opcode `29`, waits `--reconnect-delay-ms`,
+  and reconnects) or `--post-reboot` (connects to a controller you already
+  rebooted); pass `--json` for structured output.
+
+### Schema and byte-preservation guarantees
+
+- **Pinned wire schemas**: supports VESC firmware `6.06` (signature
+  `0x7D217EB8`, 278 bytes, 119 fields) and `7.00` (signature `0x8E195E93`, 284
+  bytes, 121 fields).
+- **Lossless JSON schema v1**: documents carry `schema_version` (`1`),
+  `firmware_schema`, `signature_hex`, `raw_hex`, `provenance`
+  (`controller_uuid`, `hw_name`, `firmware_version`, `can_node`), and sorted
+  `fields`. Because `raw_hex` retains the complete wire image, untouched and
+  unmodeled bytes survive export, patch, and import verbatim.
+- **Fail-closed preflight**: unsupported firmware versions, unknown signatures,
+  and schema mismatches between the document and connected controller fail before
+  any write packet is sent. Invalid `--set` entries fail atomically without
+  modifying the staged or live image. A failed or timed-out `COMM_SET_APPCONF*`
+  write reports an unknown write outcome and never retries blindly.
+
+### Persistence-proof boundary
+
+`appconf` commands separate write dispatch from durable storage proof into four
+distinct states:
+
+1. **No-write**: `--dry-run` or a candidate image already matching live
+   configuration byte-for-byte sends no `COMM_SET_APPCONF*` packet.
+2. **Volatile live-only write (`--mode live-only`)**: sends
+   `COMM_SET_APPCONF_NO_STORE` (opcode `149`), applying changes to RAM only;
+   changes are lost on reboot.
+3. **Store-requested write (`--mode store-requested`)**: sends
+   `COMM_SET_APPCONF` (opcode `16`) to request flash/EEPROM storage. Receiving a
+   command-`16` ACK and matching immediate pre-reboot `COMM_GET_APPCONF`
+   readback do **not** prove durable EEPROM/flash storage.
+4. **Durable persistence proof (`verify-persistence`)**: requires an
+   independent post-reboot `COMM_GET_APPCONF` readback (`--reboot` or
+   `--post-reboot`) whose bytes match the `--expected` wire image verbatim.
 
 ## Install, deploy, and erase
 

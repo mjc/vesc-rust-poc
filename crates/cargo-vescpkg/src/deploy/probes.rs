@@ -11,10 +11,8 @@ use crate::package_transport::{
     BtlePackageInstallTransport, FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion,
     FirmwareVersionInfo, LispStats, VescClientError, VescSession, open_vesc_session,
 };
-use crate::vesc_uart::try_encode_packet;
 use vescpkg_client::DeviceTarget;
 
-const COMM_CUSTOM_APP_DATA: u8 = 36;
 const LOOPBACK_RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
 pub(super) const CUSTOM_APP_DATA_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 const LISP_STATS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -381,14 +379,12 @@ fn run_loopback_on_session(
         session.clear_packet_state();
         progress(format!("step {step}: starting"));
         let (payload, len) = packet.encode();
-        let wire = build_custom_app_data_packet(&payload[..len])?;
         progress(format!(
-            "step {step}: sending {} byte(s) wire={}",
-            wire.len(),
-            hex_snippet(&wire, 48)
+            "step {step}: sending {len} byte(s) payload={}",
+            hex_snippet(&payload[..len], 48)
         ));
         session
-            .send_packet_bytes(&wire)
+            .send_command_bytes(vescpkg_client::COMM_CUSTOM_APP_DATA, &payload[..len])
             .map_err(map_client_device_error)?;
 
         let response = session
@@ -414,13 +410,6 @@ fn run_loopback_on_session(
     }
 
     Ok(LoopbackReport::new(target, commands))
-}
-
-fn build_custom_app_data_packet(payload: &[u8]) -> Result<Vec<u8>, LoopbackTransportError> {
-    let mut data = Vec::with_capacity(payload.len().saturating_add(1));
-    data.push(COMM_CUSTOM_APP_DATA);
-    data.extend_from_slice(payload);
-    try_encode_packet(&data).map_err(|error| LoopbackTransportError::Device(error.to_string()))
 }
 
 fn hex_snippet(bytes: &[u8], max_bytes: usize) -> String {

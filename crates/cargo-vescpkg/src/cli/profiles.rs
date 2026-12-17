@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use vescpkg_client::{
-    BleSelector, DeviceProfile, DeviceTarget, ProfileError, ProfileName, ProfileRoute,
+    BleSelector, CanNodeId, DeviceProfile, DeviceTarget, ProfileError, ProfileName, ProfileRoute,
     ProfileStore, format_controller_uuid, parse_controller_uuid,
 };
 
@@ -49,6 +49,9 @@ pub(super) struct ProfileAddArgs {
     /// Auto-detect an attached USB VESC serial port.
     #[arg(long, conflicts_with_all = ["device_name", "address", "port"])]
     pub(super) usb: bool,
+    /// Forward commands through this bridge to CAN node 0 through 254.
+    #[arg(long, value_name = "ID")]
+    pub(super) can_id: Option<CanNodeId>,
     /// Optional 24-hex-character VESC MCU UUID to record on the profile.
     #[arg(long, value_name = "HEX")]
     pub(super) controller_uuid: Option<String>,
@@ -136,7 +139,7 @@ pub(super) fn execute_profile_command(args: DeviceProfileArgs) -> Result<String,
 
 fn handle_add(store: &mut ProfileStore, args: ProfileAddArgs) -> Result<String, String> {
     let name = ProfileName::parse(&args.name).map_err(|e| e.to_string())?;
-    let target = match (args.port, args.usb, args.device_name, args.address) {
+    let mut target = match (args.port, args.usb, args.device_name, args.address) {
         (Some(port), false, None, None) => DeviceTarget::SerialPort(port),
         (None, true, None, None) => DeviceTarget::Usb,
         (None, false, Some(dev), Some(addr)) => DeviceTarget::Ble(BleSelector::NameAndAddress {
@@ -148,6 +151,9 @@ fn handle_add(store: &mut ProfileStore, args: ProfileAddArgs) -> Result<String, 
         (None, false, None, None) => DeviceTarget::Auto,
         _ => return Err("device route flags cannot be combined".to_owned()),
     };
+    if let Some(node) = args.can_id {
+        target = target.with_can_node(node)?;
+    }
     let route = ProfileRoute::try_from_target(target).map_err(|e| e.to_string())?;
     let controller_uuid = args
         .controller_uuid
