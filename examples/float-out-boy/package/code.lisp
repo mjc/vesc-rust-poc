@@ -3,6 +3,7 @@
 
 (define fw-ver (sysinfo 'fw-ver))
 (apply ext-set-fw-version fw-ver)
+(if (or (>= (first fw-ver) 7) (and (= (first fw-ver) 6) (>= (second fw-ver) 5))) (trap (set-batt-soc-mode 2)))
 
 ; Start the BMS polling loop in a thread if enabled
 (if (ext-bms)

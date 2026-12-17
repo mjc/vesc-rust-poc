@@ -31,6 +31,7 @@ macros = ["dep:vescpkg-derive"]
 math = ["dep:libm"]
 panic-halt = []
 panic-never = []
+provisional-bulk-eeprom = []
 test-support = []
 
 [dev-dependencies]

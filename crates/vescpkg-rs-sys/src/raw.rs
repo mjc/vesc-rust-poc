@@ -775,6 +775,27 @@ pub unsafe fn store_eeprom_var(word: *mut EepromVar, address: c_int) -> bool {
     call_required!(resolve_store_eeprom_var, word, address)
 }
 
+/// Store contiguous custom EEPROM words in one firmware maintenance cycle
+/// when the provisional bulk extension slot (`mjc/bldc#31`) is present.
+///
+/// Provisional ABI: `store_eeprom_vars` tracks an unmerged upstream extension
+/// whose final `vesc_c_if` slot position is subject to change before merge.
+/// Returns `None` when the firmware leaves the slot null (including unmodified
+/// VESC 7.00).
+///
+/// # Safety
+///
+/// The VESC function table must be valid, and `values` must point to at least
+/// `count` readable [`EepromVar`] elements.
+#[must_use]
+pub unsafe fn store_eeprom_vars(
+    values: *const EepromVar,
+    start_address: c_int,
+    count: usize,
+) -> Option<bool> {
+    call_optional!(resolve_store_eeprom_vars, values, start_address, count)
+}
+
 /// Read a byte range from firmware NVM when the optional slot is present.
 ///
 /// # Safety

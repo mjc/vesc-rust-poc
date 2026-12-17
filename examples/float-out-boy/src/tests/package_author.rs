@@ -618,3 +618,8 @@ fn package_author_composes_leds_config_without_raw_flags() {
     assert_eq!(leds.status.idle_timeout, 45);
     assert_eq!(leds.status_idle.primary_color, FloatOutBoyLedColor::Red);
 }
+
+#[test]
+fn package_code_lisp_sets_coulomb_batt_soc_mode() {
+    assert!(include_str!("../../package/code.lisp").contains("(trap (set-batt-soc-mode 2))"));
+}

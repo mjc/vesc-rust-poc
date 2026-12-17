@@ -95,3 +95,29 @@ fn package_stop_releases_command_reply_state_before_next_registration() {
         .process::<Handler>(&mut packet)
         .expect("stop released command reply callback");
 }
+
+#[test]
+fn terminal_probe_uses_firmware_timer_budget_across_advance_us() {
+    let firmware = FirmwareTest::new();
+    firmware.set_terminal_reply(b"Coverage   : 42.0 % (10 updates, 0 aborts, rest qualified)\n");
+    let outcome = firmware.commands().probe_terminal_branch(
+        firmware.threads(),
+        b"status",
+        vescpkg_rs::TerminalProbePatterns {
+            primary_prefix: b"Coverage",
+            primary_contains: Some(b"rest qualified"),
+            secondary_prefix: None,
+            reject_prefix: Some(b"Invalid command: status"),
+        },
+        5,
+    );
+    assert_eq!(outcome, Ok(vescpkg_rs::TerminalProbeBranchOutcome::Primary));
+
+    firmware.advance_us(100_000);
+    firmware.set_terminal_reply(b"-> status\n");
+    let echo_ignored =
+        firmware
+            .commands()
+            .probe_terminal_prefix(firmware.threads(), b"status", b"-> ", 2);
+    assert_eq!(echo_ignored, Ok(vescpkg_rs::TerminalProbeOutcome::NoReply));
+}
