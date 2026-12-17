@@ -5,6 +5,8 @@ mod observer;
 #[cfg(test)]
 mod tests;
 mod thresholds;
+#[cfg(not(target_arch = "arm"))]
+mod transient;
 
 use core::f32::consts::TAU;
 
@@ -17,6 +19,8 @@ pub use board_params::{
 pub(crate) use observer::{Assistance, ContactInput};
 use observer::{EquilibriumTracker, ValidatedSample};
 use thresholds::attitude;
+#[cfg(not(target_arch = "arm"))]
+use transient::TransientSupport;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ControlContext {
@@ -102,6 +106,8 @@ pub struct Ride {
     filtered: Current,
     last_equilibrium: Current,
     last_attitude: Current,
+    #[cfg(not(target_arch = "arm"))]
+    transient_support: Option<TransientSupport>,
     last_pitch_target: Option<Angle>,
 }
 
@@ -133,6 +139,8 @@ impl Ride {
             filtered: Current::ZERO,
             last_equilibrium: Current::ZERO,
             last_attitude: Current::ZERO,
+            #[cfg(not(target_arch = "arm"))]
+            transient_support: None,
             last_pitch_target: None,
         }
     }
@@ -162,6 +170,16 @@ impl Ride {
         }
     }
 
+    /// Enable the host-only transient support experiment.
+    ///
+    /// The option is unavailable in ARM builds and is off by default.
+    #[cfg(not(target_arch = "arm"))]
+    #[must_use]
+    pub fn with_transient_support(mut self) -> Self {
+        self.transient_support = Some(TransientSupport::new());
+        self
+    }
+
     /// Equilibrium torque strategy active on this controller.
     #[must_use]
     pub const fn mode(&self) -> EquilibriumMode {
@@ -181,6 +199,11 @@ impl Ride {
         Self {
             #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
             replay_controller: self.replay_controller,
+            #[cfg(not(target_arch = "arm"))]
+            transient_support: match self.transient_support {
+                Some(_) => Some(TransientSupport::new()),
+                None => None,
+            },
             ..Self::with_params(self.params)
         }
     }
@@ -311,11 +334,38 @@ impl Ride {
             torque_scale,
             proportional_scale,
         );
+        #[cfg(not(target_arch = "arm"))]
+        let (attitude, equilibrium_current) = match self.transient_support.as_mut() {
+            Some(state) if matches!(sample.contact, ContactInput::Released) => {
+                *state = TransientSupport::new();
+                (attitude, equilibrium.amps)
+            }
+            Some(_) if self.params.mode() != EquilibriumMode::Physical => {
+                (attitude, equilibrium.amps)
+            }
+            Some(state) => {
+                let corrections = state.update(
+                    sample,
+                    equilibrium.amps,
+                    self.equilibrium.slip_active(),
+                    recovery_weight,
+                    pitch - center + equilibrium.posture,
+                    torque_scale,
+                );
+                (
+                    attitude + corrections.proportional,
+                    equilibrium.amps + corrections.equilibrium,
+                )
+            }
+            None => (attitude, equilibrium.amps),
+        };
+        #[cfg(target_arch = "arm")]
+        let equilibrium_current = equilibrium.amps;
         self.last_attitude = attitude;
-        self.last_equilibrium = equilibrium.amps;
+        self.last_equilibrium = equilibrium_current;
 
         let alpha = relax(TAU * attitude::OUTPUT_CUTOFF.as_hertz() * dt.as_seconds());
-        let target = Current::from_amps(bounds.project((attitude + equilibrium.amps).as_amps()));
+        let target = Current::from_amps(bounds.project((attitude + equilibrium_current).as_amps()));
         self.filtered =
             Current::from_amps(bounds.project(self.filtered.lerp(target, alpha).as_amps()));
         self.filtered

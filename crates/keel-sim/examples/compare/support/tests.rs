@@ -210,6 +210,62 @@ fn support_load_report_covers_bidirectional_holdouts_and_heavier_riders() {
 }
 
 #[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "the 97 kg holdout uses exact fixture masses and current limits"
+)]
+fn transient_keel_completes_97kg_holdouts_with_settled_contact_at_all_limits() {
+    let board_mass_kg = BoardMechanics::default_fixture().mass().as_kilograms();
+    let holdouts = load_scenarios()
+        .into_iter()
+        .filter(|load| load.scenario.case.mass == 97.)
+        .collect::<Vec<_>>();
+    assert_eq!(holdouts.len(), 8);
+
+    for fixture in [
+        LimitFixture::Original,
+        LimitFixture::Matched55_35,
+        LimitFixture::Symmetric35,
+    ] {
+        for load in &holdouts {
+            assert_eq!(load.rider_mass_kg, 97. - board_mass_kg);
+            assert_eq!(load.scenario.case.mass, load.rider_mass_kg + board_mass_kg);
+            let conditions = load.scenario.conditions(true, fixture);
+            assert_eq!(conditions.limit_a, 35.);
+            assert_eq!(conditions.speed_m_s, 5.);
+            assert!(conditions.jitter);
+            let run = load.scenario.run(Mode::RideTransient, None, true, fixture);
+            assert!(
+                run.score.is_completed(),
+                "{fixture:?} {:?} {:?} direction={} failed: {:?}",
+                load.scenario.profile,
+                load.scenario.case.maneuver,
+                load.scenario.case.direction,
+                run.score.exit()
+            );
+            let (_, final_contact) = run
+                .score
+                .final_contact
+                .expect("tire-contact trial should retain final contact");
+            assert_eq!(final_contact.mode, ContactMode::Rolling);
+            let contact = run
+                .contact_fields()
+                .split(',')
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(contact[9], "rolling");
+            assert_eq!(contact[10], "true");
+            assert_eq!(contact[11], "settled");
+            assert!(
+                run.rows
+                    .iter()
+                    .all(|row| row.current.abs() <= conditions.limit_a)
+            );
+        }
+    }
+}
+
+#[test]
 fn contact_metrics_report_events_slip_and_an_unresolved_final_mode() {
     let sample = |mode, gap_m, wheel_speed_m_s, axle_speed_m_s| ContactSample {
         mode,

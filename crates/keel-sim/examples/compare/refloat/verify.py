@@ -365,13 +365,14 @@ def support_loads(binary: Path, compare: Path, fixture: str | None = None) -> No
             (113.0, 113.0 + board_mass),
         )
     }
-    if len(rows) != 240 or len(set(case_keys)) != 24 or set(case_keys) != expected:
+    if len(rows) != 264 or len(set(case_keys)) != 24 or set(case_keys) != expected:
         raise ValueError(
-            f"Expected 24 unique heavy-load cases and 240 report rows; "
+            f"Expected 24 unique heavy-load cases and 264 report rows; "
             f"got {len(set(case_keys))} cases and {len(rows)} rows"
         )
     expected_variants = (
         "Keel",
+        "KeelTransient",
         "RefloatLevel",
         "TrailFeel",
         "RefloatRolling",

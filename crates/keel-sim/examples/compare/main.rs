@@ -57,6 +57,7 @@ enum Mode {
     RefloatRolling,
     Trail,
     Ride,
+    RideTransient,
     Keel,
     Predictive,
     Coupled,
@@ -321,7 +322,12 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         motor: Option<(f64, f64)>,
         mode: Mode,
     ) -> SensorPair {
-        if let Mode::Ride | Mode::Support(_) | Mode::Trail | Mode::RefloatRolling = mode {
+        if let Mode::Ride
+        | Mode::RideTransient
+        | Mode::Support(_)
+        | Mode::Trail
+        | Mode::RefloatRolling = mode
+        {
             if N < 2 {
                 (
                     self.imu_at_encoder_delay.sample(tick, inertial),
@@ -382,7 +388,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                         .expect("finite Trail measurements"),
                 )
             }
-            Mode::Ride | Mode::Support(_) => {
+            Mode::Ride | Mode::RideTransient | Mode::Support(_) => {
                 assert_eq!(angle.tick, speed.tick);
                 let ride_limit = self.conditions.limit_fixture.ride_limit(rotor, iq);
                 let amps = match ride_command(
@@ -607,7 +613,7 @@ fn prepare_tick_loads<const N: usize, const R: usize>(
         loads = loads.try_with_force(drag).ok()?;
     }
     let needs_observation = match mode {
-        Mode::Ride | Mode::Support(_) => true,
+        Mode::Ride | Mode::RideTransient | Mode::Support(_) => true,
         _ => rig.conditions.contact_model == ContactModel::Tire,
     };
     if needs_observation {
@@ -738,6 +744,11 @@ pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
     };
     let mut rig = Experiment::<N, R> {
         conditions,
+        ride: if matches!(mode, Mode::RideTransient) {
+            keel_core::ride::Ride::default().with_transient_support()
+        } else {
+            keel_core::ride::Ride::default()
+        },
         rolling_oracle: rolling_binary
             .map(|binary| rolling::Oracle::new(binary, conditions.limit_fixture.is_symmetric_35())),
         contact,

@@ -658,6 +658,179 @@ fn physical_equilibrium_is_continuous_across_assistance_sweep_in_both_directions
     }
 }
 
+#[cfg(not(target_arch = "arm"))]
+fn transient_sample(pitch: f32, speed: f32) -> Observation {
+    Observation {
+        pitch: Angle::from_degrees(pitch),
+        rate: AngularVelocity::ZERO,
+        speed: Speed::from_meters_per_second(speed),
+        iq: Current::from_amps(6.0),
+        dt: VescSeconds::from_seconds(0.002),
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn warmed_physical_ride(bounds: Bounds) -> Ride {
+    let mut ride = Ride::default();
+    for _ in 0..100 {
+        ride.update(transient_sample(0.0, 3.0), Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    ride
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn transient_support_is_opt_in_and_leaves_full_pushback_and_rate_damping() {
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    let warmed = warmed_physical_ride(bounds);
+    let mut candidate = warmed.with_transient_support();
+    let mut default_copy = warmed;
+    let rolling = transient_sample(1.0, 3.0);
+    let active_context = context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO);
+    let default_output = default_copy.control(rolling, active_context).unwrap();
+    let assisted_output = candidate.control(rolling, active_context).unwrap();
+
+    assert!(candidate.equilibrium_amps() > default_copy.equilibrium_amps());
+    assert!(candidate.attitude_amps() < default_copy.attitude_amps());
+    assert!(assisted_output.abs().as_amps() <= bounds.high());
+    assert!(default_output.is_finite());
+
+    let mut no_pushback = warmed.with_transient_support();
+    let mut with_pushback = warmed.with_transient_support();
+    no_pushback.control(rolling, active_context).unwrap();
+    let mut pushed_context = active_context;
+    pushed_context.pushback = Angle::from_degrees(0.5);
+    with_pushback.control(rolling, pushed_context).unwrap();
+    let observed_delta = with_pushback.attitude_amps() - no_pushback.attitude_amps();
+    let expected_delta =
+        attitude::PROPORTIONAL_AMPS_PER_DEG * 0.5 * warmed.params().attitude_torque_scale();
+    assert!((observed_delta - expected_delta).abs() < 0.1);
+
+    let rate_sample = Observation {
+        rate: AngularVelocity::from_radians_per_second(0.2),
+        ..rolling
+    };
+    let mut ordinary_rate = warmed;
+    let mut assisted_rate = warmed.with_transient_support();
+    ordinary_rate.control(rate_sample, active_context).unwrap();
+    assisted_rate.control(rate_sample, active_context).unwrap();
+    let rate_response_delta = assisted_rate.attitude_amps() - ordinary_rate.attitude_amps();
+    let pitch_response_delta = candidate.attitude_amps() - default_copy.attitude_amps();
+    assert!((rate_response_delta - pitch_response_delta).abs() < 0.1);
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn transient_support_is_inactive_when_stationary_disabled_or_integral() {
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    let warmed = warmed_physical_ride(bounds);
+    let rolling = transient_sample(1.0, 3.0);
+
+    let mut disabled = warmed.with_transient_support();
+    let mut disabled_reference = warmed;
+    let no_assistance = context(bounds, 0.0, Acceleration::ZERO, Angle::ZERO);
+    assert_eq!(
+        disabled.control(rolling, no_assistance),
+        disabled_reference.control(rolling, no_assistance)
+    );
+    assert_eq!(
+        disabled.equilibrium_current(),
+        disabled_reference.equilibrium_current()
+    );
+    assert_eq!(
+        disabled.attitude_current(),
+        disabled_reference.attitude_current()
+    );
+
+    let mut stationary = warmed.with_transient_support();
+    let mut stationary_reference = warmed;
+    let still = transient_sample(1.0, 0.0);
+    let active_context = context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO);
+    assert_eq!(
+        stationary.control(still, active_context),
+        stationary_reference.control(still, active_context)
+    );
+
+    let mut integral = Ride::new(EquilibriumMode::Integral).with_transient_support();
+    let mut integral_reference = Ride::new(EquilibriumMode::Integral);
+    for _ in 0..20 {
+        assert_eq!(
+            integral.control(rolling, active_context),
+            integral_reference.control(rolling, active_context)
+        );
+        assert_eq!(
+            integral.attitude_current(),
+            integral_reference.attitude_current()
+        );
+        assert_eq!(
+            integral.equilibrium_current(),
+            integral_reference.equilibrium_current()
+        );
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    let warmed = warmed_physical_ride(bounds);
+    let rolling = transient_sample(1.0, 3.0);
+    let active_context = context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO);
+    let unloaded_context = context(
+        bounds,
+        1.0,
+        Acceleration::from_meters_per_second_squared(-9.81),
+        Angle::ZERO,
+    );
+
+    let mut unloading_candidate = warmed.with_transient_support();
+    let mut unloading_reference = warmed;
+    assert_eq!(
+        unloading_candidate.control(rolling, unloaded_context),
+        unloading_reference.control(rolling, unloaded_context)
+    );
+    assert_eq!(
+        unloading_candidate.attitude_current(),
+        unloading_reference.attitude_current()
+    );
+    assert_eq!(
+        unloading_candidate.equilibrium_current(),
+        unloading_reference.equilibrium_current()
+    );
+
+    let mut candidate = warmed.with_transient_support();
+    candidate.control(rolling, active_context).unwrap();
+    let mut released = candidate;
+    let mut released_reference = candidate;
+    released_reference.transient_support = Some(TransientSupport::new());
+    let released_context = ControlContext {
+        contact: ContactInput::Released,
+        ..active_context
+    };
+    released.control(rolling, released_context).unwrap();
+    released_reference
+        .control(rolling, released_context)
+        .unwrap();
+    for _ in 0..20 {
+        assert_eq!(
+            released.control(rolling, active_context),
+            released_reference.control(rolling, active_context)
+        );
+    }
+
+    let mut cleared = candidate.cleared();
+    let mut fresh = Ride::default().with_transient_support();
+    for _ in 0..20 {
+        assert_eq!(
+            cleared.control(rolling, active_context),
+            fresh.control(rolling, active_context)
+        );
+        assert_eq!(cleared.equilibrium_current(), fresh.equilibrium_current());
+        assert_eq!(cleared.attitude_current(), fresh.attitude_current());
+    }
+}
+
 #[test]
 fn vertical_impulse_and_wheelslip_do_not_corrupt_load_or_bias() {
     let mut ride = Ride::default();

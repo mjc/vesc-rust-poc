@@ -449,6 +449,18 @@ fn compare(
             println!("{key},{name},{},,", run.fields(case));
         }
     }
+    if load.is_some() {
+        let transient = s.run(Mode::RideTransient, None, contact_model, fixture);
+        if contact_model {
+            println!(
+                "{key},KeelTransient,{},,,{}",
+                transient.fields(case),
+                transient.contact_fields()
+            );
+        } else {
+            println!("{key},KeelTransient,{},,", transient.fields(case));
+        }
+    }
     let rolling_reference =
         binary.map(|binary| s.run(Mode::RefloatRolling, Some(binary), contact_model, fixture));
     if let Some(run) = &rolling_reference {
