@@ -23,6 +23,9 @@ const PEDANTIC_PACKAGES: &[&str] = &[
     "vescpkg-rs",
     "vescpkg-client",
     "vescpkg-fob",
+    "vesc-ui-schema",
+    "qml-components",
+    "vesc-ui-macros",
     "vesc-example-alloc-smoke",
     "vesc-example-control-loop-smoke",
     "vesc-example-float-out-boy",
@@ -549,7 +552,7 @@ fn run_clippy_pedantic(root: &Path) -> Result<(), String> {
     // Keel's build script and vescpkg-keel's release integration tests depend
     // on cargo-vescpkg. Check those crates with `--no-deps` so the host CLI's
     // legacy audit modules keep their existing workspace lint policy.
-    for package in ["keel", "vescpkg-keel"] {
+    for package in ["keel", "vescpkg-keel", "vesc-ui-codegen"] {
         let mut no_deps = vec![
             "clippy",
             "-p",

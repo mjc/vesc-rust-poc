@@ -1,0 +1,16 @@
+[package]
+name = "vesc-ui-schema"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Host-side schema and validation for declarative VESC package interfaces."
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+proptest.workspace = true

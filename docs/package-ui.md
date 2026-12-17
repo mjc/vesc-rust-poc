@@ -1,9 +1,18 @@
 # Package UI and asset authoring
 
-Package interfaces in this workspace are package-owned QML and LispBM assets.
-There is no generated `ConfigUi`, `RealtimeUi`, or `vesc_ui!` API. The build
-pipeline copies the package's asset tree and embeds the selected top-level
-files alongside the native Rust payload.
+Package interfaces in this workspace use one of two authoring paths:
+
+- **Hand-written package-owned QML (`package/ui.qml`)**, used by custom
+  packages such as Float Out Boy and Keel that manage their own layouts,
+  scripts, and host protocol handling directly.
+- **Opt-in generated QML UI crates**, which derive packed wire schemas and
+  declaratively generate `ui.qml`, `protocol.js`, reusable QML components,
+  `README.md`, and `ui-manifest.json` into the build script's `OUT_DIR` asset
+  directory.
+
+In both paths, `vescpkg-build-support` and `cargo-vescpkg` copy or stage the
+asset tree and embed the selected top-level files alongside the native Rust
+payload.
 
 ## Minimal package setup
 
@@ -113,28 +122,45 @@ To remove the UI, delete `package/ui.qml` and either delete the custom
 descriptor or change its `pkgQml` property to the empty string. The clean asset
 staging step prevents a deleted QML file from surviving a rebuild.
 
+## Generated QML UI crates (opt-in)
+
+Packages that do not need bespoke QML layouts can opt into a four-crate
+host-side pipeline instead of maintaining `package/ui.qml` by hand:
+
+| Crate | Role |
+| --- | --- |
+| `vesc-ui-schema` | Typed declarative schema (`UiPackage`, `UiScreen`, `UiSection`, `UiWidget`, `ConfigProtocol`, `RealtimeProtocol`, `ValidatedUiPackage`) with strict upfront validation of ASCII identifiers, wire offsets, numeric bounds, and widget-to-field bindings. |
+| `qml-components` | Seven stable QtQuick 2.15 / QtQuick.Controls 2.15 / QtQuick.Layouts 1.15 presentation components (`VescSectionCard`, `VescSliderRow`, `VescToggleRow`, `VescChoiceRow`, `VescReadoutTile`, `VescBarGauge`, `VescStatusBanner`) with structural contract checks. |
+| `vesc-ui-macros` | `#[derive(ConfigUi)]` and `#[derive(RealtimeUi)]` procedural macros emitting packed wire schemas aligned with `vesc-protocol`. |
+| `vesc-ui-codegen` | Re-exports the derives and schema, adds the declarative `vesc_ui!` layout macro, deterministically generates `ui.qml`, `protocol.js`, `components/*.qml`, `README.md`, and `ui-manifest.json` (`GeneratedUiBundle`), and stages them via `stage_generated_bundle`. |
+
+In a package's `build.rs`, `stage_generated_bundle` writes the generated
+`GeneratedUiBundle` files into `vescpkg-build-support`'s `OUT_DIR` asset tree
+without adding a second package builder or mutating the package's source tree.
+`cargo-vescpkg` then packages those staged assets into the `.vescpkg` archive
+through the standard build path.
+
 ## QML-to-Rust boundary
 
-The workspace does not generate widgets, configuration fields, realtime
-fields, JavaScript, or manifests from Rust declarations. QML communicates
-through interfaces supplied by its host and through the package's own
-custom-config and app-data protocols.
+QML communicates through interfaces supplied by its host and through the
+package's custom-config and app-data protocols. In hand-written package UIs,
+wire fields and QML bindings are maintained alongside the Rust protocol crate:
 
-When adding a field:
-
-1. define its typed representation and wire behavior in the Rust package;
+1. define the field's typed representation and wire behavior in Rust;
 2. add encoder/decoder tests at that protocol boundary;
 3. update the QML request or response handling; and
 4. update the package's protocol reference when the field is public.
 
 The [Float Out Boy protocol](float-out-boy-protocol.md) is the complete example
-of keeping typed Rust commands, QML behavior, response semantics, and a checked
-wire reference aligned.
+of keeping typed Rust commands, hand-written QML behavior, response semantics,
+and a checked wire reference aligned. Packages using the opt-in generated UI
+crates derive `ConfigProtocol` and `RealtimeProtocol` directly from Rust types
+so `protocol.js` codecs and widget bindings are emitted from the same schema.
 
-QML syntax, imports, widgets, and host APIs are not validated by
-`cargo-vescpkg`. They depend on the client that loads the package. A successful
-Rust/package build proves asset assembly, not that the UI loads or behaves
-correctly in every client.
+QML syntax, runtime Qt imports, widgets, and host APIs are not executed or
+validated against a live Qt engine by `cargo-vescpkg`. They depend on the
+client that loads the package. A successful Rust and package build proves asset
+assembly rather than runtime behavior in every client.
 
 ## Build boundary
 
@@ -146,5 +172,8 @@ cargo run -p cargo-vescpkg -- build -p my-package
 
 The command stages the native payload and assets below
 `target/vescpkg/<display-name-slug>-<version>/`, assembles the `.vescpkg`, and
-decodes the result through the package reader. Installation and client/device
-UI validation remain separate steps.
+decodes the result through the package reader. Automated workspace tests verify
+schema validation, Rust-to-JS wire parity, deterministic generation, and
+`.vescpkg` archive assembly and decoding; live Qt or VESC Tool UI rendering and
+controller interaction remain separate manual client and device validation
+steps.

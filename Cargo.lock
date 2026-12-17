@@ -1122,6 +1122,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
+name = "qml-components"
+version = "0.1.0"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1677,6 +1681,39 @@ dependencies = [
  "no-panic",
  "proptest",
  "vescpkg-derive",
+]
+
+[[package]]
+name = "vesc-ui-codegen"
+version = "0.1.0"
+dependencies = [
+ "cargo-vescpkg",
+ "proptest",
+ "qml-components",
+ "serde",
+ "serde_json",
+ "vesc-protocol",
+ "vesc-ui-macros",
+ "vesc-ui-schema",
+]
+
+[[package]]
+name = "vesc-ui-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "vesc-ui-schema",
+]
+
+[[package]]
+name = "vesc-ui-schema"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -23,6 +23,10 @@ This repo is organized around layered responsibilities:
 - `crates/keel/cli/` — `vescpkg-keel` companion CLI (`keel` namespace). See [package companion commands](package-commands.md).
 - `crates/vescpkg-client/` — reusable host VESC BLE and USB serial discovery, framing, and `VescSession` client (`cli` feature provides `DeviceArgs`).
 - `crates/cargo-vescpkg/` — the `cargo vescpkg` command for building, installing, and probing `.vescpkg` artifacts and dispatching `vescpkg-<namespace>` companions.
+- `crates/vesc-ui-schema/` — host-only declarative UI and wire schema types with strict upfront validation.
+- `crates/qml-components/` — host-only library of seven QtQuick 2.15 presentation components and structural contract validation.
+- `crates/vesc-ui-macros/` — host-only `ConfigUi` and `RealtimeUi` derive macros aligned with `vesc-protocol`.
+- `crates/vesc-ui-codegen/` — host-only UI generator (`vesc_ui!`, `ui.qml`, `protocol.js`, `components/*.qml`, `README.md`, `ui-manifest.json`) that stages generated assets into `vescpkg-build-support`'s `OUT_DIR`. See [package UI and asset authoring](package-ui.md).
 - `crates/xtask/` — workspace check, ARM/ELF audit, packaging, and deploy task runner.
 - `examples/loopback/` — small BLE loopback demo package (optional workspace example, not an ARM or packaging gate).
 - `examples/alloc-smoke/` — firmware-allocation smoke package.
@@ -33,10 +37,14 @@ This repo is organized around layered responsibilities:
 - `examples/float-out-boy/cli/` — `vescpkg-fob` Float Out Boy companion CLI (`fob` namespace) and offline capture/replay tools.
 - `scripts/` and `tools/` — small workspace helpers outside Rust crates.
 
-Host-only dependencies stay in `cargo-vescpkg`, `vescpkg-client`, and companion
-CLI crates (`crates/keel/cli/`, `examples/float-out-boy/cli/`). Target code
-stays in `vescpkg-rs`, `vescpkg-rs-sys`, `vescpkg-rs-units`, `crates/keel/`,
-`crates/keel-core/`, `crates/keel-protocol/`, and `examples/`. Firmware crates
-must not depend on `vescpkg-client` or companion CLIs, `vescpkg-client` and
-`cargo-vescpkg` must not depend on package-specific protocol crates, and host
-tools must not depend on `vescpkg-rs` except when building examples.
+Host-only dependencies stay in `cargo-vescpkg`, `vescpkg-client`, companion CLI
+crates (`crates/keel/cli/`, `examples/float-out-boy/cli/`), and the opt-in UI
+generation crates (`crates/vesc-ui-schema/`, `crates/qml-components/`,
+`crates/vesc-ui-macros/`, `crates/vesc-ui-codegen/`, used on the host via
+`[build-dependencies]` or host tools). Target code stays in `vescpkg-rs`,
+`vescpkg-rs-sys`, `vescpkg-rs-units`, `crates/keel/`, `crates/keel-core/`,
+`crates/keel-protocol/`, and `examples/`. Firmware crates (`no_std`) must not
+depend on `vescpkg-client`, companion CLIs, or the host-only UI generation
+crates as target `[dependencies]`; `vescpkg-client` and `cargo-vescpkg` must not
+depend on package-specific protocol crates; and host tools must not depend on
+`vescpkg-rs` except when building examples.
