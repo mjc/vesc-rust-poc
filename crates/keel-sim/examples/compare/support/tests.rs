@@ -593,12 +593,66 @@ fn qualified_97kg_rider_brake_crest_transient_support_completes() {
 }
 
 #[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "load scenarios use the exact 113 kg rider fixture"
+)]
+fn qualified_113kg_rider_brake_crest_transient_support_completes() {
+    let loads = load_scenarios()
+        .into_iter()
+        .filter(|load| {
+            load.rider_mass_kg == 113.
+                && load.scenario.case.maneuver == Maneuver::Brake
+                && matches!(load.scenario.terrain, Terrain::Crest)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(loads.len() * 2 * 3, 24);
+    for load in loads {
+        assert_transient_load::<2>(load);
+        assert_transient_load::<3>(load);
+    }
+    // Also verify high-authority (60 A) braking recovery does not overshoot nose-down on release.
+    for direction in [1., -1.] {
+        let case = Case {
+            maneuver: Maneuver::Brake,
+            direction,
+            mass: 128.,
+            rider_rate_gain: 0.05,
+            ..Case::default()
+        };
+        let conditions = Conditions {
+            speed_m_s: 5.,
+            limit_a: 60.,
+            jitter: true,
+            contact_model: ContactModel::Tire,
+            ..Conditions::default()
+        };
+        assert_qualified_mode::<2>(
+            case,
+            Profile::Reduced,
+            Terrain::Crest,
+            conditions,
+            Mode::RideTransient,
+            4,
+        );
+        assert_qualified_mode::<3>(
+            case,
+            Profile::Reduced,
+            Terrain::Crest,
+            conditions,
+            Mode::RideTransient,
+            6,
+        );
+    }
+}
+
+#[test]
 fn qualified_transient_support_regressions_complete_with_contact_in_both_directions() {
     use Maneuver::{Brake, Coast};
     use Profile::{Original, Reduced};
     use Terrain::{Crest, Level};
 
-    let regressions: [QualifiedRegression; 10] = [
+    let regressions: [QualifiedRegression; 16] = [
         (Reduced, Brake, Crest, 85., 2., 35., true, &[2, 3]),
         (Reduced, Brake, Crest, 97., 4., 35., true, &[2, 3]),
         (Reduced, Brake, Crest, 97., 4.5, 35., true, &[2, 3]),
@@ -609,8 +663,14 @@ fn qualified_transient_support_regressions_complete_with_contact_in_both_directi
         (Original, Coast, Crest, 128., 5.5, 35., true, &[2]),
         (Reduced, Brake, Level, 128., 5.5, 60., false, &[2, 3]),
         (Original, Brake, Level, 105., 5.75, 35., true, &[3]),
+        (Original, Brake, Crest, 85., 5.15, 35., true, &[3]),
+        (Original, Brake, Crest, 97., 5.15, 35., true, &[3]),
+        (Reduced, Coast, Crest, 128., 5.25, 35., true, &[2, 3]),
+        (Original, Brake, Level, 105., 4.65, 35., true, &[3]),
+        (Original, Brake, Level, 105., 5.65, 35., true, &[3]),
+        (Reduced, Brake, Crest, 112., 5., 60., true, &[2]),
     ];
-    assert_eq!(regressions.iter().map(|row| row.7.len()).sum::<usize>(), 17);
+    assert_eq!(regressions.iter().map(|row| row.7.len()).sum::<usize>(), 24);
 
     for &(profile, maneuver, terrain, mass, speed, authority, jitter, delays) in &regressions {
         for &imu_ticks in delays {

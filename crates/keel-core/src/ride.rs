@@ -20,7 +20,7 @@ pub(crate) use observer::{Assistance, ContactInput};
 use observer::{EquilibriumTracker, ValidatedSample};
 use thresholds::attitude;
 #[cfg(not(target_arch = "arm"))]
-use transient::{Feedback, TransientSupport};
+use transient::{Feedback, TransientSupport, backoff_filter_base};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ControlContext {
@@ -335,32 +335,35 @@ impl Ride {
             proportional_scale,
         );
         #[cfg(not(target_arch = "arm"))]
-        let (attitude, equilibrium_current) = match self.transient_support.as_mut() {
-            Some(state) if matches!(sample.contact, ContactInput::Released) => {
-                *state = TransientSupport::new();
-                (attitude, equilibrium.amps)
-            }
-            Some(_) if self.params.mode() != EquilibriumMode::Physical => {
-                (attitude, equilibrium.amps)
-            }
-            Some(state) => {
-                let corrections = state.update(
-                    sample,
-                    Feedback {
-                        equilibrium: equilibrium.amps,
-                        slip_active: self.equilibrium.slip_active(),
-                        recovery_weight,
-                        pitch_error: pitch - center + equilibrium.posture,
-                        rate_current,
-                        torque_scale,
-                    },
-                );
-                (
-                    attitude + corrections.attitude,
-                    equilibrium.amps + corrections.equilibrium,
-                )
-            }
-            None => (attitude, equilibrium.amps),
+        let (attitude, equilibrium_current, anti_windup) = match self.transient_support.as_mut() {
+            Some(state) => match sample.contact {
+                ContactInput::Released => {
+                    *state = TransientSupport::new();
+                    (attitude, equilibrium.amps, false)
+                }
+                ContactInput::Active(_) if self.params.mode() != EquilibriumMode::Physical => {
+                    (attitude, equilibrium.amps, false)
+                }
+                ContactInput::Active(_) => {
+                    let corrections = state.update(
+                        sample,
+                        Feedback {
+                            equilibrium: equilibrium.amps,
+                            slip_active: self.equilibrium.slip_active(),
+                            recovery_weight,
+                            pitch_error: pitch - center + equilibrium.posture,
+                            rate_current,
+                            torque_scale,
+                        },
+                    );
+                    (
+                        attitude + corrections.attitude,
+                        equilibrium.amps + corrections.equilibrium,
+                        corrections.anti_windup,
+                    )
+                }
+            },
+            None => (attitude, equilibrium.amps, false),
         };
         #[cfg(target_arch = "arm")]
         let equilibrium_current = equilibrium.amps;
@@ -369,8 +372,12 @@ impl Ride {
 
         let alpha = relax(TAU * attitude::OUTPUT_CUTOFF.as_hertz() * dt.as_seconds());
         let target = Current::from_amps(bounds.project((attitude + equilibrium_current).as_amps()));
+        #[cfg(not(target_arch = "arm"))]
+        let filter_base = backoff_filter_base(self.filtered, target, sample.iq, anti_windup);
+        #[cfg(target_arch = "arm")]
+        let filter_base = self.filtered;
         self.filtered =
-            Current::from_amps(bounds.project(self.filtered.lerp(target, alpha).as_amps()));
+            Current::from_amps(bounds.project(filter_base.lerp(target, alpha).as_amps()));
         self.filtered
     }
 }

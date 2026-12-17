@@ -765,7 +765,7 @@ fn transient_support_is_opt_in_and_preserves_pushback_with_conditional_rate_resp
 #[test]
 fn transient_support_mirrors_drive_and_braking_loads_in_both_directions() {
     let bounds = Bounds::try_symmetric(60.0).unwrap();
-    for (speed, current_direction) in [(4.0, 6.0), (5.0, -6.0)] {
+    for (speed, current_direction) in [(4.0, 6.0), (5.0, -10.0)] {
         let forward = transient_directional_components(bounds, 1.0, speed, current_direction);
         let reverse = transient_directional_components(bounds, -1.0, speed, current_direction);
         assert!((forward.0 + reverse.0).abs() < 0.15);
@@ -891,6 +891,36 @@ fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
         slipping_candidate.control(slipping_sample, active_context),
         slipping_reference.control(slipping_sample, active_context)
     );
+    assert!(
+        slipping_candidate
+            .transient_support
+            .unwrap()
+            .brake_unloading()
+            .abs()
+            < 1e-6
+    );
+
+    let mut confirmed_unloaded = warmed.with_transient_support();
+    confirmed_unloaded
+        .control(
+            slipping_sample,
+            context(
+                bounds,
+                1.0,
+                Acceleration::from_meters_per_second_squared(-7.0),
+                Angle::ZERO,
+            ),
+        )
+        .unwrap();
+    assert!(
+        (confirmed_unloaded
+            .transient_support
+            .unwrap()
+            .brake_unloading()
+            - 1.0)
+            .abs()
+            < 1e-6
+    );
 
     let mut candidate = warmed.with_transient_support();
     candidate.control(rolling, active_context).unwrap();
@@ -943,76 +973,125 @@ fn transient_support_disturbance_and_speed_histories_decay() {
         .unwrap();
     let initial = drive.transient_support.unwrap();
     assert!(initial.drive_disturbance() > 0.99);
-    assert!(initial.vertical_motion() > 0.49);
     for _ in 0..2500 {
         drive.control(transient_sample(0.0, 4.0), active).unwrap();
     }
     let decayed = drive.transient_support.unwrap();
     assert!(decayed.drive_disturbance() < 0.01);
-    assert!(decayed.vertical_motion() < 0.001);
+
+    // Forward drive history suppresses brake damping on a transient dip right after driving
+    // and decays back down once load settles.
+    let mut after_drive = Ride::default();
+    let strong_drive = transient_observation(0.0, 0.0, 4.5, 14.0);
+    for _ in 0..400 {
+        after_drive
+            .update(strong_drive, Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    let mut after_drive = after_drive.with_transient_support();
+    after_drive.control(strong_drive, active).unwrap();
+    assert!(after_drive.transient_support.unwrap().drive_history() > 0.99);
+    let settled_drive = transient_observation(0.0, 0.0, 4.5, 0.0);
+    for _ in 0..3500 {
+        after_drive.control(settled_drive, active).unwrap();
+    }
+    assert!(after_drive.transient_support.unwrap().drive_history() < 0.05);
 
     let mut braking = Ride::default();
-    let opposing = transient_observation(0.0, 0.0, 5.0, -6.0);
+    let opposing = transient_observation(0.0, 0.0, 5.0, -12.0);
     for _ in 0..400 {
         braking
             .update(opposing, Acceleration::ZERO, bounds)
             .unwrap();
     }
     let mut braking = braking.with_transient_support();
-    braking
-        .control(
-            opposing,
-            context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO),
-        )
-        .unwrap();
+    braking.control(opposing, active).unwrap();
     let opposing_state = braking.transient_support.unwrap();
-    assert!(opposing_state.opposing_load() > 0.99);
+    assert!(opposing_state.brake_damping() > 0.99);
     assert!(opposing_state.drive_disturbance() > 0.99);
-    assert!(opposing_state.vertical_motion() < f32::EPSILON);
-    let resumed_drive = transient_observation(0.0, 0.0, 5.0, 6.0);
-    for _ in 0..3000 {
-        braking
-            .control(
-                resumed_drive,
-                context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO),
-            )
-            .unwrap();
+    // Strong forward recovery current releases the brake-damping hold even while pitch is nonzero.
+    let mut forward_catch = braking;
+    let strong_forward = transient_observation(5.0, 0.0, 5.0, 35.0);
+    for _ in 0..800 {
+        forward_catch.control(strong_forward, active).unwrap();
     }
-    assert!(braking.transient_support.unwrap().opposing_load() < 0.2);
+    assert!(forward_catch.transient_support.unwrap().brake_damping() < 0.05);
+    let settled = transient_observation(0.0, 0.0, 5.0, 0.0);
+    for _ in 0..2500 {
+        braking.control(settled, active).unwrap();
+    }
+    assert!(braking.transient_support.unwrap().brake_damping() < 0.05);
 }
 
 #[cfg(not(target_arch = "arm"))]
 #[test]
-fn transient_crest_correction_is_directional_weighted_and_bounded() {
-    let correction = super::transient::crest_load_correction;
-    let vertical_down = Acceleration::from_meters_per_second_squared(-1.0);
-    let vertical_up = Acceleration::from_meters_per_second_squared(1.0);
-    assert_eq!(correction(vertical_down, 0.0, 1.0), Current::ZERO);
-    assert_eq!(
-        correction(vertical_down, 0.5, 1.0),
-        Current::from_amps(-6.0)
+fn transient_brake_load_correction_and_backoff_anti_windup_are_directional_and_bounded() {
+    let correction = super::transient::brake_load_correction;
+    let vertical_down = Acceleration::from_meters_per_second_squared(-2.0);
+    let vertical_up = Acceleration::from_meters_per_second_squared(2.0);
+
+    // Below sustained braking deadzone, torque tilt and crest feedforward stay zero while positive
+    // uphill equilibrium cancellation scales smoothly with braking current and vanishes during
+    // forward acceleration.
+    assert!(
+        (correction(10.0, Current::from_amps(-2.0), vertical_down, 1.0) + 5.0).abs() < f32::EPSILON
     );
-    assert_eq!(correction(vertical_up, 0.5, 1.0), Current::from_amps(-4.0));
-    assert_eq!(
-        correction(vertical_down, 1.0, -1.0),
-        Current::from_amps(12.0)
+    assert!(
+        (correction(10.0, Current::from_amps(-2.0), vertical_down, -1.0) - 5.0).abs()
+            < f32::EPSILON
     );
+    assert!(
+        (correction(10.0, Current::from_amps(-4.0), vertical_down, 1.0) + 10.0).abs()
+            < f32::EPSILON
+    );
+    assert!(correction(10.0, Current::from_amps(10.0), vertical_down, 1.0).abs() < f32::EPSILON);
+    // Negative (downhill) equilibrium is never canceled.
+    assert!(correction(-10.0, Current::from_amps(-4.0), vertical_up, 1.0).abs() < f32::EPSILON);
+    // Sustained braking adds directional torque tilt plus negative-vertical crest feedforward,
+    // bounded to the assistance ceiling.
+    let forward = correction(0.0, Current::from_amps(-14.0), vertical_down, 1.0);
+    let reverse = correction(0.0, Current::from_amps(-14.0), vertical_down, -1.0);
+    assert!((forward + 42.0).abs() < 0.01);
+    assert!((forward + reverse).abs() < 0.01);
+    let saturated = correction(
+        40.0,
+        Current::from_amps(-40.0),
+        Acceleration::from_meters_per_second_squared(-10.0),
+        1.0,
+    );
+    assert!((saturated + 55.0).abs() < f32::EPSILON);
+
+    let backoff = super::transient::backoff_filter_base;
+    // Inactive anti-windup leaves the filter state untouched.
     assert_eq!(
-        correction(
-            Acceleration::from_meters_per_second_squared(-10.0),
-            1.0,
-            1.0
+        backoff(
+            Current::from_amps(-60.0),
+            Current::from_amps(30.0),
+            Current::from_amps(-35.0),
+            false,
+        ),
+        Current::from_amps(-60.0)
+    );
+    // Backing off while saturated clamps the filter base to measured current plus margin.
+    assert_eq!(
+        backoff(
+            Current::from_amps(-60.0),
+            Current::from_amps(30.0),
+            Current::from_amps(-35.0),
+            true,
+        ),
+        Current::from_amps(-36.5)
+    );
+    // Ramping further into saturation is never clamped.
+    assert_eq!(
+        backoff(
+            Current::from_amps(-40.0),
+            Current::from_amps(-60.0),
+            Current::from_amps(-35.0),
+            true,
         ),
         Current::from_amps(-40.0)
     );
-    let proportional = super::transient::brake_proportional_gain;
-    let damping = super::transient::brake_rate_gain;
-    assert!((proportional(0.0) - 10.0).abs() < f32::EPSILON);
-    assert!((proportional(0.5) - 6.0).abs() < f32::EPSILON);
-    assert!((proportional(1.0) - 2.0).abs() < f32::EPSILON);
-    assert!((damping(0.0) - 0.55).abs() < f32::EPSILON);
-    assert!((damping(0.5) - 0.625).abs() < f32::EPSILON);
-    assert!((damping(1.0) - 0.70).abs() < f32::EPSILON);
 }
 
 #[test]
