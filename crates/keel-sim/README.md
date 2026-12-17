@@ -23,6 +23,7 @@ cargo run -p keel-sim --release --example recovery -- --brake > recovery-brake.c
 cargo run -p keel-sim --release --example recovery -- --carve > recovery-carve.csv
 cargo run -p keel-sim --release --example recovery -- --mismatch > recovery-mismatch.csv
 cargo run -p keel-sim --release --example recovery -- --loads > recovery-loads.csv
+cargo run -p keel-sim --release --example recovery -- --matched-rides > recovery-matched-rides.csv
 cargo run -p keel-sim --release --example recovery -- --trace heavy_accel_110kg > recovery-trace.csv
 ```
 
