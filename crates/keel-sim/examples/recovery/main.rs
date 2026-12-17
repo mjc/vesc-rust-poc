@@ -8,6 +8,7 @@ mod baseline;
 mod clock;
 mod downhill;
 mod maneuvers;
+mod matched_rides;
 mod plant;
 mod studies;
 #[cfg(test)]
@@ -19,13 +20,14 @@ use baseline::{Ablation, KeelRideAdapter, KeelRollingAdapter, TrailBaselineAdapt
 use clock::{COMMON_CLOCK_HEADER, format_common_clock_row};
 use downhill::{run_downhill_eval_table, run_downhill_table};
 use maneuvers::{run_brake_release_table, run_carve_table};
+use matched_rides::run_matched_rides_table;
 use plant::{
     Direction, ElectricalModel, RecoveryController, RunSummary, Scenario, SensorProfile,
     StimulusProfile, run_isolated,
 };
 use studies::{run_loads_table, run_mismatch_table};
 
-const HELP: &str = "usage: recovery [--summary | --presets | --sensitivity | --validation | --clock | --downhill | --downhill-eval | --brake | --carve | --mismatch | --loads | --trace <SCENARIO>]
+const HELP: &str = "usage: recovery [--summary | --presets | --sensitivity | --validation | --clock | --downhill | --downhill-eval | --brake | --carve | --mismatch | --loads | --matched-rides | --trace <SCENARIO>]
 
 Commands:
   --summary        Run all matched-control, sensitivity, and validation tables (default)
@@ -39,6 +41,7 @@ Commands:
   --carve          Compare 0.25 g carve support vs turn-disabled across neutral, drive, braking, S-turn, slopes, and rough surface
   --mismatch       Compare propulsion model mismatch (mass, radius, Kt, drag, delay, stale) against matched terrain
   --loads          Measure individual load, bump-lead, and feedforward path contributions at the actuator
+  --matched-rides  Compare Keel package (rolling/transient/bare) against five reference presets across 12 matched rides
   --trace <NAME>   Emit per-tick CSV trace (sustained_ride, heavy_accel_110kg, descent_brake, dynamic_pack)";
 
 const SUMMARY_HEADER: &str = "section,scenario,controller,ablation,mass_kg,delay_ms,damping_s_inv,authority_a,electrical,direction,ticks_run,completed,exit_reason,exit_tick,peak_pitch_deg,peak_rate_deg_s,peak_emitted_a,peak_applied_a,final_speed_mps,final_pitch_deg,saturated_ticks,limited_ticks,settled";
@@ -359,6 +362,10 @@ fn main() -> ExitCode {
         }
         Some("--loads") => {
             run_loads_table();
+            ExitCode::SUCCESS
+        }
+        Some("--matched-rides") => {
+            run_matched_rides_table();
             ExitCode::SUCCESS
         }
         Some("--trace") => {

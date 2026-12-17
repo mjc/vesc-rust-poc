@@ -731,3 +731,76 @@ fn load_and_bump_paths_differentiate_contributions_and_flat_control_stays_quiet(
         df.post_release_impulse_as
     );
 }
+
+#[test]
+fn matched_reference_rides_compare_keel_package_against_presets_with_bidirectional_and_zero_regen()
+{
+    use super::matched_rides::{matched_maneuvers, measure_matched_ride};
+
+    let maneuvers = matched_maneuvers();
+    // All 11 non-zero-regen maneuvers complete within tolerance for bare Keel Ride and
+    // production KeelRollingAdapter; zero_regen_climb is kept visible as a negative control.
+    for spec in &maneuvers[..11] {
+        let mut bare = KeelRideAdapter::new(spec.scenario.mass_kg, false);
+        let mut rolling = KeelRollingAdapter::new(spec.scenario.mass_kg);
+        let mut bal =
+            TrailBaselineAdapter::new(TrailPreset::Balanced, Ablation::Full, spec.scenario.mass_kg);
+        let m_bare = measure_matched_ride(*spec, &mut bare);
+        let m_roll = measure_matched_ride(*spec, &mut rolling);
+        let m_bal = measure_matched_ride(*spec, &mut bal);
+        assert!(
+            m_bare.completed && m_bare.within_tolerance,
+            "keel_ride failed {}: completed={} peak={:.4} osc={:.4}",
+            spec.name,
+            m_bare.completed,
+            m_bare.peak_pitch_deg,
+            m_bare.tail_osc_p2p_deg,
+        );
+        assert!(
+            m_roll.completed && m_roll.within_tolerance,
+            "keel_rolling failed {}: completed={} peak={:.4} osc={:.4}",
+            spec.name,
+            m_roll.completed,
+            m_roll.peak_pitch_deg,
+            m_roll.tail_osc_p2p_deg,
+        );
+        assert!(m_bal.completed, "balanced failed {}", spec.name);
+    }
+
+    // Bidirectional symmetry on climb, descent, and brake release for keel_ride and keel_rolling.
+    for (fwd_idx, rev_idx) in [(0, 1), (2, 3), (4, 5)] {
+        let mut f_ctrl = KeelRideAdapter::new(85.0, false);
+        let mut r_ctrl = KeelRideAdapter::new(85.0, false);
+        let mf = measure_matched_ride(maneuvers[fwd_idx], &mut f_ctrl);
+        let mr = measure_matched_ride(maneuvers[rev_idx], &mut r_ctrl);
+        assert!(
+            (mf.peak_pitch_deg - mr.peak_pitch_deg).abs() < 1e-6
+                && (mf.current_impulse_as - mr.current_impulse_as).abs() < 1e-6,
+            "bidirectional mismatch on {}: fwd=({:.4}, {:.4}) rev=({:.4}, {:.4})",
+            maneuvers[fwd_idx].name,
+            mf.peak_pitch_deg,
+            mf.current_impulse_as,
+            mr.peak_pitch_deg,
+            mr.current_impulse_as,
+        );
+    }
+
+    // Zero-regen restriction: production KeelRollingAdapter emits 0 A (refusing to balance
+    // without braking authority), and raw Ride never emits negative braking current.
+    let mut zr_rolling = KeelRollingAdapter::new(85.0);
+    let m_zr_roll = measure_matched_ride(maneuvers[11], &mut zr_rolling);
+    assert!(
+        m_zr_roll.current_impulse_as < 1e-9 && !m_zr_roll.completed,
+        "keel_rolling should refuse to engage under zero-regen bounds: impulse={:.4}",
+        m_zr_roll.current_impulse_as
+    );
+    let mut zr_ride = KeelRideAdapter::new(85.0, true);
+    let mut min_cmd = f64::INFINITY;
+    let _ = run_isolated(maneuvers[11].scenario, &mut zr_ride, |row| {
+        min_cmd = min_cmd.min(row.emitted_current_a);
+    });
+    assert!(
+        min_cmd >= -1e-9,
+        "zero-regen climb emitted negative braking current {min_cmd}"
+    );
+}

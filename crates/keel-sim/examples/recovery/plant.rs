@@ -66,12 +66,16 @@ pub(crate) enum ElectricalModel {
     /// Synthetic 60 V / 0.1 ohm pack power envelope (22 A discharge, 20 A regen)
     /// intersected with the symmetric phase cap (`±limit_a`).
     DynamicPack { limit_a: f64 },
+    /// Zero-regen electrical restriction (`0 A` braking/regen current in travel direction,
+    /// `drive_limit_a` forward/reverse drive cap).
+    ZeroRegen { drive_limit_a: f64 },
 }
 
 impl ElectricalModel {
     pub(crate) const fn phase_limit_a(self) -> f64 {
         match self {
             Self::Fixed { limit_a } | Self::DynamicPack { limit_a } => limit_a,
+            Self::ZeroRegen { drive_limit_a } => drive_limit_a,
         }
     }
 
@@ -79,6 +83,7 @@ impl ElectricalModel {
         match self {
             Self::Fixed { .. } => "fixed",
             Self::DynamicPack { .. } => "dynamic_pack",
+            Self::ZeroRegen { .. } => "zero_regen",
         }
     }
 
@@ -91,6 +96,13 @@ impl ElectricalModel {
                 let hi = Self::feasible_magnitude(cap, wheel_speed_mps, 1.0);
                 let lo = -Self::feasible_magnitude(cap, wheel_speed_mps, -1.0);
                 (lo, hi)
+            }
+            Self::ZeroRegen { .. } => {
+                if wheel_speed_mps >= 0.0 {
+                    (0.0, cap)
+                } else {
+                    (-cap, 0.0)
+                }
             }
         }
     }
