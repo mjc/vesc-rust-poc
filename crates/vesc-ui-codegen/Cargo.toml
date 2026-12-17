@@ -1,0 +1,21 @@
+[package]
+name = "vesc-ui-codegen"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Generate Qt Quick controls and wire bindings for VESC packages."
+
+[lints]
+workspace = true
+
+[dependencies]
+qml-components = { path = "../qml-components" }
+vesc-ui-macros = { path = "../vesc-ui-macros" }
+vesc-ui-schema = { path = "../vesc-ui-schema" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+vesc-protocol = { path = "../vesc-protocol", features = ["derive"] }
+cargo-vescpkg = { path = "../cargo-vescpkg" }
+proptest.workspace = true

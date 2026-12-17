@@ -1,0 +1,12 @@
+[package]
+name = "qml-components"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Reusable QtQuick 2.15 presentation components and contracts for generated VESC UIs."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

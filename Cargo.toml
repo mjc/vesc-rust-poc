@@ -21,6 +21,10 @@ members = [
     "crates/keel-sim",
     "crates/keel",
     "crates/keel/cli",
+    "crates/vesc-ui-schema",
+    "crates/qml-components",
+    "crates/vesc-ui-macros",
+    "crates/vesc-ui-codegen",
 ]
 default-members = [
     "crates/cargo-vescpkg",
@@ -36,6 +40,10 @@ default-members = [
     "crates/keel-sim",
     "crates/keel",
     "crates/keel/cli",
+    "crates/vesc-ui-schema",
+    "crates/qml-components",
+    "crates/vesc-ui-macros",
+    "crates/vesc-ui-codegen",
 ]
 resolver = "2"
 
