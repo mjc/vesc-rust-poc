@@ -351,7 +351,7 @@ pub(crate) enum StimulusProfile {
 fn cosine_ramp(tick: u32, start: u32, duration: u32) -> f64 {
     if tick < start {
         0.0
-    } else if duration == 0 || tick >= start + duration {
+    } else if duration == 0 || tick - start >= duration {
         1.0
     } else {
         let frac = f64::from(tick - start) / f64::from(duration);
@@ -517,8 +517,10 @@ impl Scenario {
                 let demand = if tick < release_start {
                     brake_demand_mps2 * cosine_ramp(tick, brake_start, brake_ramp_ticks)
                 } else {
+                    let at_release = brake_demand_mps2
+                        * cosine_ramp(release_start, brake_start, brake_ramp_ticks);
                     let frac = cosine_ramp(tick, release_start, release_ramp_ticks);
-                    brake_demand_mps2 + (release_target_mps2 - brake_demand_mps2) * frac
+                    at_release + (release_target_mps2 - at_release) * frac
                 };
                 ManeuverInput {
                     accel_demand_mps2: dir * demand,
