@@ -1,5 +1,8 @@
 use super::{
     baseline::{Ablation, KeelRideAdapter, KeelRollingAdapter, TrailBaselineAdapter, TrailPreset},
+    clock::{AdmissionDisposition, CancellationCause, CommonClockRow, reconstruct_disposition},
+    common_clock_diagnostic_scenario,
+    downhill::{downhill_scenario, measure_downhill},
     plant::{
         Direction, ElectricalModel, ExitReason, Scenario, SensorProfile, StepRecord, run_isolated,
     },
@@ -206,11 +209,8 @@ fn separate_validation_covers_unequal_ages_jitter_stalls_direction_and_dynamic_p
     let stalled = Scenario {
         name: "stall_check",
         sensors: SensorProfile {
-            imu_delay_ticks: 2,
-            encoder_delay_ticks: 2,
-            current_delay_ticks: 2,
-            jitter_cadence: false,
             stall_window: Some((200, 215)),
+            ..SensorProfile::matched(2)
         },
         ..forward
     };
@@ -236,4 +236,146 @@ fn separate_validation_covers_unequal_ages_jitter_stalls_direction_and_dynamic_p
         let keel_s = run_isolated(scenario, &mut keel_t, |_| {});
         assert!(keel_s.peak_pitch_deg.is_finite());
     }
+}
+
+#[test]
+fn common_clock_reconstructs_sign_change_headroom_protection_stale_and_recovery() {
+    let scenario = common_clock_diagnostic_scenario();
+    let mut rows: Vec<CommonClockRow> = Vec::new();
+    let mut trail = TrailBaselineAdapter::new(TrailPreset::Trail, Ablation::Full, scenario.mass_kg);
+    let summary = run_isolated(scenario, &mut trail, |r| rows.push(r.clock));
+    assert!(summary.completed(), "diagnostic run exited: {summary:?}");
+
+    // Every tick's independently reconstructed disposition must match reported disposition.
+    for row in &rows {
+        assert_eq!(
+            reconstruct_disposition(row),
+            row.disposition,
+            "tick {} reconstruction mismatch",
+            row.tick
+        );
+        // Unequal sensor delays must show distinct sample ages on valid ticks after warmup.
+        if row.tick > 10 && row.sample_valid {
+            assert!(row.encoder_age_ms > row.imu_age_ms);
+            assert!(row.current_age_ms > row.imu_age_ms);
+        }
+    }
+
+    // Verify protection entry, stale measurement, sign-change hard cancellation,
+    // headroom shedding/clipping, and clean post-event recovery all appear distinctly.
+    assert!(rows.iter().any(|r| {
+        (320..350).contains(&r.tick)
+            && r.disposition
+                == AdmissionDisposition::HardCancellation(CancellationCause::ProtectionEntry)
+            && r.granted_optional_a == Some(0.0)
+    }));
+    assert!(rows.iter().any(|r| {
+        (420..440).contains(&r.tick)
+            && !r.sample_valid
+            && r.imu_age_ms > 10.0
+            && r.disposition
+                == AdmissionDisposition::HardCancellation(CancellationCause::StaleMeasurement)
+            && r.granted_optional_a == Some(0.0)
+    }));
+    assert!(rows.iter().any(|r| {
+        (220..260).contains(&r.tick)
+            && matches!(
+                r.disposition,
+                AdmissionDisposition::NormalShedding | AdmissionDisposition::HeadroomClipped
+            )
+    }));
+    assert!(rows.iter().any(|r| {
+        r.disposition == AdmissionDisposition::HardCancellation(CancellationCause::SignChange)
+    }));
+    // Recovery after stale window restores FullGrant with valid samples.
+    assert!(rows.iter().any(|r| {
+        r.tick > 500 && r.sample_valid && r.disposition == AdmissionDisposition::FullGrant
+    }));
+
+    // Production Keel controller does not invent optional modifier shares -> explicitly Unobserved.
+    let mut keel_rows = Vec::new();
+    let mut keel = KeelRideAdapter::new(scenario.mass_kg, true);
+    let _ = run_isolated(scenario, &mut keel, |r| keel_rows.push(r.clock));
+    assert!(keel_rows.iter().all(|r| {
+        r.disposition == AdmissionDisposition::Unobserved
+            && r.requested_load_deg.is_none()
+            && r.granted_optional_a.is_none()
+            && reconstruct_disposition(r) == AdmissionDisposition::Unobserved
+    }));
+}
+
+#[test]
+fn downhill_launch_guard_step_matches_0_52_deg_and_45_case_sweep_isolates_oscillation() {
+    // Static launch-guard discontinuity at -1.0 m/s^2 travel-frame load: 0.149 vs 0.151 m/s^2.
+    for direction in [Direction::Forward, Direction::Reverse] {
+        let (below, guard_below) = TrailBaselineAdapter::static_downhill_target_deg(
+            TrailPreset::Balanced,
+            Ablation::Full,
+            direction,
+            -1.0,
+            0.149,
+        );
+        let (above, guard_above) = TrailBaselineAdapter::static_downhill_target_deg(
+            TrailPreset::Balanced,
+            Ablation::Full,
+            direction,
+            -1.0,
+            0.151,
+        );
+        assert!(!guard_below && guard_above);
+        assert!(
+            ((below - above).abs() - 0.52).abs() < 1e-6,
+            "{direction:?}: expected 0.52 deg Balanced step, got below={below} above={above}"
+        );
+        // Removing launch guard eliminates the discontinuity completely.
+        let (no_guard_above, guard_off) = TrailBaselineAdapter::static_downhill_target_deg(
+            TrailPreset::Balanced,
+            Ablation::NoLaunchGuard,
+            direction,
+            -1.0,
+            0.151,
+        );
+        assert!(!guard_off);
+        assert!((no_guard_above - below).abs() < 1e-6);
+    }
+
+    // 45-case smooth downhill matrix (5 presets x 3 delays x 3 dampings) + ablations.
+    let mut total_cases = 0_usize;
+    for &delay_ticks in &[1_usize, 2, 4] {
+        for &damping in &[0.0_f64, 1.5, 4.0] {
+            let scenario = downhill_scenario(delay_ticks, damping);
+            for preset in TrailPreset::ALL {
+                let mut full_ctrl =
+                    TrailBaselineAdapter::new(preset, Ablation::Full, scenario.mass_kg);
+                let full_m = measure_downhill(scenario, &mut full_ctrl);
+                assert!(
+                    full_m.completed,
+                    "{preset:?} d={delay_ticks} b={damping} exited"
+                );
+                assert!(full_m.pitch_p2p_full_deg >= full_m.pitch_p2p_10ms_deg - 1e-9);
+                total_cases += 1;
+            }
+        }
+    }
+    assert_eq!(total_cases, 45);
+
+    // Verify all four downhill ablations + production Keel on Balanced 4 ms, b = 1.5.
+    let probe = downhill_scenario(2, 1.5);
+    for ablation in Ablation::DOWNHILL {
+        let mut ctrl = TrailBaselineAdapter::new(TrailPreset::Balanced, ablation, probe.mass_kg);
+        let m = measure_downhill(probe, &mut ctrl);
+        assert!(m.completed, "Balanced {ablation:?} exited");
+        if matches!(
+            ablation,
+            Ablation::NoDownhillAngle | Ablation::NoLaunchGuard | Ablation::NoOptional
+        ) {
+            assert_eq!(
+                m.guard_switches, 0,
+                "{ablation:?} should produce zero launch-guard switches"
+            );
+        }
+    }
+    let mut keel = KeelRideAdapter::new(probe.mass_kg, true);
+    let keel_m = measure_downhill(probe, &mut keel);
+    assert!(keel_m.completed && keel_m.pitch_p2p_full_deg < 0.05);
 }

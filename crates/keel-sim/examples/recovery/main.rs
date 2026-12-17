@@ -5,6 +5,8 @@
 //! ablations) alongside production `keel_core::ride::Ride` and `keel_core::lifecycle::Rolling`.
 
 mod baseline;
+mod clock;
+mod downhill;
 mod plant;
 #[cfg(test)]
 mod tests;
@@ -12,18 +14,22 @@ mod tests;
 use std::{env, process::ExitCode};
 
 use baseline::{Ablation, KeelRideAdapter, KeelRollingAdapter, TrailBaselineAdapter, TrailPreset};
+use clock::{COMMON_CLOCK_HEADER, format_common_clock_row};
+use downhill::run_downhill_table;
 use plant::{
     Direction, ElectricalModel, RecoveryController, RunSummary, Scenario, SensorProfile,
     StimulusProfile, run_isolated,
 };
 
-const HELP: &str = "usage: recovery [--summary | --presets | --sensitivity | --validation | --trace <SCENARIO>]
+const HELP: &str = "usage: recovery [--summary | --presets | --sensitivity | --validation | --clock | --downhill | --trace <SCENARIO>]
 
 Commands:
   --summary        Run all matched-control, sensitivity, and validation tables (default)
   --presets        Compare all five presets (full, no_optional, per-path ablations) and Keel
   --sensitivity    Run heavy acceleration (110 kg, 1.8 m/s^2) and descent braking across b and authority
   --validation     Run unequal sensor ages, cadence jitter, motor stalls, reverse travel, and dynamic pack limits
+  --clock          Emit common-clock aligned angle/headroom/admission trace across sign change, headroom drop, protection, and stale samples
+  --downhill       Run 11 s smooth downhill oscillation sweep (5 presets x 3 delays x 3 dampings + ablations)
   --trace <NAME>   Emit per-tick CSV trace (sustained_ride, heavy_accel_110kg, descent_brake, dynamic_pack)";
 
 const SUMMARY_HEADER: &str = "section,scenario,controller,ablation,mass_kg,delay_ms,damping_s_inv,authority_a,electrical,direction,ticks_run,completed,exit_reason,exit_tick,peak_pitch_deg,peak_rate_deg_s,peak_emitted_a,peak_applied_a,final_speed_mps,final_pitch_deg,saturated_ticks,limited_ticks,settled";
@@ -152,30 +158,23 @@ pub(crate) fn validation_scenarios() -> [Scenario; 5] {
                 imu_delay_ticks: 1,
                 encoder_delay_ticks: 4,
                 current_delay_ticks: 2,
-                jitter_cadence: false,
-                stall_window: None,
+                ..SensorProfile::matched(2)
             },
             ..base
         },
         Scenario {
             name: "cadence_jitter",
             sensors: SensorProfile {
-                imu_delay_ticks: 2,
-                encoder_delay_ticks: 2,
-                current_delay_ticks: 2,
                 jitter_cadence: true,
-                stall_window: None,
+                ..SensorProfile::matched(2)
             },
             ..base
         },
         Scenario {
             name: "motor_stall_window",
             sensors: SensorProfile {
-                imu_delay_ticks: 2,
-                encoder_delay_ticks: 2,
-                current_delay_ticks: 2,
-                jitter_cadence: false,
                 stall_window: Some((200, 215)),
+                ..SensorProfile::matched(2)
             },
             ..base
         },
@@ -190,6 +189,38 @@ pub(crate) fn validation_scenarios() -> [Scenario; 5] {
             ..base
         },
     ]
+}
+
+pub(crate) fn common_clock_diagnostic_scenario() -> Scenario {
+    Scenario {
+        name: "common_clock_events",
+        sensors: SensorProfile {
+            imu_delay_ticks: 1,
+            encoder_delay_ticks: 3,
+            current_delay_ticks: 2,
+            jitter_cadence: false,
+            stall_window: None,
+            // Sudden headroom drop -> protection entry -> stale measurement -> clean recovery.
+            headroom_drop_window: Some((220, 260, 14.0)),
+            protection_window: Some((320, 350)),
+            stale_window: Some((420, 440)),
+        },
+        duration_ticks: 700,
+        ..sustained_ride_scenario(2, 4.0)
+    }
+}
+
+fn run_clock_trace() {
+    let scenario = common_clock_diagnostic_scenario();
+    println!("{COMMON_CLOCK_HEADER}");
+    let mut trail = TrailBaselineAdapter::new(TrailPreset::Trail, Ablation::Full, scenario.mass_kg);
+    let _ = run_isolated(scenario, &mut trail, |row| {
+        println!("{}", format_common_clock_row("trail_full", &row.clock));
+    });
+    let mut keel = KeelRideAdapter::new(scenario.mass_kg, true);
+    let _ = run_isolated(scenario, &mut keel, |row| {
+        println!("{}", format_common_clock_row("keel_transient", &row.clock));
+    });
 }
 
 fn run_validation_table() {
@@ -291,6 +322,14 @@ fn main() -> ExitCode {
         Some("--validation") => {
             println!("{SUMMARY_HEADER}");
             run_validation_table();
+            ExitCode::SUCCESS
+        }
+        Some("--clock") => {
+            run_clock_trace();
+            ExitCode::SUCCESS
+        }
+        Some("--downhill") => {
+            run_downhill_table();
             ExitCode::SUCCESS
         }
         Some("--trace") => {
