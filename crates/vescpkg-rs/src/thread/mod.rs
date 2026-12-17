@@ -19,7 +19,7 @@ mod worker;
 pub(crate) use worker::MIN_WORKER_SLEEP;
 pub use worker::{Worker, WorkerThread};
 #[cfg(test)]
-pub mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
@@ -669,7 +669,7 @@ pub trait FirmwareThreads: private::FirmwareThreads {
 }
 
 /// Binding surface for VESC native package thread functions.
-pub trait ThreadBindings {
+pub(crate) trait ThreadBindings {
     /// Spawn a firmware thread.
     ///
     /// # Safety
@@ -730,7 +730,7 @@ impl<B: ThreadBindings + ?Sized> ThreadBindings for &B {
 
 /// Thread binding implementation that forwards to the live firmware ABI.
 #[derive(Debug, Clone, Copy)]
-pub struct RealThreadBindings;
+pub(crate) struct RealThreadBindings;
 
 impl ThreadBindings for RealThreadBindings {
     unsafe fn spawn(
@@ -772,7 +772,7 @@ impl ThreadBindings for RealThreadBindings {
 
 /// High-level firmware thread API built on a binding implementation.
 #[derive(Debug, Clone, Copy)]
-pub struct ThreadApi<B> {
+pub(crate) struct ThreadApi<B> {
     pub(super) bindings: B,
 }
 

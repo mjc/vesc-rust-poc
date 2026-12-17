@@ -15,7 +15,7 @@ use crate::{
 };
 #[cfg(test)]
 use vescpkg_rs::CustomConfigWireByteField;
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     Angle, AngleCurrentGain, AngularVelocity, ElectricalSpeed, Frequency, IntegralCurrentGain,
     MahonyPitchGain, MahonyRollGain, MotorCurrent, MotorCurrentLimit, PidScale, RateCurrentGain,
     Ratio, Rpm, SampleRate, Speed, VescSeconds, Voltage,

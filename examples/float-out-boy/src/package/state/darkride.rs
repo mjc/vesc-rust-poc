@@ -4,7 +4,7 @@ use crate::protocol::{
     FloatOutBoyWheelSlipState,
 };
 
-use vescpkg_rs::prelude::{Angle, Rpm, SystemInstant, TickDuration};
+use vescpkg_rs::{Angle, Rpm, SystemInstant, TickDuration};
 
 // C map: darkride roll hysteresis, READY grace/timeout, active runaway ERPM
 // guards, and upright roll guard mirror Refloat

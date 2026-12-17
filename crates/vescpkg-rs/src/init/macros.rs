@@ -171,6 +171,7 @@ macro_rules! vesc_package {
 /// - `package_start!(start)`: stateless package (`start(&mut PackageStart<'_>) -> Result<(), PackageStartError>`).
 /// - `package_start!(start, State [, stop])`: declares the `PackageStateStore<State>` and calls `start(PackageStart<'_>) -> Result<StatefulPackageStart<'_, State>, PackageStartError>`.
 /// - `package_start!(start, State = init [, stop])`: installs `init` before calling `start(&mut StatefulPackageStart<'_, State>) -> Result<(), PackageStartError>`.
+#[deprecated(note = "use `vesc_package!` with `VescPackage` instead")]
 #[macro_export]
 macro_rules! package_start {
     ($start:path, $state:ty = $init:expr, $stop:path) => {

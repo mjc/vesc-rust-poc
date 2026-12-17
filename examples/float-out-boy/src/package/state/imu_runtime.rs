@@ -16,7 +16,7 @@ use crate::protocol::saturating_trunc_f32_to_u8;
 use crate::protocol::{FloatOutBoyBeepReason, FloatOutBoyRideState};
 use vescpkg_rs::BmsFaults;
 use vescpkg_rs::TickDuration;
-use vescpkg_rs::prelude::{BatteryCellCount, Temperature, VescSeconds, Voltage};
+use vescpkg_rs::{BatteryCellCount, Temperature, VescSeconds, Voltage};
 
 fn pack_voltage_threshold(
     configured: Voltage,
@@ -1160,13 +1160,13 @@ pub(super) fn refresh(
 #[cfg(test)]
 mod tests {
     use super::exceeds_low_voltage_sag_ratio;
-    use vescpkg_rs::prelude::{Current, Voltage};
+    use vescpkg_rs::{Current, Voltage};
 
     #[test]
     fn refloat_adjustment_rates_scale_with_time_and_select_the_right_setting() {
         use super::{FloatOutBoyPackageState, FloatOutBoySetpointAdjustment as Adjustment};
         use crate::config::FloatOutBoyConfigImage as Field;
-        use vescpkg_rs::prelude::{AngularVelocity, VescSeconds};
+        use vescpkg_rs::{AngularVelocity, VescSeconds};
         let mut state = FloatOutBoyPackageState::default();
         let mut editor = state.serialized_config.editor();
         assert!(editor.set(

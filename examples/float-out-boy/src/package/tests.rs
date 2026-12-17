@@ -3,8 +3,8 @@ use super::{FloatOutBoyPackageState, start, stop, stop_with};
 use crate::{
     package::test_support::default_float_out_boy_config_bytes, protocol::FloatOutBoyAllDataPayloads,
 };
+use vescpkg_rs::SystemInstant;
 use vescpkg_rs::TickDuration;
-use vescpkg_rs::prelude::SystemInstant;
 use vescpkg_rs::test_support::{FirmwareTest, is_package_state_installed};
 
 #[test]

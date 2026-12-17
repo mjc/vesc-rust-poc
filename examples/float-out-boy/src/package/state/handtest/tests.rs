@@ -13,6 +13,7 @@ use crate::protocol::{
 };
 use vescpkg_rs::prelude::*;
 use vescpkg_rs::test_support::FirmwareTest;
+use vescpkg_rs::types::*;
 
 #[test]
 fn handtest_request_selects_mode_only_while_ready_like_float_out_boy() {

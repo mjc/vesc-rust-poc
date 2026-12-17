@@ -1,6 +1,6 @@
 use crate::protocol::FloatOutBoyStopCondition;
 
-use vescpkg_rs::prelude::{Angle, Distance, Frequency, Rpm, SystemInstant, VescSeconds};
+use vescpkg_rs::{Angle, Distance, Frequency, Rpm, SystemInstant, VescSeconds};
 
 const REVERSE_STOP_DISTANCE_METERS: f32 = 0.18;
 const TARGET_STOP_ANGLE_DEGREES: f32 = 13.0;

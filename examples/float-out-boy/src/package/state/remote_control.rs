@@ -1,6 +1,6 @@
 use crate::motor_torque::{MotorTorque, MotorTorqueConstant};
 use vescpkg_rs::TickDuration;
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     Angle, AngularVelocity, MotorCurrent, Ratio, SampleRate, SignedRatio, Speed, SystemInstant,
     VescSeconds,
 };

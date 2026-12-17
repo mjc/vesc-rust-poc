@@ -12,16 +12,16 @@ use crate::protocol::{
     FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
     FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
+use vescpkg_rs::AdcVoltage;
 use vescpkg_rs::BmsSample;
+use vescpkg_rs::OdometerMeters;
 use vescpkg_rs::TickDuration;
-use vescpkg_rs::prelude::AdcVoltage;
-use vescpkg_rs::prelude::OdometerMeters;
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     Angle, BatteryVoltage, Current, Distance, MosfetTemperature, MotorCurrent, MotorTemperature,
     Ratio, Rpm, SystemInstant, VescSeconds,
 };
 #[cfg(test)]
-use vescpkg_rs::prelude::{FirmwareVersion, SignedRatio};
+use vescpkg_rs::{FirmwareVersion, SignedRatio};
 use vescpkg_rs::{Imu, ImuReadSample, MotorOutput, MotorTelemetry, ReadToken};
 
 mod alerts;
@@ -384,7 +384,7 @@ pub struct FloatOutBoyPackageState {
     motor_current_filter: vescpkg_rs::BiquadLowPass,
     motor_config: MotorConfigSnapshot,
     remote_control: RemoteControlState,
-    runtime_board_setpoint: vescpkg_rs::prelude::Angle,
+    runtime_board_setpoint: vescpkg_rs::Angle,
     ride_modifiers: RideModifierState,
     charging_ticks: SystemInstant,
     engage_ticks: SystemInstant,
@@ -808,7 +808,7 @@ impl FloatOutBoyPackageState {
         )
     }
 
-    pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::prelude::ImuReadSample) {
+    pub(crate) fn update_balance_filter(&mut self, sample: vescpkg_rs::ImuReadSample) {
         self.frequency_trackers.imu.update(sample.period());
         self.balance_filter
             .update(sample, self.balance_filter_accel_smoothing, 0.02);
@@ -918,7 +918,7 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn initialize_frequency_tracking(
         &mut self,
-        imu_frequency: vescpkg_rs::prelude::SampleRate,
+        imu_frequency: vescpkg_rs::SampleRate,
         now: SystemInstant,
     ) {
         self.frequency_trackers.main = frequency_tracker::FrequencyTracker::new(
@@ -939,7 +939,7 @@ impl FloatOutBoyPackageState {
 
     pub(crate) fn recalibrate_imu_frequency(
         &mut self,
-        configured: vescpkg_rs::prelude::SampleRate,
+        configured: vescpkg_rs::SampleRate,
         now: SystemInstant,
     ) {
         self.frequency_trackers
@@ -947,10 +947,7 @@ impl FloatOutBoyPackageState {
             .recalibrate(frequency_tracker::imu_start_frequency(configured), now);
     }
 
-    pub(super) fn reconfigure_main_loop_filters(
-        &mut self,
-        frequency: vescpkg_rs::prelude::SampleRate,
-    ) {
+    pub(super) fn reconfigure_main_loop_filters(&mut self, frequency: vescpkg_rs::SampleRate) {
         motor_runtime::reconfigure_filters(self, frequency);
         self.ride_modifiers
             .configure_smooth_setpoints(self.serialized_config.balance(), frequency);
@@ -1213,7 +1210,7 @@ impl FloatOutBoyPackageState {
         motor: &impl MotorOutput,
         footpads: (AdcVoltage, AdcVoltage),
         system_time_ticks: SystemInstant,
-        elapsed: vescpkg_rs::prelude::VescSeconds,
+        elapsed: vescpkg_rs::VescSeconds,
     ) -> (Option<ReadToken>, Option<HapticAudioCommand>) {
         self.frequency_trackers.main.update(elapsed);
         // Keep the ARM refresh phases in separate frames so LTO cannot merge
@@ -1388,7 +1385,7 @@ impl FloatOutBoyPackageState {
     pub(in crate::package) fn refresh_motor_runtime_state_elapsed(
         &mut self,
         telemetry: &MotorRuntimeSnapshot,
-        elapsed: vescpkg_rs::prelude::VescSeconds,
+        elapsed: vescpkg_rs::VescSeconds,
     ) {
         motor_runtime::refresh(self, telemetry, elapsed);
     }
@@ -1425,7 +1422,7 @@ impl FloatOutBoyPackageState {
         &mut self,
         imu: &ImuRuntimeSnapshot,
         system_time_ticks: SystemInstant,
-        elapsed: vescpkg_rs::prelude::VescSeconds,
+        elapsed: vescpkg_rs::VescSeconds,
     ) -> bool {
         imu_runtime::refresh(self, imu, system_time_ticks, elapsed)
     }

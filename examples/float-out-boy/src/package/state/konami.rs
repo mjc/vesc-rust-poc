@@ -6,7 +6,7 @@
 
 use crate::protocol::FloatOutBoyFootpadState;
 
-use vescpkg_rs::prelude::{Angle, SystemInstant, TickDuration};
+use vescpkg_rs::{Angle, SystemInstant, TickDuration};
 
 const STEP_TIMEOUT: TickDuration = TickDuration::saturating_from_millis(150);
 const SEQUENCE_TIMEOUT: TickDuration = TickDuration::saturating_from_millis(500);

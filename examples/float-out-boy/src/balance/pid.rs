@@ -1,7 +1,7 @@
 use super::loop_io::{LoopConfig, LoopInput, LoopState, PidState};
 use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
 use vescpkg_rs::Rpm;
-use vescpkg_rs::prelude::{Angle, AngularVelocity, ElectricalSpeed, PidScale};
+use vescpkg_rs::{Angle, AngularVelocity, ElectricalSpeed, PidScale};
 
 /// Evaluate `(sin(angle), cos(angle))` in pure `f32` without `libm::rem_pio2f`'s
 /// stack-heavy Payne-Hanek tables so the IMU callback stays inside its 640 B budget.
@@ -75,7 +75,7 @@ impl LoopState {
         self,
         config: &LoopConfig,
         input: &LoopInput,
-        elapsed: vescpkg_rs::prelude::VescSeconds,
+        elapsed: vescpkg_rs::VescSeconds,
         alpha_1hz: f32,
     ) -> (Torques, Self) {
         let error = input.setpoint - input.balance_pitch;

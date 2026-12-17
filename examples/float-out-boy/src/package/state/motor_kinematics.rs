@@ -1,5 +1,5 @@
+use vescpkg_rs::Frequency;
 use vescpkg_rs::pin_init;
-use vescpkg_rs::prelude::Frequency;
 
 // The package schema caps loop frequency at 4 kHz; the 8 Hz source formula
 // needs 221 samples there. One spare slot keeps the fixed storage bounded

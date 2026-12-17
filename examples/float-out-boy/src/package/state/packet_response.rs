@@ -8,7 +8,7 @@ use crate::protocol::{
     encode_float_out_boy_realtime_data_response_with_runtime,
     encode_float_out_boy_realtime_selected_response,
 };
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{
     AmpHoursCharged, AmpHoursDischarged, BatteryLevel, BatteryVoltage, FirmwareFault,
     FirmwareFaultWireCode, OdometerMeters, SignedRatio, SystemInstant, TripDistance,
     WattHoursCharged, WattHoursDischarged,
@@ -286,13 +286,13 @@ pub(in crate::package) fn reply_realtime_selected(
 pub(in crate::package) fn reply_all_data(
     request: FloatOutBoyAllDataRequest,
     mut all_data_payloads: FloatOutBoyAllDataPayloads,
-    motor_duty_raw: vescpkg_rs::prelude::Ratio,
+    motor_duty_raw: vescpkg_rs::Ratio,
     telemetry: RuntimeAllDataTelemetrySnapshot,
     reply: &mut impl FnMut(&[u8]) -> bool,
 ) -> bool {
     telemetry.apply_in_place(&mut all_data_payloads);
     // Refloat `cmd_send_all_data` encodes unfiltered `d->motor.duty_raw * 100 + 128`.
-    all_data_payloads.set_duty_cycle(vescpkg_rs::prelude::DutyCycle::new(SignedRatio::clamped(
+    all_data_payloads.set_duty_cycle(vescpkg_rs::DutyCycle::new(SignedRatio::clamped(
         motor_duty_raw.as_ratio(),
     )));
     // Refloat commit 98bfe765 keeps the last reason available to

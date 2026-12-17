@@ -6,8 +6,8 @@ use super::{
     FloatOutBoyRealtimeLiveValues, FloatOutBoyRealtimeTail, FloatOutBoyRunState,
     degrees as float_out_boy_degrees, realtime_value,
 };
+use vescpkg_rs::SignedRatio;
 use vescpkg_rs::VescMessage;
-use vescpkg_rs::prelude::SignedRatio;
 
 #[derive(VescMessage)]
 #[vesc_message(prefix = [

@@ -1,8 +1,8 @@
 use crate::protocol::{FloatOutBoyAllDataPayloads, FloatOutBoyChargingState};
+use vescpkg_rs::SystemInstant;
 use vescpkg_rs::TickDuration;
 use vescpkg_rs::VescMessage;
-use vescpkg_rs::prelude::SystemInstant;
-use vescpkg_rs::prelude::{BatteryCurrent, BatteryVoltage, Current, Voltage};
+use vescpkg_rs::{BatteryCurrent, BatteryVoltage, Current, Voltage};
 
 // C map: `charging_state_request` expects magic 151 plus signed float16
 // voltage/current with scale 10 at `third_party/float-out-boy/src/charging.c:37-63`.

@@ -14,9 +14,7 @@ use float_out_boy_protocol::trail_contact::{
     TrailContactSampleFlags, TrailContactSampleV1, TrailContactTelemetryV1,
 };
 use serde::{Deserialize, Serialize};
-use vescpkg_rs::prelude::{
-    Acceleration, AccelerationG, Current, PropulsionGain, Speed, VescSeconds,
-};
+use vescpkg_rs::{Acceleration, AccelerationG, Current, PropulsionGain, Speed, VescSeconds};
 use vescpkg_rs::{
     BodyAccelG, BodyGyroRadS, DirectionalMotorCurrent, ImuAcceleration, ImuAccelerationX,
     ImuAccelerationY, ImuAccelerationZ, ImuOrientation, ImuQuaternion, ImuQuaternionW,

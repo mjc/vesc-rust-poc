@@ -1,7 +1,7 @@
 //! Pure math, frame-lever, and shared landing/AHRS primitives for Trail Feel & replay.
 
-pub use vescpkg_rs::prelude::STANDARD_GRAVITY_MPS2;
-use vescpkg_rs::prelude::{Acceleration, AccelerationG, Angle, Distance, Speed, VescSeconds};
+pub use vescpkg_rs::STANDARD_GRAVITY_MPS2;
+use vescpkg_rs::{Acceleration, AccelerationG, Angle, Distance, Speed, VescSeconds};
 pub use vescpkg_rs::{BodyAccelG, BodyFrame, Unitless, WorldAccelMps2, WorldFrame};
 use vescpkg_rs::{BodyAccelMps2, BodyGyroRadS, ImuOrientation, ImuQuaternion, Vec3};
 

@@ -341,7 +341,7 @@ pub(crate) struct FloatOutBoyInternalLedTick {
     prepared_at: SystemInstant,
     ride_state: crate::protocol::FloatOutBoyRideState,
     footpad: crate::protocol::FloatOutBoyFootpadState,
-    pitch: vescpkg_rs::prelude::Angle,
+    pitch: vescpkg_rs::Angle,
     duty_cycle: f32,
     motor_saturation: f32,
     battery_saturation: f32,

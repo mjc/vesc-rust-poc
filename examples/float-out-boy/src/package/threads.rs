@@ -6,11 +6,11 @@
 use super::state::FloatOutBoyPackageState;
 use super::state::snapshot_motor_config;
 use core::time::Duration;
-use vescpkg_rs::prelude::{SystemInstant, VescSeconds};
 use vescpkg_rs::{
     AdcVoltage, AnalogPin, DigitalPin, FirmwareThreads, FixedRateLoopTiming, Imu, MotorOutput,
     MotorTelemetry, OdometerMeters, ReadToken, ThreadPriority,
 };
+use vescpkg_rs::{SystemInstant, VescSeconds};
 
 // C map: `LEDS_REFRESH_RATE` is `30` at `third_party/float-out-boy/src/leds.h:26`;
 // `aux_thd` sleeps `1e6 / LEDS_REFRESH_RATE` at `third_party/float-out-boy/src/main.c:1155`.
@@ -405,7 +405,7 @@ fn run_aux_led_step(
     ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
     system_time_ticks: SystemInstant,
     current_time: f32,
-    changed_imu_sample_rate: Option<vescpkg_rs::prelude::SampleRate>,
+    changed_imu_sample_rate: Option<vescpkg_rs::SampleRate>,
 ) {
     let mut led_tick = ctx.with_state_mut(|state| {
         if let Some(rate) = changed_imu_sample_rate {
@@ -467,7 +467,7 @@ fn run_aux_housekeeping_step(
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn run_aux_thread_tick(
     ctx: &mut vescpkg_rs::ThreadContext<FloatOutBoyPackageState>,
-    last_imu_sample_rate: &mut vescpkg_rs::prelude::SampleRate,
+    last_imu_sample_rate: &mut vescpkg_rs::SampleRate,
 ) {
     let (odometer, system_time_ticks, current_time, changed_imu_sample_rate) = {
         let firmware = ctx.firmware();
@@ -497,7 +497,7 @@ fn run_aux_thread_tick(
 }
 
 pub(crate) struct FloatOutBoyAuxWorker {
-    last_imu_sample_rate: vescpkg_rs::prelude::SampleRate,
+    last_imu_sample_rate: vescpkg_rs::SampleRate,
 }
 
 impl vescpkg_rs::Worker for FloatOutBoyAuxWorker {

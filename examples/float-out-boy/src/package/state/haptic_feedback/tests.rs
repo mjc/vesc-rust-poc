@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::FloatOutBoyConfigImage;
-use vescpkg_rs::prelude::Ratio;
+use vescpkg_rs::Ratio;
 use vescpkg_rs::test_support::FirmwareTest;
 use vescpkg_rs::{HapticStrengthCurve, haptic_strength_scale};
 

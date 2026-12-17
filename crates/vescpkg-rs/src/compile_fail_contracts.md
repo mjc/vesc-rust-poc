@@ -577,14 +577,28 @@ fn requires_default<T: Default>() {}
 requires_default::<PacketLength>();
 ```
 
-Internal module layout is not public API:
+Internal implementation modules are not public API:
 
 ```compile_fail
-use vescpkg_rs::types;
+use vescpkg_rs::bindings;
+```
+
+```compile_fail
+use vescpkg_rs::ffi;
 ```
 
 ```compile_fail
 use vescpkg_rs::units;
+```
+
+Specialized subsystems and domain wrapper types stay out of `prelude`:
+
+```compile_fail
+use vescpkg_rs::prelude::BmsMonitor;
+```
+
+```compile_fail
+use vescpkg_rs::prelude::MotorCurrent;
 ```
 
 Controller duty cycle and generic PWM are not interchangeable:

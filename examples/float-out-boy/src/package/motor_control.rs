@@ -4,10 +4,10 @@
 //! `src/motor_control.c`; the package retains ownership of its run-state mapping
 //! and configured parking-brake/current values.
 
-use vescpkg_rs::prelude::{
+use vescpkg_rs::{BrakeCurrent, DutyCycle, MotorCurrent, MotorOutput, WireByte};
+use vescpkg_rs::{
     Current, Frequency, Rpm, SampleRate, SignedRatio, SystemInstant, TickDuration, VescSeconds,
 };
-use vescpkg_rs::{BrakeCurrent, DutyCycle, MotorCurrent, MotorOutput, WireByte};
 
 const CURRENT_OFF_DELAY: VescSeconds = VescSeconds::from_seconds(0.05);
 const ERPM_MOVING_THRESHOLD: Rpm = Rpm::from_revolutions_per_minute(10.0);

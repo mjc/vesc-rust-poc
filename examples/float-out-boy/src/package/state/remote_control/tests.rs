@@ -6,9 +6,7 @@ use crate::package::state::FloatOutBoyPackageState;
 use crate::protocol::{
     FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand,
 };
-use vescpkg_rs::prelude::{
-    Angle, Ratio, SampleRate, SignedRatio, Speed, SystemInstant, VescSeconds,
-};
+use vescpkg_rs::{Angle, Ratio, SampleRate, SignedRatio, Speed, SystemInstant, VescSeconds};
 
 fn remote_packet(value: i8) -> [u8; 3] {
     [
