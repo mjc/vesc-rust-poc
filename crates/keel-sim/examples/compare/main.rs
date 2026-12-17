@@ -16,11 +16,15 @@ mod trail_feel;
 use keel_sim::{
     AppliedLoads, BoardMechanics, ContactMode, ContactState, EnvelopeExit, FrictionLimit, GRAVITY,
     Plant, PlantState, RiderMechanics, TerrainProfile, TimeStep,
-    timing::{CurrentAuthority, Delivered, Drive, FiniteCurrent, MotorLag, Sensor},
+    timing::{CurrentAuthority, Delivered, Drive, FiniteCurrent, MotorLag, Reading, Sensor},
     units::{Angle, Current, Force, Mass, Seconds, Speed, Torque},
 };
 use refloat::Refloat;
 use vescpkg_rs_units as vesc_units;
+
+type InertialReading = Reading<(f64, f64, f64)>;
+type MotorReading = Reading<(f64, f64)>;
+type SensorPair = (Option<InertialReading>, Option<MotorReading>);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Exit {
@@ -240,6 +244,7 @@ struct Conditions {
     bump: bool,
     reversal: bool,
     contact_model: ContactModel,
+    limit_fixture: support::LimitFixture,
 }
 
 impl Default for Conditions {
@@ -252,6 +257,7 @@ impl Default for Conditions {
             bump: false,
             reversal: false,
             contact_model: ContactModel::Legacy,
+            limit_fixture: support::LimitFixture::Original,
         }
     }
 }
@@ -306,6 +312,33 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             .map_or_else(Default::default, |s| s.value)
     }
 
+    fn sample_inputs(
+        &mut self,
+        tick: u32,
+        inertial: Option<(f64, f64, f64)>,
+        motor: Option<(f64, f64)>,
+        mode: Mode,
+    ) -> SensorPair {
+        if let Mode::Ride | Mode::Support(_) | Mode::Trail | Mode::RefloatRolling = mode {
+            if N < 2 {
+                (
+                    self.imu_at_encoder_delay.sample(tick, inertial),
+                    self.encoder.sample(tick, motor),
+                )
+            } else {
+                (
+                    self.imu.sample(tick, inertial),
+                    self.encoder_at_imu_delay.sample(tick, motor),
+                )
+            }
+        } else {
+            (
+                self.imu.sample(tick, inertial),
+                self.encoder.sample(tick, motor),
+            )
+        }
+    }
+
     fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> Option<f64> {
         let deck = state.deck().as_radians();
         let deck_rate = state.deck_rate().as_radians_per_second();
@@ -328,25 +361,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         // Ride needs one capture tick for attitude, rotor and interval current.
         // Buffer the faster stream until its counterpart arrives. Refloat
         // consumes each channel as soon as it arrives.
-        let (imu, motor) =
-            if let Mode::Ride | Mode::Support(_) | Mode::Trail | Mode::RefloatRolling = mode {
-                if N < 2 {
-                    (
-                        self.imu_at_encoder_delay.sample(tick, inertial),
-                        self.encoder.sample(tick, motor),
-                    )
-                } else {
-                    (
-                        self.imu.sample(tick, inertial),
-                        self.encoder_at_imu_delay.sample(tick, motor),
-                    )
-                }
-            } else {
-                (
-                    self.imu.sample(tick, inertial),
-                    self.encoder.sample(tick, motor),
-                )
-            };
+        let (imu, motor) = self.sample_inputs(tick, inertial, motor, mode);
         let (Some(angle), Some(speed)) = (imu, motor) else {
             return Some(0.0);
         };
@@ -367,7 +382,16 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
             }
             Mode::Ride | Mode::Support(_) => {
                 assert_eq!(angle.tick, speed.tick);
-                let amps = match ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical) {
+                let ride_limit = self.conditions.limit_fixture.ride_limit(rotor, iq);
+                let amps = match ride_command(
+                    &mut self.ride,
+                    pitch,
+                    rate,
+                    rotor,
+                    iq,
+                    vertical,
+                    ride_limit,
+                ) {
                     Ok(amps) => amps,
                     Err(detail) => {
                         self.invalid_detail = Some(detail);
@@ -444,6 +468,7 @@ fn ride_command(
     rotor: f64,
     iq: f64,
     vertical: f64,
+    limit_a: f64,
 ) -> Result<f64, InvalidDetail> {
     use keel_core::balance::{Bounds, Observation};
     let sample = Observation {
@@ -459,7 +484,7 @@ fn ride_command(
         ride.update(
             sample,
             vesc_units::Acceleration::from_meters_per_second_squared(vertical as f32),
-            Bounds::try_symmetric(LIMIT as f32).unwrap(),
+            Bounds::try_symmetric(limit_a as f32).unwrap(),
         )
         .ok_or_else(|| {
             let limit = keel_core::ride::Ride::MAX_RATE_RAD_S;
@@ -711,7 +736,8 @@ pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
     };
     let mut rig = Experiment::<N, R> {
         conditions,
-        rolling_oracle: rolling_binary.map(rolling::Oracle::new),
+        rolling_oracle: rolling_binary
+            .map(|binary| rolling::Oracle::new(binary, conditions.limit_fixture.is_symmetric_35())),
         contact,
         ..Experiment::default()
     };
@@ -1080,48 +1106,7 @@ fn suite<const R: usize>(case: Case, output: Output) {
     compare::<4, R>(case, output);
 }
 
-fn main() {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let output = match args.as_slice() {
-        [] => Output::Pairs,
-        [arg] if arg == "--runs" => Output::Runs,
-        [arg, detail] if arg == "--runs" && detail == "--diagnostics" => Output::RunsDiagnostics,
-        [arg] if arg == "--trace" => Output::Trace,
-        [arg] if arg == "--riders" => Output::Riders,
-        [arg] if arg == "--climbs" => return climbs::report(false),
-        [arg, mode] if arg == "--climbs" && mode == "compare" => return climbs::report(true),
-        [arg] if arg == "--effort" => return rolling::effort_report(None),
-        [arg, binary] if arg == "--effort" => return rolling::effort_report(Some(binary)),
-        [arg] if arg == "--response" => return response::report(),
-        [arg] if arg == "--support" => return support::report(None),
-        [arg, binary] if arg == "--support" => return support::report(Some(binary)),
-        [arg, binary] if arg == "--support-contact" => {
-            return support::report_contact(binary);
-        }
-        [arg] if arg == "--impedance" => return impedance::report(),
-        [arg, rider, board, height, radius] if arg == "--forward" => {
-            let setup = match impedance::ForwardSetup::parse([rider, board, height, radius]) {
-                Ok(setup) => setup,
-                Err(error) => {
-                    eprintln!("{error}");
-                    std::process::exit(2)
-                }
-            };
-            return setup.report();
-        }
-        [arg, rider, road, rest @ ..] if arg == "--rolling" && rest.len() <= 1 => {
-            return rolling::report(rider, road, rest.first().map(String::as_str));
-        }
-        [arg] if arg == "--terrain" => return terrain::report(),
-        [arg] if arg == "--momentum" => Output::Momentum,
-        [arg] if arg == "--loads" => Output::Loads,
-        _ => {
-            eprintln!(
-                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support [REFLOAT_BINARY] | --support-contact REFLOAT_BINARY | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
-            );
-            std::process::exit(2)
-        }
-    };
+fn print_header(output: Output) {
     let keys = "maneuver,mass_kg,direction,imu_ms,rider_ms,rider_rate_gain_s";
     match output {
         Output::Riders | Output::Momentum => {
@@ -1147,6 +1132,61 @@ fn main() {
             "{keys},refloat,ride,delta_peak_deg,delta_rms_a,delta_impulse_ns,delta_settle_ms,flags"
         ),
     }
+}
+
+fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let output = match args.as_slice() {
+        [] => Output::Pairs,
+        [arg] if arg == "--runs" => Output::Runs,
+        [arg, detail] if arg == "--runs" && detail == "--diagnostics" => Output::RunsDiagnostics,
+        [arg] if arg == "--trace" => Output::Trace,
+        [arg] if arg == "--riders" => Output::Riders,
+        [arg] if arg == "--climbs" => return climbs::report(false),
+        [arg, mode] if arg == "--climbs" && mode == "compare" => {
+            return climbs::report(true);
+        }
+        [arg] if arg == "--effort" => return rolling::effort_report(None),
+        [arg, binary] if arg == "--effort" => return rolling::effort_report(Some(binary)),
+        [arg] if arg == "--response" => return response::report(),
+        [arg] if arg == "--support" => return support::report(None),
+        [arg, binary] if arg == "--support" => return support::report(Some(binary)),
+        [arg, binary] if arg == "--support-contact" => {
+            return support::report_contact(binary, support::LimitFixture::Original);
+        }
+        [arg, flag, fixture, binary] if arg == "--support-contact" && flag == "--limit-fixture" => {
+            let Some(fixture) = support::LimitFixture::parse(fixture) else {
+                eprintln!("--limit-fixture must be 55-35 or 35");
+                std::process::exit(2);
+            };
+            return support::report_contact(binary, fixture);
+        }
+        [arg] if arg == "--impedance" => return impedance::report(),
+        [arg, rider, board, height, radius] if arg == "--forward" => {
+            let setup = match impedance::ForwardSetup::parse([rider, board, height, radius]) {
+                Ok(setup) => setup,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2)
+                }
+            };
+            return setup.report();
+        }
+        [arg, rider, road, rest @ ..] if arg == "--rolling" && rest.len() <= 1 => {
+            return rolling::report(rider, road, rest.first().map(String::as_str));
+        }
+        [arg] if arg == "--terrain" => return terrain::report(),
+        [arg] if arg == "--momentum" => Output::Momentum,
+        [arg] if arg == "--loads" => Output::Loads,
+        _ => {
+            eprintln!(
+                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support [REFLOAT_BINARY] | --support-contact REFLOAT_BINARY | --support-contact --limit-fixture 55-35|35 REFLOAT_BINARY | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+            );
+            std::process::exit(2)
+        }
+    };
+    print_header(output);
+
     for maneuver in [
         Maneuver::Coast,
         Maneuver::Bump,

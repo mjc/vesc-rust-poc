@@ -248,13 +248,19 @@ def support(binary: Path, compare: Path) -> None:
     sys.stdout.write(result.stdout)
 
 
-def support_contact(binary: Path, compare: Path) -> None:
+def support_contact(binary: Path, compare: Path, fixture: str | None = None) -> None:
     env = os.environ.copy()
     env.pop("KEEL_COMPARE_ZERO_KI", None)
     env["KEEL_COMPARE_WHEELSLIP"] = "1"
     check_rolling(binary, env)
+    command = [compare.resolve(), "--support-contact"]
+    if fixture is not None:
+        if fixture not in ("55-35", "35"):
+            raise ValueError(f"Unknown matched limit fixture: {fixture}")
+        command += ["--limit-fixture", fixture]
+    command.append(str(binary.resolve()))
     output = subprocess.run(
-        [compare.resolve(), "--support-contact", str(binary.resolve())],
+        command,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
     )
     if output.returncode:
@@ -319,6 +325,9 @@ if __name__ == "__main__":
         elif len(sys.argv) == 4 and sys.argv[1] == "--support-contact":
             binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
             support_contact(binary, Path(sys.argv[3]))
+        elif len(sys.argv) == 5 and sys.argv[1] == "--support-contact-fixture":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support_contact(binary, Path(sys.argv[3]), sys.argv[4])
         elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
             check(build(Path(sys.argv[1]), Path(directory)))
         else:
@@ -326,4 +335,5 @@ if __name__ == "__main__":
                      "    or python3 verify.py --effort REFLOAT_REPO COMPARE_BINARY\n"
                      "    or python3 verify.py --support REFLOAT_REPO COMPARE_BINARY\n"
                      "    or python3 verify.py --support-contact REFLOAT_REPO COMPARE_BINARY\n"
+                     "    or python3 verify.py --support-contact-fixture REFLOAT_REPO COMPARE_BINARY 55-35|35\n"
                      "    or python3 verify.py --rolling REFLOAT_REPO COMPARE_BINARY OUTPUT_DIR")

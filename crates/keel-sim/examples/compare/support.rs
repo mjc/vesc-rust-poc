@@ -1,7 +1,7 @@
 //! Host-only support shaping around the existing ride command.
 use super::{
-    Case, Conditions, ContactMode, ContactModel, DT, Maneuver, Mode, Row, RunOutcome, START, Score,
-    Settlement, flags, riders::Profile, status, terrain::Terrain, trial_with_oracle,
+    Case, Conditions, ContactMode, ContactModel, DT, LIMIT, Maneuver, Mode, Row, RunOutcome, START,
+    Score, Settlement, flags, riders::Profile, status, terrain::Terrain, trial_with_oracle,
 };
 
 #[cfg(test)]
@@ -92,36 +92,85 @@ struct Scenario {
     holdout: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LimitFixture {
+    #[default]
+    Original,
+    Matched55_35,
+    Symmetric35,
+}
+
+impl LimitFixture {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "55-35" => Some(Self::Matched55_35),
+            "35" => Some(Self::Symmetric35),
+            _ => None,
+        }
+    }
+
+    pub(super) fn external_limit(self, holdout: bool) -> f64 {
+        match self {
+            Self::Original | Self::Matched55_35 if holdout => 35.,
+            Self::Original | Self::Matched55_35 => LIMIT,
+            Self::Symmetric35 => 35.,
+        }
+    }
+
+    pub(super) fn ride_limit(self, rotor: f64, iq: f64) -> f64 {
+        match self {
+            Self::Original => LIMIT,
+            Self::Matched55_35 if iq * rotor.signum() < 0. => 35.,
+            Self::Matched55_35 => 55.,
+            Self::Symmetric35 => 35.,
+        }
+    }
+
+    pub(super) const fn is_symmetric_35(self) -> bool {
+        matches!(self, Self::Symmetric35)
+    }
+}
+
 struct Run {
     score: Score,
     rows: Vec<Row>,
 }
 
 impl Scenario {
-    fn run(self, mode: Mode, binary: Option<&str>, contact_model: bool) -> Run {
-        let mut rows = Vec::new();
-        let conditions = if self.holdout {
+    fn conditions(self, contact_model: bool, fixture: LimitFixture) -> Conditions {
+        let contact_model = if contact_model {
+            ContactModel::Tire
+        } else {
+            ContactModel::Legacy
+        };
+        if self.holdout {
             Conditions {
                 speed_m_s: 5.,
-                limit_a: 35.,
+                limit_a: fixture.external_limit(true),
                 jitter: true,
-                contact_model: if contact_model {
-                    ContactModel::Tire
-                } else {
-                    ContactModel::Legacy
-                },
+                contact_model,
+                limit_fixture: fixture,
                 ..Conditions::default()
             }
         } else {
             Conditions {
-                contact_model: if contact_model {
-                    ContactModel::Tire
-                } else {
-                    ContactModel::Legacy
-                },
+                limit_a: fixture.external_limit(false),
+                contact_model,
+                limit_fixture: fixture,
                 ..Conditions::default()
             }
-        };
+        }
+    }
+
+    fn run(
+        self,
+        mode: Mode,
+        binary: Option<&str>,
+        contact_model: bool,
+        fixture: LimitFixture,
+    ) -> Run {
+        let mut rows = Vec::new();
+        let conditions = self.conditions(contact_model, fixture);
         let score = trial_with_oracle::<2, 0>(
             self.case,
             self.profile,
@@ -347,15 +396,15 @@ impl Run {
     }
 }
 
-fn compare(s: Scenario, binary: Option<&str>, contact_model: bool) {
+fn compare(s: Scenario, binary: Option<&str>, contact_model: bool, fixture: LimitFixture) {
     let case = s.case;
     let key = format!(
         "{:?},{:?},{:?},{},{},{}",
         s.profile, case.maneuver, s.terrain, case.direction, case.mass, s.holdout
     );
-    let baseline = s.run(Mode::Ride, None, contact_model);
-    let reference = s.run(Mode::Refloat, None, contact_model);
-    let trail = s.run(Mode::Trail, None, contact_model);
+    let baseline = s.run(Mode::Ride, None, contact_model, fixture);
+    let reference = s.run(Mode::Refloat, None, contact_model, fixture);
+    let trail = s.run(Mode::Trail, None, contact_model, fixture);
     for (name, run) in [
         ("Keel", &baseline),
         ("RefloatLevel", &reference),
@@ -372,7 +421,7 @@ fn compare(s: Scenario, binary: Option<&str>, contact_model: bool) {
         }
     }
     let rolling_reference =
-        binary.map(|binary| s.run(Mode::RefloatRolling, Some(binary), contact_model));
+        binary.map(|binary| s.run(Mode::RefloatRolling, Some(binary), contact_model, fixture));
     if let Some(run) = &rolling_reference {
         if contact_model {
             println!(
@@ -386,7 +435,7 @@ fn compare(s: Scenario, binary: Option<&str>, contact_model: bool) {
     }
     let refloat_guard = rolling_reference.as_ref().unwrap_or(&reference);
     for variant in Variant::ALL {
-        let run = s.run(Mode::Support(variant), None, contact_model);
+        let run = s.run(Mode::Support(variant), None, contact_model, fixture);
         if contact_model {
             println!(
                 "{key},{variant:?},{},{},{},{}",
@@ -440,14 +489,14 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 pub(super) fn report(binary: Option<&str>) {
-    report_with_contact(binary, false);
+    report_with_contact(binary, false, LimitFixture::Original);
 }
 
-pub(super) fn report_contact(binary: &str) {
-    report_with_contact(Some(binary), true);
+pub(super) fn report_contact(binary: &str, fixture: LimitFixture) {
+    report_with_contact(Some(binary), true, fixture);
 }
 
-fn report_with_contact(binary: Option<&str>, contact_model: bool) {
+fn report_with_contact(binary: Option<&str>, contact_model: bool, fixture: LimitFixture) {
     let header = "policy,maneuver,terrain,direction,mass_kg,holdout,variant,status,peak_deg,constrained_ms,delta_speed_mps,rms_ankle_nm,onset_ms,peak_jerk_mps3,release_peak_deg,release_speed_drift_mps,release_impulse_ns,settle_ms,vs_keel,vs_refloat";
     if contact_model {
         println!(
@@ -457,6 +506,6 @@ fn report_with_contact(binary: Option<&str>, contact_model: bool) {
         println!("{header}");
     }
     for scenario in scenarios() {
-        compare(scenario, binary, contact_model);
+        compare(scenario, binary, contact_model, fixture);
     }
 }

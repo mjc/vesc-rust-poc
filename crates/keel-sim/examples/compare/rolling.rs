@@ -864,7 +864,7 @@ pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
         Some("--integral") => Controller::Integral,
         Some("--trail-feel") => Controller::TrailFeel(TrailFeel::new(TrailPreset::Trail)),
         Some("--trail-feel-default") => Controller::TrailFeel(TrailFeel::new(TrailPreset::Default)),
-        Some(binary) => Controller::Refloat(Oracle::new(binary)),
+        Some(binary) => Controller::Refloat(Oracle::new(binary, false)),
     };
     println!(
         "time_s,distance_m,speed_mps,pitch_deg,rider_deg,request_a,delivered_a,vertical_mps2,pads,atr_deg,torque_tilt_deg,ankle_nm,integral_a"
@@ -1323,9 +1323,13 @@ pub(super) struct Oracle {
 }
 
 impl Oracle {
-    pub(super) fn new(path: &str) -> Self {
+    pub(super) fn new(path: &str, symmetric_35: bool) -> Self {
         use std::process::{Command, Stdio};
-        let mut child = Command::new(path)
+        let mut command = Command::new(path);
+        if symmetric_35 {
+            command.arg("--symmetric-35");
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

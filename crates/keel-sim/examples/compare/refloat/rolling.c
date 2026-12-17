@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "data.h"
 #include "lib/utils.h"
 #include "pid_control.inc"
@@ -61,8 +62,17 @@ static void update(Data *d, float dt) {
     pid_control(d, dt);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     Data d = {0};
+    bool symmetric_35 = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--symmetric-35") == 0) {
+            symmetric_35 = true;
+        } else {
+            fprintf(stderr, "usage: rolling [--symmetric-35]\n");
+            return 2;
+        }
+    }
     d.float_conf = (RefloatConfig){
 #include "defaults.inc"
     };
@@ -78,6 +88,10 @@ int main(void) {
     d.motor.speed_constant = 1.0 / 0.62775;
     d.motor.current_max = 55;
     d.motor.current_min = 35;
+    if (symmetric_35) {
+        d.motor.current_max = 35;
+        d.motor.current_min = 35;
+    }
     d.motor.battery_current_max = 22;
     d.motor.battery_current_min = 6;
     motor_data_configure(&d.motor, d.float_conf.atr_filter, 500);

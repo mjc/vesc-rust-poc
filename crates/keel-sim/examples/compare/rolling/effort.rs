@@ -148,7 +148,7 @@ pub(super) fn effort_report(binary: Option<&str>) {
                             Controller::TrailFeel(super::TrailFeel::new(super::TrailPreset::Trail))
                         }
                         _ => match binary {
-                            Some(path) => Controller::Refloat(Oracle::new(path)),
+                            Some(path) => Controller::Refloat(Oracle::new(path, false)),
                             None => Controller::RefloatLevel(super::super::Refloat::new()),
                         },
                     };

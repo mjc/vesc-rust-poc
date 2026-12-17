@@ -1,4 +1,4 @@
-use super::super::ContactSample;
+use super::super::{CRUISE, ContactSample, LIMIT};
 use super::*;
 use crate::PlantState;
 
@@ -72,7 +72,7 @@ fn measured_effort_and_onset_are_observable_for_a_completed_acceleration() {
     };
     let metrics = Variant::ALL.map(|variant| {
         scenario
-            .run(Mode::Support(variant), None, false)
+            .run(Mode::Support(variant), None, false, LimitFixture::Original)
             .measure(case)
             .unwrap()
     });
@@ -106,6 +106,57 @@ fn upstream_option_covers_the_same_48_cases_including_reverse_and_crest_exits() 
             && matches!(scenario.terrain, Terrain::Crest)
             && scenario.case.direction.is_sign_negative()
     }));
+}
+
+#[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "fixture selection compares exact configured current-limit constants"
+)]
+fn matched_contact_limit_selects_35_amp_holdouts_and_preserves_the_60_amp_base() {
+    let holdout = Scenario {
+        case: Case {
+            mass: 97.,
+            direction: -1.,
+            ..Case::default()
+        },
+        profile: Profile::Original,
+        terrain: Terrain::Crest,
+        holdout: true,
+    };
+    let ordinary = Scenario {
+        holdout: false,
+        ..holdout
+    };
+
+    let holdout_conditions = holdout.conditions(true, LimitFixture::Matched55_35);
+    assert_eq!(holdout_conditions.limit_a, 35.);
+    assert_eq!(holdout_conditions.speed_m_s, 5.);
+    assert!(holdout_conditions.jitter);
+    assert_eq!(holdout_conditions.contact_model, ContactModel::Tire);
+    assert_eq!(holdout_conditions.limit_fixture, LimitFixture::Matched55_35);
+    assert_eq!(LimitFixture::Matched55_35.ride_limit(1., 10.), 55.);
+    assert_eq!(LimitFixture::Matched55_35.ride_limit(1., -10.), 35.);
+
+    let ordinary_conditions = ordinary.conditions(true, LimitFixture::Matched55_35);
+    assert_eq!(ordinary_conditions.limit_a, LIMIT);
+    assert_eq!(ordinary_conditions.speed_m_s, CRUISE);
+    assert!(!ordinary_conditions.jitter);
+    assert_eq!(ordinary_conditions.contact_model, ContactModel::Tire);
+    assert_eq!(
+        ordinary_conditions.limit_fixture,
+        LimitFixture::Matched55_35
+    );
+
+    let symmetric = ordinary.conditions(true, LimitFixture::Symmetric35);
+    assert_eq!(symmetric.limit_a, 35.);
+    assert_eq!(symmetric.limit_fixture, LimitFixture::Symmetric35);
+    assert_eq!(symmetric.limit_fixture.ride_limit(1., 10.), 35.);
+    assert_eq!(symmetric.limit_fixture.ride_limit(1., -10.), 35.);
+
+    let original = ordinary.conditions(true, LimitFixture::Original);
+    assert_eq!(original.limit_a, LIMIT);
+    assert_eq!(original.limit_fixture.ride_limit(1., 10.), LIMIT);
 }
 
 #[test]
@@ -175,9 +226,9 @@ fn contact_scenario_samples_contact_while_legacy_support_keeps_empty_contact_dat
         terrain: Terrain::Level,
         holdout: false,
     };
-    let legacy = scenario.run(Mode::Ride, None, false);
+    let legacy = scenario.run(Mode::Ride, None, false, LimitFixture::Original);
     assert!(legacy.rows.iter().all(|row| row.contact.is_none()));
-    let contact = scenario.run(Mode::Ride, None, true);
+    let contact = scenario.run(Mode::Ride, None, true, LimitFixture::Original);
     assert!(!contact.rows.is_empty());
     assert!(contact.rows.iter().all(|row| row.contact.is_some()));
     assert!(contact.score.final_contact.is_some());
@@ -198,7 +249,7 @@ fn crest_contact_restarts_and_continues_past_the_legacy_exit() {
         terrain: Terrain::Crest,
         holdout: false,
     };
-    let legacy = scenario.run(Mode::Ride, None, false);
+    let legacy = scenario.run(Mode::Ride, None, false, LimitFixture::Original);
     let (legacy_exit_tick, legacy_exit) = legacy
         .score
         .exit()
@@ -211,7 +262,7 @@ fn crest_contact_restarts_and_continues_past_the_legacy_exit() {
         "unexpected early crest exit: {legacy_exit:?}"
     );
 
-    let contact = scenario.run(Mode::Ride, None, true);
+    let contact = scenario.run(Mode::Ride, None, true, LimitFixture::Original);
     let last_tick = contact.rows.last().expect("contact crest trace").tick;
     assert!(last_tick > legacy_exit_tick);
     assert!(
