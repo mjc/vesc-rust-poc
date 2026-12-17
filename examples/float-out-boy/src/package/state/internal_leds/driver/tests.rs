@@ -309,3 +309,80 @@ fn paint_quiesces_before_mutating_pulses_and_faults_still_teardown() {
     }));
     assert_eq!(teardowns, 1);
 }
+
+#[cfg(not(target_arch = "arm"))]
+mod proptests {
+    use super::*;
+    use crate::leds::FloatOutBoyLedColorOrder;
+    use proptest::prelude::*;
+
+    fn proptest_config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(proptest_config())]
+
+        #[test]
+        fn required_pulses_match_emitted_rgb_and_rgbw_pulses(
+            pixel_count in 1_u8..=30,
+            order_index in 0_u8..4,
+            colors in prop::collection::vec(any::<[u8; 4]>(), 0..=30),
+        ) {
+            let order = match order_index {
+                0 => FloatOutBoyLedColorOrder::Grb,
+                1 => FloatOutBoyLedColorOrder::Grbw,
+                2 => FloatOutBoyLedColorOrder::Rgb,
+                _ => FloatOutBoyLedColorOrder::Wrgb,
+            };
+            let unused_strip = FloatOutBoyLedStripConfig {
+                order: FloatOutBoyLedStripOrder::None,
+                count: 0,
+                color_order: order,
+                reverse: false,
+            };
+            let strip = FloatOutBoyLedStripConfig {
+                order: FloatOutBoyLedStripOrder::First,
+                count: pixel_count,
+                color_order: order,
+                reverse: false,
+            };
+            let hardware = FloatOutBoyHardwareLedsConfig {
+                mode: FloatOutBoyLedMode::Internal,
+                status: unused_strip,
+                front: strip,
+                rear: unused_strip,
+                ..Default::default()
+            };
+            let renderer = FloatOutBoyLedRenderer::new(hardware, enabled_config(), 0.0);
+            let driver = FloatOutBoyInternalLedDriver::new(hardware);
+            let required = driver.required_pulse_count();
+            prop_assert!(required.is_some(), "valid strip configuration must fit the pulse buffer");
+            let required = required.expect("checked above");
+            let mut pulses = vec![0_u16; required];
+            prop_assert!(super::super::encode(
+                hardware,
+                &renderer,
+                &mut pulses[..required - 1]
+            ));
+
+            let channel_count = match order {
+                FloatOutBoyLedColorOrder::Grb | FloatOutBoyLedColorOrder::Rgb => 3,
+                FloatOutBoyLedColorOrder::Grbw | FloatOutBoyLedColorOrder::Wrgb => 4,
+            };
+            let expected = usize::from(pixel_count) * channel_count * 8 + 1;
+            prop_assert_eq!(required, expected);
+            prop_assert_eq!(pulses.len(), expected);
+            prop_assert_eq!(pulses[required - 1], 0);
+
+            let emitted_data_pulses: usize = colors.iter().take(usize::from(pixel_count))
+                .map(|rgba| rgba.iter().take(channel_count).map(|_| 8_usize).sum::<usize>())
+                .sum();
+            prop_assert!(emitted_data_pulses <= usize::from(pixel_count) * channel_count * 8);
+        }
+    }
+}

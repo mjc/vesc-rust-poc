@@ -69,13 +69,13 @@ impl LoopInput {
         &self,
         config: &LoopConfig,
         previous: MotorTorque,
-        alpha_1hz: f32,
+        alpha_1hz: super::EmaAlpha,
     ) -> MotorTorque {
         let branch = Branch::from_motor_current(self.motor_current);
         // C map: `main.c:921-922` subtracts brake tilt and raw pitch.
         let proportional = self.setpoint - self.brake_tilt_setpoint - self.raw_pitch;
         // C map: Refloat configures booster current as a 1 Hz EMA.
         let target = branch.target_torque(config, self.motor_erpm, proportional);
-        previous.lerp(target, alpha_1hz)
+        previous.lerp(target, alpha_1hz.as_ratio())
     }
 }

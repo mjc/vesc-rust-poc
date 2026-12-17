@@ -1,9 +1,10 @@
-use super::{FloatOutBoyAppDataCommand, FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
+use super::{FloatOutBoyBeeperAlert, FloatOutBoyPackageState};
 use crate::config::{
     FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyBalanceConfig as B, FloatOutBoyConfigEditor,
     FloatOutBoyConfigImage as C, FloatOutBoyFaultConfig as F, FloatOutBoyFilterConfig as H,
     FloatOutBoyMotorControlConfig as M, FloatOutBoyStartupConfig as S, reset_tune_defaults,
 };
+use crate::package::callbacks::TuneCommand;
 #[cfg(test)]
 use vescpkg_rs::{Angle, Current, MotorCurrent, PidScale, WireByte};
 use vescpkg_rs::{CustomConfigRawField, SystemInstant};
@@ -515,27 +516,6 @@ impl<T: Copy + PartialOrd> FullResRange<T> {
             value
         }
     }
-
-    #[cfg(test)]
-    fn handle(self, value: T, policy: RangeHandling) -> Option<T> {
-        match policy {
-            RangeHandling::Clamp => Some(self.clamp(value)),
-            RangeHandling::Reject => {
-                if value < self.min || value > self.max {
-                    None
-                } else {
-                    Some(value)
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy)]
-enum RangeHandling {
-    Clamp,
-    Reject,
 }
 
 #[derive(Clone, Copy)]
@@ -936,17 +916,16 @@ fn edit_booster_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload: &[u8]) -
 impl FloatOutBoyPackageState {
     pub(in crate::package) fn prepare_tune_config(
         config: &mut [u8; FLOAT_OUT_BOY_CONFIG_LEN],
-        command: FloatOutBoyAppDataCommand,
+        command: TuneCommand,
         payload: &[u8],
     ) -> Option<PreparedTuneCommit> {
-        if command == FloatOutBoyAppDataCommand::TuneDefaults {
-            reset_tune_defaults(config);
-            return Some(PreparedTuneCommit::Defaults);
-        }
-
-        let mut editor = FloatOutBoyConfigEditor::from_bytes(config);
         match command {
-            FloatOutBoyAppDataCommand::RuntimeTune => {
+            TuneCommand::Defaults => {
+                reset_tune_defaults(config);
+                Some(PreparedTuneCommit::Defaults)
+            }
+            TuneCommand::Runtime => {
+                let mut editor = FloatOutBoyConfigEditor::from_bytes(config);
                 edit_primary_runtime_tune(&mut editor, payload);
                 edit_torque_runtime_tune(&mut editor, payload);
                 edit_brake_runtime_tune(&mut editor, payload);
@@ -956,16 +935,18 @@ impl FloatOutBoyPackageState {
                     brake_tune: payload.get(16).is_some(),
                 })
             }
-            FloatOutBoyAppDataCommand::TuneTilt => {
+            TuneCommand::Tilt => {
+                let mut editor = FloatOutBoyConfigEditor::from_bytes(config);
                 edit_tilt_tune(&mut editor, payload).then_some(PreparedTuneCommit::Tilt)
             }
-            FloatOutBoyAppDataCommand::TuneOther => {
+            TuneCommand::Other => {
+                let mut editor = FloatOutBoyConfigEditor::from_bytes(config);
                 edit_other_tune(&mut editor, payload).then_some(PreparedTuneCommit::Other)
             }
-            FloatOutBoyAppDataCommand::Booster => {
+            TuneCommand::Booster => {
+                let mut editor = FloatOutBoyConfigEditor::from_bytes(config);
                 edit_booster_tune(&mut editor, payload).then_some(PreparedTuneCommit::Booster)
             }
-            _ => None,
         }
     }
 
@@ -976,7 +957,7 @@ impl FloatOutBoyPackageState {
         now: SystemInstant,
     ) {
         self.serialized_config.copy_from_bytes(config);
-        if matches!(commit, PreparedTuneCommit::Runtime { brake_tune: true }) {
+        if let PreparedTuneCommit::Runtime { brake_tune: true } = commit {
             self.alert_beeper(FloatOutBoyBeeperAlert::Long(1));
         }
         match commit {

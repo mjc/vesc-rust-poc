@@ -972,7 +972,8 @@ fn tune_defaults_resets_only_the_fields_named_by_float_out_boy() {
     changed[95] = 0x66;
     changed[105] = 0x77;
     changed[135] = 0x88;
-    changed[180] = 0x99;
+    let flipped_leds_on = 1 - defaults[180];
+    changed[180] = flipped_leds_on;
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     state.replace_serialized_config_for_test(
         &FloatOutBoyConfigImage::from_serialized(&changed).expect("valid test image"),
@@ -993,7 +994,7 @@ fn tune_defaults_resets_only_the_fields_named_by_float_out_boy() {
     assert_eq!(actual[95], 0x66);
     assert_eq!(actual[105], 0x77);
     assert_eq!(actual[135], 0x88);
-    assert_eq!(actual[180], 0x99);
+    assert_eq!(actual[180], flipped_leds_on);
     assert_eq!(state.tick_beeper(), None);
 }
 
@@ -1692,18 +1693,18 @@ fn storing_led_config_defers_internal_renderer_replacement_to_the_aux_thread() {
     let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
     let mut bytes = default_float_out_boy_config_bytes();
 
-    assert!(state.internal_leds.is_none());
+    assert!(!state.has_internal_led_runtime_for_test());
     bytes[232] = crate::leds::FloatOutBoyLedMode::Internal.id();
     assert!(state.store_serialized_config(&bytes));
-    assert!(state.internal_leds.is_none());
+    assert!(!state.has_internal_led_runtime_for_test());
     state.apply_pending_internal_led_refresh();
-    assert!(state.internal_leds.is_some());
+    assert!(state.has_internal_led_runtime_for_test());
 
     bytes[232] = crate::leds::FloatOutBoyLedMode::Off.id();
     assert!(state.store_serialized_config(&bytes));
-    assert!(state.internal_leds.is_some());
+    assert!(state.has_internal_led_runtime_for_test());
     state.apply_pending_internal_led_refresh();
-    assert!(state.internal_leds.is_none());
+    assert!(!state.has_internal_led_runtime_for_test());
 }
 
 #[test]
@@ -1716,11 +1717,11 @@ fn failed_internal_led_teardown_retains_runtime_for_retry() {
     state.apply_pending_internal_led_refresh();
 
     assert!(!state.destroy_internal_leds_with(|_| false));
-    assert!(state.internal_leds.is_some());
+    assert!(state.has_internal_led_runtime_for_test());
     assert!(!state.internal_leds_operational());
 
     assert!(state.destroy_internal_leds_with(|_| true));
-    assert!(state.internal_leds.is_none());
+    assert!(!state.has_internal_led_runtime_for_test());
 }
 
 #[test]
@@ -1735,7 +1736,7 @@ fn storing_internal_led_config_while_both_footpads_are_pressed_still_sets_up() {
 
     assert!(state.store_serialized_config(&bytes));
     state.apply_pending_internal_led_refresh();
-    assert!(state.internal_leds.is_some());
+    assert!(state.has_internal_led_runtime_for_test());
     assert!(state.internal_leds_operational());
 }
 
@@ -1749,7 +1750,7 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
 
     state.configure_loaded_config_on_main_thread();
 
-    assert!(state.internal_leds.is_none());
+    assert!(!state.has_internal_led_runtime_for_test());
 
     state.setup_loaded_led_hardware_after_threads(
         vescpkg_rs::AdcVoltage::new(vescpkg_rs::Voltage::from_volts(3.0)),
@@ -1760,13 +1761,65 @@ fn startup_sets_up_internal_leds_after_the_physical_footpad_sample_even_when_bot
         state.all_data_payloads().footpad().state(),
         crate::FloatOutBoyFootpadState::Both,
     );
-    assert!(state.internal_leds.is_none());
-    assert!(state.internal_led_refresh_pending);
+    assert!(!state.has_internal_led_runtime_for_test());
+    assert!(state.internal_led_refresh_pending_for_test());
 
     let mut tick = state.prepare_internal_led_tick(vescpkg_rs::SystemInstant::from_ticks(0));
     tick.run(&firmware.telemetry(), 0.0, |_| {});
     state.finish_internal_led_tick(tick);
 
-    assert!(state.internal_leds.is_some());
+    assert!(state.has_internal_led_runtime_for_test());
     assert!(state.internal_leds_operational());
+}
+
+#[cfg(not(target_arch = "arm"))]
+mod proptests {
+    use super::*;
+    use crate::config::FLOAT_OUT_BOY_CONFIG_LEN;
+    use proptest::prelude::*;
+    use vescpkg_rs::EepromWord;
+
+    fn proptest_config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(proptest_config())]
+
+        #[test]
+        fn valid_config_images_round_trip_through_eighty_eeprom_words(
+            beeper_enabled in any::<bool>(),
+            leds_on in any::<bool>(),
+        ) {
+            let mut config = FloatOutBoyConfigImage::defaults();
+            prop_assert!(config.editor().set(FloatOutBoyConfigImage::BEEPER_ENABLED_FIELD, beeper_enabled));
+            prop_assert!(config.editor().set(FloatOutBoyConfigImage::LEDS_ON_FIELD, leds_on));
+            let eeprom_bytes = float_out_boy_eeprom_image(&config);
+            prop_assert_eq!(eeprom_bytes.len(), 80 * EepromWord::BYTE_LEN);
+
+            let words: [EepromWord; 80] = core::array::from_fn(|index| {
+                let offset = index * EepromWord::BYTE_LEN;
+                EepromWord::from_le_bytes([
+                    eeprom_bytes[offset],
+                    eeprom_bytes[offset + 1],
+                    eeprom_bytes[offset + 2],
+                    eeprom_bytes[offset + 3],
+                ])
+            });
+            let mut decoded_eeprom = [0_u8; FLOAT_OUT_BOY_EEPROM_LEN];
+            for (index, word) in words.into_iter().enumerate() {
+                let offset = index * EepromWord::BYTE_LEN;
+                decoded_eeprom[offset..offset + EepromWord::BYTE_LEN]
+                    .copy_from_slice(&word.to_le_bytes());
+            }
+
+            prop_assert_eq!(float_out_boy_config_from_eeprom(&decoded_eeprom), Some(config));
+            prop_assert_eq!(&decoded_eeprom[..FLOAT_OUT_BOY_CONFIG_LEN], config.as_bytes());
+            prop_assert!(decoded_eeprom[FLOAT_OUT_BOY_CONFIG_LEN..].iter().all(|byte| *byte == 0));
+        }
+    }
 }

@@ -30,3 +30,6 @@ vescpkg-build-support = { path = "../../crates/vescpkg-build-support" }
 
 [dev-dependencies]
 vescpkg-rs = { path = "../../crates/vescpkg-rs", default-features = false, features = ["global-allocator", "in-place-init", "math", "macros", "panic-never", "test-support"] }
+
+[target.'cfg(not(target_arch = "arm"))'.dev-dependencies]
+proptest.workspace = true

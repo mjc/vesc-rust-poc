@@ -685,7 +685,7 @@ fn footpad_and_status_progress_pixels_match_refloat() {
 
     let mut battery = super::FloatOutBoyLedStripFrame::new(config);
     battery.render_status_progress(
-        0.45,
+        Ratio::from_ratio_const(0.45),
         super::FloatOutBoyStatusProgress::Battery,
         Ratio::from_ratio_const(0.4),
         false,
@@ -703,7 +703,13 @@ fn footpad_and_status_progress_pixels_match_refloat() {
     );
 
     let mut low_battery = super::FloatOutBoyLedStripFrame::new(config);
-    low_battery.render_battery_status(0.1, Ratio::ZERO, false, 0.0, overlay);
+    low_battery.render_battery_status(
+        Ratio::from_ratio_const(0.1),
+        Ratio::ZERO,
+        false,
+        super::RenderTimeSeconds::finite_or_zero(0.0),
+        overlay,
+    );
     assert_eq!(
         channels(&low_battery),
         [
@@ -717,7 +723,7 @@ fn footpad_and_status_progress_pixels_match_refloat() {
 
     let mut duty_reversed = super::FloatOutBoyLedStripFrame::new(config);
     duty_reversed.render_status_progress(
-        0.8,
+        Ratio::from_ratio_const(0.8),
         super::FloatOutBoyStatusProgress::Duty,
         Ratio::from_ratio_const(0.4),
         true,
@@ -762,7 +768,13 @@ fn current_saturation_progress_pixels_match_refloat() {
         ),
     ] {
         let mut frame = super::FloatOutBoyLedStripFrame::new(config);
-        frame.render_status_progress(value, kind, Ratio::from_ratio_const(0.0), false, overlay);
+        frame.render_status_progress(
+            Ratio::from_ratio_const(value),
+            kind,
+            Ratio::from_ratio_const(0.0),
+            false,
+            overlay,
+        );
         assert_eq!(first(&frame), expected);
     }
 }
@@ -1350,8 +1362,8 @@ fn first_ready_resets_animation_and_idle_epochs_like_refloat() {
 
     assert_eq!(
         (
-            renderer.animation_start,
-            renderer.status_dynamics.idle_time,
+            renderer.animation_start.as_seconds(),
+            renderer.status_dynamics.idle_time.as_seconds(),
             renderer.status_dynamics.idle_blend.as_ratio(),
         ),
         (100.25, 100.25, 0.0)
@@ -1717,7 +1729,13 @@ fn battery_status_colors_low_bar_red_up_to_configured_red_bar_percentage() {
 
     let mut low = super::FloatOutBoyLedStripFrame::new(config);
     // 20% battery on 10 LEDs -> ceil(2.0) = 2 <= red_count(2) -> RED_BAR_COLOR (0xff, 0x38, 0x28).
-    low.render_battery_status(0.20, Ratio::from_ratio_const(0.20), false, 0.0, overlay);
+    low.render_battery_status(
+        Ratio::from_ratio_const(0.20),
+        Ratio::from_ratio_const(0.20),
+        false,
+        super::RenderTimeSeconds::finite_or_zero(0.0),
+        overlay,
+    );
     assert_eq!(
         low.pixels[0],
         super::FloatOutBoyLedPixel::rgb(0xff, 0x38, 0x28)
@@ -1725,7 +1743,13 @@ fn battery_status_colors_low_bar_red_up_to_configured_red_bar_percentage() {
 
     let mut normal = super::FloatOutBoyLedStripFrame::new(config);
     // 30% battery on 10 LEDs -> ceil(3.0) = 3 > red_count(2) -> grey battery color (0x90, 0x90, 0x90).
-    normal.render_battery_status(0.30, Ratio::from_ratio_const(0.20), false, 0.0, overlay);
+    normal.render_battery_status(
+        Ratio::from_ratio_const(0.30),
+        Ratio::from_ratio_const(0.20),
+        false,
+        super::RenderTimeSeconds::finite_or_zero(0.0),
+        overlay,
+    );
     assert_eq!(
         normal.pixels[0],
         super::FloatOutBoyLedPixel::rgb(0x90, 0x90, 0x90)
@@ -1828,4 +1852,373 @@ fn headlights_midflight_cancel_and_paused_direction_transition_keep_blended_fram
         renderer.front.pixels[0], mid_dir_pixel,
         "paused mid-split direction transition must stay blended instead of snapping"
     );
+}
+
+#[cfg(not(target_arch = "arm"))]
+mod proptests {
+    use proptest::prelude::{
+        Just, ProptestConfig, Strategy, any, prop_assert, prop_assert_eq, prop_oneof, proptest,
+    };
+    use vescpkg_rs::Ratio;
+
+    use super::super::{
+        FloatOutBoyHardwareLedsConfig, FloatOutBoyLedAnimationMode, FloatOutBoyLedBarConfig,
+        FloatOutBoyLedColor, FloatOutBoyLedColorOrder, FloatOutBoyLedMode, FloatOutBoyLedPin,
+        FloatOutBoyLedPinConfig, FloatOutBoyLedRenderer, FloatOutBoyLedStripConfig,
+        FloatOutBoyLedStripFrame, FloatOutBoyLedStripOrder, FloatOutBoyLedTransition,
+        FloatOutBoyLedTravelDirection, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
+        FloatOutBoyLiftedLedsConfig, FloatOutBoyStatusBarConfig, MAX_LED_STRIP_PIXELS,
+        MAX_LED_STRIP_PIXELS_U8, map_strip_index,
+    };
+
+    fn arb_led_mode() -> impl Strategy<Value = FloatOutBoyLedMode> {
+        (0_u8..=3)
+            .prop_map(|id| FloatOutBoyLedMode::try_from(id).unwrap_or(FloatOutBoyLedMode::Off))
+    }
+
+    fn arb_strip_order() -> impl Strategy<Value = FloatOutBoyLedStripOrder> {
+        (0_u8..=3).prop_map(|id| {
+            FloatOutBoyLedStripOrder::try_from(id).unwrap_or(FloatOutBoyLedStripOrder::None)
+        })
+    }
+
+    fn arb_color_order() -> impl Strategy<Value = FloatOutBoyLedColorOrder> {
+        (0_u8..=3).prop_map(|id| {
+            FloatOutBoyLedColorOrder::try_from(id).unwrap_or(FloatOutBoyLedColorOrder::Grb)
+        })
+    }
+
+    fn arb_color() -> impl Strategy<Value = FloatOutBoyLedColor> {
+        (0_u8..=31)
+            .prop_map(|id| FloatOutBoyLedColor::try_from(id).unwrap_or(FloatOutBoyLedColor::Black))
+    }
+
+    fn arb_animation_mode() -> impl Strategy<Value = FloatOutBoyLedAnimationMode> {
+        (0_u8..=8).prop_map(|id| {
+            FloatOutBoyLedAnimationMode::try_from(id).unwrap_or(FloatOutBoyLedAnimationMode::Solid)
+        })
+    }
+
+    fn arb_transition() -> impl Strategy<Value = FloatOutBoyLedTransition> {
+        (0_u8..=3).prop_map(|id| {
+            FloatOutBoyLedTransition::try_from(id).unwrap_or(FloatOutBoyLedTransition::Fade)
+        })
+    }
+
+    fn arb_run_state() -> impl Strategy<Value = crate::FloatOutBoyRunState> {
+        prop_oneof![
+            Just(crate::FloatOutBoyRunState::Disabled),
+            Just(crate::FloatOutBoyRunState::Startup),
+            Just(crate::FloatOutBoyRunState::Ready),
+            Just(crate::FloatOutBoyRunState::Running),
+        ]
+    }
+
+    fn arb_package_mode() -> impl Strategy<Value = crate::FloatOutBoyMode> {
+        prop_oneof![
+            Just(crate::FloatOutBoyMode::Normal),
+            Just(crate::FloatOutBoyMode::HandTest),
+            Just(crate::FloatOutBoyMode::Flywheel),
+        ]
+    }
+
+    fn arb_footpad_state() -> impl Strategy<Value = crate::FloatOutBoyFootpadState> {
+        prop_oneof![
+            Just(crate::FloatOutBoyFootpadState::None),
+            Just(crate::FloatOutBoyFootpadState::Left),
+            Just(crate::FloatOutBoyFootpadState::Right),
+            Just(crate::FloatOutBoyFootpadState::Both),
+        ]
+    }
+
+    fn arb_travel_direction() -> impl Strategy<Value = FloatOutBoyLedTravelDirection> {
+        prop_oneof![
+            Just(FloatOutBoyLedTravelDirection::Normal),
+            Just(FloatOutBoyLedTravelDirection::Reversed),
+        ]
+    }
+
+    fn arb_strip_config() -> impl Strategy<Value = FloatOutBoyLedStripConfig> {
+        (
+            arb_strip_order(),
+            any::<u8>(),
+            arb_color_order(),
+            any::<bool>(),
+        )
+            .prop_map(
+                |(order, count, color_order, reverse)| FloatOutBoyLedStripConfig {
+                    order,
+                    count,
+                    color_order,
+                    reverse,
+                },
+            )
+    }
+
+    fn arb_bar_config() -> impl Strategy<Value = FloatOutBoyLedBarConfig> {
+        (
+            any::<f32>(),
+            arb_color(),
+            arb_color(),
+            arb_animation_mode(),
+            any::<f32>(),
+        )
+            .prop_map(
+                |(brightness, primary_color, secondary_color, animation_mode, animation_speed)| {
+                    FloatOutBoyLedBarConfig {
+                        brightness: Ratio::clamped(brightness),
+                        primary_color,
+                        secondary_color,
+                        animation_mode,
+                        animation_speed,
+                    }
+                },
+            )
+    }
+
+    fn arb_leds_config() -> impl Strategy<Value = FloatOutBoyLedsConfig> {
+        (
+            (
+                any::<bool>(),
+                any::<bool>(),
+                arb_transition(),
+                arb_transition(),
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            (
+                arb_bar_config(),
+                arb_bar_config(),
+                arb_bar_config(),
+                arb_bar_config(),
+                arb_bar_config(),
+            ),
+            (
+                any::<u16>(),
+                any::<f32>(),
+                any::<f32>(),
+                any::<bool>(),
+                any::<f32>(),
+                any::<f32>(),
+            ),
+        )
+            .prop_map(|(flags, bars, status)| FloatOutBoyLedsConfig {
+                on: flags.0,
+                headlights_on: flags.1,
+                headlights_transition: flags.2,
+                direction_transition: flags.3,
+                lifted: FloatOutBoyLiftedLedsConfig {
+                    lights_off: flags.4,
+                    status_on_front: flags.5,
+                },
+                front: bars.0,
+                rear: bars.1,
+                headlights: bars.2,
+                taillights: bars.3,
+                status: FloatOutBoyStatusBarConfig {
+                    idle_timeout: status.0,
+                    duty_threshold: Ratio::clamped(status.1),
+                    red_bar_percentage: Ratio::clamped(status.2),
+                    show_sensors_while_running: status.3,
+                    brightness_headlights_on: Ratio::clamped(status.4),
+                    brightness_headlights_off: Ratio::clamped(status.5),
+                },
+                status_idle: bars.4,
+            })
+    }
+
+    fn arb_hardware_config() -> impl Strategy<Value = FloatOutBoyHardwareLedsConfig> {
+        (
+            arb_led_mode(),
+            arb_strip_config(),
+            arb_strip_config(),
+            arb_strip_config(),
+        )
+            .prop_map(
+                |(mode, status, front, rear)| FloatOutBoyHardwareLedsConfig {
+                    mode,
+                    pin: FloatOutBoyLedPin::B7,
+                    pin_config: FloatOutBoyLedPinConfig::PullupTo5v,
+                    status,
+                    front,
+                    rear,
+                },
+            )
+    }
+
+    fn arb_led_update() -> impl Strategy<Value = FloatOutBoyLedUpdate> {
+        (
+            (
+                arb_run_state(),
+                arb_package_mode(),
+                arb_travel_direction(),
+                arb_footpad_state(),
+                any::<bool>(),
+            ),
+            (
+                any::<f32>(),
+                any::<f32>(),
+                any::<f32>(),
+                any::<f32>(),
+                any::<f32>(),
+                any::<f32>(),
+            ),
+        )
+            .prop_map(|(discrete, telemetry)| FloatOutBoyLedUpdate {
+                run_state: discrete.0,
+                mode: discrete.1,
+                travel_direction: discrete.2,
+                footpad: discrete.3,
+                pitch_degrees: telemetry.0,
+                distance: telemetry.1,
+                battery_level: telemetry.2,
+                duty_cycle: telemetry.3,
+                motor_current_saturation: telemetry.4,
+                battery_current_saturation: telemetry.5,
+                moving: discrete.4,
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn map_strip_index_is_involution_and_strip_frame_clamps_pixel_count(
+            len in 1_usize..=MAX_LED_STRIP_PIXELS,
+            raw_index in 0_usize..MAX_LED_STRIP_PIXELS,
+            reverse in any::<bool>(),
+            strip_cfg in arb_strip_config(),
+        ) {
+            let index = raw_index % len;
+            let mapped = map_strip_index(index, len, reverse);
+            prop_assert!(
+                mapped < len,
+                "mapped index {mapped} must stay inside strip length {len}"
+            );
+            prop_assert_eq!(
+                map_strip_index(mapped, len, reverse),
+                index,
+                "map_strip_index must be an involution"
+            );
+
+            let mut frame = FloatOutBoyLedStripFrame::new(strip_cfg);
+            let clamped = usize::from(strip_cfg.count.min(MAX_LED_STRIP_PIXELS_U8));
+            prop_assert_eq!(
+                frame.pixel_count().as_usize(),
+                clamped,
+                "pixel_count must clamp raw strip count to MAX_LED_STRIP_PIXELS"
+            );
+            prop_assert!(
+                frame.pixel_count().as_usize() <= MAX_LED_STRIP_PIXELS,
+                "strip pixel count exceeded MAX_LED_STRIP_PIXELS"
+            );
+            prop_assert!(
+                frame.pixels_mut().len() <= MAX_LED_STRIP_PIXELS,
+                "mutable pixel slice exceeded MAX_LED_STRIP_PIXELS"
+            );
+            prop_assert!(
+                frame.physical_pixel(clamped).is_none(),
+                "physical_pixel at effective end {clamped} must be None"
+            );
+            prop_assert!(
+                frame.physical_pixel(MAX_LED_STRIP_PIXELS).is_none(),
+                "physical_pixel at MAX_LED_STRIP_PIXELS must be None"
+            );
+        }
+
+        #[test]
+        fn renderer_handles_arbitrary_strips_modes_and_float_telemetry_within_bounds(
+            hardware in arb_hardware_config(),
+            config in arb_leds_config(),
+            first_update in arb_led_update(),
+            second_update in arb_led_update(),
+            confirm_time in any::<f32>(),
+            first_time in any::<f32>(),
+            second_time in any::<f32>(),
+            trigger_confirm in any::<bool>(),
+        ) {
+            let mut renderer = FloatOutBoyLedRenderer::new(
+                hardware,
+                config,
+                first_update.distance,
+            );
+            if trigger_confirm {
+                renderer.start_confirmation(confirm_time);
+            }
+            let _ = renderer.update(config, first_update, first_time);
+            let _ = renderer.update(config, second_update, second_time);
+
+            for (name, frame, strip_cfg) in [
+                ("status", &mut renderer.status, hardware.status),
+                ("front", &mut renderer.front, hardware.front),
+                ("rear", &mut renderer.rear, hardware.rear),
+            ] {
+                let len = frame.pixel_count().as_usize();
+                prop_assert!(
+                    len <= MAX_LED_STRIP_PIXELS,
+                    "{name} strip emitted {len} > MAX_LED_STRIP_PIXELS"
+                );
+                prop_assert!(
+                    frame.pixels_mut().len() <= MAX_LED_STRIP_PIXELS,
+                    "{name} pixel buffer exceeded MAX_LED_STRIP_PIXELS"
+                );
+                prop_assert!(
+                    frame.physical_pixel(MAX_LED_STRIP_PIXELS).is_none(),
+                    "{name} strip must not expose pixels beyond MAX_LED_STRIP_PIXELS"
+                );
+                for idx in 0..len {
+                    let pixel = frame.physical_pixel(idx);
+                    prop_assert!(
+                        pixel.is_some(),
+                        "{name} strip missing pixel {idx} within length {len}"
+                    );
+                    if let Some(px) = pixel {
+                        let (_, channel_len) = px.physical_channels(strip_cfg.color_order);
+                        prop_assert!(
+                            (3..=4).contains(&channel_len),
+                            "physical channel width must be 3 or 4, got {channel_len}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn strip_frame_direct_animations_and_transitions_stay_within_bounds(
+            strip_cfg in arb_strip_config(),
+            from_bar in arb_bar_config(),
+            to_bar in arb_bar_config(),
+            transition in arb_transition(),
+            seed in any::<u32>(),
+            fade_scalar in any::<f32>(),
+            time in any::<f32>(),
+            progress in any::<f32>(),
+        ) {
+            let mut frame = FloatOutBoyLedStripFrame::new(strip_cfg);
+            let fade = Ratio::clamped(fade_scalar);
+
+            frame.render_bar(from_bar, fade, time);
+            frame.render_transition(transition, progress, seed, from_bar, to_bar, fade);
+            frame.render_disabled(fade, time);
+            frame.render_confirmation(fade, progress);
+
+            let len = frame.pixel_count().as_usize();
+            prop_assert!(
+                len <= MAX_LED_STRIP_PIXELS,
+                "direct strip render emitted {len} > MAX_LED_STRIP_PIXELS"
+            );
+            prop_assert!(
+                frame.pixels_mut().len() <= MAX_LED_STRIP_PIXELS,
+                "direct strip buffer exceeded MAX_LED_STRIP_PIXELS"
+            );
+            prop_assert!(
+                frame.physical_pixel(MAX_LED_STRIP_PIXELS).is_none(),
+                "direct strip render must return None at MAX_LED_STRIP_PIXELS"
+            );
+        }
+    }
 }

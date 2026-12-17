@@ -1,5 +1,6 @@
 //! Current Float Out Boy realtime command `31` capture.
 
+use std::fmt;
 use std::io::Write;
 use std::path::Path;
 use std::thread;
@@ -12,6 +13,32 @@ use vescpkg_client::{
 
 const REALTIME_REQUEST: [u8; 2] = [101, 31];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Error returned when a device reply does not match Float Out Boy realtime command `31`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealtimeReplyError {
+    received_prefix: Vec<u8>,
+}
+
+impl RealtimeReplyError {
+    /// Return the leading bytes received from the device.
+    #[must_use]
+    pub fn received_prefix(&self) -> &[u8] {
+        &self.received_prefix
+    }
+}
+
+impl fmt::Display for RealtimeReplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unsupported Float Out Boy realtime response (expected command 31, received {:02x?})",
+            self.received_prefix
+        )
+    }
+}
+
+impl std::error::Error for RealtimeReplyError {}
 
 /// One host timestamped realtime response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,17 +76,21 @@ impl Report {
 ///
 /// `target` accepts a typed [`vescpkg_client::DeviceTarget`] or a legacy
 /// [`LoopbackTarget`].
-pub fn capture<T>(target: T, sample_count: usize, interval: Duration) -> Result<Report, String>
+pub fn capture<T>(
+    target: T,
+    sample_count: usize,
+    interval: Duration,
+) -> Result<Report, crate::FobError>
 where
     T: Into<LoopbackTarget>,
 {
     if sample_count == 0 {
-        return Err("sample count must be greater than zero".to_owned());
+        return Err(crate::FobError::invalid_input(
+            "sample count must be greater than zero",
+        ));
     }
-    let mut session = open_vesc_session(target).map_err(|error| error.to_string())?;
-    let firmware = session
-        .firmware_version()
-        .map_err(|error| error.to_string())?;
+    let mut session = open_vesc_session(target)?;
+    let firmware = session.firmware_version()?;
     let started = Instant::now();
     let mut samples = Vec::with_capacity(sample_count);
     for index in 0..sample_count {
@@ -72,24 +103,29 @@ where
             thread::sleep(interval);
         }
     }
-    session.disconnect().map_err(|error| error.to_string())?;
+    session.disconnect()?;
     Ok(Report { firmware, samples })
 }
 
-fn request_realtime(session: &mut VescSession) -> Result<Vec<u8>, String> {
-    match session.app_data_exchange_with(&REALTIME_REQUEST, REQUEST_TIMEOUT, |reply| {
-        if reply.starts_with(&REALTIME_REQUEST) {
-            AppDataReply::Match(reply.to_vec())
-        } else {
-            AppDataReply::Reject(format!(
-                "unsupported Float Out Boy realtime response (expected command 31, received {:02x?})",
-                reply.get(..2).unwrap_or(reply)
-            ))
-        }
-    }) {
+fn request_realtime(session: &mut VescSession) -> Result<Vec<u8>, crate::FobError> {
+    match session.app_data_exchange_with(
+        &REALTIME_REQUEST,
+        REQUEST_TIMEOUT,
+        classify_realtime_reply,
+    ) {
         Ok(response) => Ok(response),
-        Err(AppDataExchangeError::Client(error)) => Err(error.to_string()),
-        Err(AppDataExchangeError::Rejected(reason)) => Err(reason),
+        Err(AppDataExchangeError::Client(error)) => Err(crate::FobError::Client(error)),
+        Err(AppDataExchangeError::Rejected(error)) => Err(crate::FobError::RealtimeReply(error)),
+    }
+}
+
+fn classify_realtime_reply(reply: &[u8]) -> AppDataReply<Vec<u8>, RealtimeReplyError> {
+    if reply.starts_with(&REALTIME_REQUEST) {
+        AppDataReply::Match(reply.to_vec())
+    } else {
+        AppDataReply::Reject(RealtimeReplyError {
+            received_prefix: reply.get(..2).unwrap_or(reply).to_vec(),
+        })
     }
 }
 
@@ -98,56 +134,61 @@ fn request_realtime(session: &mut VescSession) -> Result<Vec<u8>, String> {
 /// # Errors
 ///
 /// Returns an error when the destination cannot be written.
-pub fn write_csv(output_path: Option<&Path>, report: &Report) -> Result<(), String> {
+pub fn write_csv(output_path: Option<&Path>, report: &Report) -> Result<(), crate::FobError> {
     let mut output: Box<dyn Write> = if let Some(path) = output_path {
         Box::new(std::io::BufWriter::new(
-            std::fs::File::create(path)
-                .map_err(|error| format!("failed to create {}: {error}", path.display()))?,
+            std::fs::File::create(path).map_err(|error| {
+                crate::FobError::io(format!("failed to create {}", path.display()), error)
+            })?,
         ))
     } else {
         Box::new(std::io::BufWriter::new(std::io::stdout().lock()))
     };
     writeln!(output, "host_elapsed_ms,response_len,response_hex")
-        .map_err(|error| format!("failed to write CSV header: {error}"))?;
+        .map_err(|error| crate::FobError::io("failed to write CSV header", error))?;
     for sample in report.samples() {
-        let mut hex = String::with_capacity(sample.response.len().saturating_mul(2));
-        for byte in &sample.response {
-            use std::fmt::Write as _;
-            write!(hex, "{byte:02x}").map_err(|error| error.to_string())?;
-        }
-        writeln!(
+        write!(
             output,
-            "{},{},{}",
+            "{},{},",
             sample.elapsed.as_millis(),
-            sample.response.len(),
-            hex
+            sample.response.len()
         )
-        .map_err(|error| format!("failed to write CSV sample: {error}"))?;
+        .map_err(|error| crate::FobError::io("failed to write CSV sample", error))?;
+        for byte in &sample.response {
+            write!(output, "{byte:02x}")
+                .map_err(|error| crate::FobError::io("failed to write CSV sample", error))?;
+        }
+        writeln!(output)
+            .map_err(|error| crate::FobError::io("failed to write CSV sample", error))?;
     }
     output
         .flush()
-        .map_err(|error| format!("failed to flush CSV: {error}"))
+        .map_err(|error| crate::FobError::io("failed to flush CSV", error))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{REALTIME_REQUEST, request_realtime};
-    use vescpkg_client::{AppDataExchangeError, AppDataReply};
+    use super::{REALTIME_REQUEST, RealtimeReplyError, classify_realtime_reply};
+    use vescpkg_client::AppDataReply;
 
     #[test]
     fn realtime_response_requires_package_and_command_before_acceptance() {
         assert!(REALTIME_REQUEST == [101, 31]);
-        let classify = |reply: &[u8]| {
-            if reply.starts_with(&REALTIME_REQUEST) {
-                AppDataReply::<Vec<u8>, String>::Match(reply.to_vec())
-            } else {
-                AppDataReply::Reject("unsupported protocol".to_owned())
-            }
-        };
-        assert!(matches!(classify(&[101, 31, 4]), AppDataReply::Match(_)));
-        assert!(matches!(classify(&[101, 46]), AppDataReply::Reject(_)));
-        assert!(matches!(classify(&[101]), AppDataReply::Reject(_)));
-        let _ = request_realtime;
-        let _: Option<AppDataExchangeError<String>> = None;
+        assert!(matches!(
+            classify_realtime_reply(&[101, 31, 4]),
+            AppDataReply::Match(_)
+        ));
+        assert_eq!(
+            classify_realtime_reply(&[101, 46]),
+            AppDataReply::Reject(RealtimeReplyError {
+                received_prefix: vec![101, 46],
+            })
+        );
+        assert_eq!(
+            classify_realtime_reply(&[101]),
+            AppDataReply::Reject(RealtimeReplyError {
+                received_prefix: vec![101],
+            })
+        );
     }
 }

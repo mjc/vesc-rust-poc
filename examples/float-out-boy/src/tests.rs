@@ -1,5 +1,8 @@
 mod package_author;
 
+#[cfg(not(target_arch = "arm"))]
+mod proptest_fob;
+
 #[test]
 fn float_assertions_handle_non_finite_values_without_nan_arithmetic() {
     assert_f32_eq!(f32::INFINITY, f32::INFINITY);

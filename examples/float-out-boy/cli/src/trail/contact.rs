@@ -48,6 +48,98 @@ const EPISODE_GE_80MS_S: f32 = 0.080;
 const AHRS_HOLD_RELEASE_DWELL_S: f32 = 0.100;
 const POST_TIMEOUT_REACQUIRE_DWELL_S: f32 = 0.200;
 
+/// Validated smoothly held travel direction factor in `[-1.0, 1.0]`.
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
+pub struct HeldDirection(f32);
+
+impl HeldDirection {
+    /// Neutral zero held direction (`0.0`).
+    pub const ZERO: Self = Self(0.0);
+    /// Full forward held direction (`+1.0`).
+    pub const FORWARD: Self = Self(1.0);
+    /// Full reverse held direction (`-1.0`).
+    pub const REVERSE: Self = Self(-1.0);
+
+    /// Construct a validated held direction factor in `[-1.0, 1.0]`.
+    #[must_use]
+    pub const fn try_new(value: f32) -> Option<Self> {
+        if value.is_finite() && value >= -1.0 && value <= 1.0 {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// Clamp any finite value to `[-1.0, 1.0]`, falling back to `0.0` on non-finite inputs.
+    #[must_use]
+    pub const fn clamped(value: f32) -> Self {
+        if !value.is_finite() {
+            Self::ZERO
+        } else if value < -1.0 {
+            Self(-1.0)
+        } else if value > 1.0 {
+            Self(1.0)
+        } else {
+            Self(value)
+        }
+    }
+
+    /// Return the scalar factor in `[-1.0, 1.0]`.
+    #[must_use]
+    pub const fn as_f32(self) -> f32 {
+        self.0
+    }
+
+    /// True when magnitude is at least `0.5` and sign opposes `i_q_amps`.
+    #[must_use]
+    pub const fn is_confident_opposite(self, i_q_amps: f32) -> bool {
+        (self.0 >= 0.5 || self.0 <= -0.5) && self.0 * i_q_amps < 0.0
+    }
+}
+
+/// Bounded apparent-mass ratio `|a_motor_f| / (s_q * a_wheel_f)` in `[0.0, 10.0]`.
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
+pub struct ApparentMassRatio(f32);
+
+impl ApparentMassRatio {
+    /// Minimum valid apparent-mass ratio (`0.0`).
+    pub const MIN: f32 = 0.0;
+    /// Maximum valid apparent-mass ratio (`10.0`).
+    pub const MAX: f32 = 10.0;
+
+    /// Construct a validated apparent-mass ratio in `[0.0, 10.0]`.
+    #[must_use]
+    pub const fn try_new(value: f32) -> Option<Self> {
+        if value.is_finite() && value >= Self::MIN && value <= Self::MAX {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// Clamp any finite value into `[0.0, 10.0]`, returning `None` for non-finite inputs.
+    #[must_use]
+    pub const fn clamped_finite(value: f32) -> Option<Self> {
+        if !value.is_finite() {
+            None
+        } else if value < Self::MIN {
+            Some(Self(Self::MIN))
+        } else if value > Self::MAX {
+            Some(Self(Self::MAX))
+        } else {
+            Some(Self(value))
+        }
+    }
+
+    /// Return the scalar ratio in `[0.0, 10.0]`.
+    #[must_use]
+    pub const fn as_ratio(self) -> f32 {
+        self.0
+    }
+}
+
 /// Per-tick typed physical inputs supplied to [`TrailContactObserver::step`].
 #[expect(
     clippy::struct_excessive_bools,
@@ -90,7 +182,7 @@ pub struct ContactInput {
     /// Sustained terrain load `r_slow` (`m/s^2`).
     pub r_slow: Acceleration,
     /// Observer smoothly held direction factor in `[-1.0, 1.0]`.
-    pub held_dir: f32,
+    pub held_dir: HeldDirection,
     /// True when an AHRS timeout/hold condition requires 200 ms clean dwell before reacquire.
     pub any_ahrs_timed_out: bool,
 }
@@ -129,7 +221,7 @@ pub struct ContactOutput {
     /// Motor-vs-IMU obstacle admittance excess above rolling baseline (`m/s^2`).
     pub admittance_excess: Acceleration,
     /// Ratio `|a_motor_f| / (s_q * a_wheel_f)` during aligned positive acceleration.
-    pub apparent_mass_ratio: Option<f32>,
+    pub apparent_mass_ratio: Option<ApparentMassRatio>,
     /// Combined trust weight in `[0.0, 1.0]` for kinematics-aided AHRS.
     pub kinematics_aid_trust: Ratio,
 }
@@ -158,6 +250,22 @@ pub(super) enum RBaseState {
         value: Acceleration,
         age_s: f32,
     },
+}
+
+impl RBaseState {
+    const fn baseline_value(self) -> Option<Acceleration> {
+        match self {
+            Self::Valid { value, .. } => Some(value),
+            Self::Unset => None,
+        }
+    }
+
+    fn is_fresh(self, max_age_s: f32) -> bool {
+        match self {
+            Self::Valid { age_s, .. } => age_s <= max_age_s,
+            Self::Unset => false,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -199,7 +307,7 @@ struct ChannelBStep {
     runaway_spin: bool,
     e_spin_f: Acceleration,
     r_slip_m: Acceleration,
-    apparent_mass_ratio: Option<f32>,
+    apparent_mass_ratio: Option<ApparentMassRatio>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -335,7 +443,7 @@ impl TrailContactObserver {
                 i_q,
                 a_motor_raw,
                 r_slow_mps2,
-                input.held_dir,
+                input.held_dir.as_f32(),
                 wheel_r_m,
             ])
             && dt_s >= 1.0e-5
@@ -444,7 +552,7 @@ impl TrailContactObserver {
         let opposing_braking = (i_q_amps.abs() >= MIN_IQ_ACTIVE_A)
             && ((v_abs_mps >= DIR_HYST_SLOW_SPEED_M_S && v_board_mps * i_q_amps < 0.0)
                 || (v_abs_mps < DIR_HYST_FAST_SPEED_M_S
-                    && ((input.held_dir.abs() >= 0.5 && input.held_dir * i_q_amps < 0.0)
+                    && (input.held_dir.is_confident_opposite(i_q_amps)
                         || (d.sign() * i_q_amps < 0.0))));
         let motoring_aligned = (i_q_amps.abs() >= MIN_IQ_ACTIVE_A)
             && (dt_s <= MAX_CONTIGUOUS_DT_S)
@@ -604,7 +712,7 @@ impl TrailContactObserver {
             && a_motor_f_mps2.abs() >= 0.25
             && s_q * a_wheel_f_mps2 >= 0.50
         {
-            Some((a_motor_f_mps2.abs() / (s_q * a_wheel_f_mps2)).clamp(0.0, 10.0))
+            ApparentMassRatio::clamped_finite(a_motor_f_mps2.abs() / (s_q * a_wheel_f_mps2))
         } else {
             None
         };
@@ -720,7 +828,7 @@ impl TrailContactObserver {
         d: TravelDirection,
         r_block_f: Acceleration,
         dt_s: f32,
-    ) -> (bool, Acceleration, f32) {
+    ) -> RBaseState {
         if clean_rolling {
             self.r_base = match self.r_base {
                 RBaseState::Valid { dir, mut value, .. } if dir == d => {
@@ -731,7 +839,7 @@ impl TrailContactObserver {
                         age_s: 0.0,
                     }
                 }
-                _ => RBaseState::Valid {
+                RBaseState::Unset | RBaseState::Valid { .. } => RBaseState::Valid {
                     dir: d,
                     value: r_block_f,
                     age_s: 0.0,
@@ -744,10 +852,7 @@ impl TrailContactObserver {
                 age_s: (age_s + dt_s).min(10.0),
             };
         }
-        match self.r_base {
-            RBaseState::Valid { value, age_s, .. } => (true, value, age_s),
-            RBaseState::Unset => (false, Acceleration::ZERO, 0.0),
-        }
+        self.r_base
     }
 
     fn update_obstacle_resistance(
@@ -773,13 +878,12 @@ impl TrailContactObserver {
             && self.e_imp.as_ratio() < 0.15
             && !ch_a.air_confirmed
             && ch_a.w_load.as_ratio() >= 0.75;
-        let (r_base_valid, r_base_val, r_base_age_s) =
-            self.update_r_base(clean_rolling, kin.d, r_block_f, kin.dt_s);
-        let r_step_mps2 = if r_base_valid {
-            (r_block_mps2 - r_base_val.as_meters_per_second_squared().max(0.0)).max(0.0)
-        } else {
-            r_block_mps2.max(0.0)
+        let r_base = self.update_r_base(clean_rolling, kin.d, r_block_f, kin.dt_s);
+        let r_step_mps2 = match r_base.baseline_value() {
+            Some(base) => (r_block_mps2 - base.as_meters_per_second_squared().max(0.0)).max(0.0),
+            None => r_block_mps2.max(0.0),
         };
+        let resistance_baseline_valid = r_base.is_fresh(MAX_R_BASE_AGE_S);
         self.stall_block_dwell_s =
             if motoring_pushing && v_abs_mps < 0.35 && r_block_mps2 >= 1.20 && c_trac >= 0.80 {
                 self.stall_block_dwell_s + kin.dt_s
@@ -795,8 +899,7 @@ impl TrailContactObserver {
         let u_stall = 1.0 - smoothstep_window(v_abs_mps, 0.20, 0.50);
         let u_block_imp = c_trac * u_step * self.e_imp.as_ratio();
         let u_block_rolled = if motoring_pushing
-            && r_base_valid
-            && r_base_age_s <= MAX_R_BASE_AGE_S
+            && resistance_baseline_valid
             && ((dv_arrest >= 0.15 && v_abs_mps < 0.35) || self.stall_block_dwell_s >= 0.10)
         {
             c_trac * u_stall * u_step * smoothstep_window(r_block_mps2, 1.2, 2.4)
@@ -838,9 +941,8 @@ impl TrailContactObserver {
             u_block_rolled,
             resistance_ambiguous: !kin.motoring_aligned
                 || input.propulsion_gain.is_none()
-                || !r_base_valid
-                || r_base_age_s > MAX_R_BASE_AGE_S,
-            resistance_baseline_valid: r_base_valid && r_base_age_s <= MAX_R_BASE_AGE_S,
+                || !resistance_baseline_valid,
+            resistance_baseline_valid,
         }
     }
 
@@ -1360,7 +1462,9 @@ impl TrailContactTelemetryAccumulator {
                 f32::NAN
             },
             apparent_mass_ratio_latest: if valid_latest {
-                self.latest.apparent_mass_ratio.unwrap_or(f32::NAN)
+                self.latest
+                    .apparent_mass_ratio
+                    .map_or(f32::NAN, ApparentMassRatio::as_ratio)
             } else {
                 f32::NAN
             },

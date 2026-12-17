@@ -9,27 +9,41 @@ const FLYWHEEL_RECALIBRATE: u8 = 2;
 const FLYWHEEL_RELAX_ROLL: u8 = 4;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub(super) struct FloatOutBoyFlywheelOffsets {
-    pitch: Angle,
-    roll: Angle,
+pub(super) enum FloatOutBoyFlywheelOffsets {
+    #[default]
+    Uncalibrated,
+    Calibrated {
+        pitch: Angle,
+        roll: Angle,
+    },
 }
 
 impl FloatOutBoyFlywheelOffsets {
-    fn calibrated(pitch: Angle, roll: Angle) -> Self {
-        Self { pitch, roll }
+    const fn calibrated(pitch: Angle, roll: Angle) -> Self {
+        Self::Calibrated { pitch, roll }
     }
 
-    fn needs_calibration(self) -> bool {
-        self.pitch.is_zero()
+    const fn is_calibrated(self) -> bool {
+        match self {
+            Self::Uncalibrated => false,
+            Self::Calibrated { .. } => true,
+        }
     }
 
     fn apply(self, mode: FloatOutBoyMode, pitch: Angle, roll: Angle) -> (Angle, Angle) {
         if mode != FloatOutBoyMode::Flywheel {
             return (pitch, roll);
         }
+        let Self::Calibrated {
+            pitch: pitch_offset,
+            roll: roll_offset,
+        } = self
+        else {
+            return (pitch, roll);
+        };
 
-        let pitch = self.pitch - pitch;
-        let roll = roll - self.roll;
+        let pitch = pitch_offset - pitch;
+        let roll = roll - roll_offset;
         let roll = if roll < Angle::from_degrees(-200.0) {
             roll + Angle::from_degrees(360.0)
         } else if roll > Angle::from_degrees(200.0) {
@@ -41,13 +55,11 @@ impl FloatOutBoyFlywheelOffsets {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum FloatOutBoyFlywheelPhase {
-    Inactive {
-        offsets: FloatOutBoyFlywheelOffsets,
-    },
+    #[default]
+    Inactive,
     Active {
-        offsets: FloatOutBoyFlywheelOffsets,
         config: FloatOutBoyFlywheelConfig,
         abort: FlywheelAbort,
     },
@@ -60,19 +72,10 @@ enum FlywheelAbort {
     Latched,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct FloatOutBoyFlywheelRuntime {
+    offsets: FloatOutBoyFlywheelOffsets,
     phase: FloatOutBoyFlywheelPhase,
-}
-
-impl Default for FloatOutBoyFlywheelRuntime {
-    fn default() -> Self {
-        Self {
-            phase: FloatOutBoyFlywheelPhase::Inactive {
-                offsets: FloatOutBoyFlywheelOffsets::default(),
-            },
-        }
-    }
 }
 
 impl FloatOutBoyFlywheelRuntime {
@@ -85,7 +88,7 @@ impl FloatOutBoyFlywheelRuntime {
     pub(super) const fn should_stop(self, footpad_pressed: bool) -> bool {
         footpad_pressed
             || match self.phase {
-                FloatOutBoyFlywheelPhase::Inactive { .. } => false,
+                FloatOutBoyFlywheelPhase::Inactive => false,
                 FloatOutBoyFlywheelPhase::Active { abort, .. } => match abort {
                     FlywheelAbort::Clear => false,
                     FlywheelAbort::Latched => true,
@@ -93,33 +96,35 @@ impl FloatOutBoyFlywheelRuntime {
             }
     }
 
-    fn offsets(self) -> FloatOutBoyFlywheelOffsets {
+    const fn config(self) -> Option<FloatOutBoyFlywheelConfig> {
         match self.phase {
-            FloatOutBoyFlywheelPhase::Inactive { offsets }
-            | FloatOutBoyFlywheelPhase::Active { offsets, .. } => offsets,
-        }
-    }
-
-    fn config(self) -> Option<FloatOutBoyFlywheelConfig> {
-        match self.phase {
-            FloatOutBoyFlywheelPhase::Inactive { .. } => None,
+            FloatOutBoyFlywheelPhase::Inactive => None,
             FloatOutBoyFlywheelPhase::Active { config, .. } => Some(config),
         }
     }
 
     pub(super) fn activate(&mut self, config: FloatOutBoyFlywheelConfig) {
         self.phase = FloatOutBoyFlywheelPhase::Active {
-            offsets: self.offsets(),
             config,
             abort: FlywheelAbort::Clear,
         };
     }
 
     fn deactivate(&mut self) {
-        self.phase = FloatOutBoyFlywheelPhase::Inactive {
-            offsets: self.offsets(),
-        };
+        self.phase = FloatOutBoyFlywheelPhase::Inactive;
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlywheelRestoreAction {
+    None,
+    RestorePersistedConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlywheelCalibrationOutcome {
+    Proceed,
+    Rejected(FlywheelRestoreAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -175,7 +180,7 @@ impl FloatOutBoyFlywheelRequest {
         }))
     }
 
-    fn apply_to(self, state: &mut FloatOutBoyPackageState) -> bool {
+    fn apply_to(self, state: &mut FloatOutBoyPackageState) -> FlywheelRestoreAction {
         let ride_state = state.all_data_payloads.ride_state();
         let request_allowed = match ride_state.mode() {
             FloatOutBoyMode::Normal => ride_state.run_state() == FloatOutBoyRunState::Ready,
@@ -183,13 +188,13 @@ impl FloatOutBoyFlywheelRequest {
             FloatOutBoyMode::HandTest => false,
         };
         if !request_allowed {
-            return false;
+            return FlywheelRestoreAction::None;
         }
 
         match self {
             Self::Stop => {
                 state.prepare_flywheel_restore();
-                true
+                FlywheelRestoreAction::RestorePersistedConfig
             }
             Self::Start(start) => state.start_flywheel(start),
         }
@@ -205,22 +210,24 @@ impl FloatOutBoyPackageState {
         if self.config_eeprom_operation_in_progress() {
             return None;
         }
-        let restore = request.apply_to(self);
-        if restore {
-            let token = self.begin_config_eeprom_read()?;
-            Some(super::PreparedConfigRestore::Read(token))
-        } else {
-            Some(super::PreparedConfigRestore::AcceptedWithoutRead)
+        match request.apply_to(self) {
+            FlywheelRestoreAction::RestorePersistedConfig => {
+                let token = self.begin_config_eeprom_read()?;
+                Some(super::PreparedConfigRestore::Read(token))
+            }
+            FlywheelRestoreAction::None => Some(super::PreparedConfigRestore::AcceptedWithoutRead),
         }
     }
 
-    fn accept_flywheel_calibration(&mut self, recalibrate: bool) -> Option<bool> {
-        if self.flywheel.offsets().needs_calibration() || recalibrate {
+    fn accept_flywheel_calibration(&mut self, recalibrate: bool) -> FlywheelCalibrationOutcome {
+        if !self.flywheel.offsets.is_calibrated() || recalibrate {
             let pitch = self.all_data_payloads.pitch();
             if pitch.abs() < Angle::from_degrees(70.0) {
                 if self.flywheel.config().is_some() {
                     self.prepare_flywheel_restore();
-                    return Some(true);
+                    return FlywheelCalibrationOutcome::Rejected(
+                        FlywheelRestoreAction::RestorePersistedConfig,
+                    );
                 }
                 let ride_state = self
                     .all_data_payloads
@@ -229,44 +236,29 @@ impl FloatOutBoyPackageState {
                     .with_run_state(FloatOutBoyRunState::Ready)
                     .with_wheelslip(crate::protocol::FloatOutBoyWheelSlipState::None);
                 self.all_data_payloads.set_ride_state(ride_state);
-                return Some(false);
+                return FlywheelCalibrationOutcome::Rejected(FlywheelRestoreAction::None);
             }
-            self.flywheel.phase = match self.flywheel.phase {
-                FloatOutBoyFlywheelPhase::Inactive { .. } => FloatOutBoyFlywheelPhase::Inactive {
-                    offsets: FloatOutBoyFlywheelOffsets::calibrated(
-                        pitch,
-                        self.all_data_payloads.roll(),
-                    ),
-                },
-                FloatOutBoyFlywheelPhase::Active { config, abort, .. } => {
-                    FloatOutBoyFlywheelPhase::Active {
-                        offsets: FloatOutBoyFlywheelOffsets::calibrated(
-                            pitch,
-                            self.all_data_payloads.roll(),
-                        ),
-                        config,
-                        abort,
-                    }
-                }
-            };
+            self.flywheel.offsets =
+                FloatOutBoyFlywheelOffsets::calibrated(pitch, self.all_data_payloads.roll());
             self.alert_beeper(FloatOutBoyBeeperAlert::Long(1));
         } else {
             self.alert_beeper(FloatOutBoyBeeperAlert::Short(3));
         }
-        None
+        FlywheelCalibrationOutcome::Proceed
     }
 
-    fn start_flywheel(&mut self, start: FloatOutBoyFlywheelStart) -> bool {
+    fn start_flywheel(&mut self, start: FloatOutBoyFlywheelStart) -> FlywheelRestoreAction {
         self.set_ride_mode(FloatOutBoyMode::Flywheel);
-        if let Some(restore) = self.accept_flywheel_calibration(start.recalibrate) {
-            return restore;
+        match self.accept_flywheel_calibration(start.recalibrate) {
+            FlywheelCalibrationOutcome::Proceed => {}
+            FlywheelCalibrationOutcome::Rejected(restore) => return restore,
         }
         self.serialized_config
             .editor()
             .apply_flywheel_overrides(start.config);
         self.reconfigure_active_config();
         self.flywheel.activate(start.config);
-        false
+        FlywheelRestoreAction::None
     }
 
     pub(super) fn prepare_flywheel_restore(&mut self) {
@@ -336,6 +328,6 @@ impl FloatOutBoyPackageState {
         pitch: Angle,
         roll: Angle,
     ) -> (Angle, Angle) {
-        self.flywheel.offsets().apply(mode, pitch, roll)
+        self.flywheel.offsets.apply(mode, pitch, roll)
     }
 }

@@ -1,10 +1,11 @@
-use crate::{
-    leds::FloatOutBoyHardwareLedsConfig,
-    leds::{
-        FloatOutBoyLedColorOrder, FloatOutBoyLedPin, FloatOutBoyLedPinConfig,
-        FloatOutBoyLedRenderer, FloatOutBoyLedStripConfig, FloatOutBoyLedStripFrame,
-    },
+use crate::leds::{
+    FloatOutBoyHardwareLedsConfig, FloatOutBoyLedColorOrder, FloatOutBoyLedRenderer,
+    FloatOutBoyLedStripConfig, FloatOutBoyLedStripFrame,
 };
+#[cfg(not(target_arch = "arm"))]
+use crate::leds::{FloatOutBoyLedPin, FloatOutBoyLedPinConfig};
+#[cfg(target_arch = "arm")]
+use vescpkg_rs::stm32::ws2812::Ws2812Strip;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FloatOutBoyLedStripRole {
@@ -43,6 +44,9 @@ const MAX_PULSES: usize = MAX_STRIP_PIXELS * 3 * 32 + 1;
 #[cfg_attr(not(target_arch = "arm"), derive(Clone, Copy))]
 pub(super) struct FloatOutBoyInternalLedDriver {
     hardware: FloatOutBoyHardwareLedsConfig,
+    #[cfg(target_arch = "arm")]
+    strip: Option<Ws2812Strip<MAX_PULSES>>,
+    #[cfg(not(target_arch = "arm"))]
     buffer: vescpkg_rs::stm32::ws2812::Ws2812DmaBuffer<MAX_PULSES>,
 }
 
@@ -50,10 +54,82 @@ impl FloatOutBoyInternalLedDriver {
     pub(super) const fn new(hardware: FloatOutBoyHardwareLedsConfig) -> Self {
         Self {
             hardware,
+            #[cfg(target_arch = "arm")]
+            strip: None,
+            #[cfg(not(target_arch = "arm"))]
             buffer: vescpkg_rs::stm32::ws2812::Ws2812DmaBuffer::new(),
         }
     }
 
+    fn required_pulse_count(&self) -> Option<usize> {
+        if !self.hardware.mode.uses_internal_leds() {
+            return None;
+        }
+        let mut bits = 0_usize;
+        let valid = for_each_ordered_strip(self.hardware, |_, strip| {
+            if usize::from(strip.count) > MAX_STRIP_PIXELS {
+                return false;
+            }
+            let Some(strip_bits) =
+                usize::from(strip.count).checked_mul(bits_per_pixel(strip.color_order))
+            else {
+                return false;
+            };
+            let Some(total_bits) = bits.checked_add(strip_bits) else {
+                return false;
+            };
+            bits = total_bits;
+            true
+        });
+        if !valid {
+            return None;
+        }
+        (bits > 0).then(|| bits.saturating_add(1))
+    }
+}
+
+#[cfg(target_arch = "arm")]
+impl FloatOutBoyInternalLedDriver {
+    pub(super) fn open(&mut self) -> bool {
+        let Some(pin) = self.hardware.pin.ws2812_pin() else {
+            return false;
+        };
+        let Some(count) = self.required_pulse_count() else {
+            return false;
+        };
+        let Ok(strip) = Ws2812Strip::try_open(pin, self.hardware.pin_config.into(), count) else {
+            return false;
+        };
+        self.strip = Some(strip);
+        true
+    }
+
+    pub(super) fn is_operational(&self) -> bool {
+        self.strip.as_ref().is_some_and(Ws2812Strip::is_operational)
+    }
+
+    pub(super) fn render(&mut self, renderer: &FloatOutBoyLedRenderer) -> bool {
+        let hardware = self.hardware;
+        self.strip.as_mut().is_some_and(|strip| {
+            strip
+                .paint(|pulses| encode(hardware, renderer, pulses))
+                .is_ok()
+        })
+    }
+
+    pub(super) fn close(&mut self) -> bool {
+        if let Some(strip) = self.strip.take()
+            && let Err(retained) = strip.close()
+        {
+            self.strip = Some(retained);
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+impl FloatOutBoyInternalLedDriver {
     pub(super) fn setup(
         &mut self,
         setup: impl FnOnce(FloatOutBoyLedPin, FloatOutBoyLedPinConfig, &mut [u16]) -> bool,
@@ -90,32 +166,6 @@ impl FloatOutBoyInternalLedDriver {
 
     pub(super) fn destroy(&mut self, teardown: impl FnOnce(FloatOutBoyLedPin) -> bool) -> bool {
         self.buffer.teardown(|| teardown(self.hardware.pin))
-    }
-
-    fn required_pulse_count(&self) -> Option<usize> {
-        if !self.hardware.mode.uses_internal_leds() {
-            return None;
-        }
-        let mut bits = 0_usize;
-        let valid = for_each_ordered_strip(self.hardware, |_, strip| {
-            if usize::from(strip.count) > MAX_STRIP_PIXELS {
-                return false;
-            }
-            let Some(strip_bits) =
-                usize::from(strip.count).checked_mul(bits_per_pixel(strip.color_order))
-            else {
-                return false;
-            };
-            let Some(total_bits) = bits.checked_add(strip_bits) else {
-                return false;
-            };
-            bits = total_bits;
-            true
-        });
-        if !valid {
-            return None;
-        }
-        (bits > 0).then(|| bits.saturating_add(1))
     }
 
     #[cfg(test)]

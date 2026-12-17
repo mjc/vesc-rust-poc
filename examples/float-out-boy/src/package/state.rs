@@ -4,13 +4,12 @@ use crate::beeper::{FloatOutBoyBeeper, FloatOutBoyBeeperAlert};
 use crate::config::FloatOutBoyConfigImage;
 use crate::motor_torque::{MotorTorqueConstant, REFLOAT_COMPAT_TORQUE_CONSTANT};
 #[cfg(test)]
-use crate::protocol::FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID;
+use crate::protocol::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
 use crate::protocol::{
-    FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand, FloatOutBoyChargingState,
-    FloatOutBoyFootpadState, FloatOutBoyMode, FloatOutBoyRealtimeAtrAccelerationDiff,
-    FloatOutBoyRealtimeAtrSpeedBoost, FloatOutBoyRealtimeControlLatency,
-    FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState, FloatOutBoySetpointAdjustment,
-    FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
+    FloatOutBoyAllDataPayloads, FloatOutBoyChargingState, FloatOutBoyFootpadState, FloatOutBoyMode,
+    FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
+    FloatOutBoyRealtimeControlLatency, FloatOutBoyRealtimeLiveValues, FloatOutBoyRunState,
+    FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition, FloatOutBoyWheelSlipState,
 };
 use vescpkg_rs::AdcVoltage;
 use vescpkg_rs::BmsSample;
@@ -286,43 +285,99 @@ const IMU_TIMEOUT: vescpkg_rs::VescSeconds = vescpkg_rs::VescSeconds::from_secon
 const IMU_RECOVERY_GRACE: TickDuration = TickDuration::saturating_from_millis(200);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ImuTimeoutTracker {
-    enabled: bool,
-    data_ticks: SystemInstant,
-    timeout_ticks: SystemInstant,
-    timed_out: bool,
+pub(super) enum ImuTimeoutTracker {
+    #[default]
+    Disabled,
+    Monitoring {
+        last_sample: SystemInstant,
+        grace_start: SystemInstant,
+    },
+    TimedOut {
+        last_sample: SystemInstant,
+        last_timeout: SystemInstant,
+    },
 }
 
 impl ImuTimeoutTracker {
     pub(super) fn init(&mut self, now: SystemInstant) {
-        self.enabled = true;
-        self.data_ticks = now;
-        self.timeout_ticks = now;
-        self.timed_out = false;
+        *self = Self::Monitoring {
+            last_sample: now,
+            grace_start: now,
+        };
     }
 
     pub(super) fn record_sample(&mut self, now: SystemInstant) {
-        self.enabled = true;
-        self.data_ticks = now;
+        match self {
+            Self::Disabled => {
+                *self = Self::Monitoring {
+                    last_sample: now,
+                    grace_start: SystemInstant::from_ticks(0),
+                };
+            }
+            // Only the main loop can clear a timeout after checking sample age.
+            Self::Monitoring { last_sample, .. } | Self::TimedOut { last_sample, .. } => {
+                *last_sample = now;
+            }
+        }
     }
 
     pub(super) fn check(&mut self, now: SystemInstant) -> bool {
-        if !self.enabled {
-            return false;
+        let (last_sample, grace_start) = match *self {
+            Self::Disabled => return false,
+            Self::Monitoring {
+                last_sample,
+                grace_start,
+            } => (last_sample, grace_start),
+            Self::TimedOut {
+                last_sample,
+                last_timeout,
+            } => (last_sample, last_timeout),
+        };
+        if now.wrapping_duration_since(last_sample) > IMU_TIMEOUT.saturating_to_ticks() {
+            *self = Self::TimedOut {
+                last_sample,
+                last_timeout: now,
+            };
+            true
+        } else {
+            *self = Self::Monitoring {
+                last_sample,
+                grace_start,
+            };
+            false
         }
-        self.timed_out =
-            now.wrapping_duration_since(self.data_ticks) > IMU_TIMEOUT.saturating_to_ticks();
-        if self.timed_out {
-            self.timeout_ticks = now;
-        }
-        self.timed_out
     }
 
     pub(super) fn data_settled(self, now: SystemInstant) -> bool {
-        !self.enabled
-            || (!self.timed_out
-                && now.wrapping_duration_since(self.timeout_ticks) > IMU_RECOVERY_GRACE)
+        match self {
+            Self::Disabled => true,
+            Self::Monitoring { grace_start, .. } => {
+                now.wrapping_duration_since(grace_start) > IMU_RECOVERY_GRACE
+            }
+            Self::TimedOut { .. } => false,
+        }
     }
+}
+
+#[test]
+fn imu_recovery_requires_a_fresh_check_and_grace_after_the_last_timeout() {
+    let mut tracker = ImuTimeoutTracker::default();
+    let at = SystemInstant::from_ticks;
+    assert!(tracker.data_settled(at(0)));
+    tracker.init(at(100));
+    assert!(!tracker.check(at(1_100)));
+    assert!(tracker.check(at(1_101)));
+    assert!(tracker.check(at(2_000)));
+    tracker.record_sample(at(4_000));
+    assert!(!tracker.check(at(4_000)));
+    assert!(!tracker.data_settled(at(4_000)));
+    assert!(tracker.data_settled(at(4_001)));
+
+    assert!(tracker.check(at(5_001)));
+    tracker.record_sample(at(7_002));
+    assert!(!tracker.data_settled(at(7_002)));
+    assert!(!tracker.check(at(7_002)));
+    assert!(tracker.data_settled(at(7_002)));
 }
 
 #[cfg(test)]
@@ -401,12 +456,7 @@ pub struct FloatOutBoyPackageState {
     motor_temperature: MotorTemperature,
     aux_backup: AuxBackupState,
     aux_motor_config_refresh_ticks: SystemInstant,
-    internal_leds: Option<internal_leds::RuntimeAllocation>,
-    internal_led_refresh_pending: bool,
-    internal_led_confirmation_pending: Option<SystemInstant>,
-    internal_led_confirmation_cooldown: Option<internal_leds::ConfirmationCooldown>,
-    internal_led_config_pending: Option<crate::leds::FloatOutBoyLedsConfig>,
-    internal_led_tick: Option<bool>,
+    internal_leds: internal_leds::InternalLedRuntime,
     diagnostics: TestDiagnostics,
 }
 
@@ -483,12 +533,7 @@ impl FloatOutBoyPackageState {
             motor_temperature: MotorTemperature::default(),
             aux_backup: AuxBackupState::default(),
             aux_motor_config_refresh_ticks: SystemInstant::default(),
-            internal_leds: Option::default(),
-            internal_led_refresh_pending: false,
-            internal_led_confirmation_pending: Option::default(),
-            internal_led_confirmation_cooldown: Option::default(),
-            internal_led_config_pending: Option::default(),
-            internal_led_tick: Option::default(),
+            internal_leds: internal_leds::InternalLedRuntime::default(),
             diagnostics: TestDiagnostics::new(),
         })
     }

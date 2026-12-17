@@ -7,22 +7,21 @@ impl FloatOutBoyPackageState {
         // C map: `cmd_handtest` only applies when the board is READY and mode
         // is NORMAL or HANDTEST at `third_party/float-out-boy/src/main.c:1426-1430`.
         let ride_state = self.all_data_payloads.ride_state();
-        if ride_state.run_state() == FloatOutBoyRunState::Ready
-            && matches!(
-                ride_state.mode(),
-                FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest
-            )
-        {
-            if enable {
-                self.set_ride_mode(FloatOutBoyMode::HandTest);
-                self.apply_handtest_safety_config();
-                false
-            } else {
-                self.set_ride_mode(FloatOutBoyMode::Normal);
-                true
+        if ride_state.run_state() != FloatOutBoyRunState::Ready {
+            return false;
+        }
+        match ride_state.mode() {
+            FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest => {
+                if enable {
+                    self.set_ride_mode(FloatOutBoyMode::HandTest);
+                    self.apply_handtest_safety_config();
+                    false
+                } else {
+                    self.set_ride_mode(FloatOutBoyMode::Normal);
+                    true
+                }
             }
-        } else {
-            false
+            FloatOutBoyMode::Flywheel => false,
         }
     }
 

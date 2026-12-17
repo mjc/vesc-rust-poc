@@ -6,7 +6,7 @@
 )]
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use float_out_boy_protocol::trail::WheelRadius;
 use float_out_boy_protocol::trail_contact::{
@@ -21,8 +21,11 @@ use vescpkg_rs::{
     ImuQuaternionX, ImuQuaternionY, ImuQuaternionZ, VehicleSpeed, accel_norm_and_fz_world,
 };
 
+use crate::FobError;
+use crate::trail::checkpoint::{CheckpointError, ObserverState};
 use crate::trail::contact::{
-    ContactInput, ContactOutput, TrailContactObserver, TrailContactTelemetryAccumulator,
+    ApparentMassRatio, ContactInput, ContactOutput, HeldDirection, TrailContactObserver,
+    TrailContactTelemetryAccumulator,
 };
 use crate::trail::landing::LandingSample;
 use crate::trail::math::{
@@ -42,6 +45,13 @@ pub enum ReplayFormat {
     Bin,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolvedReplayFormat {
+    Ccm,
+    Json,
+    Bin,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum History {
@@ -50,7 +60,21 @@ enum History {
     Checkpoint,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
+struct RawCheckpoint {
+    version: u8,
+    wheel_radius_m: f32,
+    rho_body_m: [f32; 3],
+    previous: Option<(u16, u32)>,
+    previous_sources: Option<SourceTiming>,
+    clean_dwell_s: f32,
+    known: bool,
+    scoring: bool,
+    observer: ObserverState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawCheckpoint")]
 struct Checkpoint {
     version: u8,
     wheel_radius_m: f32,
@@ -60,20 +84,146 @@ struct Checkpoint {
     clean_dwell_s: f32,
     known: bool,
     scoring: bool,
-    observer: crate::trail::checkpoint::ObserverState,
+    observer: ObserverState,
 }
 
-#[derive(Debug, Clone)]
+impl TryFrom<RawCheckpoint> for Checkpoint {
+    type Error = CheckpointError;
+
+    fn try_from(raw: RawCheckpoint) -> Result<Self, Self::Error> {
+        if raw.version != 1 {
+            return Err(CheckpointError::UnsupportedVersion(raw.version));
+        }
+        if WheelRadius::try_new(raw.wheel_radius_m).is_none() {
+            return Err(CheckpointError::InvalidWheelRadius);
+        }
+        if !raw.rho_body_m.iter().all(|axis| axis.is_finite()) {
+            return Err(CheckpointError::NonFiniteField {
+                field: "rho_body_m",
+            });
+        }
+        if !raw.clean_dwell_s.is_finite() {
+            return Err(CheckpointError::NonFiniteField {
+                field: "clean_dwell_s",
+            });
+        }
+        if raw.clean_dwell_s < 0.0 {
+            return Err(CheckpointError::NegativeField {
+                field: "clean_dwell_s",
+            });
+        }
+        if raw.clean_dwell_s > 0.52 {
+            return Err(CheckpointError::OutOfRange {
+                field: "clean_dwell_s",
+            });
+        }
+        raw.observer.validate()?;
+        if raw.previous.is_none()
+            && (raw.previous_sources.is_some() || raw.scoring || raw.clean_dwell_s != 0.0)
+        {
+            return Err(CheckpointError::IncoherentState {
+                reason: "checkpoint without previous sample cannot carry sources, dwell, or active scoring",
+            });
+        }
+        if raw.scoring && (!raw.known || raw.clean_dwell_s < 0.5) {
+            return Err(CheckpointError::IncoherentState {
+                reason: "scoring checkpoint requires known state and >= 0.5 s clean dwell",
+            });
+        }
+        if raw.observer.is_unprimed() && (raw.scoring || raw.clean_dwell_s != 0.0) {
+            return Err(CheckpointError::IncoherentState {
+                reason: "unprimed observer checkpoint cannot have active scoring or clean dwell",
+            });
+        }
+        Ok(Self {
+            version: raw.version,
+            wheel_radius_m: raw.wheel_radius_m,
+            rho_body_m: raw.rho_body_m,
+            previous: raw.previous,
+            previous_sources: raw.previous_sources,
+            clean_dwell_s: raw.clean_dwell_s,
+            known: raw.known,
+            scoring: raw.scoring,
+            observer: raw.observer,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayHistory {
+    Reset,
+    Partial,
+    Checkpoint { input_path: PathBuf },
+}
+
+impl ReplayHistory {
+    const fn kind(&self) -> History {
+        match self {
+            Self::Reset => History::Reset,
+            Self::Partial => History::Partial,
+            Self::Checkpoint { .. } => History::Checkpoint,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayOutputFormat {
+    Summary,
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReplayOptions {
-    history: History,
-    checkpoint_in: Option<String>,
-    checkpoint_out: Option<String>,
-    pub input_path: String,
-    pub format: ReplayFormat,
-    pub header_path: Option<String>,
-    pub wheel_radius_override_m: Option<f32>,
-    pub rho_body_override_m: Option<[f32; 3]>,
-    pub json_output: bool,
+    history: ReplayHistory,
+    checkpoint_out: Option<PathBuf>,
+    input_path: PathBuf,
+    format: ReplayFormat,
+    header_path: Option<PathBuf>,
+    wheel_radius_override: Option<WheelRadius>,
+    rho_body_override: Option<BodyLeverArmM>,
+    output_format: ReplayOutputFormat,
+}
+
+impl ReplayOptions {
+    #[must_use]
+    pub fn input_path(&self) -> &Path {
+        &self.input_path
+    }
+
+    #[must_use]
+    pub const fn format(&self) -> ReplayFormat {
+        self.format
+    }
+
+    #[must_use]
+    pub fn header_path(&self) -> Option<&Path> {
+        self.header_path.as_deref()
+    }
+
+    #[must_use]
+    pub const fn history(&self) -> &ReplayHistory {
+        &self.history
+    }
+
+    #[must_use]
+    pub fn checkpoint_out(&self) -> Option<&Path> {
+        self.checkpoint_out.as_deref()
+    }
+
+    #[must_use]
+    pub const fn wheel_radius_override(&self) -> Option<WheelRadius> {
+        self.wheel_radius_override
+    }
+
+    #[must_use]
+    pub const fn rho_body_override(&self) -> Option<BodyLeverArmM> {
+        self.rho_body_override
+    }
+
+    #[must_use]
+    pub const fn output_format(&self) -> ReplayOutputFormat {
+        self.output_format
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -200,104 +350,176 @@ pub struct ReplayReport {
 ///
 /// Returns an error when an input, header, checkpoint, or output cannot be read, decoded,
 /// processed, or written.
-pub fn run_fob_contact_replay(args: &[String]) -> Result<(), String> {
+pub fn run_fob_contact_replay(args: &[String]) -> Result<(), FobError> {
     let opts = parse_args(args)?;
-    let bytes = fs::read(&opts.input_path)
-        .map_err(|err| format!("failed to read `{}`: {err}", opts.input_path))?;
+    let bytes = fs::read(&opts.input_path).map_err(|err| {
+        FobError::io(
+            format!("failed to read `{}`", opts.input_path.display()),
+            err,
+        )
+    })?;
     let header_override = match &opts.header_path {
         Some(path) => {
-            let hdr_bytes =
-                fs::read(path).map_err(|err| format!("failed to read `{path}`: {err}"))?;
+            let hdr_bytes = fs::read(path)
+                .map_err(|err| FobError::io(format!("failed to read `{}`", path.display()), err))?;
             Some(
                 TrailContactHeaderV1::decode_response(&hdr_bytes)
-                    .map_err(|err| format!("failed to decode header `{path}`: {err:?}"))?,
+                    .map_err(|err| FobError::trail_contact("failed to decode header", err))?,
             )
         }
         None => None,
     };
 
-    let (mut fixture_radius, mut fixture_rho, ticks) = decode_replay_input(
-        &bytes,
-        opts.format,
-        Path::new(&opts.input_path),
-        header_override,
-    )?;
-    if let Some(radius) = opts.wheel_radius_override_m {
-        fixture_radius = radius;
+    let (mut fixture_radius, mut fixture_rho, ticks) =
+        decode_replay_input(&bytes, opts.format, &opts.input_path, header_override)?;
+    if let Some(radius) = opts.wheel_radius_override {
+        fixture_radius = radius.as_meters();
     }
-    if let Some(rho) = opts.rho_body_override_m {
-        fixture_rho = rho;
+    if let Some(rho) = opts.rho_body_override {
+        fixture_rho = rho.as_array();
     }
 
-    let checkpoint = opts
-        .checkpoint_in
-        .as_ref()
-        .map(|path| {
-            let bytes = fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
-            serde_json::from_slice(&bytes).map_err(|e| format!("invalid checkpoint: {e}"))
-        })
-        .transpose()?;
+    let checkpoint = match &opts.history {
+        ReplayHistory::Checkpoint { input_path } => {
+            let bytes = fs::read(input_path).map_err(|err| {
+                FobError::io(
+                    format!("failed to read checkpoint `{}`", input_path.display()),
+                    err,
+                )
+            })?;
+            Some(serde_json::from_slice(&bytes).map_err(|err| {
+                FobError::json(
+                    format!("invalid checkpoint `{}`", input_path.display()),
+                    err,
+                )
+            })?)
+        }
+        ReplayHistory::Reset | ReplayHistory::Partial => None,
+    };
     let (report, next) = replay_history(
         &ticks,
         fixture_radius,
         fixture_rho,
-        opts.history,
+        opts.history.kind(),
         checkpoint,
     )?;
-    if let Some(path) = opts.checkpoint_out {
-        let bytes = serde_json::to_vec(&next).map_err(|e| e.to_string())?;
-        fs::write(&path, bytes).map_err(|e| format!("writing {path}: {e}"))?;
+    if let Some(path) = &opts.checkpoint_out {
+        let bytes = serde_json::to_vec(&next)
+            .map_err(|err| FobError::json("failed to encode checkpoint JSON", err))?;
+        fs::write(path, bytes).map_err(|err| {
+            FobError::io(
+                format!("failed to write checkpoint `{}`", path.display()),
+                err,
+            )
+        })?;
     }
-    if opts.json_output {
-        let json = serde_json::to_string_pretty(&report)
-            .map_err(|err| format!("failed to encode replay JSON: {err}"))?;
-        println!("{json}");
-    } else {
-        println!(
-            "replayed {} ticks (wheel_radius_m={:.4}, rho_body_m={:?}) -> final={}, air={}, spin={}, obstacle={} (ge_80ms={})",
-            report.sample_count,
-            report.wheel_radius_m,
-            report.rho_body_m,
-            report.final_regime,
-            report.airborne_episodes,
-            report.unloaded_spin_episodes,
-            report.obstacle_episodes_total,
-            report.obstacle_episodes_ge_80ms,
-        );
+    match opts.output_format {
+        ReplayOutputFormat::Json => {
+            let json = serde_json::to_string_pretty(&report)
+                .map_err(|err| FobError::json("failed to encode replay JSON", err))?;
+            println!("{json}");
+        }
+        ReplayOutputFormat::Summary => {
+            println!(
+                "replayed {} ticks (wheel_radius_m={:.4}, rho_body_m={:?}) -> final={}, air={}, spin={}, obstacle={} (ge_80ms={})",
+                report.sample_count,
+                report.wheel_radius_m,
+                report.rho_body_m,
+                report.final_regime,
+                report.airborne_episodes,
+                report.unloaded_spin_episodes,
+                report.obstacle_episodes_total,
+                report.obstacle_episodes_ge_80ms,
+            );
+        }
     }
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keeping replay option parsing together preserves its existing CLI contract."
-)]
-fn parse_args(args: &[String]) -> Result<ReplayOptions, String> {
-    let mut input_path: Option<String> = None;
+fn parse_wheel_radius_arg(raw: &str) -> Result<WheelRadius, FobError> {
+    let val = raw
+        .parse::<f32>()
+        .map_err(|err| FobError::parse_float("invalid --wheel-radius-m", err))?;
+    WheelRadius::try_new(val)
+        .ok_or_else(|| FobError::invalid_input(format!("invalid --wheel-radius-m `{val}`")))
+}
+
+fn parse_rho_body_arg(raw: &str) -> Result<BodyLeverArmM, FobError> {
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.len() != 3 {
+        return Err(FobError::invalid_input(
+            "--rho-body expects three comma-separated floats",
+        ));
+    }
+    let x = parts[0]
+        .trim()
+        .parse::<f32>()
+        .map_err(|err| FobError::parse_float("invalid rho_x", err))?;
+    let y = parts[1]
+        .trim()
+        .parse::<f32>()
+        .map_err(|err| FobError::parse_float("invalid rho_y", err))?;
+    let z = parts[2]
+        .trim()
+        .parse::<f32>()
+        .map_err(|err| FobError::parse_float("invalid rho_z", err))?;
+    let lever_arm = BodyLeverArmM::new([x, y, z]);
+    if !lever_arm.is_finite() {
+        return Err(FobError::invalid_input("--rho-body values must be finite"));
+    }
+    Ok(lever_arm)
+}
+
+fn parse_format_arg(raw: Option<&str>) -> Result<ReplayFormat, FobError> {
+    match raw {
+        Some("auto") => Ok(ReplayFormat::Auto),
+        Some("ccm") => Ok(ReplayFormat::Ccm),
+        Some("json") => Ok(ReplayFormat::Json),
+        Some("bin") => Ok(ReplayFormat::Bin),
+        Some(other) => Err(FobError::invalid_input(format!(
+            "unknown --format `{other}`"
+        ))),
+        None => Err(FobError::invalid_input(
+            "--format requires auto|ccm|json|bin",
+        )),
+    }
+}
+
+fn parse_history_arg(raw: Option<&str>) -> Result<History, FobError> {
+    match raw {
+        Some("reset") => Ok(History::Reset),
+        Some("partial") => Ok(History::Partial),
+        Some("checkpoint") => Ok(History::Checkpoint),
+        _ => Err(FobError::invalid_input(
+            "expected --history reset|partial|checkpoint",
+        )),
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<ReplayOptions, FobError> {
+    let mut input_path: Option<PathBuf> = None;
     let mut format = ReplayFormat::Auto;
     let mut header_path = None;
-    let mut wheel_radius_override_m = None;
-    let mut rho_body_override_m = None;
-    let mut history = History::Partial;
-    let mut checkpoint_in = None;
-    let mut checkpoint_out = None;
-    let mut json_output = false;
+    let mut wheel_radius_override = None;
+    let mut rho_body_override = None;
+    let mut history_kind = History::Partial;
+    let mut checkpoint_in: Option<PathBuf> = None;
+    let mut checkpoint_out: Option<PathBuf> = None;
+    let mut output_format = ReplayOutputFormat::Summary;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--history" => {
                 i += 1;
-                history = match args.get(i).map(String::as_str) {
-                    Some("reset") => History::Reset,
-                    Some("partial") => History::Partial,
-                    Some("checkpoint") => History::Checkpoint,
-                    _ => return Err("expected --history reset|partial|checkpoint".into()),
-                };
+                history_kind = parse_history_arg(args.get(i).map(String::as_str))?;
             }
             flag @ ("--checkpoint-in" | "--checkpoint-out") => {
                 i += 1;
-                let path = args.get(i).ok_or("missing checkpoint path")?.clone();
+                let path = PathBuf::from(
+                    args.get(i)
+                        .ok_or_else(|| FobError::invalid_input("missing checkpoint path"))?,
+                );
                 if flag == "--checkpoint-in" {
                     checkpoint_in = Some(path);
                 } else {
@@ -306,82 +528,72 @@ fn parse_args(args: &[String]) -> Result<ReplayOptions, String> {
             }
             "--format" => {
                 i += 1;
-                let val = args.get(i).ok_or("--format requires auto|ccm|json|bin")?;
-                format = match val.as_str() {
-                    "auto" => ReplayFormat::Auto,
-                    "ccm" => ReplayFormat::Ccm,
-                    "json" => ReplayFormat::Json,
-                    "bin" => ReplayFormat::Bin,
-                    other => return Err(format!("unknown --format `{other}`")),
-                };
+                format = parse_format_arg(args.get(i).map(String::as_str))?;
             }
             "--header" => {
                 i += 1;
-                header_path = Some(args.get(i).ok_or("--header requires path")?.clone());
+                let path = args
+                    .get(i)
+                    .ok_or_else(|| FobError::invalid_input("--header requires path"))?;
+                header_path = Some(PathBuf::from(path));
             }
             "--wheel-radius-m" => {
                 i += 1;
-                let val = args
+                let raw = args
                     .get(i)
-                    .ok_or("--wheel-radius-m requires float")?
-                    .parse::<f32>()
-                    .map_err(|err| format!("invalid --wheel-radius-m: {err}"))?;
-                wheel_radius_override_m = Some(val);
+                    .ok_or_else(|| FobError::invalid_input("--wheel-radius-m requires float"))?;
+                wheel_radius_override = Some(parse_wheel_radius_arg(raw)?);
             }
             "--rho-body" => {
                 i += 1;
-                let val = args.get(i).ok_or("--rho-body requires x,y,z")?;
-                let parts: Vec<&str> = val.split(',').collect();
-                if parts.len() != 3 {
-                    return Err("--rho-body expects three comma-separated floats".to_owned());
-                }
-                let x = parts[0]
-                    .trim()
-                    .parse::<f32>()
-                    .map_err(|err| format!("invalid rho_x: {err}"))?;
-                let y = parts[1]
-                    .trim()
-                    .parse::<f32>()
-                    .map_err(|err| format!("invalid rho_y: {err}"))?;
-                let z = parts[2]
-                    .trim()
-                    .parse::<f32>()
-                    .map_err(|err| format!("invalid rho_z: {err}"))?;
-                rho_body_override_m = Some([x, y, z]);
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| FobError::invalid_input("--rho-body requires x,y,z"))?;
+                rho_body_override = Some(parse_rho_body_arg(raw)?);
             }
-            "--json" => json_output = true,
+            "--json" => output_format = ReplayOutputFormat::Json,
             arg if arg.starts_with("--") => {
-                return Err(format!("unknown flag `{arg}`"));
+                return Err(FobError::invalid_input(format!("unknown flag `{arg}`")));
             }
             path_arg => {
                 if input_path.is_some() {
-                    return Err(format!("unexpected extra positional arg `{path_arg}`"));
+                    return Err(FobError::invalid_input(format!(
+                        "unexpected extra positional arg `{path_arg}`"
+                    )));
                 }
-                input_path = Some(path_arg.to_owned());
+                input_path = Some(PathBuf::from(path_arg));
             }
         }
         i += 1;
     }
 
-    let input_path = input_path.ok_or(
-        "usage: vescpkg-fob contact-replay <INPUT> [--history partial|reset|checkpoint] [--checkpoint-in PATH] [--checkpoint-out PATH] [--format auto|ccm|json|bin] [--header HDR] [--wheel-radius-m R] [--rho-body X,Y,Z] [--json]",
-    )?;
-    if (history == History::Checkpoint) != checkpoint_in.is_some() {
-        return Err("--history checkpoint requires --checkpoint-in and vice versa".into());
-    }
+    let input_path = input_path.ok_or_else(|| {
+        FobError::invalid_input(
+            "usage: vescpkg-fob contact-replay <INPUT> [--history partial|reset|checkpoint] [--checkpoint-in PATH] [--checkpoint-out PATH] [--format auto|ccm|json|bin] [--header HDR] [--wheel-radius-m R] [--rho-body X,Y,Z] [--json]",
+        )
+    })?;
+    let history = match (history_kind, checkpoint_in) {
+        (History::Checkpoint, Some(path)) => ReplayHistory::Checkpoint { input_path: path },
+        (History::Reset, None) => ReplayHistory::Reset,
+        (History::Partial, None) => ReplayHistory::Partial,
+        _ => {
+            return Err(FobError::invalid_input(
+                "--history checkpoint requires --checkpoint-in and vice versa",
+            ));
+        }
+    };
     if checkpoint_out.as_ref() == Some(&input_path) {
-        return Err("cannot overwrite capture".into());
+        return Err(FobError::invalid_input("cannot overwrite capture"));
     }
     Ok(ReplayOptions {
         history,
-        checkpoint_in,
         checkpoint_out,
         input_path,
         format,
         header_path,
-        wheel_radius_override_m,
-        rho_body_override_m,
-        json_output,
+        wheel_radius_override,
+        rho_body_override,
+        output_format,
     })
 }
 
@@ -395,46 +607,45 @@ pub fn decode_replay_input(
     format: ReplayFormat,
     path: &Path,
     header_override: Option<TrailContactHeaderV1>,
-) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), String> {
+) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), crate::FobError> {
     let resolved = match format {
         ReplayFormat::Auto => {
             if path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
             {
-                ReplayFormat::Json
+                ResolvedReplayFormat::Json
             } else if bytes.starts_with(LOSSLESS_BIN_MAGIC) {
-                ReplayFormat::Bin
+                ResolvedReplayFormat::Bin
             } else {
-                ReplayFormat::Ccm
+                ResolvedReplayFormat::Ccm
             }
         }
-        other => other,
+        ReplayFormat::Ccm => ResolvedReplayFormat::Ccm,
+        ReplayFormat::Json => ResolvedReplayFormat::Json,
+        ReplayFormat::Bin => ResolvedReplayFormat::Bin,
     };
 
     match resolved {
-        ReplayFormat::Json => {
+        ResolvedReplayFormat::Json => {
             let parsed: ReplayJsonFixture = serde_json::from_slice(bytes)
-                .map_err(|err| format!("failed to parse JSON replay fixture: {err}"))?;
+                .map_err(|err| FobError::json("failed to parse JSON replay fixture", err))?;
             Ok((parsed.wheel_radius_m, parsed.rho_body_m, parsed.ticks))
         }
-        ReplayFormat::Bin => decode_lossless_bin(bytes),
-        ReplayFormat::Ccm => decode_ccm_bytes(bytes, header_override),
-        ReplayFormat::Auto => unreachable!(),
+        ResolvedReplayFormat::Bin => decode_lossless_bin(bytes),
+        ResolvedReplayFormat::Ccm => decode_ccm_bytes(bytes, header_override),
     }
 }
 
 fn decode_ccm_bytes(
     bytes: &[u8],
     header_override: Option<TrailContactHeaderV1>,
-) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), String> {
+) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), FobError> {
     let (header, sample_bytes) = if let Some(hdr) = header_override {
         (Some(hdr), bytes)
-    } else if bytes.len() >= TRAIL_CONTACT_HEADER_BYTES
-        && TrailContactHeaderV1::decode_response(&bytes[..TRAIL_CONTACT_HEADER_BYTES]).is_ok()
+    } else if let Some(prefix) = bytes.get(..TRAIL_CONTACT_HEADER_BYTES)
+        && let Ok(hdr) = TrailContactHeaderV1::decode_response(prefix)
     {
-        let hdr = TrailContactHeaderV1::decode_response(&bytes[..TRAIL_CONTACT_HEADER_BYTES])
-            .map_err(|err| format!("invalid TrailContactHeaderV1: {err:?}"))?;
         (Some(hdr), &bytes[TRAIL_CONTACT_HEADER_BYTES..])
     } else {
         (None, bytes)
@@ -445,10 +656,10 @@ fn decode_ccm_bytes(
             .len()
             .is_multiple_of(TRAIL_CONTACT_SAMPLE_BYTES)
     {
-        return Err(format!(
+        return Err(FobError::invalid_input(format!(
             "CCM sample payload length {} is invalid (must be non-zero multiple of {TRAIL_CONTACT_SAMPLE_BYTES})",
             sample_bytes.len()
-        ));
+        )));
     }
 
     let wheel_radius_m = header.map_or(DEFAULT_WHEEL_RADIUS_M, |h| h.wheel_radius_m);
@@ -456,8 +667,9 @@ fn decode_ccm_bytes(
 
     let mut ticks = Vec::with_capacity(sample_bytes.len() / TRAIL_CONTACT_SAMPLE_BYTES);
     for chunk in sample_bytes.chunks_exact(TRAIL_CONTACT_SAMPLE_BYTES) {
-        let sample = TrailContactSampleV1::decode(chunk)
-            .map_err(|err| format!("failed to decode 54 B TrailContactSampleV1: {err:?}"))?;
+        let sample = TrailContactSampleV1::decode(chunk).map_err(|err| {
+            FobError::trail_contact("failed to decode 54 B TrailContactSampleV1", err)
+        })?;
         ticks.push(sample_v1_to_replay_tick(sample));
     }
     Ok((wheel_radius_m, rho_body_m, ticks))
@@ -601,105 +813,123 @@ pub fn encode_lossless_bin(fixture: &ReplayJsonFixture) -> Vec<u8> {
     out
 }
 
+fn read_lossless_f32(bytes: &[u8], offset: usize) -> Result<f32, FobError> {
+    let slice = bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| FobError::invalid_input("truncated lossless binary record"))?;
+    Ok(f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn decode_lossless_bin_tick(bytes: &[u8], base: usize) -> Result<ReplayJsonTick, FobError> {
+    let ts_us = u32::from_le_bytes([
+        bytes[base],
+        bytes[base + 1],
+        bytes[base + 2],
+        bytes[base + 3],
+    ]);
+    let seq = u16::from_le_bytes([bytes[base + 4], bytes[base + 5]]);
+    let flags = bytes[base + 6];
+    let aux_flags = bytes[base + 7];
+    let had_non_low_g = (aux_flags & 1) != 0;
+    let imu_valid = (aux_flags & (1 << 1)) == 0;
+    let dt_s = read_lossless_f32(bytes, base + 8)?;
+    let accel_g = [
+        read_lossless_f32(bytes, base + 12)?,
+        read_lossless_f32(bytes, base + 16)?,
+        read_lossless_f32(bytes, base + 20)?,
+    ];
+    let gyro_rad_s = [
+        read_lossless_f32(bytes, base + 24)?,
+        read_lossless_f32(bytes, base + 28)?,
+        read_lossless_f32(bytes, base + 32)?,
+    ];
+    let q = [
+        read_lossless_f32(bytes, base + 36)?,
+        read_lossless_f32(bytes, base + 40)?,
+        read_lossless_f32(bytes, base + 44)?,
+        read_lossless_f32(bytes, base + 48)?,
+    ];
+    let quat_wxyz = q.iter().all(|c| c.is_finite()).then_some(q);
+    let v_vesc_m_s = read_lossless_f32(bytes, base + 52)?;
+    let i_q_meas_a = read_lossless_f32(bytes, base + 56)?;
+    let a_free_raw_m_s2 = read_lossless_f32(bytes, base + 60)?;
+    let ka_val = read_lossless_f32(bytes, base + 64)?;
+    let propulsion_gain_m_s2_per_a = ((flags & (1 << 5)) != 0).then_some(ka_val);
+    let r_slow_m_s2 = read_lossless_f32(bytes, base + 68)?;
+    let held_dir = read_lossless_f32(bytes, base + 72)?;
+    let latched = ((flags & (1 << 6)) != 0).then_some(ReplayJsonLatched {
+        accel_norm_min_g: read_lossless_f32(bytes, base + 76)?,
+        f_z_world_max_mps2: read_lossless_f32(bytes, base + 80)?,
+        leading_low_g_s: read_lossless_f32(bytes, base + 84)?,
+        had_non_low_g,
+        trailing_low_g_s: read_lossless_f32(bytes, base + 88)?,
+        max_contiguous_low_g_s: read_lossless_f32(bytes, base + 92)?,
+        post_leading_f_z_max_mps2: Some(read_lossless_f32(bytes, base + 96)?)
+            .filter(|v| v.is_finite()),
+        post_self_arm_f_z_max_mps2: Some(read_lossless_f32(bytes, base + 100)?)
+            .filter(|v| v.is_finite()),
+    });
+    Ok(ReplayJsonTick {
+        ts_us,
+        seq,
+        sources: None,
+        dt_s,
+        eligible: (flags & (1 << 0)) != 0,
+        imu_valid,
+        observer_valid: (flags & (1 << 1)) != 0,
+        wheelslip_stock: (flags & (1 << 2)) != 0,
+        is_aided: (flags & (1 << 3)) != 0,
+        ka_converged: (flags & (1 << 4)) != 0,
+        any_ahrs_timed_out: (flags & (1 << 7)) != 0,
+        quat_wxyz,
+        accel_g,
+        gyro_rad_s,
+        v_vesc_m_s,
+        i_q_meas_a,
+        a_free_raw_m_s2,
+        propulsion_gain_m_s2_per_a,
+        r_slow_m_s2,
+        held_dir,
+        latched,
+        landing_fallback: None,
+    })
+}
+
 /// Decode the versioned lossless replay binary format.
 ///
 /// # Errors
 ///
 /// Returns an error when the magic, header, tick lengths, or encoded values are invalid.
-pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), String> {
+pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), FobError> {
     if bytes.len() < LOSSLESS_BIN_HEADER_LEN || &bytes[..8] != LOSSLESS_BIN_MAGIC {
-        return Err("invalid lossless FOBCR01 binary magic or length".to_owned());
+        return Err(FobError::invalid_input(
+            "invalid lossless FOBCR01 binary magic or length",
+        ));
     }
-    let read_f32 = |offset: usize| -> Result<f32, String> {
-        let slice = bytes
-            .get(offset..offset + 4)
-            .ok_or("truncated lossless binary record")?;
-        Ok(f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-    };
-    let count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-    let wheel_radius_m = read_f32(12)?;
-    let rho_body_m = [read_f32(16)?, read_f32(20)?, read_f32(24)?];
+    let count = usize::try_from(u32::from_le_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11],
+    ]))?;
+    let wheel_radius_m = read_lossless_f32(bytes, 12)?;
+    let rho_body_m = [
+        read_lossless_f32(bytes, 16)?,
+        read_lossless_f32(bytes, 20)?,
+        read_lossless_f32(bytes, 24)?,
+    ];
     let payload = &bytes[LOSSLESS_BIN_HEADER_LEN..];
-    if payload.len() != count * LOSSLESS_BIN_TICK_LEN {
-        return Err(format!(
+    let expected_payload_len = count.checked_mul(LOSSLESS_BIN_TICK_LEN).ok_or_else(|| {
+        FobError::invalid_input("lossless binary tick count overflows payload length")
+    })?;
+    if payload.len() != expected_payload_len {
+        return Err(FobError::invalid_input(format!(
             "lossless binary payload length {} != expected {}",
             payload.len(),
-            count * LOSSLESS_BIN_TICK_LEN
-        ));
+            expected_payload_len
+        )));
     }
     let mut ticks = Vec::with_capacity(count);
     for idx in 0..count {
         let base = LOSSLESS_BIN_HEADER_LEN + idx * LOSSLESS_BIN_TICK_LEN;
-        let ts_us = u32::from_le_bytes([
-            bytes[base],
-            bytes[base + 1],
-            bytes[base + 2],
-            bytes[base + 3],
-        ]);
-        let seq = u16::from_le_bytes([bytes[base + 4], bytes[base + 5]]);
-        let flags = bytes[base + 6];
-        let aux_flags = bytes[base + 7];
-        let had_non_low_g = (aux_flags & 1) != 0;
-        let imu_valid = (aux_flags & (1 << 1)) == 0;
-        let dt_s = read_f32(base + 8)?;
-        let accel_g = [
-            read_f32(base + 12)?,
-            read_f32(base + 16)?,
-            read_f32(base + 20)?,
-        ];
-        let gyro_rad_s = [
-            read_f32(base + 24)?,
-            read_f32(base + 28)?,
-            read_f32(base + 32)?,
-        ];
-        let q = [
-            read_f32(base + 36)?,
-            read_f32(base + 40)?,
-            read_f32(base + 44)?,
-            read_f32(base + 48)?,
-        ];
-        let quat_wxyz = q.iter().all(|c| c.is_finite()).then_some(q);
-        let v_vesc_m_s = read_f32(base + 52)?;
-        let i_q_meas_a = read_f32(base + 56)?;
-        let a_free_raw_m_s2 = read_f32(base + 60)?;
-        let ka_val = read_f32(base + 64)?;
-        let propulsion_gain_m_s2_per_a = ((flags & (1 << 5)) != 0).then_some(ka_val);
-        let r_slow_m_s2 = read_f32(base + 68)?;
-        let held_dir = read_f32(base + 72)?;
-        let latched = ((flags & (1 << 6)) != 0).then_some(ReplayJsonLatched {
-            accel_norm_min_g: read_f32(base + 76)?,
-            f_z_world_max_mps2: read_f32(base + 80)?,
-            leading_low_g_s: read_f32(base + 84)?,
-            had_non_low_g,
-            trailing_low_g_s: read_f32(base + 88)?,
-            max_contiguous_low_g_s: read_f32(base + 92)?,
-            post_leading_f_z_max_mps2: Some(read_f32(base + 96)?).filter(|v| v.is_finite()),
-            post_self_arm_f_z_max_mps2: Some(read_f32(base + 100)?).filter(|v| v.is_finite()),
-        });
-        ticks.push(ReplayJsonTick {
-            ts_us,
-            seq,
-            sources: None,
-            dt_s,
-            eligible: (flags & (1 << 0)) != 0,
-            imu_valid,
-            observer_valid: (flags & (1 << 1)) != 0,
-            wheelslip_stock: (flags & (1 << 2)) != 0,
-            is_aided: (flags & (1 << 3)) != 0,
-            ka_converged: (flags & (1 << 4)) != 0,
-            any_ahrs_timed_out: (flags & (1 << 7)) != 0,
-            quat_wxyz,
-            accel_g,
-            gyro_rad_s,
-            v_vesc_m_s,
-            i_q_meas_a,
-            a_free_raw_m_s2,
-            propulsion_gain_m_s2_per_a,
-            r_slow_m_s2,
-            held_dir,
-            latched,
-            landing_fallback: None,
-        });
+        ticks.push(decode_lossless_bin_tick(bytes, base)?);
     }
     Ok((wheel_radius_m, rho_body_m, ticks))
 }
@@ -709,7 +939,7 @@ fn replay_ticks(
     ticks: &[ReplayJsonTick],
     wheel_radius_m: f32,
     rho_body_m: [f32; 3],
-) -> Result<ReplayReport, String> {
+) -> Result<ReplayReport, crate::FobError> {
     replay_history(ticks, wheel_radius_m, rho_body_m, History::Partial, None)
         .map(|(report, _)| report)
 }
@@ -724,9 +954,10 @@ fn replay_history(
     rho_body_m: [f32; 3],
     history: History,
     checkpoint: Option<Checkpoint>,
-) -> Result<(ReplayReport, Checkpoint), String> {
-    let wheel_radius = WheelRadius::try_new(wheel_radius_m)
-        .ok_or_else(|| format!("invalid wheel_radius_m {wheel_radius_m}"))?;
+) -> Result<(ReplayReport, Checkpoint), FobError> {
+    let wheel_radius = WheelRadius::try_new(wheel_radius_m).ok_or_else(|| {
+        FobError::invalid_input(format!("invalid wheel_radius_m {wheel_radius_m}"))
+    })?;
     let rho_body = BodyLeverArmM::new(rho_body_m);
     let mut observer = TrailContactObserver::new();
     let mut acc = TrailContactTelemetryAccumulator::new();
@@ -739,12 +970,10 @@ fn replay_history(
     let mut previous = None;
     let mut previous_sources: Option<SourceTiming> = None;
     if let Some(saved) = checkpoint {
-        if saved.version != 1
-            || saved.wheel_radius_m.to_bits() != wheel_radius_m.to_bits()
+        if saved.wheel_radius_m.to_bits() != wheel_radius_m.to_bits()
             || saved.rho_body_m.map(f32::to_bits) != rho_body_m.map(f32::to_bits)
-            || !(0.0..=0.52).contains(&saved.clean_dwell_s)
         {
-            return Err("checkpoint version, geometry or dwell mismatch".into());
+            return Err(CheckpointError::GeometryMismatch.into());
         }
         previous = saved.previous;
         previous_sources = saved.previous_sources;
@@ -786,74 +1015,81 @@ fn replay_history(
             ContactOutput::default()
         } else {
             let out = if let (true, Some(q)) = (tick.imu_valid, tick.quat_wxyz) {
-                let quat = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
-                    ImuQuaternionW::new(q[0]),
-                    ImuQuaternionX::new(q[1]),
-                    ImuQuaternionY::new(q[2]),
-                    ImuQuaternionZ::new(q[3]),
-                ));
-                let orientation = if tick.is_aided {
-                    ImuOrientationSource::Aided(KinematicsAidedOrientation::new(quat))
-                } else {
-                    ImuOrientationSource::Unaided(quat)
-                };
-                let imu_accel = ImuAcceleration::from_axes(
-                    ImuAccelerationX::new(AccelerationG::from_g(tick.accel_g[0])),
-                    ImuAccelerationY::new(AccelerationG::from_g(tick.accel_g[1])),
-                    ImuAccelerationZ::new(AccelerationG::from_g(tick.accel_g[2])),
-                );
-                let accel_body = BodyAccelG::from_imu(imu_accel);
-                let latched = tick.latched.as_ref().map(|l| LatchedLandingInterval {
-                    accel_norm_min: AccelerationG::from_g(l.accel_norm_min_g),
-                    f_z_world_max: Acceleration::from_meters_per_second_squared(
-                        l.f_z_world_max_mps2,
-                    ),
-                    leading_low_g_s: l.leading_low_g_s,
-                    had_non_low_g: l.had_non_low_g,
-                    trailing_low_g_s: l.trailing_low_g_s,
-                    max_contiguous_low_g_s: l.max_contiguous_low_g_s,
-                    post_leading_f_z_max: Acceleration::from_meters_per_second_squared(
-                        l.post_leading_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
-                    ),
-                    post_self_arm_f_z_max: Acceleration::from_meters_per_second_squared(
-                        l.post_self_arm_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
-                    ),
-                });
-                let landing_fallback = if latched.is_some() {
-                    None
-                } else if let Some([norm_g, fz]) = tick.landing_fallback {
-                    LandingSample::try_new(
-                        AccelerationG::from_g(norm_g),
-                        Acceleration::from_meters_per_second_squared(fz),
-                    )
-                } else {
-                    accel_norm_and_fz_world(accel_body, quat)
-                        .and_then(|(norm_g, fz)| LandingSample::try_new(norm_g, fz))
-                };
+                if let Some(held_dir) = HeldDirection::try_new(tick.held_dir) {
+                    let quat = ImuOrientation::from_quaternion(ImuQuaternion::from_components(
+                        ImuQuaternionW::new(q[0]),
+                        ImuQuaternionX::new(q[1]),
+                        ImuQuaternionY::new(q[2]),
+                        ImuQuaternionZ::new(q[3]),
+                    ));
+                    let orientation = if tick.is_aided {
+                        ImuOrientationSource::Aided(KinematicsAidedOrientation::new(quat))
+                    } else {
+                        ImuOrientationSource::Unaided(quat)
+                    };
+                    let imu_accel = ImuAcceleration::from_axes(
+                        ImuAccelerationX::new(AccelerationG::from_g(tick.accel_g[0])),
+                        ImuAccelerationY::new(AccelerationG::from_g(tick.accel_g[1])),
+                        ImuAccelerationZ::new(AccelerationG::from_g(tick.accel_g[2])),
+                    );
+                    let accel_body = BodyAccelG::from_imu(imu_accel);
+                    let latched = tick.latched.as_ref().map(|l| LatchedLandingInterval {
+                        accel_norm_min: AccelerationG::from_g(l.accel_norm_min_g),
+                        f_z_world_max: Acceleration::from_meters_per_second_squared(
+                            l.f_z_world_max_mps2,
+                        ),
+                        leading_low_g_s: l.leading_low_g_s,
+                        had_non_low_g: l.had_non_low_g,
+                        trailing_low_g_s: l.trailing_low_g_s,
+                        max_contiguous_low_g_s: l.max_contiguous_low_g_s,
+                        post_leading_f_z_max: Acceleration::from_meters_per_second_squared(
+                            l.post_leading_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
+                        ),
+                        post_self_arm_f_z_max: Acceleration::from_meters_per_second_squared(
+                            l.post_self_arm_f_z_max_mps2.unwrap_or(f32::NEG_INFINITY),
+                        ),
+                    });
+                    let landing_fallback = if latched.is_some() {
+                        None
+                    } else if let Some([norm_g, fz]) = tick.landing_fallback {
+                        LandingSample::try_new(
+                            AccelerationG::from_g(norm_g),
+                            Acceleration::from_meters_per_second_squared(fz),
+                        )
+                    } else {
+                        accel_norm_and_fz_world(accel_body, quat)
+                            .and_then(|(norm_g, fz)| LandingSample::try_new(norm_g, fz))
+                    };
 
-                observer.step(&ContactInput {
-                    dt,
-                    eligible: true,
-                    observer_valid: tick.observer_valid,
-                    wheelslip_stock: tick.wheelslip_stock,
-                    orientation,
-                    accel: accel_body,
-                    gyro: BodyGyroRadS::new(tick.gyro_rad_s),
-                    rho_body,
-                    latched,
-                    landing_fallback,
-                    v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(tick.v_vesc_m_s)),
-                    i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(tick.i_q_meas_a)),
-                    a_free_raw: Acceleration::from_meters_per_second_squared(tick.a_free_raw_m_s2),
-                    propulsion_gain: tick
-                        .propulsion_gain_m_s2_per_a
-                        .and_then(PropulsionGain::try_new),
-                    ka_converged: tick.ka_converged,
-                    wheel_radius,
-                    r_slow: Acceleration::from_meters_per_second_squared(tick.r_slow_m_s2),
-                    held_dir: tick.held_dir,
-                    any_ahrs_timed_out: tick.any_ahrs_timed_out,
-                })
+                    observer.step(&ContactInput {
+                        dt,
+                        eligible: true,
+                        observer_valid: tick.observer_valid,
+                        wheelslip_stock: tick.wheelslip_stock,
+                        orientation,
+                        accel: accel_body,
+                        gyro: BodyGyroRadS::new(tick.gyro_rad_s),
+                        rho_body,
+                        latched,
+                        landing_fallback,
+                        v_vesc: VehicleSpeed::new(Speed::from_meters_per_second(tick.v_vesc_m_s)),
+                        i_q_meas: DirectionalMotorCurrent::new(Current::from_amps(tick.i_q_meas_a)),
+                        a_free_raw: Acceleration::from_meters_per_second_squared(
+                            tick.a_free_raw_m_s2,
+                        ),
+                        propulsion_gain: tick
+                            .propulsion_gain_m_s2_per_a
+                            .and_then(PropulsionGain::try_new),
+                        ka_converged: tick.ka_converged,
+                        wheel_radius,
+                        r_slow: Acceleration::from_meters_per_second_squared(tick.r_slow_m_s2),
+                        held_dir,
+                        any_ahrs_timed_out: tick.any_ahrs_timed_out,
+                    })
+                } else {
+                    observer.reset();
+                    ContactOutput::default()
+                }
             } else {
                 ContactOutput::default()
             };
@@ -914,7 +1150,7 @@ fn replay_history(
             slip_fast_mps2: out.slip_fast.as_meters_per_second_squared(),
             slip_med_mps2: out.slip_med.as_meters_per_second_squared(),
             admittance_excess_mps2: out.admittance_excess.as_meters_per_second_squared(),
-            apparent_mass_ratio: out.apparent_mass_ratio,
+            apparent_mass_ratio: out.apparent_mass_ratio.map(ApparentMassRatio::as_ratio),
             kinematics_aid_trust: out.kinematics_aid_trust.as_ratio(),
         });
     }
@@ -929,7 +1165,7 @@ fn replay_history(
         clean_dwell_s: clean_baseline_dwell_s,
         known: state_reconstructed,
         scoring: was_scoring_valid,
-        observer: crate::trail::checkpoint::ObserverState::capture(&observer, &acc),
+        observer: ObserverState::capture(&observer, &acc),
     };
     Ok((
         ReplayReport {
@@ -1397,5 +1633,131 @@ mod tests {
         assert!(!quat_rep.ticks[326].state_reconstructed);
         assert!(quat_rep.ticks[326].obstacle_contact >= 0.60);
         assert_eq!(quat_rep.obstacle_episodes_total, 1);
+    }
+
+    #[test]
+    fn parse_args_validates_options_and_rejects_incoherent_combinations() {
+        let parsed = parse_args(&[
+            "capture.ccm".to_owned(),
+            "--history".to_owned(),
+            "checkpoint".to_owned(),
+            "--checkpoint-in".to_owned(),
+            "in.ckpt".to_owned(),
+            "--checkpoint-out".to_owned(),
+            "out.ckpt".to_owned(),
+            "--format".to_owned(),
+            "ccm".to_owned(),
+            "--wheel-radius-m".to_owned(),
+            "0.14".to_owned(),
+            "--rho-body".to_owned(),
+            "0.1,0.0,-0.02".to_owned(),
+            "--json".to_owned(),
+        ])
+        .expect("valid replay options");
+        assert_eq!(parsed.input_path(), Path::new("capture.ccm"));
+        assert_eq!(
+            parsed.history(),
+            &ReplayHistory::Checkpoint {
+                input_path: PathBuf::from("in.ckpt"),
+            }
+        );
+        assert_eq!(parsed.output_format(), ReplayOutputFormat::Json);
+        assert_eq!(
+            parsed.wheel_radius_override().map(WheelRadius::as_meters),
+            Some(0.14)
+        );
+
+        assert!(
+            parse_args(&[
+                "cap.ccm".to_owned(),
+                "--history".to_owned(),
+                "checkpoint".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "cap.ccm".to_owned(),
+                "--checkpoint-in".to_owned(),
+                "in.ckpt".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "cap.ccm".to_owned(),
+                "--checkpoint-out".to_owned(),
+                "cap.ccm".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "cap.ccm".to_owned(),
+                "--wheel-radius-m".to_owned(),
+                "0.01".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "cap.ccm".to_owned(),
+                "--wheel-radius-m".to_owned(),
+                "NaN".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "cap.ccm".to_owned(),
+                "--rho-body".to_owned(),
+                "NaN,0,0".to_owned()
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn checkpoint_deserialization_rejects_invalid_and_incoherent_payloads() {
+        let f = make_synthetic_ride();
+        let (_, checkpoint) = replay_history(
+            &f.ticks,
+            f.wheel_radius_m,
+            f.rho_body_m,
+            History::Reset,
+            None,
+        )
+        .expect("replay");
+
+        let mut bad_version = serde_json::to_value(&checkpoint).expect("to json");
+        bad_version["version"] = serde_json::json!(2);
+        assert!(serde_json::from_value::<Checkpoint>(bad_version).is_err());
+
+        let mut bad_radius = serde_json::to_value(&checkpoint).expect("to json");
+        bad_radius["wheel_radius_m"] = serde_json::json!(0.01);
+        assert!(serde_json::from_value::<Checkpoint>(bad_radius).is_err());
+
+        let mut bad_dwell = serde_json::to_value(&checkpoint).expect("to json");
+        bad_dwell["clean_dwell_s"] = serde_json::json!(-0.1);
+        assert!(serde_json::from_value::<Checkpoint>(bad_dwell).is_err());
+
+        let mut excessive_dwell = serde_json::to_value(&checkpoint).expect("to json");
+        excessive_dwell["clean_dwell_s"] = serde_json::json!(0.75);
+        assert!(serde_json::from_value::<Checkpoint>(excessive_dwell).is_err());
+
+        let mut incoherent_scoring = serde_json::to_value(&checkpoint).expect("to json");
+        incoherent_scoring["scoring"] = serde_json::json!(true);
+        incoherent_scoring["known"] = serde_json::json!(false);
+        assert!(serde_json::from_value::<Checkpoint>(incoherent_scoring).is_err());
+
+        let mut incoherent_sources = serde_json::to_value(&checkpoint).expect("to json");
+        incoherent_sources["previous"] = serde_json::Value::Null;
+        incoherent_sources["previous_sources"] = serde_json::json!({
+            "imu_seq": 1,
+            "imu_age_us": 100,
+            "motor_age_us": 100,
+            "generation": 0
+        });
+        assert!(serde_json::from_value::<Checkpoint>(incoherent_sources).is_err());
     }
 }

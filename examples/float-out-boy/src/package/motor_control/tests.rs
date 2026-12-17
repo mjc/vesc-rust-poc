@@ -3,7 +3,7 @@
 use super::{MotorControl, MotorControlRunState, MotorCurrentBounds, ParkingBrakeMode};
 use vescpkg_rs::MotorCurrent;
 use vescpkg_rs::test_support::FirmwareTest;
-use vescpkg_rs::{Current, Frequency, Rpm, SampleRate, SystemInstant, VescSeconds};
+use vescpkg_rs::{Current, Frequency, Rpm, SampleRate, SystemInstant, VescSeconds, WireByte};
 
 #[test]
 fn parking_brake_mode_preserves_unknown_firmware_values() {
@@ -141,20 +141,32 @@ fn shared_motor_control_modulates_requested_current_for_tones() {
 }
 
 #[test]
-fn shared_motor_control_saturates_an_empty_tone_counter() {
+fn continuous_tone_replaces_a_click_without_inheriting_its_stop_count() {
     let firmware = FirmwareTest::new();
     let mut control = MotorControl::default();
-    control.set_tone_phase_for_test(1, 0);
-
-    assert!(control.apply(
-        &firmware.motor(),
-        MotorControlRunState::Running,
-        Rpm::ZERO,
-        SystemInstant::from_ticks(0),
-        ParkingBrakeMode::IDLE,
-        MotorCurrent::new(Current::ZERO),
-    ));
-    assert_eq!(control.tone_counter_for_test(), 1);
+    let rate = SampleRate::from_hertz(1_400.0);
+    control.play_click(WireByte::new(6), rate);
+    for (tick, expected) in [-6.0, 2.0, 2.0, -2.0, -2.0, 2.0, 2.0, -2.0]
+        .into_iter()
+        .enumerate()
+    {
+        if tick != 0 {
+            control.play_tone(
+                Frequency::from_hertz(350.0),
+                MotorCurrent::new(Current::from_amps(2.0)),
+                rate,
+            );
+        }
+        assert!(control.apply(
+            &firmware.motor(),
+            MotorControlRunState::Running,
+            Rpm::ZERO,
+            SystemInstant::from_ticks(0),
+            ParkingBrakeMode::NEVER,
+            MotorCurrent::new(Current::ZERO),
+        ));
+        assert_f32_eq!(firmware.commanded_current().current().as_amps(), expected);
+    }
 }
 
 #[test]
@@ -188,7 +200,19 @@ fn shared_motor_control_preserves_long_tone_half_periods_above_255_ticks() {
         SampleRate::from_hertz(10_000.0),
     );
 
-    assert_eq!(control.tone_counter_for_test(), 500);
+    let firmware = FirmwareTest::new();
+    for tick in 1..=500 {
+        assert!(control.apply(
+            &firmware.motor(),
+            MotorControlRunState::Running,
+            Rpm::ZERO,
+            SystemInstant::from_ticks(tick),
+            ParkingBrakeMode::NEVER,
+            MotorCurrent::new(Current::ZERO),
+        ));
+        let expected = if tick == 500 { 1.0 } else { -1.0 };
+        assert_f32_eq!(firmware.commanded_current().current().as_amps(), expected);
+    }
 }
 
 #[test]
@@ -235,12 +259,10 @@ fn shared_motor_control_clamps_post_tone_drive_without_clipping_braking() {
     let firmware = FirmwareTest::new();
     let mut control = MotorControl::default();
     control.play_tone(
-        Frequency::from_hertz(250.0),
+        Frequency::from_hertz(500.0),
         MotorCurrent::new(Current::from_amps(10.0)),
         SampleRate::from_hertz(1_000.0),
     );
-    // Advance one tick so the tone flips high (+10 A) on this apply pass.
-    control.set_tone_phase_for_test(2, 1);
     control.request_current(MotorCurrent::new(Current::from_amps(12.0)));
     let bounds = MotorCurrentBounds::try_new(
         MotorCurrent::new(Current::from_amps(-60.0)),
@@ -259,7 +281,6 @@ fn shared_motor_control_clamps_post_tone_drive_without_clipping_braking() {
     assert_f32_eq!(firmware.commanded_current().current().as_amps(), 15.0);
 
     // Braking direction (-35 A - 10 A = -45 A) stays within [-60 A, 15 A].
-    control.set_tone_phase_for_test(2, 1);
     control.request_current(MotorCurrent::new(Current::from_amps(-35.0)));
     assert!(control.apply_with_current_bounds(
         &firmware.motor(),

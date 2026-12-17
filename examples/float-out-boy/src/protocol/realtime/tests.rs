@@ -490,3 +490,392 @@ fn assert_f32_auto_be(bytes: &[u8], offset: usize, expected: f32) {
         vescpkg_rs::protocol_buffer::float32_auto_bits(expected),
     );
 }
+
+#[cfg(not(target_arch = "arm"))]
+mod proptests {
+    use proptest::prelude::{
+        BoxedStrategy, Just, ProptestConfig, Strategy, any, prop_assert, prop_assert_eq,
+        prop_oneof, proptest,
+    };
+    use vescpkg_rs::{
+        AmpHoursCharged, AmpHoursDischarged, Angle, BatteryCurrent, BatteryLevel, BatteryVoltage,
+        Charge, Current, DirectionalMotorCurrent, Distance, DutyCycle, ElectricalSpeed, Energy,
+        FirmwareFaultWireCode, MosfetTemperature, MotorCurrent, MotorTemperature, OdometerMeters,
+        Rpm, SampleRate, SignedRatio, Speed, SystemInstant, Temperature, TripDistance,
+        VehicleSpeed, VescSeconds, Voltage, WattHoursCharged, WattHoursDischarged,
+    };
+
+    use crate::motor_torque::MotorTorque;
+    use crate::protocol::{
+        FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FLOAT_OUT_BOY_REALTIME_DATA_ITEMS,
+        FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS, FLOAT_OUT_BOY_REALTIME_SELECTED_RESPONSE_CAPACITY,
+        FloatOutBoyAllDataPayloads, FloatOutBoyAppDataCommand, FloatOutBoyBeepReason,
+        FloatOutBoyChargingState, FloatOutBoyDarkRideState, FloatOutBoyDataRecorderFlags,
+        FloatOutBoyFootpadSample, FloatOutBoyFootpadState, FloatOutBoyMode,
+        FloatOutBoyRealtimeAtrAccelerationDiff, FloatOutBoyRealtimeAtrSpeedBoost,
+        FloatOutBoyRealtimeAtrTransitionBoost, FloatOutBoyRealtimeControlLatency,
+        FloatOutBoyRealtimeDataHeader, FloatOutBoyRealtimeLiveValues,
+        FloatOutBoyRealtimeMotorCurrents, FloatOutBoyRealtimeMotorTemperatures,
+        FloatOutBoyRealtimePrecision, FloatOutBoyRealtimeRuntimeSetpoints,
+        FloatOutBoyRealtimeSelectedRequest, FloatOutBoyRealtimeTail, FloatOutBoyRideState,
+        FloatOutBoyRunState, FloatOutBoySetpointAdjustment, FloatOutBoyStopCondition,
+        FloatOutBoyWheelSlipState, encode_float_out_boy_get_realtime_data_response_with_remote,
+        encode_float_out_boy_realtime_data_response_with_runtime,
+        encode_float_out_boy_realtime_selected_response,
+    };
+
+    const REALTIME_DATA_CAPACITY: usize = 85;
+
+    fn arb_telemetry_f32() -> impl Strategy<Value = f32> {
+        prop_oneof![
+            4 => any::<f32>(),
+            1 => Just(f32::NAN),
+            1 => Just(f32::INFINITY),
+            1 => Just(f32::NEG_INFINITY),
+            1 => Just(f32::MAX),
+            1 => Just(f32::MIN),
+            1 => Just(1.25e-38_f32),
+            1 => Just(0.0_f32),
+            1 => Just(-0.0_f32),
+        ]
+    }
+
+    fn arb_ride_state() -> impl Strategy<Value = FloatOutBoyRideState> {
+        let arb_run = (0_u8..=3).prop_map(|id| {
+            FloatOutBoyRunState::try_from(id).unwrap_or(FloatOutBoyRunState::Startup)
+        });
+        let arb_mode = (0_u8..=2)
+            .prop_map(|id| FloatOutBoyMode::try_from(id).unwrap_or(FloatOutBoyMode::Normal));
+        let arb_adj = prop_oneof![
+            Just(FloatOutBoySetpointAdjustment::None),
+            Just(FloatOutBoySetpointAdjustment::Centering),
+            Just(FloatOutBoySetpointAdjustment::ReverseStop),
+            Just(FloatOutBoySetpointAdjustment::PushbackSpeed),
+            Just(FloatOutBoySetpointAdjustment::PushbackDuty),
+            Just(FloatOutBoySetpointAdjustment::PushbackError),
+            Just(FloatOutBoySetpointAdjustment::PushbackHighVoltage),
+            Just(FloatOutBoySetpointAdjustment::PushbackLowVoltage),
+            Just(FloatOutBoySetpointAdjustment::PushbackTemperature),
+        ];
+        let arb_stop = (0_u8..=7).prop_map(|id| {
+            FloatOutBoyStopCondition::try_from(id).unwrap_or(FloatOutBoyStopCondition::None)
+        });
+        let arb_charging = prop_oneof![
+            Just(FloatOutBoyChargingState::NotCharging),
+            Just(FloatOutBoyChargingState::Charging),
+        ];
+        let arb_wheelslip = prop_oneof![
+            Just(FloatOutBoyWheelSlipState::None),
+            Just(FloatOutBoyWheelSlipState::Detected),
+        ];
+        let arb_darkride = prop_oneof![
+            Just(FloatOutBoyDarkRideState::Upright),
+            Just(FloatOutBoyDarkRideState::Active),
+        ];
+
+        (
+            arb_run,
+            arb_mode,
+            arb_adj,
+            arb_stop,
+            arb_charging,
+            arb_wheelslip,
+            arb_darkride,
+        )
+            .prop_map(
+                |(run_state, mode, adjustment, stop, charging, wheelslip, darkride)| {
+                    FloatOutBoyRideState::new(run_state, mode, adjustment, stop)
+                        .with_charging(charging)
+                        .with_wheelslip(wheelslip)
+                        .with_darkride(darkride)
+                },
+            )
+            .boxed()
+    }
+
+    fn arb_all_data_payloads() -> BoxedStrategy<FloatOutBoyAllDataPayloads> {
+        (
+            proptest::collection::vec(arb_telemetry_f32(), 32),
+            arb_ride_state(),
+            0_u8..=19,
+            0_u8..=3,
+            any::<bool>(),
+            any::<bool>(),
+            any::<u64>(),
+        )
+            .prop_map(
+                |(f, ride_state, beep_id, footpad_id, has_opt_curr, has_opt_temp, odometer)| {
+                    let footpad = FloatOutBoyFootpadSample::new(
+                        Voltage::from_volts(f[0]),
+                        Voltage::from_volts(f[1]),
+                        FloatOutBoyFootpadState::try_from(footpad_id)
+                            .unwrap_or(FloatOutBoyFootpadState::None),
+                    );
+                    let setpoints = FloatOutBoyRealtimeRuntimeSetpoints::new(
+                        Angle::from_degrees(f[2]),
+                        Angle::from_degrees(f[3]),
+                        Angle::from_degrees(f[4]),
+                        Angle::from_degrees(f[5]),
+                        Angle::from_degrees(f[6]),
+                        Angle::from_degrees(f[7]),
+                    );
+                    let currents = FloatOutBoyRealtimeMotorCurrents::new(
+                        MotorCurrent::new(Current::from_amps(f[8])),
+                        DirectionalMotorCurrent::new(Current::from_amps(f[9])),
+                        DirectionalMotorCurrent::new(Current::from_amps(f[10])),
+                        BatteryCurrent::new(Current::from_amps(f[11])),
+                    );
+                    let temps = FloatOutBoyRealtimeMotorTemperatures::new(
+                        MosfetTemperature::new(Temperature::from_degrees_celsius(f[12])),
+                        MotorTemperature::new(Temperature::from_degrees_celsius(f[13])),
+                    );
+                    let beep = FloatOutBoyBeepReason::try_from(beep_id)
+                        .unwrap_or(FloatOutBoyBeepReason::None);
+                    FloatOutBoyAllDataPayloads::new(
+                        MotorCurrent::new(Current::from_amps(f[14])),
+                        Angle::from_radians(f[15]),
+                        Angle::from_radians(f[16]),
+                        Angle::from_radians(f[17]),
+                        ride_state,
+                        beep,
+                        footpad,
+                        setpoints,
+                        MotorTorque::from_newton_meters(f[18]),
+                        BatteryVoltage::new(Voltage::from_volts(f[19])),
+                        ElectricalSpeed::new(Rpm::from_revolutions_per_minute(f[20])),
+                        VehicleSpeed::new(Speed::from_meters_per_second(f[21])),
+                        currents,
+                        DutyCycle::new(SignedRatio::clamped(f[22])),
+                        has_opt_curr.then(|| MotorCurrent::new(Current::from_amps(f[23]))),
+                        TripDistance::new(Distance::from_meters(f[24])),
+                        temps,
+                        has_opt_temp.then(|| Temperature::from_degrees_celsius(f[25])),
+                        OdometerMeters::from_meters(odometer),
+                        AmpHoursDischarged::new(Charge::from_amp_hours(f[26])),
+                        AmpHoursCharged::new(Charge::from_amp_hours(f[27])),
+                        WattHoursDischarged::new(Energy::from_watt_hours(f[28])),
+                        WattHoursCharged::new(Energy::from_watt_hours(f[29])),
+                        BatteryLevel::from_fraction(f[30]),
+                        BatteryCurrent::new(Current::from_amps(f[31])),
+                        BatteryVoltage::new(Voltage::from_volts(f[19])),
+                    )
+                },
+            )
+            .boxed()
+    }
+
+    fn arb_live_values() -> BoxedStrategy<FloatOutBoyRealtimeLiveValues> {
+        proptest::collection::vec(arb_telemetry_f32(), 7)
+            .prop_map(|f| {
+                FloatOutBoyRealtimeLiveValues::new(
+                    VescSeconds::from_seconds(f[0]),
+                    SampleRate::from_hertz(f[1]),
+                    FloatOutBoyRealtimeControlLatency::from_milliseconds(f[2]),
+                    SignedRatio::clamped(f[3]),
+                    FloatOutBoyRealtimeAtrAccelerationDiff::from_erpm_delta(f[4]),
+                    FloatOutBoyRealtimeAtrSpeedBoost::from_units(f[5]),
+                    FloatOutBoyRealtimeAtrTransitionBoost::from_factor(f[6]),
+                )
+            })
+            .boxed()
+    }
+
+    #[inline(never)]
+    fn sample_gnss_snapshot() -> vescpkg_rs::GnssSnapshot {
+        static SNAPSHOT: std::sync::OnceLock<vescpkg_rs::GnssSnapshot> = std::sync::OnceLock::new();
+        *SNAPSHOT.get_or_init(|| {
+            std::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn(|| {
+                    let firmware = vescpkg_rs::test_support::FirmwareTest::new();
+                    firmware.gnss().snapshot().expect("GNSS snapshot")
+                })
+                .expect("spawn gnss fixture thread")
+                .join()
+                .expect("join gnss fixture thread")
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn realtime_and_legacy_encoders_never_panic_and_match_exact_lengths(
+            payloads in arb_all_data_payloads(),
+            live_values in arb_live_values(),
+            ticks in any::<u32>(),
+            alert_mask in any::<u32>(),
+            fault_code in any::<u8>(),
+            fatal_error in any::<bool>(),
+            recording in any::<bool>(),
+            remote_raw in arb_telemetry_f32(),
+            atr_diff in arb_telemetry_f32(),
+        ) {
+            let legacy = encode_float_out_boy_get_realtime_data_response_with_remote(
+                &payloads,
+                SignedRatio::clamped(remote_raw),
+                atr_diff,
+            );
+            prop_assert_eq!(
+                &legacy[..2],
+                &[
+                    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                    FloatOutBoyAppDataCommand::GetRealtimeData.id(),
+                ],
+                "legacy realtime packet header prefix mismatch"
+            );
+            prop_assert!(
+                legacy.len() <= REALTIME_DATA_CAPACITY,
+                "legacy realtime length {} exceeded {REALTIME_DATA_CAPACITY} B",
+                legacy.len()
+            );
+
+            let recorder = if recording {
+                FloatOutBoyDataRecorderFlags::RECORDING
+            } else {
+                FloatOutBoyDataRecorderFlags::empty()
+            };
+            let header = FloatOutBoyRealtimeDataHeader::new(
+                SystemInstant::from_ticks(ticks),
+                payloads.ride_state(),
+                payloads.footpad().state(),
+                payloads.beep_reason(),
+            )
+            .with_fatal_error(fatal_error)
+            .with_data_recorder(recorder);
+            let tail = FloatOutBoyRealtimeTail::new(
+                alert_mask,
+                FirmwareFaultWireCode::from_wire_code(fault_code),
+            );
+
+            let response = encode_float_out_boy_realtime_data_response_with_runtime(
+                &payloads,
+                header,
+                tail,
+                live_values,
+            );
+            let bytes = response.as_bytes();
+
+            let running = payloads.ride_state().run_state() == FloatOutBoyRunState::Running;
+            let charging = payloads.ride_state().charging() == FloatOutBoyChargingState::Charging;
+            let runtime_bytes = if running {
+                FLOAT_OUT_BOY_REALTIME_RUNTIME_ITEMS.len() * 2
+            } else {
+                0
+            };
+            let charging_bytes = if charging { 4 } else { 0 };
+            let expected_len = 12
+                + FLOAT_OUT_BOY_REALTIME_DATA_ITEMS.len() * 2
+                + runtime_bytes
+                + charging_bytes
+                + 9;
+
+            prop_assert_eq!(
+                &bytes[..2],
+                &[
+                    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                    FloatOutBoyAppDataCommand::RealtimeData.id(),
+                ],
+                "command-31 header prefix mismatch"
+            );
+            prop_assert_eq!(
+                bytes.len(),
+                expected_len,
+                "command-31 length mismatch (running={}, charging={})",
+                running,
+                charging
+            );
+            prop_assert!(
+                bytes.len() <= REALTIME_DATA_CAPACITY,
+                "command-31 length {} exceeded {REALTIME_DATA_CAPACITY} B cap",
+                bytes.len()
+            );
+        }
+
+        #[test]
+        fn selected_realtime_encoder_never_panics_and_matches_exact_length_formula(
+            flags in any::<u8>(),
+            primary_mask in any::<u32>(),
+            secondary_mask in any::<u32>(),
+            ticks in any::<u32>(),
+            include_gnss in any::<bool>(),
+            payloads in arb_all_data_payloads(),
+            live_values in arb_live_values(),
+        ) {
+            let mut request_bytes = [0_u8; 9];
+            request_bytes[0] = flags;
+            request_bytes[1..5].copy_from_slice(&primary_mask.to_be_bytes());
+            request_bytes[5..9].copy_from_slice(&secondary_mask.to_be_bytes());
+            let request = FloatOutBoyRealtimeSelectedRequest::parse(&request_bytes)
+                .expect("9-byte command-33 request must parse");
+
+            let header = FloatOutBoyRealtimeDataHeader::new(
+                SystemInstant::from_ticks(ticks),
+                payloads.ride_state(),
+                payloads.footpad().state(),
+                payloads.beep_reason(),
+            );
+            let gnss = include_gnss.then(sample_gnss_snapshot);
+
+            let response = encode_float_out_boy_realtime_selected_response(
+                request,
+                &payloads,
+                header,
+                live_values,
+                gnss,
+            );
+            let bytes = response.as_bytes();
+
+            let scalar_width = match request.precision() {
+                FloatOutBoyRealtimePrecision::Float16 => 2_usize,
+                FloatOutBoyRealtimePrecision::Float32 => 4_usize,
+            };
+            let mask_one_bytes = usize::from(primary_mask & 1 != 0)
+                + if primary_mask & (1 << 1) != 0 { 4 } else { 0 }
+                + usize::try_from((primary_mask & 0x7fff_ffc0).count_ones())
+                    .unwrap_or_default()
+                    * scalar_width;
+            let gnss_bytes = if gnss.is_some() {
+                (if secondary_mask & (1 << 9) != 0 { 8 } else { 0 })
+                    + (if secondary_mask & (1 << 10) != 0 { 8 } else { 0 })
+                    + usize::try_from((secondary_mask & 0x0000_3800).count_ones())
+                        .unwrap_or_default()
+                        * scalar_width
+                    + (if secondary_mask & (1 << 14) != 0 { 4 } else { 0 })
+            } else {
+                0
+            };
+            let mask_two_bytes = (if secondary_mask & 1 != 0 { 4 } else { 0 })
+                + usize::try_from((secondary_mask & 0x0000_01fe).count_ones())
+                    .unwrap_or_default()
+                    * scalar_width
+                + gnss_bytes;
+            let expected_len = 15 + mask_one_bytes + mask_two_bytes;
+
+            prop_assert_eq!(
+                &bytes[..2],
+                &[
+                    FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+                    FloatOutBoyAppDataCommand::RealtimeDataSelected.id(),
+                ],
+                "command-33 header prefix mismatch"
+            );
+            prop_assert_eq!(
+                bytes.len(),
+                expected_len,
+                "command-33 length mismatch for masks ({:#010x}, {:#010x})",
+                primary_mask,
+                secondary_mask
+            );
+            prop_assert!(
+                bytes.len() <= FLOAT_OUT_BOY_REALTIME_SELECTED_RESPONSE_CAPACITY,
+                "command-33 length {} exceeded selected-realtime cap {FLOAT_OUT_BOY_REALTIME_SELECTED_RESPONSE_CAPACITY}",
+                bytes.len()
+            );
+        }
+    }
+}

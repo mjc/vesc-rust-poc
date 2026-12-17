@@ -4,6 +4,7 @@
 //! `src/motor_control.c`; the package retains ownership of its run-state mapping
 //! and configured parking-brake/current values.
 
+use core::num::{NonZeroU8, NonZeroU16};
 use vescpkg_rs::{BrakeCurrent, DutyCycle, MotorCurrent, MotorOutput, WireByte};
 use vescpkg_rs::{
     Current, Frequency, Rpm, SampleRate, SignedRatio, SystemInstant, TickDuration, VescSeconds,
@@ -88,11 +89,67 @@ pub struct MotorControl {
     requested_current: Option<MotorCurrent>,
     parking_brake_active: bool,
     brake_timer_ticks: SystemInstant,
-    tone_ticks: u16,
-    tone_counter: u16,
-    tone_high: bool,
-    tone_intensity: MotorCurrent,
-    click_transitions_remaining: u8,
+    tone: ToneState,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum ToneState {
+    #[default]
+    Silent,
+    Continuous {
+        wave: ToneWave,
+    },
+    Click {
+        wave: ToneWave,
+        transitions: NonZeroU8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ToneWave {
+    half_period: NonZeroU16,
+    remaining: NonZeroU16,
+    high: bool,
+    intensity: MotorCurrent,
+}
+
+impl ToneWave {
+    fn advance(&mut self) -> bool {
+        if let Some(remaining) = NonZeroU16::new(self.remaining.get().saturating_sub(1)) {
+            self.remaining = remaining;
+            return false;
+        }
+        self.remaining = self.half_period;
+        self.high = !self.high;
+        true
+    }
+}
+
+impl ToneState {
+    fn next_current(&mut self, requested: Option<MotorCurrent>) -> Option<MotorCurrent> {
+        let wave = match self {
+            Self::Silent => return None,
+            Self::Continuous { wave } | Self::Click { wave, .. } => wave,
+        };
+        let requested = requested.map_or(Current::ZERO, MotorCurrent::current);
+        let intensity = wave.intensity.current();
+        let transitioned = wave.advance();
+        let mut high = wave.high;
+        if transitioned && let Self::Click { transitions, .. } = self {
+            if let Some(next) = NonZeroU8::new(transitions.get().saturating_sub(1)) {
+                *transitions = next;
+            } else {
+                // The final click sample always uses the low phase.
+                *self = Self::Silent;
+                high = false;
+            }
+        }
+        Some(MotorCurrent::new(if high {
+            requested + intensity
+        } else {
+            requested - intensity
+        }))
+    }
 }
 
 impl MotorControl {
@@ -136,22 +193,35 @@ impl MotorControl {
         let ticks = u16::try_from(vescpkg_rs::protocol_buffer::saturating_trunc_f32_to_u32(
             half_period,
         ))
-        .unwrap_or(u16::MAX)
-        .max(1);
-        if ticks != self.tone_ticks {
-            self.tone_ticks = ticks;
-            self.tone_counter = ticks;
-        }
-        self.tone_intensity = intensity;
+        .unwrap_or(u16::MAX);
+        let half_period = NonZeroU16::new(ticks).unwrap_or(NonZeroU16::MIN);
+        let (remaining, high) = match self.tone {
+            ToneState::Silent => (half_period, false),
+            ToneState::Continuous { wave } | ToneState::Click { wave, .. } => (
+                if wave.half_period == half_period {
+                    wave.remaining
+                } else {
+                    half_period
+                },
+                wave.high,
+            ),
+        };
+        self.tone = ToneState::Continuous {
+            wave: ToneWave {
+                half_period,
+                remaining,
+                high,
+                intensity,
+            },
+        };
     }
 
     /// Stop current-modulated motor tone output.
     pub fn stop_tone(&mut self) {
-        self.tone_ticks = 0;
-        self.tone_high = false;
+        self.tone = ToneState::Silent;
     }
 
-    /// Start the standard four-transition 350 Hz package click.
+    /// Start the standard three-transition 350 Hz package click.
     #[expect(
         clippy::inline_always,
         reason = "keeps linked ARM package images compact"
@@ -164,7 +234,12 @@ impl MotorControl {
                 MotorCurrent::new(Current::from_amps(f32::from(current.as_u8()))),
                 sample_rate,
             );
-            self.click_transitions_remaining = 4;
+            if let ToneState::Continuous { wave } = self.tone {
+                self.tone = ToneState::Click {
+                    wave,
+                    transitions: NonZeroU8::MIN.saturating_add(2),
+                };
+            }
         }
     }
 
@@ -242,27 +317,8 @@ impl MotorControl {
             self.parking_brake_active = false;
         }
 
-        if self.tone_ticks > 0 {
-            self.tone_counter = self.tone_counter.saturating_sub(1);
-            if self.tone_counter == 0 {
-                self.tone_counter = self.tone_ticks;
-                self.tone_high = !self.tone_high;
-                self.click_transitions_remaining =
-                    self.click_transitions_remaining.saturating_sub(1);
-                if self.click_transitions_remaining == 1 {
-                    self.stop_tone();
-                }
-            }
-            let requested = self
-                .requested_current
-                .map_or(Current::ZERO, MotorCurrent::current);
-            let tone = self.tone_intensity.current();
-            let next = if self.tone_high {
-                requested + tone
-            } else {
-                requested - tone
-            };
-            self.request_current(MotorCurrent::new(next));
+        if let Some(current) = self.tone.next_current(self.requested_current) {
+            self.request_current(current);
         }
 
         if let (Some(requested), Some(bounds)) = (self.requested_current, current_bounds) {
@@ -289,20 +345,6 @@ impl MotorControl {
                 .is_ok();
         }
         true
-    }
-
-    /// Override tone timing for saturation characterizations.
-    #[cfg(test)]
-    pub fn set_tone_phase_for_test(&mut self, ticks: u16, counter: u16) {
-        self.tone_ticks = ticks;
-        self.tone_counter = counter;
-    }
-
-    /// Return the tone counter for characterizations.
-    #[cfg(test)]
-    #[must_use]
-    pub const fn tone_counter_for_test(self) -> u16 {
-        self.tone_counter
     }
 }
 

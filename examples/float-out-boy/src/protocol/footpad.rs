@@ -31,7 +31,10 @@ impl FloatOutBoyFootpadState {
     /// Return whether either footpad sensor is active.
     #[must_use]
     pub const fn is_pressed(self) -> bool {
-        !matches!(self, Self::None)
+        match self {
+            Self::None => false,
+            Self::Left | Self::Right | Self::Both => true,
+        }
     }
 
     /// Return the Float Out Boy app-data switch compatibility value.

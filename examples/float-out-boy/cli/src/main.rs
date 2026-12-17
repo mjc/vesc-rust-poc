@@ -1,11 +1,13 @@
 //! Float Out Boy companion command line interface.
 
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use vescpkg_client::DeviceArgs;
+use vescpkg_client::{DeviceArgs, DeviceTarget};
+use vescpkg_fob::FobError;
 
 #[derive(Debug, Parser)]
 #[command(name = "vescpkg-fob", about = "Float Out Boy companion tools")]
@@ -54,6 +56,31 @@ struct LogArgs {
     output: Option<PathBuf>,
     #[command(flatten)]
     device: DeviceArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LogRequest {
+    samples: NonZeroU16,
+    interval: Duration,
+    output: Option<PathBuf>,
+    target: DeviceTarget,
+}
+
+impl LogArgs {
+    fn try_into_request(self) -> Result<LogRequest, FobError> {
+        let samples = NonZeroU16::new(self.samples)
+            .ok_or_else(|| FobError::invalid_input("--samples must be greater than zero"))?;
+        let target = self
+            .device
+            .try_into_target()
+            .map_err(FobError::DeviceTarget)?;
+        Ok(LogRequest {
+            samples,
+            interval: Duration::from_millis(u64::from(self.interval_ms)),
+            output: self.output,
+            target,
+        })
+    }
 }
 
 #[derive(Debug, Args)]
@@ -250,7 +277,7 @@ mod tests {
     }
 }
 
-fn run_offline(run: fn(&[String]) -> Result<(), String>, args: &OfflineArgs) -> ExitCode {
+fn run_offline(run: fn(&[String]) -> Result<(), crate::FobError>, args: &OfflineArgs) -> ExitCode {
     match run(&args.args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -261,29 +288,17 @@ fn run_offline(run: fn(&[String]) -> Result<(), String>, args: &OfflineArgs) -> 
 }
 
 fn run_log(args: LogArgs) -> ExitCode {
-    if args.samples == 0 {
-        eprintln!("FOB log failed: --samples must be greater than zero");
-        return ExitCode::FAILURE;
-    }
-    let target = match args.device.try_into_target() {
-        Ok(target) => target,
-        Err(error) => {
-            eprintln!("FOB log failed: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match vescpkg_fob::realtime::capture(
-        &target,
-        usize::from(args.samples),
-        Duration::from_millis(u64::from(args.interval_ms)),
-    ) {
-        Ok(report) => match vescpkg_fob::realtime::write_csv(args.output.as_deref(), &report) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("FOB log failed: {error}");
-                ExitCode::FAILURE
-            }
-        },
+    let result = (|| -> Result<(), FobError> {
+        let request = args.try_into_request()?;
+        let report = vescpkg_fob::realtime::capture(
+            &request.target,
+            usize::from(request.samples.get()),
+            request.interval,
+        )?;
+        vescpkg_fob::realtime::write_csv(request.output.as_deref(), &report)
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("FOB log failed: {error}");
             ExitCode::FAILURE

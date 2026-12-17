@@ -90,6 +90,47 @@ vesc_protocol::wire_enum! {
     }
 }
 
+impl FloatOutBoyAppDataCommand {
+    /// Return whether this command changes tune/config values.
+    #[must_use]
+    pub const fn is_tune_command(self) -> bool {
+        match self {
+            Self::TuneDefaults
+            | Self::RuntimeTune
+            | Self::TuneTilt
+            | Self::TuneOther
+            | Self::Booster => true,
+            Self::Info
+            | Self::GetRealtimeData
+            | Self::ConfigSave
+            | Self::ConfigRestore
+            | Self::PrintInfo
+            | Self::GetAllData
+            | Self::Experiment
+            | Self::Lock
+            | Self::HandTest
+            | Self::Remote
+            | Self::LightsControl
+            | Self::Flywheel
+            | Self::LcmPoll
+            | Self::LcmLightInfo
+            | Self::LcmLightControl
+            | Self::LcmDeviceInfo
+            | Self::ChargingState
+            | Self::LcmGetBattery
+            | Self::RealtimeData
+            | Self::RealtimeDataIds
+            | Self::RealtimeDataSelected
+            | Self::AlertsList
+            | Self::AlertsControl
+            | Self::DataRecordRequest
+            | Self::DataRecordHeader
+            | Self::DataRecordData
+            | Self::LcmDebug => false,
+        }
+    }
+}
+
 vescpkg_rs::typed_newtypes! {
     attributes { #[derive(Debug, Clone, Copy, PartialEq, Eq)] }
     /// Float Out Boy all-data request mode byte.

@@ -46,51 +46,37 @@ fn log_float_out_boy_command_header_error(
     let _ = log.flush(effects);
 }
 
-fn finish_restored_config(
-    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    committed: bool,
-) {
-    if committed {
-        let migration = context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
-        context.with_state_mut(|state| state.finish_configure_active(migration));
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TuneCommand {
+    Defaults,
+    Runtime,
+    Tilt,
+    Other,
+    Booster,
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_phased_tune_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
-    command: FloatOutBoyAppDataCommand,
+    command: TuneCommand,
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
-) -> Option<bool> {
-    if !matches!(
-        command,
-        FloatOutBoyAppDataCommand::TuneDefaults
-            | FloatOutBoyAppDataCommand::RuntimeTune
-            | FloatOutBoyAppDataCommand::TuneTilt
-            | FloatOutBoyAppDataCommand::TuneOther
-            | FloatOutBoyAppDataCommand::Booster
-    ) {
-        return None;
-    }
-
-    Some(
-        reply
-            .with_scratch::<{ crate::config::FLOAT_OUT_BOY_CONFIG_LEN }, _>(|config| {
-                context.with_state_mut(|state| {
-                    config.copy_from_slice(state.serialized_config());
-                    let Some(commit) =
-                        FloatOutBoyPackageState::prepare_tune_config(config, command, payload)
-                    else {
-                        return false;
-                    };
-                    state.commit_prepared_tune(config, commit, now());
-                    true
-                })
+) -> bool {
+    reply
+        .with_scratch::<{ crate::config::FLOAT_OUT_BOY_CONFIG_LEN }, _>(|config| {
+            context.with_state_mut(|state| {
+                config.copy_from_slice(state.serialized_config());
+                let Some(commit) =
+                    FloatOutBoyPackageState::prepare_tune_config(config, command, payload)
+                else {
+                    return false;
+                };
+                state.commit_prepared_tune(config, commit, now());
+                true
             })
-            .unwrap_or(false),
-    )
+        })
+        .unwrap_or(false)
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -111,26 +97,37 @@ fn handle_config_save_packet(
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreMode {
+    Active,
+    HandTest,
+}
+
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn restore_persisted_config_in_context(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     token: vescpkg_rs::ReadToken,
     now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
-    handtest_only: bool,
+    mode: RestoreMode,
 ) {
     let loaded = context.with_effects(super::state::load_persisted_config);
     let committed = context.with_state_mut(|state| {
         let restored_at = now();
-        let committed = if handtest_only {
-            state.commit_handtest_restore(&loaded, restored_at)
-        } else {
-            state.begin_restore_persisted_config(&loaded, restored_at);
-            true
+        let committed = match mode {
+            RestoreMode::HandTest => state.commit_handtest_restore(&loaded, restored_at),
+            RestoreMode::Active => {
+                state.begin_restore_persisted_config(&loaded, restored_at);
+                true
+            }
         };
         state.finish_config_eeprom_read(token);
         committed
     });
-    finish_restored_config(context, committed);
+    if !committed {
+        return;
+    }
+    let migration = context.with_effects(super::state::migrate_legacy_firmware_imu_settings);
+    context.with_state_mut(|state| state.finish_configure_active(migration));
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -143,7 +140,7 @@ fn handle_config_restore_packet(
     else {
         return true;
     };
-    restore_persisted_config_in_context(context, token, now, false);
+    restore_persisted_config_in_context(context, token, now, RestoreMode::Active);
     true
 }
 
@@ -205,7 +202,7 @@ fn handle_handtest_packet(
         return false;
     };
     if let super::state::PreparedConfigRestore::Read(token) = action {
-        restore_persisted_config_in_context(context, token, now, true);
+        restore_persisted_config_in_context(context, token, now, RestoreMode::HandTest);
     }
     true
 }
@@ -221,28 +218,9 @@ fn handle_flywheel_packet(
         return false;
     };
     if let super::state::PreparedConfigRestore::Read(token) = action {
-        restore_persisted_config_in_context(context, token, now, false);
+        restore_persisted_config_in_context(context, token, now, RestoreMode::Active);
     }
     true
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
-fn handle_effectful_float_out_boy_packet(
-    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    command: FloatOutBoyAppDataCommand,
-    payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
-) -> Option<bool> {
-    match command {
-        FloatOutBoyAppDataCommand::ConfigSave => Some(handle_config_save_packet(context, now)),
-        FloatOutBoyAppDataCommand::ConfigRestore => {
-            Some(handle_config_restore_packet(context, now))
-        }
-        FloatOutBoyAppDataCommand::Lock => Some(handle_lock_packet(context, payload, now)),
-        FloatOutBoyAppDataCommand::HandTest => Some(handle_handtest_packet(context, payload, now)),
-        FloatOutBoyAppDataCommand::Flywheel => Some(handle_flywheel_packet(context, payload, now)),
-        _ => None,
-    }
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -369,40 +347,6 @@ fn handle_phased_alerts_list_packet(
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-fn handle_phased_query_packet(
-    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    telemetry: &impl vescpkg_rs::MotorTelemetry,
-    reply: &mut vescpkg_rs::AppDataReply<'_>,
-    command: FloatOutBoyAppDataCommand,
-    payload: &[u8],
-    now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
-) -> Option<bool> {
-    match command {
-        FloatOutBoyAppDataCommand::PrintInfo | FloatOutBoyAppDataCommand::Experiment => Some(true),
-        FloatOutBoyAppDataCommand::RealtimeDataIds => {
-            Some(handle_phased_realtime_ids_packet(reply))
-        }
-        FloatOutBoyAppDataCommand::Info => Some(handle_phased_info_packet(context, reply, payload)),
-        FloatOutBoyAppDataCommand::GetRealtimeData => {
-            Some(handle_phased_legacy_realtime_packet(context, reply))
-        }
-        FloatOutBoyAppDataCommand::RealtimeData => Some(handle_phased_realtime_data_packet(
-            context, telemetry, reply, now,
-        )),
-        FloatOutBoyAppDataCommand::RealtimeDataSelected => Some(
-            handle_phased_realtime_selected_packet(context, telemetry, reply, payload, now),
-        ),
-        FloatOutBoyAppDataCommand::GetAllData => Some(handle_phased_all_data_packet(
-            context, telemetry, reply, payload,
-        )),
-        FloatOutBoyAppDataCommand::AlertsList => Some(handle_phased_alerts_list_packet(
-            context, telemetry, reply, payload,
-        )),
-        _ => None,
-    }
-}
-
-#[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_phased_lcm_poll_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
@@ -414,56 +358,58 @@ fn handle_phased_lcm_poll_packet(
     reply.write(snapshot.encode(sampled).as_bytes()).is_ok()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LcmCommand {
+    LightInfo,
+    LightControl,
+    DeviceInfo,
+    GetBattery,
+}
+
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_phased_lcm_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
     telemetry: &impl vescpkg_rs::MotorTelemetry,
     reply: &mut vescpkg_rs::AppDataReply<'_>,
-    command: FloatOutBoyAppDataCommand,
+    command: LcmCommand,
     payload: &[u8],
-) -> Option<bool> {
+) -> bool {
     match command {
-        FloatOutBoyAppDataCommand::LcmPoll => Some(handle_phased_lcm_poll_packet(
-            context, telemetry, reply, payload,
-        )),
-        FloatOutBoyAppDataCommand::LcmLightInfo => {
+        LcmCommand::LightInfo => {
             let snapshot = context.with_state_mut(|state| state.lcm_light_info_snapshot());
-            Some(reply.write(snapshot.encode().as_bytes()).is_ok())
+            reply.write(snapshot.encode().as_bytes()).is_ok()
         }
-        FloatOutBoyAppDataCommand::LcmLightControl => {
+        LcmCommand::LightControl => {
             context.with_state_mut(|state| state.apply_lcm_light_control(payload));
-            Some(true)
+            true
         }
-        FloatOutBoyAppDataCommand::LcmDeviceInfo => {
+        LcmCommand::DeviceInfo => {
             let snapshot = context.with_state_mut(|state| state.lcm_device_info_snapshot());
-            Some(reply.write(snapshot.encode().as_bytes()).is_ok())
+            reply.write(snapshot.encode().as_bytes()).is_ok()
         }
-        FloatOutBoyAppDataCommand::LcmGetBattery => {
+        LcmCommand::GetBattery => {
             let battery_level = telemetry.battery_level().as_fraction();
             let enabled = context.with_state_mut(|state| state.lcm_enabled());
-            Some(
-                reply
-                    .write(
-                        super::state::encode_lcm_battery_response(enabled, battery_level)
-                            .as_bytes(),
-                    )
-                    .is_ok(),
-            )
+            reply
+                .write(super::state::encode_lcm_battery_response(enabled, battery_level).as_bytes())
+                .is_ok()
         }
-        FloatOutBoyAppDataCommand::LightsControl => {
-            let status =
-                context.with_state_mut(|state| state.apply_lights_control_command(payload));
-            Some(
-                reply
-                    .write(&super::state::encode_lights_control_response(
-                        status.enabled,
-                        status.headlights_enabled,
-                    ))
-                    .is_ok(),
-            )
-        }
-        _ => None,
     }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+fn handle_lights_control_packet(
+    context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
+    reply: &mut vescpkg_rs::AppDataReply<'_>,
+    payload: &[u8],
+) -> bool {
+    let status = context.with_state_mut(|state| state.apply_lights_control_command(payload));
+    reply
+        .write(&super::state::encode_lights_control_response(
+            status.enabled,
+            status.headlights_enabled,
+        ))
+        .is_ok()
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -482,25 +428,31 @@ fn handle_phased_data_recorder_packet(
         .is_ok_and(|outcome| outcome == vescpkg_rs::AppDataReplyOutcome::Staged)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateCommand {
+    ChargingState,
+    Remote,
+    AlertsControl,
+}
+
 #[cfg_attr(target_arch = "arm", inline(never))]
 fn handle_phased_state_command_packet(
     context: &mut vescpkg_rs::StatefulCallbackContext<'_, FloatOutBoyPackageState>,
-    command: FloatOutBoyAppDataCommand,
+    command: StateCommand,
     payload: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
     match command {
-        FloatOutBoyAppDataCommand::ChargingState => {
+        StateCommand::ChargingState => {
             context.with_state_mut(|state| state.handle_charging_state_command(now(), payload))
         }
-        FloatOutBoyAppDataCommand::Remote => {
+        StateCommand::Remote => {
             context.with_state_mut(|state| state.handle_remote_command(now(), payload))
         }
-        FloatOutBoyAppDataCommand::AlertsControl => {
+        StateCommand::AlertsControl => {
             context.with_state_mut(|state| state.handle_alerts_control(payload));
             true
         }
-        _ => false,
     }
 }
 
@@ -511,6 +463,8 @@ pub(super) fn dispatch_app_data(
     bytes: &[u8],
     now: &mut impl FnMut() -> vescpkg_rs::SystemInstant,
 ) -> bool {
+    use FloatOutBoyAppDataCommand as Command;
+
     let (command, payload) = match float_out_boy_command(bytes) {
         Ok(Some(command)) => command,
         Ok(None) => return false,
@@ -519,25 +473,62 @@ pub(super) fn dispatch_app_data(
             return false;
         }
     };
-    if let Some(handled) = handle_effectful_float_out_boy_packet(context, command, payload, now) {
-        return handled;
-    }
-    if let Some(handled) = handle_phased_tune_packet(context, reply, command, payload, now) {
-        return handled;
-    }
-    if let Some(handled) =
-        handle_phased_query_packet(context, telemetry, reply, command, payload, now)
-    {
-        return handled;
-    }
-    if let Some(handled) = handle_phased_lcm_packet(context, telemetry, reply, command, payload) {
-        return handled;
-    }
     match command {
-        FloatOutBoyAppDataCommand::DataRecordRequest => {
-            handle_phased_data_recorder_packet(context, reply, payload)
+        Command::ConfigSave => handle_config_save_packet(context, now),
+        Command::ConfigRestore => handle_config_restore_packet(context, now),
+        Command::Lock => handle_lock_packet(context, payload, now),
+        Command::HandTest => handle_handtest_packet(context, payload, now),
+        Command::Flywheel => handle_flywheel_packet(context, payload, now),
+        Command::TuneDefaults => {
+            handle_phased_tune_packet(context, reply, TuneCommand::Defaults, payload, now)
         }
-        _ => handle_phased_state_command_packet(context, command, payload, now),
+        Command::RuntimeTune => {
+            handle_phased_tune_packet(context, reply, TuneCommand::Runtime, payload, now)
+        }
+        Command::TuneTilt => {
+            handle_phased_tune_packet(context, reply, TuneCommand::Tilt, payload, now)
+        }
+        Command::TuneOther => {
+            handle_phased_tune_packet(context, reply, TuneCommand::Other, payload, now)
+        }
+        Command::Booster => {
+            handle_phased_tune_packet(context, reply, TuneCommand::Booster, payload, now)
+        }
+        Command::PrintInfo | Command::Experiment => true,
+        Command::RealtimeDataIds => handle_phased_realtime_ids_packet(reply),
+        Command::Info => handle_phased_info_packet(context, reply, payload),
+        Command::GetRealtimeData => handle_phased_legacy_realtime_packet(context, reply),
+        Command::RealtimeData => handle_phased_realtime_data_packet(context, telemetry, reply, now),
+        Command::RealtimeDataSelected => {
+            handle_phased_realtime_selected_packet(context, telemetry, reply, payload, now)
+        }
+        Command::GetAllData => handle_phased_all_data_packet(context, telemetry, reply, payload),
+        Command::AlertsList => handle_phased_alerts_list_packet(context, telemetry, reply, payload),
+        Command::LcmPoll => handle_phased_lcm_poll_packet(context, telemetry, reply, payload),
+        Command::LcmLightInfo => {
+            handle_phased_lcm_packet(context, telemetry, reply, LcmCommand::LightInfo, payload)
+        }
+        Command::LcmLightControl => {
+            handle_phased_lcm_packet(context, telemetry, reply, LcmCommand::LightControl, payload)
+        }
+        Command::LcmDeviceInfo => {
+            handle_phased_lcm_packet(context, telemetry, reply, LcmCommand::DeviceInfo, payload)
+        }
+        Command::LcmGetBattery => {
+            handle_phased_lcm_packet(context, telemetry, reply, LcmCommand::GetBattery, payload)
+        }
+        Command::LightsControl => handle_lights_control_packet(context, reply, payload),
+        Command::DataRecordRequest => handle_phased_data_recorder_packet(context, reply, payload),
+        Command::ChargingState => {
+            handle_phased_state_command_packet(context, StateCommand::ChargingState, payload, now)
+        }
+        Command::Remote => {
+            handle_phased_state_command_packet(context, StateCommand::Remote, payload, now)
+        }
+        Command::AlertsControl => {
+            handle_phased_state_command_packet(context, StateCommand::AlertsControl, payload, now)
+        }
+        Command::DataRecordHeader | Command::DataRecordData | Command::LcmDebug => false,
     }
 }
 

@@ -188,7 +188,7 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
     let mut packet = RUNTIME_TUNE_PACKET.to_vec();
     packet.extend_from_slice(&[0x54, 0x63]);
     state.idle_ticks = SystemInstant::from_ticks(7);
-    state.internal_led_refresh_pending = false;
+    assert!(!state.internal_led_refresh_pending_for_test());
 
     assert!(state.dispatch_app_data_packet(
         &firmware.telemetry(),
@@ -197,7 +197,7 @@ fn runtime_tune_reconfigures_once_after_applying_all_blocks() {
         &packet,
     ));
     assert_eq!(state.idle_ticks, SystemInstant::from_ticks(42));
-    assert!(!state.internal_led_refresh_pending);
+    assert!(!state.internal_led_refresh_pending_for_test());
     assert_ne!(
         state.serialized_config,
         crate::config::FloatOutBoyConfigImage::defaults()
@@ -1100,7 +1100,7 @@ fn all_tune_commands_preserve_reloadable_config_and_avoid_led_hardware_teardown(
 
     for packet in cases {
         let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
-        state.internal_led_refresh_pending = false;
+        assert!(!state.internal_led_refresh_pending_for_test());
         assert!(state.dispatch_app_data_packet(
             &firmware.telemetry(),
             &mut || SystemInstant::from_ticks(42),
@@ -1108,7 +1108,7 @@ fn all_tune_commands_preserve_reloadable_config_and_avoid_led_hardware_teardown(
             &packet,
         ));
         assert!(
-            !state.internal_led_refresh_pending,
+            !state.internal_led_refresh_pending_for_test(),
             "tune packet cmd={} must not tear down LED hardware",
             packet[1]
         );
@@ -1120,5 +1120,47 @@ fn all_tune_commands_preserve_reloadable_config_and_avoid_led_hardware_teardown(
             "tune packet cmd={} must remain reloadable from EEPROM",
             packet[1]
         );
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+mod proptests {
+    use super::*;
+    use crate::config::{FLOAT_OUT_BOY_CONFIG_LEN, FloatOutBoyConfigImage};
+    use crate::package::callbacks::TuneCommand;
+    use proptest::prelude::*;
+
+    fn proptest_config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(proptest_config())]
+
+        #[test]
+        fn tune_preparation_handles_arbitrary_payloads_for_each_command(
+            payload in prop::collection::vec(any::<u8>(), 0..=160),
+            command_index in 0_usize..5,
+        ) {
+            let command = match command_index {
+                0 => TuneCommand::Defaults,
+                1 => TuneCommand::Runtime,
+                2 => TuneCommand::Tilt,
+                3 => TuneCommand::Other,
+                _ => TuneCommand::Booster,
+            };
+            let mut bytes = *FloatOutBoyConfigImage::defaults().as_bytes();
+            let _ = FloatOutBoyPackageState::prepare_tune_config(&mut bytes, command, &payload);
+
+            prop_assert_eq!(bytes.len(), FLOAT_OUT_BOY_CONFIG_LEN);
+            prop_assert_eq!(&bytes[..4], &[0x19, 0x1a, 0x6c, 0x1b]);
+            let decoded = FloatOutBoyConfigImage::from_serialized(&bytes);
+            prop_assert!(decoded.is_some(), "prepared tune image must remain decodable");
+            prop_assert!(decoded.expect("checked above").has_valid_startup_signature_and_semantics());
+        }
     }
 }
