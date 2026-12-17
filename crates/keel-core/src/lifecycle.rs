@@ -2,6 +2,7 @@
 //! continuously. Rolling contact has its own mount and dismount policy.
 use crate::balance::{Bounds, Controller, Observation};
 use crate::ride::Ride;
+pub mod engagement;
 use crate::{SystemInstant, TickDuration};
 use vescpkg_rs_units::{Acceleration, Angle, AngularVelocity, Current, Speed, VescSeconds};
 

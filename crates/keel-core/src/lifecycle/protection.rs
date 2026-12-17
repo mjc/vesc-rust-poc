@@ -174,6 +174,7 @@ impl Electrical {
 /// Explicit limits for the fixture. No production defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Envelope {
+    max_phase_current: Current,
     /// Available drive magnitude.
     drive: Current,
     /// Available braking magnitude.
@@ -212,9 +213,11 @@ pub struct RawEnvelope {
 /// Reason fixture limits could not be parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnvelopeError {
-    /// Drive current is non-finite or outside `0..=60` A.
+    /// The phase ceiling is outside the finite range 1–250 A.
+    MaxPhaseCurrentOutOfRange,
+    /// Drive current is nonpositive, nonfinite or exceeds the phase ceiling.
     DriveOutOfRange,
-    /// Brake current is non-finite or outside `0..=60` A.
+    /// Brake current is nonpositive, nonfinite or exceeds the phase ceiling.
     BrakeOutOfRange,
     /// Voltage cutoffs are non-finite or not strictly ordered above zero.
     VoltageBoundsOutOfRange,
@@ -232,8 +235,20 @@ impl core::fmt::Display for EnvelopeError {
 }
 impl core::error::Error for EnvelopeError {}
 
-fn parse_phase_current(current: Current, err: EnvelopeError) -> Result<Current, EnvelopeError> {
-    if current.is_finite() && current > Current::ZERO && current <= MAX_PHASE_CURRENT {
+fn validate_ceiling(current: Current) -> Result<Current, EnvelopeError> {
+    if (1.0..=250.0).contains(&current.as_amps()) {
+        Ok(current)
+    } else {
+        Err(EnvelopeError::MaxPhaseCurrentOutOfRange)
+    }
+}
+
+fn parse_phase_current(
+    current: Current,
+    ceiling: Current,
+    err: EnvelopeError,
+) -> Result<Current, EnvelopeError> {
+    if current.is_finite() && current > Current::ZERO && current <= ceiling {
         Ok(current)
     } else {
         Err(err)
@@ -533,8 +548,20 @@ impl Envelope {
     ///
     /// Returns the first [`EnvelopeError`] violated by `raw`.
     pub fn parse(raw: RawEnvelope) -> Result<Self, EnvelopeError> {
-        let drive = parse_phase_current(raw.drive, EnvelopeError::DriveOutOfRange)?;
-        let brake = parse_phase_current(raw.brake, EnvelopeError::BrakeOutOfRange)?;
+        Self::parse_with_max_phase_current(raw, MAX_PHASE_CURRENT)
+    }
+
+    /// Parse explicit directional limits under a vehicle-specific phase ceiling.
+    ///
+    /// # Errors
+    /// Rejects ceilings outside 1–250 A and invalid fixture limits.
+    pub fn parse_with_max_phase_current(
+        raw: RawEnvelope,
+        max_phase_current: Current,
+    ) -> Result<Self, EnvelopeError> {
+        let ceiling = validate_ceiling(max_phase_current)?;
+        let drive = parse_phase_current(raw.drive, ceiling, EnvelopeError::DriveOutOfRange)?;
+        let brake = parse_phase_current(raw.brake, ceiling, EnvelopeError::BrakeOutOfRange)?;
         let (min_voltage, max_voltage) = parse_voltage_bounds(raw.min_voltage, raw.max_voltage)?;
         let max_motor_temp =
             parse_temp_limit(raw.max_motor_temp, EnvelopeError::MotorTempLimitOutOfRange)?;
@@ -542,6 +569,7 @@ impl Envelope {
             parse_temp_limit(raw.max_fet_temp, EnvelopeError::FetTempLimitOutOfRange)?;
         let max_abs_duty = parse_duty_limit(raw.max_abs_duty)?;
         Ok(Self {
+            max_phase_current,
             drive,
             brake,
             min_voltage,
@@ -550,6 +578,26 @@ impl Envelope {
             max_fet_temp,
             max_abs_duty,
         })
+    }
+
+    /// Apply a ceiling to both directions. Raising it preserves existing limits.
+    ///
+    /// # Errors
+    /// Rejects nonfinite ceilings and values outside 1–250 A.
+    pub fn with_max_phase_current(
+        mut self,
+        max_phase_current: Current,
+    ) -> Result<Self, EnvelopeError> {
+        self.max_phase_current = validate_ceiling(max_phase_current)?;
+        self.drive = self.drive.min(max_phase_current);
+        self.brake = self.brake.min(max_phase_current);
+        Ok(self)
+    }
+
+    /// Configured phase ceiling, 60 A for [`Self::parse`].
+    #[must_use]
+    pub const fn max_phase_current(self) -> Current {
+        self.max_phase_current
     }
 
     /// Available drive current magnitude in amps.
@@ -654,7 +702,7 @@ impl Envelope {
 
     fn directional_phase_bounds(self, wheel_speed: Speed) -> Bounds {
         if wheel_speed.abs() <= ZERO_SPEED_BAND {
-            // Envelope parsing proves both magnitudes are positive and <= 60 A.
+            // Envelope parsing proves both magnitudes are positive and within the ceiling.
             let symmetric = self.drive.min(self.brake);
             Bounds::from_validated(-symmetric.as_amps(), symmetric.as_amps())
         } else if wheel_speed > Speed::ZERO {

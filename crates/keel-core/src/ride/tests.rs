@@ -1430,3 +1430,147 @@ fn slip_reacquisition_freezes_above_clear_threshold_and_clears_below() {
     ride.update(obs(speed), Acceleration::ZERO, bounds).unwrap();
     assert!(!ride.slip_active());
 }
+
+#[test]
+fn vehicle_profiles_convert_signed_wheel_speed_and_torque() {
+    for (profile, radius, kt, pairs) in [
+        (VehicleProfile::pint(), 0.1325, 0.62775, 15),
+        (VehicleProfile::synthetic_euc_exploration(), 0.23, 1.15, 28),
+    ] {
+        assert_eq!(VehicleProfile::parse(profile.to_raw()), Ok(profile));
+        assert_eq!(profile.pole_pairs(), pairs);
+        assert!((profile.radius_m() - radius).abs() < f32::EPSILON);
+        assert!((profile.kt_nm_per_a() - kt).abs() < f32::EPSILON);
+        for sign in [-1.0, 1.0] {
+            let erpm = sign * 60.0 * f32::from(pairs);
+            let speed = profile.erpm_to_speed(erpm);
+            assert!((speed.as_meters_per_second() - sign * TAU * radius).abs() < 1e-6);
+            assert!((profile.speed_to_erpm(speed) - erpm).abs() < 0.001);
+            let amps = sign * 10.0;
+            let torque = profile.current_to_torque_nm(Current::from_amps(amps));
+            assert!((torque - amps * kt).abs() < 1e-6);
+            assert!((profile.torque_nm_to_current(torque).as_amps() - amps).abs() < 1e-5);
+        }
+        let invalid = RawVehicleProfile {
+            radius_m: f32::NAN,
+            ..profile.to_raw()
+        };
+        assert_eq!(
+            BoardParams::parse(invalid),
+            Err(BoardParamsError::RadiusOutOfRange)
+        );
+    }
+}
+
+#[test]
+fn vehicle_phase_ceiling_limits_both_directions() {
+    use crate::lifecycle::{Envelope, EnvelopeError, RawEnvelope};
+    use vescpkg_rs_units::{Temperature, Voltage};
+
+    let raw = RawEnvelope {
+        drive: Current::from_amps(60.0),
+        brake: Current::from_amps(40.0),
+        min_voltage: Voltage::from_volts(48.0),
+        max_voltage: Voltage::from_volts(65.0),
+        max_motor_temp: Temperature::from_degrees_celsius(80.0),
+        max_fet_temp: Temperature::from_degrees_celsius(70.0),
+        max_abs_duty: 0.7,
+    };
+    let default = Envelope::parse(raw).unwrap();
+    assert_eq!(default.max_phase_current(), raw.drive);
+    let cap = Current::from_amps(120.0);
+    let raised = default.with_max_phase_current(cap).unwrap();
+    assert_eq!(raised.max_phase_current(), cap);
+    assert_eq!(raised.drive_current(), raw.drive);
+    let high = RawEnvelope { drive: cap, ..raw };
+    assert_eq!(Envelope::parse(high), Err(EnvelopeError::DriveOutOfRange));
+    let exploration = Envelope::parse_with_max_phase_current(high, cap).unwrap();
+    assert_eq!(exploration.drive_current(), cap);
+    let reduced = Current::from_amps(20.0);
+    let limited = exploration.with_max_phase_current(reduced).unwrap();
+    assert_eq!(limited.drive_current(), reduced);
+    assert_eq!(limited.brake_current(), reduced);
+    for bad in [-1.0, 0.0, 0.99, 250.1, f32::INFINITY, f32::NAN] {
+        assert_eq!(
+            default.with_max_phase_current(Current::from_amps(bad)),
+            Err(EnvelopeError::MaxPhaseCurrentOutOfRange)
+        );
+    }
+}
+
+#[test]
+fn level_resistance_keeps_torque_without_pitching_uphill() {
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    let mut ride = Ride::default().with_posture_gain(PostureGain::parse(20.0).unwrap());
+    for direction in [-1.0, 1.0] {
+        ride.clear();
+        let speed = direction * 4.0;
+        let level = transient_observation(0.0, 0.0, speed, 0.0);
+        ride.update(level, Acceleration::ZERO, bounds).unwrap();
+        let amps = direction * WEIGHT * 0.05 * RADIUS / KT;
+        let loaded = transient_observation(0.0, 0.0, speed, amps);
+        for _ in 0..1500 {
+            ride.update(loaded, Acceleration::ZERO, bounds).unwrap();
+        }
+        for assistance in [1.0, 0.0, 0.5, 1.0] {
+            let ctx = context(bounds, assistance, Acceleration::ZERO, Angle::ZERO);
+            let command = ride.control(loaded, ctx).unwrap();
+            let allocation = ride.last_allocation();
+            assert!((command.as_amps() - amps).abs() < 0.01);
+            assert!((allocation.equilibrium.as_amps() - amps).abs() < 0.01);
+            assert_eq!(allocation.equilibrium, ride.last_equilibrium());
+            assert_eq!(allocation.attitude, ride.last_attitude());
+            assert_eq!(allocation.attitude, Current::ZERO);
+            assert_eq!(allocation.posture_target, Angle::ZERO);
+            assert_eq!(allocation.grade_confidence, Ratio::ZERO);
+            assert!((allocation.total_load_grade - direction * 0.05).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn vertical_motion_supports_posture_on_a_grade_transition() {
+    let mut ride = Ride::default().with_posture_gain(PostureGain::parse(20.0).unwrap());
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    let level = transient_observation(0.0, 0.0, 3.0, 0.0);
+    ride.update(level, Acceleration::ZERO, bounds).unwrap();
+    // At 3 m/s, a 5% grade change over 30 ms adds 0.15 m/s vertical speed.
+    let vertical = Acceleration::from_meters_per_second_squared(5.0);
+    for tick in 1_u16..=15 {
+        let grade = f32::from(tick) * 0.05 / 15.0;
+        let sample = transient_observation(0.0, 0.0, 3.0, WEIGHT * grade * RADIUS / KT);
+        ride.update(sample, vertical, bounds).unwrap();
+    }
+    let allocation = ride.last_allocation();
+    assert!(allocation.grade_confidence.as_ratio() > 0.999);
+    assert!((allocation.posture_target.as_degrees() - 1.0).abs() < 0.001);
+    assert_eq!(ride.pitch_target(), Some(-allocation.posture_target));
+    assert!(allocation.attitude > Current::ZERO);
+}
+
+#[test]
+fn clear_restores_fresh_euc_engagement_and_preserves_configuration() {
+    let params = VehicleProfile::synthetic_euc_exploration();
+    let mut ride = Ride::with_params(params).with_transient_support();
+    let mut fresh = ride;
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    let loaded = transient_observation(1.0, 0.1, 4.0, 15.0);
+    for _ in 0..500 {
+        ride.update(loaded, Acceleration::ZERO, bounds).unwrap();
+    }
+    assert!(ride.last_equilibrium() > Current::ZERO);
+    assert_eq!(ride.last_allocation().grade_confidence, Ratio::FULL);
+    ride.clear();
+    assert_eq!(ride.params(), params);
+    assert!(ride.has_transient_support());
+    assert_eq!(ride.last_allocation(), fresh.last_allocation());
+    assert_eq!(ride.pitch_target(), None);
+    assert_eq!(ride.filtered, Current::ZERO);
+    let next = transient_observation(-2.0, -0.1, 2.0, 0.0);
+    assert_eq!(
+        ride.update(next, Acceleration::ZERO, bounds),
+        fresh.update(next, Acceleration::ZERO, bounds)
+    );
+    assert_eq!(ride.last_allocation(), fresh.last_allocation());
+    assert_eq!(ride.pitch_target(), fresh.pitch_target());
+}

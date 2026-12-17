@@ -8,6 +8,12 @@ pub const RADIUS: f32 = 0.1325;
 pub(crate) const KT: f32 = 0.62775;
 pub(super) const GRAVITY_MPS2: f32 = 9.81;
 
+/// Validated wheel, motor, rider and control parameters for a direct-drive vehicle.
+pub type VehicleProfile = BoardParams;
+
+/// Vehicle parameters before validation by [`VehicleProfile::parse`].
+pub type RawVehicleProfile = RawBoardParams;
+
 /// Unvalidated physical and posture configuration parsed at an external boundary.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RawBoardParams {
@@ -108,6 +114,21 @@ impl TryFrom<RawBoardParams> for BoardParams {
 }
 
 impl BoardParams {
+    /// Synthetic 18-inch electric unicycle for simulation and exploration.
+    /// These assumptions have no measured hardware qualification.
+    #[must_use]
+    pub const fn synthetic_euc_exploration() -> Self {
+        Self {
+            radius_m: 0.23,
+            kt_nm_per_a: 1.15,
+            mass_kg: 105.0,
+            wheel_inertia_kg_m2: 0.14,
+            pole_pairs: 28,
+            posture_gain: PostureGain(0.0),
+            mode: EquilibriumMode::Physical,
+        }
+    }
+
     /// Pint board and rider fixture parameters.
     #[must_use]
     pub const fn pint() -> Self {
@@ -245,16 +266,43 @@ impl BoardParams {
         self.mass_kg * GRAVITY_MPS2
     }
 
+    /// Convert signed electrical RPM to wheel surface speed.
+    #[must_use]
+    pub fn erpm_to_speed(self, erpm: f32) -> Speed {
+        Speed::from_meters_per_second(
+            erpm * core::f32::consts::TAU * self.radius_m / (60. * f32::from(self.pole_pairs)),
+        )
+    }
+
+    /// Convert wheel surface speed to signed electrical RPM.
+    #[must_use]
+    pub fn speed_to_erpm(self, speed: Speed) -> f32 {
+        speed.as_meters_per_second() * (60. * f32::from(self.pole_pairs))
+            / (core::f32::consts::TAU * self.radius_m)
+    }
+
+    /// Electromagnetic torque in N·m for signed q-axis current.
+    #[must_use]
+    pub const fn current_to_torque_nm(self, current: Current) -> f32 {
+        current.as_amps() * self.kt_nm_per_a
+    }
+
+    /// Signed q-axis current for electromagnetic torque in N·m.
+    #[must_use]
+    pub const fn torque_nm_to_current(self, torque_nm: f32) -> Current {
+        Current::from_amps(torque_nm / self.kt_nm_per_a)
+    }
+
     /// Refloat 200 ERPM threshold as wheel surface speed in m/s.
     #[must_use]
     pub fn heel_lift_mps(self) -> f32 {
-        200. * core::f32::consts::TAU * self.radius_m / (60. * f32::from(self.pole_pairs))
+        self.heel_lift_speed().as_meters_per_second()
     }
 
     /// Refloat 200 ERPM threshold as a typed wheel surface [`Speed`].
     #[must_use]
     pub fn heel_lift_speed(self) -> Speed {
-        Speed::from_meters_per_second(self.heel_lift_mps())
+        self.erpm_to_speed(200.)
     }
 
     #[must_use]
@@ -264,11 +312,11 @@ impl BoardParams {
 
     #[must_use]
     pub(super) const fn current_to_wheel_force_n(self, current: Current) -> f32 {
-        current.as_amps() * self.kt_nm_per_a / self.radius_m
+        self.current_to_torque_nm(current) / self.radius_m
     }
 
     #[must_use]
     pub(super) const fn wheel_force_n_to_current(self, force_n: f32) -> Current {
-        Current::from_amps(force_n * self.radius_m / self.kt_nm_per_a)
+        self.torque_nm_to_current(force_n * self.radius_m)
     }
 }
