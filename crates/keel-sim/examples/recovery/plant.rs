@@ -255,6 +255,49 @@ pub(crate) enum StimulusProfile {
         transition_ticks: u32,
         target_extra_resistance_mps2: f64,
     },
+    /// Smooth cosine grade transition combined with a rider demand window (for downhill braking
+    /// and genuinely accelerating descents).
+    DownhillWithDemand {
+        transition_start: u32,
+        transition_ticks: u32,
+        target_extra_resistance_mps2: f64,
+        demand_start: u32,
+        demand_end: u32,
+        demand_mps2: f64,
+    },
+    /// Smooth braking ramp followed by a controlled transition to drive or coast.
+    BrakeRelease {
+        brake_start: u32,
+        brake_ramp_ticks: u32,
+        brake_demand_mps2: f64,
+        release_start: u32,
+        release_ramp_ticks: u32,
+        release_target_mps2: f64,
+        extra_resistance_mps2: f64,
+        lateral_g: f64,
+    },
+    /// Horizontal carve maneuver (single direction or S-turn) under drive, coast, or braking,
+    /// with optional slope and rough-surface pulses.
+    CarveManeuver {
+        carve_start: u32,
+        carve_end: u32,
+        lateral_g: f64,
+        s_turn_switch_tick: Option<u32>,
+        demand_mps2: f64,
+        extra_resistance_mps2: f64,
+        rough_pulse_mps2: f64,
+    },
+}
+
+fn cosine_ramp(tick: u32, start: u32, duration: u32) -> f64 {
+    if tick < start {
+        0.0
+    } else if duration == 0 || tick >= start + duration {
+        1.0
+    } else {
+        let frac = f64::from(tick - start) / f64::from(duration);
+        0.5 * (1.0 - (std::f64::consts::PI * frac).cos())
+    }
 }
 
 impl Scenario {
@@ -377,21 +420,93 @@ impl Scenario {
                 transition_ticks,
                 target_extra_resistance_mps2,
             } => {
-                let extra = if tick < transition_start {
-                    0.0
-                } else if transition_ticks == 0 || tick >= transition_start + transition_ticks {
-                    target_extra_resistance_mps2
-                } else {
-                    let frac = f64::from(tick - transition_start) / f64::from(transition_ticks);
-                    let smooth = 0.5 * (1.0 - (std::f64::consts::PI * frac).cos());
-                    target_extra_resistance_mps2 * smooth
-                };
+                let extra = target_extra_resistance_mps2
+                    * cosine_ramp(tick, transition_start, transition_ticks);
                 ManeuverInput {
                     accel_demand_mps2: 0.0,
                     resistance_mps2: rolling + dir * extra,
                     lateral_g: 0.0,
                 }
             }
+            StimulusProfile::DownhillWithDemand {
+                transition_start,
+                transition_ticks,
+                target_extra_resistance_mps2,
+                demand_start,
+                demand_end,
+                demand_mps2,
+            } => {
+                let extra = target_extra_resistance_mps2
+                    * cosine_ramp(tick, transition_start, transition_ticks);
+                let in_demand = tick >= demand_start && tick < demand_end;
+                ManeuverInput {
+                    accel_demand_mps2: if in_demand { dir * demand_mps2 } else { 0.0 },
+                    resistance_mps2: rolling + dir * extra,
+                    lateral_g: 0.0,
+                }
+            }
+            StimulusProfile::BrakeRelease {
+                brake_start,
+                brake_ramp_ticks,
+                brake_demand_mps2,
+                release_start,
+                release_ramp_ticks,
+                release_target_mps2,
+                extra_resistance_mps2,
+                lateral_g,
+            } => {
+                let demand = if tick < release_start {
+                    brake_demand_mps2 * cosine_ramp(tick, brake_start, brake_ramp_ticks)
+                } else {
+                    let frac = cosine_ramp(tick, release_start, release_ramp_ticks);
+                    brake_demand_mps2 + (release_target_mps2 - brake_demand_mps2) * frac
+                };
+                ManeuverInput {
+                    accel_demand_mps2: dir * demand,
+                    resistance_mps2: rolling + dir * extra_resistance_mps2,
+                    lateral_g,
+                }
+            }
+            StimulusProfile::CarveManeuver { .. } => self.eval_carve_input(tick, dir, rolling),
+        }
+    }
+
+    fn eval_carve_input(&self, tick: u32, dir: f64, rolling: f64) -> ManeuverInput {
+        let StimulusProfile::CarveManeuver {
+            carve_start,
+            carve_end,
+            lateral_g,
+            s_turn_switch_tick,
+            demand_mps2,
+            extra_resistance_mps2,
+            rough_pulse_mps2,
+        } = self.profile
+        else {
+            return ManeuverInput {
+                accel_demand_mps2: 0.0,
+                resistance_mps2: rolling,
+                lateral_g: 0.0,
+            };
+        };
+        let in_carve = tick >= carve_start && tick < carve_end;
+        let lat = if !in_carve {
+            0.0
+        } else if let Some(sw) = s_turn_switch_tick
+            && tick >= sw
+        {
+            -lateral_g
+        } else {
+            lateral_g
+        };
+        let rough = if rough_pulse_mps2.abs() > 0.0 && (tick % 120) < 25 {
+            rough_pulse_mps2
+        } else {
+            0.0
+        };
+        ManeuverInput {
+            accel_demand_mps2: dir * demand_mps2,
+            resistance_mps2: rolling + dir * (extra_resistance_mps2 + rough),
+            lateral_g: lat,
         }
     }
 }

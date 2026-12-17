@@ -379,3 +379,255 @@ fn downhill_launch_guard_step_matches_0_52_deg_and_45_case_sweep_isolates_oscill
     let keel_m = measure_downhill(probe, &mut keel);
     assert!(keel_m.completed && keel_m.pitch_p2p_full_deg < 0.05);
 }
+
+#[test]
+fn continuous_downhill_synthetic_probes_reject_launch_and_shift_step() {
+    // 400 ms flat launch (pred = +0.91, meas = +1.74 m/s^2): continuous bound returns 0
+    // across all 5 presets and both directions while unrestricted negative residual triggers.
+    for direction in [Direction::Forward, Direction::Reverse] {
+        for preset in TrailPreset::ALL {
+            let (cont_onset, cont_peak, cont_final) =
+                TrailBaselineAdapter::replay_synthetic_downhill_step(
+                    preset,
+                    Ablation::ContinuousDownhill,
+                    direction,
+                    0.91,
+                    1.74,
+                    200,
+                );
+            assert!(
+                cont_onset.is_none() && cont_peak == 0.0 && cont_final == 0.0,
+                "{preset:?} {direction:?}: continuous bound leaked on flat launch: peak={cont_peak}"
+            );
+            let (_, no_guard_peak, _) = TrailBaselineAdapter::replay_synthetic_downhill_step(
+                preset,
+                Ablation::NoLaunchGuard,
+                direction,
+                0.91,
+                1.74,
+                200,
+            );
+            assert!(
+                no_guard_peak > 0.05,
+                "{preset:?} {direction:?}: unrestricted negative residual should fire on flat launch"
+            );
+        }
+    }
+
+    // 80 ms brake onset (pred = -0.54, meas = +0.44 m/s^2): Skateboard shows small nonzero onset
+    // under continuous bound in both directions.
+    for direction in [Direction::Forward, Direction::Reverse] {
+        let (_, skate_peak, _) = TrailBaselineAdapter::replay_synthetic_downhill_step(
+            TrailPreset::Skateboard,
+            Ablation::ContinuousDownhill,
+            direction,
+            -0.54,
+            0.44,
+            40,
+        );
+        assert!(
+            skate_peak > 0.01 && skate_peak < 0.25,
+            "Skateboard {direction:?} brake onset peak={skate_peak}"
+        );
+    }
+
+    // Synthetic Balanced step (-1.0 / 0.07 m/s^2): settled request moves from -0.576 to -0.520 deg
+    // and onset is delayed relative to stock.
+    let (stock_onset, _, stock_final) = TrailBaselineAdapter::replay_synthetic_downhill_step(
+        TrailPreset::Balanced,
+        Ablation::Full,
+        Direction::Forward,
+        -1.0,
+        0.07,
+        500,
+    );
+    let (cont_onset, _, cont_final) = TrailBaselineAdapter::replay_synthetic_downhill_step(
+        TrailPreset::Balanced,
+        Ablation::ContinuousDownhill,
+        Direction::Forward,
+        -1.0,
+        0.07,
+        500,
+    );
+    assert!(
+        (stock_final + 0.576).abs() < 0.01,
+        "stock_final={stock_final}"
+    );
+    assert!((cont_final + 0.520).abs() < 0.01, "cont_final={cont_final}");
+    assert!(
+        cont_onset.unwrap_or(0.0) > stock_onset.unwrap_or(f64::INFINITY),
+        "continuous onset {cont_onset:?} should be delayed past stock {stock_onset:?}"
+    );
+}
+
+#[test]
+fn continuous_downhill_45_case_sweep_and_edge_scenarios() {
+    use super::downhill::{
+        continuous_downhill_edge_scenarios, downhill_scenario, measure_downhill,
+    };
+
+    // Closed-loop 45-case sweep: continuous_downhill dramatically cuts oscillation vs stock full.
+    let mut full_osc = 0_usize;
+    let mut cont_osc = 0_usize;
+    for &delay_ticks in &[1_usize, 2, 4] {
+        for &damping in &[0.0_f64, 1.5, 4.0] {
+            let scenario = downhill_scenario(delay_ticks, damping);
+            for preset in TrailPreset::ALL {
+                let mut f = TrailBaselineAdapter::new(preset, Ablation::Full, scenario.mass_kg);
+                let mut c = TrailBaselineAdapter::new(
+                    preset,
+                    Ablation::ContinuousDownhill,
+                    scenario.mass_kg,
+                );
+                let fm = measure_downhill(scenario, &mut f);
+                let cm = measure_downhill(scenario, &mut c);
+                assert!(cm.completed);
+                if fm.pitch_p2p_full_deg >= 0.5 {
+                    full_osc += 1;
+                }
+                if cm.pitch_p2p_full_deg >= 0.5 {
+                    cont_osc += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        cont_osc < full_osc / 2,
+        "continuous_downhill osc={cont_osc} should drop sharply below full osc={full_osc}"
+    );
+
+    // Closed-loop edge scenarios complete cleanly.
+    for (label, scenario, assumed_mass_kg) in continuous_downhill_edge_scenarios() {
+        let mut c = TrailBaselineAdapter::new(
+            TrailPreset::Balanced,
+            Ablation::ContinuousDownhill,
+            assumed_mass_kg,
+        );
+        let summary = run_isolated(scenario, &mut c, |_| {});
+        assert!(summary.completed(), "{label} failed to complete");
+    }
+}
+
+#[test]
+fn brake_compensation_rejected_in_braking_leaks_post_release_and_discard_matches_removal() {
+    use super::maneuvers::{brake_release_scenario, measure_brake_release};
+
+    // Isolated Balanced probe (+1.4 deg nose-up braking pitch, 6 m/s, -33 A): ~+9.68 A requested, 0 A granted.
+    let (theta_deg, req_a, granted_a, disp) =
+        TrailBaselineAdapter::isolated_brake_probe(TrailPreset::Balanced, 1.4, 6.0, -33.0);
+    assert!((theta_deg - 0.5).abs() < 1e-3, "theta_deg={theta_deg}");
+    assert!(req_a > 8.0 && req_a < 11.0, "req_a={req_a}");
+    assert!(granted_a.abs() < 1e-12);
+    assert_eq!(
+        disp,
+        AdmissionDisposition::HardCancellation(CancellationCause::SignChange)
+    );
+
+    // Fast release (160 ms, Balanced, 4 ms, b = 1.5): full leaks post-release command difference,
+    // while discarding stale brake angle matches removing the modifier altogether.
+    let scenario = brake_release_scenario(
+        "fast_release_160ms",
+        2,
+        1.5,
+        Direction::Forward,
+        80,
+        0.4,
+        0.0,
+        0.0,
+    );
+    let full_m = measure_brake_release(scenario, TrailPreset::Balanced, Ablation::Full);
+    let discard_m =
+        measure_brake_release(scenario, TrailPreset::Balanced, Ablation::DiscardStaleBrake);
+    assert!(full_m.completed && discard_m.completed);
+    assert!(
+        full_m.release_peak_cmd_diff_a > 1.0,
+        "expected post-release leak > 1 A, got {:.4}",
+        full_m.release_peak_cmd_diff_a
+    );
+    assert!(
+        full_m.release_peak_cmd_diff_a > full_m.brake_peak_cmd_diff_a,
+        "post-release leak ({:.4} A) should exceed in-braking effect ({:.4} A)",
+        full_m.release_peak_cmd_diff_a,
+        full_m.brake_peak_cmd_diff_a
+    );
+    assert!(
+        discard_m.release_peak_cmd_diff_a < full_m.release_peak_cmd_diff_a * 0.5
+            && discard_m.release_peak_pitch_diff_deg < full_m.release_peak_pitch_diff_deg * 0.5,
+        "discard_stale_brake should cut post-release leak vs full (cmd {:.4} vs {:.4} A, pitch {:.4} vs {:.4} deg)",
+        discard_m.release_peak_cmd_diff_a,
+        full_m.release_peak_cmd_diff_a,
+        discard_m.release_peak_pitch_diff_deg,
+        full_m.release_peak_pitch_diff_deg,
+    );
+    // At higher damping (b = 4.0), braking ends cleanly before feedback crossing and
+    // discarding stale brake tilt matches removing the modifier almost identically.
+    let damped = brake_release_scenario(
+        "fast_release_160ms_damped",
+        2,
+        4.0,
+        Direction::Forward,
+        80,
+        0.4,
+        0.0,
+        0.0,
+    );
+    let full_damped = measure_brake_release(damped, TrailPreset::Balanced, Ablation::Full);
+    let discard_damped =
+        measure_brake_release(damped, TrailPreset::Balanced, Ablation::DiscardStaleBrake);
+    assert!(full_damped.release_peak_cmd_diff_a > 2.0);
+    assert!(
+        discard_damped.release_peak_cmd_diff_a < 0.25
+            && discard_damped.release_peak_pitch_diff_deg < 0.02,
+        "damped discard_stale_brake should closely match no_brake_tilt (cmd={:.4} A, pitch={:.4} deg)",
+        discard_damped.release_peak_cmd_diff_a,
+        discard_damped.release_peak_pitch_diff_deg,
+    );
+}
+
+#[test]
+fn carve_support_acts_under_drive_is_cancelled_under_braking_and_is_symmetric() {
+    use super::maneuvers::{carve_scenarios, measure_carve};
+
+    // Isolated Balanced 0.25 g carve probe: granted under drive, cancelled under braking.
+    let (turn_deg, req_a, drive_granted, drive_disp) =
+        TrailBaselineAdapter::isolated_carve_probe(TrailPreset::Balanced, 0.25, 6.0, 0.5);
+    let (_, _, brake_granted, brake_disp) =
+        TrailBaselineAdapter::isolated_carve_probe(TrailPreset::Balanced, 0.25, 6.0, -0.5);
+    assert!(turn_deg > 0.5 && req_a > 5.0);
+    assert!(drive_granted > 5.0 && drive_disp == AdmissionDisposition::FullGrant);
+    assert!(brake_granted.abs() < 1e-12);
+    assert_eq!(
+        brake_disp,
+        AdmissionDisposition::HardCancellation(CancellationCause::SignChange)
+    );
+
+    // Closed-loop 10-scenario sweep: all complete, drive delivers pitch/current delta,
+    // braking cancels turn optional current, left/right and forward/reverse are symmetric.
+    let scenarios = carve_scenarios();
+    let drive_m = measure_carve(scenarios[2], TrailPreset::Balanced);
+    let brake_m = measure_carve(scenarios[3], TrailPreset::Balanced);
+    let left_m = measure_carve(scenarios[4], TrailPreset::Balanced);
+    let rev_m = measure_carve(scenarios[5], TrailPreset::Balanced);
+    for scenario in scenarios {
+        let m = measure_carve(scenario, TrailPreset::Balanced);
+        assert!(m.completed, "{} failed to complete", scenario.name);
+    }
+    assert!(
+        drive_m.peak_cmd_delta_a > 2.0 && drive_m.peak_pitch_delta_deg.abs() > 0.1,
+        "sustained drive carve should act at actuator: cmd={:.4} pitch={:.4}",
+        drive_m.peak_cmd_delta_a,
+        drive_m.peak_pitch_delta_deg
+    );
+    assert!(
+        brake_m.cancel_ticks > 200 && brake_m.peak_cmd_delta_a < drive_m.peak_cmd_delta_a * 0.2,
+        "braking carve should cancel turn support: cancel_ticks={} cmd={:.4}",
+        brake_m.cancel_ticks,
+        brake_m.peak_cmd_delta_a
+    );
+    assert!(
+        (left_m.peak_pitch_delta_deg - rev_m.peak_pitch_delta_deg).abs() < 1e-3,
+        "left ({:.4}) vs reverse ({:.4}) carve should mirror symmetrically",
+        left_m.peak_pitch_delta_deg,
+        rev_m.peak_pitch_delta_deg
+    );
+}

@@ -18,6 +18,9 @@ cargo run -p keel-sim --release --example compare -- --climbs compare > grade-co
 cargo run -p keel-sim --release --example recovery -- --summary > recovery.csv
 cargo run -p keel-sim --release --example recovery -- --clock > recovery-clock.csv
 cargo run -p keel-sim --release --example recovery -- --downhill > recovery-downhill.csv
+cargo run -p keel-sim --release --example recovery -- --downhill-eval > recovery-downhill-eval.csv
+cargo run -p keel-sim --release --example recovery -- --brake > recovery-brake.csv
+cargo run -p keel-sim --release --example recovery -- --carve > recovery-carve.csv
 cargo run -p keel-sim --release --example recovery -- --trace heavy_accel_110kg > recovery-trace.csv
 ```
 

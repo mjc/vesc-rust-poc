@@ -7,6 +7,7 @@
 mod baseline;
 mod clock;
 mod downhill;
+mod maneuvers;
 mod plant;
 #[cfg(test)]
 mod tests;
@@ -15,13 +16,14 @@ use std::{env, process::ExitCode};
 
 use baseline::{Ablation, KeelRideAdapter, KeelRollingAdapter, TrailBaselineAdapter, TrailPreset};
 use clock::{COMMON_CLOCK_HEADER, format_common_clock_row};
-use downhill::run_downhill_table;
+use downhill::{run_downhill_eval_table, run_downhill_table};
+use maneuvers::{run_brake_release_table, run_carve_table};
 use plant::{
     Direction, ElectricalModel, RecoveryController, RunSummary, Scenario, SensorProfile,
     StimulusProfile, run_isolated,
 };
 
-const HELP: &str = "usage: recovery [--summary | --presets | --sensitivity | --validation | --clock | --downhill | --trace <SCENARIO>]
+const HELP: &str = "usage: recovery [--summary | --presets | --sensitivity | --validation | --clock | --downhill | --downhill-eval | --brake | --carve | --trace <SCENARIO>]
 
 Commands:
   --summary        Run all matched-control, sensitivity, and validation tables (default)
@@ -30,6 +32,9 @@ Commands:
   --validation     Run unequal sensor ages, cadence jitter, motor stalls, reverse travel, and dynamic pack limits
   --clock          Emit common-clock aligned angle/headroom/admission trace across sign change, headroom drop, protection, and stale samples
   --downhill       Run 11 s smooth downhill oscillation sweep (5 presets x 3 delays x 3 dampings + ablations)
+  --downhill-eval  Evaluate continuous downhill bound on launch, brake onset, step latency, and edge descents
+  --brake          Compare brake compensation vs removal and stale-request discard across fast/slow/coast releases
+  --carve          Compare 0.25 g carve support vs turn-disabled across neutral, drive, braking, S-turn, slopes, and rough surface
   --trace <NAME>   Emit per-tick CSV trace (sustained_ride, heavy_accel_110kg, descent_brake, dynamic_pack)";
 
 const SUMMARY_HEADER: &str = "section,scenario,controller,ablation,mass_kg,delay_ms,damping_s_inv,authority_a,electrical,direction,ticks_run,completed,exit_reason,exit_tick,peak_pitch_deg,peak_rate_deg_s,peak_emitted_a,peak_applied_a,final_speed_mps,final_pitch_deg,saturated_ticks,limited_ticks,settled";
@@ -330,6 +335,18 @@ fn main() -> ExitCode {
         }
         Some("--downhill") => {
             run_downhill_table();
+            ExitCode::SUCCESS
+        }
+        Some("--downhill-eval") => {
+            run_downhill_eval_table();
+            ExitCode::SUCCESS
+        }
+        Some("--brake") => {
+            run_brake_release_table();
+            ExitCode::SUCCESS
+        }
+        Some("--carve") => {
+            run_carve_table();
             ExitCode::SUCCESS
         }
         Some("--trace") => {
