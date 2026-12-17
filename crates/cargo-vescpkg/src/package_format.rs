@@ -1485,4 +1485,144 @@ property string pkgName: "/* New */"
                 .any(|w| w == b"(defun bms-loop () (sleep 0.2))\0")
         );
     }
+
+    mod proptests {
+        use std::io::Read;
+        use std::path::Path;
+
+        use flate2::read::ZlibDecoder;
+        use proptest::collection::vec;
+        use proptest::prelude::{
+            ProptestConfig, Strategy, any, prop_assert, prop_assert_eq, proptest,
+        };
+
+        use super::{
+            Package, PackageCompression, VescPackageBuildOptions, VescPackageInput,
+            build_vesc_package_with_options, compact_lisp_source, parse_import_line, q_compress,
+        };
+
+        fn utf8_no_nul(max_chars: usize) -> impl Strategy<Value = String> {
+            vec(
+                any::<char>().prop_filter("non-nul", |&c| c != '\0'),
+                0..=max_chars,
+            )
+            .prop_map(|chars| chars.into_iter().collect())
+        }
+
+        fn escape_lisp_string(raw: &str) -> String {
+            let mut out = String::with_capacity(raw.len());
+            for ch in raw.chars() {
+                match ch {
+                    '\\' => out.push_str("\\\\"),
+                    '"' => out.push_str("\\\""),
+                    other => out.push(other),
+                }
+            }
+            out
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 192, failure_persistence: None, ..ProptestConfig::default() })]
+
+            #[test]
+            fn compact_lisp_source_never_panics_and_is_idempotent(source in any::<String>()) {
+                let once = compact_lisp_source(&source);
+                let twice = compact_lisp_source(&once);
+                prop_assert_eq!(twice, once);
+            }
+
+            #[test]
+            fn compact_lisp_source_preserves_string_literals_and_strips_comments(raw_lit in any::<String>()) {
+                let escaped = escape_lisp_string(&raw_lit);
+                let literal = format!("\"{escaped}\"");
+                let source = format!(
+                    "; top_secret_comment\n(define   msg   {literal}  )  ; trailing_comment \"quoted\"\n(print\t{literal}\n)\n"
+                );
+                let compacted = compact_lisp_source(&source);
+                prop_assert!(compacted.contains(&literal));
+                prop_assert!(!compacted.contains("top_secret_comment"));
+                prop_assert!(!compacted.contains("trailing_comment"));
+                prop_assert_eq!(compact_lisp_source(&compacted), compacted);
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
+
+            #[test]
+            fn q_compress_fast_and_zopfli_round_trip_arbitrary_bytes(
+                payload in vec(any::<u8>(), 0..512),
+                use_zopfli in any::<bool>(),
+            ) {
+                let mode = if use_zopfli {
+                    PackageCompression::Zopfli
+                } else {
+                    PackageCompression::Fast
+                };
+                let encoded = q_compress(&payload, mode).expect("q_compress succeeds");
+                prop_assert!(encoded.len() >= 6);
+                let len_bytes: [u8; 4] = encoded[..4].try_into().expect("4-byte prefix");
+                prop_assert_eq!(
+                    u32::from_be_bytes(len_bytes),
+                    u32::try_from(payload.len()).expect("payload fits u32")
+                );
+                let mut decoded = Vec::new();
+                ZlibDecoder::new(&encoded[4..])
+                    .read_to_end(&mut decoded)
+                    .expect("valid zlib stream");
+                prop_assert_eq!(decoded, payload);
+            }
+
+            #[test]
+            fn build_vesc_package_round_trips_arbitrary_utf8_inputs(
+                name in utf8_no_nul(48),
+                description_md in utf8_no_nul(128),
+                raw_lisp in utf8_no_nul(192),
+                qml_file in utf8_no_nul(192),
+                fullscreen in any::<bool>(),
+            ) {
+                // Keep Lisp free of `(import ...)` directives so no external files are read.
+                let lisp_source: String = raw_lisp
+                    .lines()
+                    .filter(|line| parse_import_line(line).is_none())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+
+                let bytes = build_vesc_package_with_options(
+                    &VescPackageInput {
+                        name: &name,
+                        description_md: &description_md,
+                        lisp_source: &lisp_source,
+                        lisp_editor_path: Path::new("."),
+                        qml_file: &qml_file,
+                        pkg_desc_qml: "Item {}",
+                        qml_is_fullscreen: fullscreen,
+                    },
+                    VescPackageBuildOptions {
+                        reduce_lisp: false,
+                        compression: PackageCompression::Fast,
+                    },
+                )
+                .expect("build package");
+
+                let decoded = Package::from_bytes(&bytes).expect("decode built package");
+                prop_assert_eq!(decoded.name, name);
+                prop_assert_eq!(decoded.description_md, description_md);
+
+                let mut expected_lisp = vec![0_u8, 0];
+                expected_lisp.extend_from_slice(lisp_source.as_bytes());
+                expected_lisp.push(0);
+                expected_lisp.extend_from_slice(&[0_u8, 0]);
+                prop_assert_eq!(decoded.lisp_data, expected_lisp);
+
+                if qml_file.is_empty() {
+                    prop_assert!(decoded.qml_app_ui.is_none());
+                } else {
+                    let ui = decoded.qml_app_ui.expect("QML UI present");
+                    prop_assert_eq!(ui.source(), qml_file.as_str());
+                    prop_assert_eq!(ui.is_fullscreen(), fullscreen);
+                }
+            }
+        }
+    }
 }

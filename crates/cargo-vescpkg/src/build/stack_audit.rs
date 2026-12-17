@@ -1205,7 +1205,7 @@ impl StackAuditCache {
         Some((target_fn_idx, start_idx))
     }
 
-    fn stack_through_index(
+    pub(super) fn stack_through_index(
         &mut self,
         root_fn: usize,
         functions: &[DisassembledFunction],

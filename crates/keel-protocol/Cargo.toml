@@ -11,3 +11,6 @@ workspace = true
 
 [dependencies]
 vesc-protocol = { path = "../vesc-protocol", features = ["derive"] }
+
+[target.'cfg(not(target_arch = "arm"))'.dev-dependencies]
+proptest.workspace = true

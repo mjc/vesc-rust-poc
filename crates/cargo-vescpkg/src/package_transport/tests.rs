@@ -7,11 +7,12 @@ use super::{
     parse_lisp_stats, parse_simple_ack, parse_write_ack, patch_firmware_imu_settings,
     retry_unless_fatal,
 };
+use crate::package_install::PackageInstallTransport;
 use crate::vesc_uart::{PacketDecoder, encode_packet};
 use std::num::NonZeroUsize;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use vescpkg_client::{VescClientFailure, VescSession};
 
 const COMM_FW_VERSION: u8 = 0;
@@ -347,24 +348,75 @@ fn lisp_upload_payload_matches_flash_helper_header_contract() {
 }
 
 #[test]
-fn erase_command_packets_match_vesc_tool() {
-    for bytes in [16_i32, 4096_i32] {
-        let payload = bytes.to_be_bytes();
-        let expected_tail = payload.to_vec();
-        let command = COMM_LISP_ERASE_CODE;
-        let packet =
-            vescpkg_client::build_command_packet(command, &payload).expect("encode erase packet");
-        assert!(!packet.is_empty(), "command should produce a framed packet");
+fn erase_lisp_and_qml_send_length_payloads_and_handle_acks_and_rejections() {
+    let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
+    let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
 
-        let decoded = PacketDecoder::default()
-            .push(&packet)
-            .expect("valid packet")
-            .pop()
-            .expect("complete packet");
-        assert_eq!(decoded.len(), 5);
-        assert_eq!(decoded[0], command);
-        assert_eq!(decoded[1..], expected_tail);
-    }
+    let device = thread::spawn(move || {
+        let mut decoder = PacketDecoder::default();
+        let mut observed = Vec::new();
+        while let Ok(bytes) = host_to_dev_rx.recv() {
+            for packet in decoder.push(&bytes).expect("host wire packet") {
+                let cmd = packet[0];
+                let erase_len = i32::from_be_bytes(packet[1..5].try_into().expect("erase len"));
+                observed.push((cmd, erase_len));
+                let ack = u8::from(erase_len > 16);
+                let _ = dev_to_host_tx.send(encode_packet(&[cmd, ack]));
+            }
+        }
+        observed
+    });
+
+    let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+    transport
+        .open_serial_stream_for_test(
+            Box::new(ChannelReader::new(
+                dev_to_host_rx,
+                Duration::from_millis(10),
+            )),
+            Box::new(ChannelWriter { tx: host_to_dev_tx }),
+            false,
+        )
+        .expect("open serial stream");
+
+    transport.erase_lisp(4096).expect("lisp erase acked");
+    transport.erase_qml(4096).expect("qml erase acked");
+
+    let lisp_rejected = transport
+        .erase_lisp(16)
+        .expect_err("lisp erase nack must fail");
+    assert!(
+        lisp_rejected.to_string().contains("rejected"),
+        "{lisp_rejected}"
+    );
+
+    let qml_rejected = transport
+        .erase_qml(16)
+        .expect_err("qml erase nack must fail");
+    assert!(
+        qml_rejected.to_string().contains("rejected"),
+        "{qml_rejected}"
+    );
+
+    let oversized = transport
+        .erase_lisp(usize::MAX)
+        .expect_err("oversized erase must fail before framing");
+    assert!(
+        oversized.to_string().contains("exceeds VESC limit"),
+        "{oversized}"
+    );
+
+    transport.close();
+    let observed = device.join().expect("device thread");
+    assert_eq!(
+        observed,
+        vec![
+            (COMM_LISP_ERASE_CODE, 4096),
+            (super::COMM_QMLUI_ERASE, 4096),
+            (COMM_LISP_ERASE_CODE, 16),
+            (super::COMM_QMLUI_ERASE, 16),
+        ]
+    );
 }
 
 #[test]
@@ -580,43 +632,253 @@ Uploading QML (reconnect): Connected (firmware 6.6, 244-byte BLE chunks)
 }
 
 #[test]
-fn lisp_set_running_packet_matches_vesc_tool() {
-    // Source: third_party/vesc_tool/commands.cpp:2234-2240
-    // lispSetRunning() encodes command byte plus int8 running flag.
-    let packet = vescpkg_client::build_command_packet(COMM_LISP_SET_RUNNING, &[1])
-        .expect("encode set-running packet");
-    let decoded = PacketDecoder::default()
-        .push(&packet)
-        .expect("valid packet")
-        .pop()
-        .expect("complete packet");
+fn set_running_sends_flag_without_waiting_and_checked_variant_validates_ack() {
+    let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
+    let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
 
-    assert_eq!(decoded, vec![COMM_LISP_SET_RUNNING, 1]);
+    let device = thread::spawn(move || {
+        let mut decoder = PacketDecoder::default();
+        let mut flags = Vec::new();
+        while let Ok(bytes) = host_to_dev_rx.recv() {
+            for packet in decoder.push(&bytes).expect("host wire packet") {
+                assert_eq!(packet.len(), 2);
+                assert_eq!(packet[0], COMM_LISP_SET_RUNNING);
+                flags.push(packet[1]);
+                // First two fire-and-forget `set_running` calls receive no reply.
+                if flags.len() == 3 {
+                    let _ = dev_to_host_tx.send(encode_packet(&[COMM_LISP_SET_RUNNING, 1]));
+                } else if flags.len() == 4 {
+                    let _ = dev_to_host_tx.send(encode_packet(&[COMM_LISP_SET_RUNNING, 0]));
+                }
+            }
+        }
+        flags
+    });
+
+    let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+    transport
+        .open_serial_stream_for_test(
+            Box::new(ChannelReader::new(
+                dev_to_host_rx,
+                Duration::from_millis(10),
+            )),
+            Box::new(ChannelWriter { tx: host_to_dev_tx }),
+            false,
+        )
+        .expect("open serial stream");
+
+    transport.set_running(true).expect("fire-and-forget start");
+    transport.set_running(false).expect("fire-and-forget stop");
+    transport
+        .set_lisp_running_checked(true)
+        .expect("checked start accepts positive ack");
+    transport
+        .set_lisp_running_checked(false)
+        .expect_err("checked stop rejects negative ack");
+
+    transport.close();
+    let flags = device.join().expect("device thread");
+    assert_eq!(flags, vec![1, 0, 1, 0]);
 }
 
 #[test]
-fn erase_wait_covers_native_shutdown_and_retries_uncertain_acks() {
+fn expect_erase_ok_retries_timed_out_erase_up_to_budget_and_stops_on_nack() {
+    let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
+    let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
+
+    let device = thread::spawn(move || {
+        let mut decoder = PacketDecoder::default();
+        let mut attempts_for_tag = std::collections::BTreeMap::<i32, usize>::new();
+        while let Ok(bytes) = host_to_dev_rx.recv() {
+            for packet in decoder.push(&bytes).expect("host wire packet") {
+                assert_eq!(packet[0], COMM_LISP_ERASE_CODE);
+                let tag = i32::from_be_bytes(packet[1..5].try_into().expect("erase payload"));
+                let count = attempts_for_tag.entry(tag).or_insert(0);
+                *count += 1;
+                match (tag, *count) {
+                    // Tag 1: drop attempt 1 (timeout), ACK attempt 2.
+                    (1, 2) => {
+                        let _ = dev_to_host_tx.send(encode_packet(&[COMM_LISP_ERASE_CODE, 1]));
+                    }
+                    // Tag 2: drop all attempts (exhausts retry budget).
+                    // Tag 3: explicit NACK on attempt 1 (must not retry).
+                    (3, 1) => {
+                        let _ = dev_to_host_tx.send(encode_packet(&[COMM_LISP_ERASE_CODE, 0]));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        attempts_for_tag
+    });
+
+    let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+    transport
+        .open_serial_stream_for_test(
+            Box::new(ChannelReader::new(dev_to_host_rx, Duration::from_millis(5))),
+            Box::new(ChannelWriter { tx: host_to_dev_tx }),
+            false,
+        )
+        .expect("open serial stream");
+
+    let timeout = Duration::from_millis(25);
+    transport
+        .expect_erase_ok(COMM_LISP_ERASE_CODE, &1_i32.to_be_bytes(), timeout)
+        .expect("second attempt succeeds after first timeout");
+    transport
+        .expect_erase_ok(COMM_LISP_ERASE_CODE, &2_i32.to_be_bytes(), timeout)
+        .expect_err("exhausted erase attempts fail");
+    let nack_err = transport
+        .expect_erase_ok(COMM_LISP_ERASE_CODE, &3_i32.to_be_bytes(), timeout)
+        .expect_err("explicit erase rejection fails immediately");
+    assert!(nack_err.to_string().contains("rejected"), "{nack_err}");
+
+    transport.close();
+    let counts = device.join().expect("device thread");
+    assert_eq!(counts.get(&1).copied(), Some(2));
+    assert_eq!(counts.get(&2).copied(), Some(2));
+    assert_eq!(counts.get(&3).copied(), Some(1));
+}
+
+#[test]
+fn expect_write_ok_retries_timeouts_across_write_retry_budget_and_aborts_on_nack() {
+    let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
+    let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
+
+    let device = thread::spawn(move || {
+        let mut decoder = PacketDecoder::default();
+        let mut attempts_for_offset = std::collections::BTreeMap::<u32, usize>::new();
+        while let Ok(bytes) = host_to_dev_rx.recv() {
+            for packet in decoder.push(&bytes).expect("host wire packet") {
+                assert_eq!(packet[0], COMM_LISP_WRITE_CODE);
+                let offset = u32::from_be_bytes(packet[1..5].try_into().expect("offset"));
+                let count = attempts_for_offset.entry(offset).or_insert(0);
+                *count += 1;
+                match (offset, *count) {
+                    // Offset 0: drop first 4 replies, ACK the 5th (exact WRITE_RETRIES budget).
+                    (0, 5) => {
+                        let mut ack = vec![COMM_LISP_WRITE_CODE, 1];
+                        ack.extend_from_slice(&offset.to_be_bytes());
+                        let _ = dev_to_host_tx.send(encode_packet(&ack));
+                    }
+                    // Offset 507: drop all 5 attempts.
+                    // Offset 1014: NACK on attempt 1 (must not retry).
+                    (1014, 1) => {
+                        let mut nack = vec![COMM_LISP_WRITE_CODE, 0];
+                        nack.extend_from_slice(&offset.to_be_bytes());
+                        let _ = dev_to_host_tx.send(encode_packet(&nack));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        attempts_for_offset
+    });
+
+    let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+    transport
+        .open_serial_stream_for_test(
+            Box::new(ChannelReader::new(dev_to_host_rx, Duration::from_millis(5))),
+            Box::new(ChannelWriter { tx: host_to_dev_tx }),
+            false,
+        )
+        .expect("open serial stream");
+
+    let timeout = Duration::from_millis(20);
+    transport
+        .expect_write_ok(COMM_LISP_WRITE_CODE, &[0, 0, 0, 0, 0xaa], timeout)
+        .expect("5th write attempt succeeds");
+    transport
+        .expect_write_ok(
+            COMM_LISP_WRITE_CODE,
+            &507_u32
+                .to_be_bytes()
+                .into_iter()
+                .chain([0xbb])
+                .collect::<Vec<_>>(),
+            timeout,
+        )
+        .expect_err("6th failure is not retried beyond 5-attempt budget");
+    let nack_err = transport
+        .expect_write_ok(
+            COMM_LISP_WRITE_CODE,
+            &1014_u32
+                .to_be_bytes()
+                .into_iter()
+                .chain([0xcc])
+                .collect::<Vec<_>>(),
+            timeout,
+        )
+        .expect_err("explicit write rejection stops immediately");
+    assert!(nack_err.to_string().contains("rejected"), "{nack_err}");
+
+    transport.close();
+    let counts = device.join().expect("device thread");
+    assert_eq!(counts.get(&0).copied(), Some(5));
+    assert_eq!(counts.get(&507).copied(), Some(5));
+    assert_eq!(counts.get(&1014).copied(), Some(1));
+}
+
+#[test]
+fn reload_firmware_waits_settle_delay_before_confirming_fw_version() {
+    let (host_to_dev_tx, host_to_dev_rx) = mpsc::channel::<Vec<u8>>();
+    let (dev_to_host_tx, dev_to_host_rx) = mpsc::channel::<Vec<u8>>();
+
+    let device = thread::spawn(move || {
+        let mut decoder = PacketDecoder::default();
+        let mut seen_times = Vec::new();
+        while let Ok(bytes) = host_to_dev_rx.recv() {
+            for packet in decoder.push(&bytes).expect("host wire packet") {
+                assert_eq!(packet.first().copied(), Some(COMM_FW_VERSION));
+                seen_times.push(Instant::now());
+                if seen_times.len() == 1 {
+                    let mut fw = vec![COMM_FW_VERSION, 7, 0];
+                    fw.extend_from_slice(b"VESC\0");
+                    fw.extend_from_slice(&[0_u8; 12]);
+                    fw.extend_from_slice(&[0, 0, 1, 0, 0, 0, 1]);
+                    let _ = dev_to_host_tx.send(encode_packet(&fw));
+                } else {
+                    // Drop the reply sender on the second reload to simulate disconnect.
+                    break;
+                }
+            }
+            if seen_times.len() >= 2 {
+                break;
+            }
+        }
+        seen_times
+    });
+
+    let transport = super::BtlePackageInstallTransport::new().expect("create transport");
+    transport
+        .open_serial_stream_for_test(
+            Box::new(ChannelReader::new(
+                dev_to_host_rx,
+                Duration::from_millis(10),
+            )),
+            Box::new(ChannelWriter { tx: host_to_dev_tx }),
+            false,
+        )
+        .expect("open serial stream");
+
+    let start = Instant::now();
+    transport
+        .reload_firmware()
+        .expect("reload_firmware confirms FW version after settle");
     assert_eq!(
-        super::ERASE_RESPONSE_TIMEOUT,
-        std::time::Duration::from_secs(15)
+        transport.firmware_version().expect("updated fw version"),
+        FirmwareVersion::new(7, 0)
     );
-    assert_eq!(super::ERASE_ATTEMPTS.get(), 2);
-}
+    transport
+        .reload_firmware()
+        .expect_err("reload_firmware propagates disconnect during FW handshake");
 
-#[test]
-fn write_retry_count_matches_vesc_tool_chunk_uploads() {
-    // Source: third_party/vesc_tool/codeloader.cpp:423-432 and 780-789
-    // both writeChunk lambdas use int tries = 5.
-    assert_eq!(super::WRITE_RETRIES.get(), 5);
-}
-
-#[test]
-fn package_install_refresh_wait_matches_vesc_tool() {
-    // Source: third_party/vesc_tool/codeloader.cpp:1023-1024
-    // installVescPackage() sleeps 500 ms before reloadFirmware().
-    assert_eq!(
-        super::POST_PACKAGE_INSTALL_SETTLE,
-        std::time::Duration::from_millis(500)
+    transport.close();
+    let seen_times = device.join().expect("device thread");
+    assert_eq!(seen_times.len(), 2);
+    assert!(
+        seen_times[0].duration_since(start) >= Duration::from_millis(450),
+        "reload_firmware must wait settle delay before querying COMM_FW_VERSION"
     );
 }
 
@@ -900,8 +1162,64 @@ fn serial_disconnect_and_write_failure_abort_retries_without_retrying() {
 }
 
 #[test]
-fn ble_write_timeout_and_reconnect_constants_match_contract() {
-    assert_eq!(super::UPLOAD_RECONNECT_ATTEMPTS, 3);
+fn resumable_upload_recovers_after_failed_reconnects_and_respects_zero_budget() {
+    let payload: Vec<u8> = (0..(CHUNK_SIZE * 2 + 5))
+        .map(|idx| u8::try_from(idx % 251).expect("byte"))
+        .collect();
+    let mut ops = MockUploadOps::default();
+    ops.fail_writes.push_back(Ok(()));
+    ops.fail_writes.push_back(Err((
+        true,
+        super::PackageInstallError::Device("link dropped".to_owned()),
+    )));
+    ops.fail_reconnects
+        .push_back(Err(super::PackageInstallError::Device(
+            "reconnect #1 failed".to_owned(),
+        )));
+    ops.fail_reconnects
+        .push_back(Err(super::PackageInstallError::Device(
+            "reconnect #2 failed".to_owned(),
+        )));
+    ops.fail_reconnects.push_back(Ok(()));
+
+    super::ble::run_resumable_upload(
+        &mut ops,
+        &payload,
+        "Uploading Lisp",
+        super::UPLOAD_RECONNECT_ATTEMPTS,
+    )
+    .expect("third reconnect succeeds and finishes upload");
+
+    assert_eq!(ops.reconnect_calls, 3);
+    assert_eq!(
+        ops.reconnect_logs,
+        vec![
+            (1, 3, CHUNK_SIZE, payload.len()),
+            (2, 3, CHUNK_SIZE, payload.len()),
+            (3, 3, CHUNK_SIZE, payload.len()),
+        ]
+    );
+    assert_eq!(ops.written_offsets, vec![0, CHUNK_SIZE, CHUNK_SIZE * 2]);
+    assert_eq!(ops.bytes_committed, payload.len());
+    assert_eq!(ops.flash_bytes, payload);
+
+    // Zero reconnect budget fails on the first reconnectable write error without reconnecting.
+    let mut no_reconnect_ops = MockUploadOps::default();
+    no_reconnect_ops.fail_writes.push_back(Err((
+        true,
+        super::PackageInstallError::Device("timeout".to_owned()),
+    )));
+    let err = super::ble::run_resumable_upload(&mut no_reconnect_ops, &payload, "Uploading QML", 0)
+        .expect_err("zero reconnect budget fails immediately");
+    assert_eq!(no_reconnect_ops.reconnect_calls, 0);
+    assert!(err.to_string().contains("0/"), "{err}");
+
+    // Empty payload completes cleanly with zero writes or reconnects.
+    let mut empty_ops = MockUploadOps::default();
+    super::ble::run_resumable_upload(&mut empty_ops, &[], "Uploading QML", 3)
+        .expect("empty payload is a no-op");
+    assert_eq!(empty_ops.reconnect_calls, 0);
+    assert!(empty_ops.written_offsets.is_empty());
 }
 
 #[derive(Debug, Default)]

@@ -25,3 +25,6 @@ vesc-protocol = { path = "../vesc-protocol", features = ["fmt"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+proptest.workspace = true

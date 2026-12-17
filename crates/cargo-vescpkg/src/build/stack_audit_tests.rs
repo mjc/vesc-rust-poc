@@ -789,3 +789,200 @@ fn stack_audit_resolves_cross_symbol_tail_offsets_and_name_collisions() {
     );
     assert!(err.to_string().contains("1032 bytes"), "{err}");
 }
+
+mod proptests {
+    use std::fmt::Write as _;
+
+    use proptest::collection::vec;
+    use proptest::prelude::{ProptestConfig, any, prop_assert, prop_assert_eq, proptest};
+
+    use super::super::stack_audit::{
+        StackAuditCache, disassembled_functions, validate_loader_init_stack_report,
+    };
+
+    fn fn_name(idx: usize) -> String {
+        if idx == 0 {
+            "init".to_owned()
+        } else {
+            format!("fn_{idx}")
+        }
+    }
+
+    fn fn_addr(idx: usize) -> u64 {
+        0x1000 * u64::try_from(idx + 1).expect("index fits u64")
+    }
+
+    fn render_call_graph(
+        frames: &[usize],
+        calls: &[Vec<usize>],
+        tails: &[Option<(usize, bool)>],
+    ) -> String {
+        let mut out = String::new();
+        for idx in 0..frames.len() {
+            let base = fn_addr(idx);
+            let name = fn_name(idx);
+            let _ = writeln!(out, "{base:08x} <{name}>:");
+            let mut pc = base;
+            let frame = frames[idx];
+            if frame > 0 {
+                let _ = writeln!(out, "    {pc:x}:\tf5ad 7d80 \tsub.w\tsp, sp, #{frame}");
+                pc += 4;
+            }
+            for &callee in &calls[idx] {
+                let target_addr = fn_addr(callee);
+                let target_name = fn_name(callee);
+                let _ = writeln!(
+                    out,
+                    "    {pc:x}:\tf000 f801 \tbl\t{target_addr:x} <{target_name}>"
+                );
+                pc += 4;
+            }
+            match tails[idx] {
+                Some((target, release_before_tail)) => {
+                    if release_before_tail && frame > 0 {
+                        let _ = writeln!(out, "    {pc:x}:\tf50d 7d80 \tadd.w\tsp, sp, #{frame}");
+                        pc += 4;
+                    }
+                    let target_addr = fn_addr(target);
+                    let target_name = fn_name(target);
+                    let _ = writeln!(
+                        out,
+                        "    {pc:x}:\tf000 b801 \tb.w\t{target_addr:x} <{target_name}>"
+                    );
+                }
+                None => {
+                    if frame > 0 {
+                        let _ = writeln!(out, "    {pc:x}:\tf50d 7d80 \tadd.w\tsp, sp, #{frame}");
+                        pc += 4;
+                    }
+                    let _ = writeln!(out, "    {pc:x}:\t4770      \tbx\tlr");
+                }
+            }
+        }
+        out
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 192, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn disassembly_parser_never_panics_on_arbitrary_utf8_or_synthetic_lines(
+            raw in any::<String>(),
+            addr in any::<u32>(),
+            name in "[a-zA-Z0-9_:<>]{0,24}",
+            body in any::<String>(),
+        ) {
+            let _ = disassembled_functions(&raw);
+            let _ = validate_loader_init_stack_report(&raw);
+
+            let synthetic = format!("{addr:08x} <{name}>:\n    {addr:x}: {body}\n");
+            let _ = disassembled_functions(&synthetic);
+            let _ = validate_loader_init_stack_report(&synthetic);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn call_graph_solver_terminates_on_arbitrary_cycles_and_diamonds(
+            node_count in 2_usize..=8,
+            raw_frames in vec(0_usize..=64, 8),
+            raw_calls in vec(vec(0_usize..64, 0..=4), 8),
+            raw_tails in vec(proptest::option::of((0_usize..64, any::<bool>())), 8),
+        ) {
+            let frames: Vec<usize> = raw_frames[..node_count].iter().map(|&f| f * 4).collect();
+            let calls: Vec<Vec<usize>> = raw_calls[..node_count]
+                .iter()
+                .map(|edges| edges.iter().map(|&e| e % node_count).collect())
+                .collect();
+            let tails: Vec<Option<(usize, bool)>> = raw_tails[..node_count]
+                .iter()
+                .map(|opt| opt.map(|(t, rel)| (t % node_count, rel)))
+                .collect();
+
+            let report = render_call_graph(&frames, &calls, &tails);
+            let functions = disassembled_functions(&report);
+            prop_assert_eq!(functions.len(), node_count);
+
+            let mut cache = StackAuditCache::default();
+            if let Err(err) = cache.stack_through_index(0, &functions) {
+                let msg = err.to_string();
+                prop_assert!(
+                    msg.contains("recursive call cycle")
+                        || msg.contains("stack")
+                        || msg.contains("disassembly"),
+                    "unexpected error on generated call graph: {err}"
+                );
+            }
+        }
+
+        #[test]
+        fn call_graph_solver_is_monotone_in_local_frame_sizes_on_dags_and_zero_growth_cycles(
+            node_count in 2_usize..=10,
+            split_raw in 1_usize..=10,
+            raw_frames in vec(0_usize..=64, 10),
+            raw_calls in vec(vec(0_usize..64, 0..=4), 10),
+            raw_tails in vec(proptest::option::of(0_usize..64), 10),
+            bump_raw in 0_usize..64,
+            delta_words in 1_usize..=32,
+        ) {
+            let split = 1 + (split_raw % node_count);
+            let mut frames: Vec<usize> = raw_frames[..node_count].iter().map(|&f| f * 4).collect();
+            // Nodes `0..split` form a forward-only DAG (supporting diamonds and calls into the
+            // tail-call region), while nodes `split..node_count` use only frame-releasing `b.w`
+            // tail edges within `split..node_count` so any cycle is strictly zero-growth.
+            let calls: Vec<Vec<usize>> = (0..node_count)
+                .map(|i| {
+                    if i >= split || i + 1 >= node_count {
+                        Vec::new()
+                    } else {
+                        let span = node_count - (i + 1);
+                        raw_calls[i]
+                            .iter()
+                            .map(|&e| i + 1 + (e % span))
+                            .collect()
+                    }
+                })
+                .collect();
+            let tails: Vec<Option<(usize, bool)>> = (0..node_count)
+                .map(|i| {
+                    raw_tails[i].and_then(|t| {
+                        if i < split {
+                            (i + 1 < node_count).then(|| (i + 1 + (t % (node_count - i - 1)), true))
+                        } else {
+                            let tail_span = node_count - split;
+                            (tail_span > 0).then(|| (split + (t % tail_span), true))
+                        }
+                    })
+                })
+                .collect();
+
+            let before_report = render_call_graph(&frames, &calls, &tails);
+            let before_functions = disassembled_functions(&before_report);
+            let mut before_cache = StackAuditCache::default();
+            let before_bytes = before_cache
+                .stack_through_index(0, &before_functions)
+                .expect("DAG + zero-growth tail cycles must resolve cleanly");
+
+            let bump_idx = bump_raw % node_count;
+            let delta = delta_words * 4;
+            frames[bump_idx] += delta;
+
+            let after_report = render_call_graph(&frames, &calls, &tails);
+            let after_functions = disassembled_functions(&after_report);
+            let mut after_cache = StackAuditCache::default();
+            let after_bytes = after_cache
+                .stack_through_index(0, &after_functions)
+                .expect("bumped graph resolves cleanly");
+
+            prop_assert!(
+                after_bytes >= before_bytes,
+                "increasing fn_{bump_idx} frame by {delta} shrank stack {before_bytes} -> {after_bytes}"
+            );
+            if bump_idx == 0 {
+                prop_assert!(after_bytes >= frames[0]);
+            }
+        }
+    }
+}

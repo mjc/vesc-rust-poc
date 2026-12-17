@@ -1259,4 +1259,31 @@ mod tests {
         let oversized = "a".repeat(super::MAX_DECOMPRESSED_QML_BYTES);
         assert!(super::qml_compress(&oversized, PackageCompression::Fast).is_err());
     }
+
+    mod proptests {
+        use proptest::prelude::{ProptestConfig, any, prop_assert_eq, proptest};
+
+        use super::super::{
+            PackageCompression, qml_compress, qml_uncompress, qml_with_vesc_imports,
+        };
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
+
+            #[test]
+            fn qml_compress_and_uncompress_round_trip_arbitrary_utf8(
+                script in any::<String>(),
+                use_zopfli in any::<bool>(),
+            ) {
+                let compression = if use_zopfli {
+                    PackageCompression::Zopfli
+                } else {
+                    PackageCompression::Fast
+                };
+                let compressed = qml_compress(&script, compression).expect("compress valid QML");
+                let restored = qml_uncompress(&compressed).expect("uncompress valid QML");
+                prop_assert_eq!(restored, qml_with_vesc_imports(&script));
+            }
+        }
+    }
 }

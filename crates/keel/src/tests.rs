@@ -270,6 +270,8 @@ mod braking;
 mod config;
 mod fault_replay;
 mod handtest;
+#[cfg(not(target_arch = "arm"))]
+mod proptest_keel;
 mod readiness;
 mod replay;
 mod ride;

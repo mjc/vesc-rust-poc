@@ -31,3 +31,4 @@ vescpkg-rs-units = { path = "../vescpkg-rs-units", features = ["std"] }
 
 [dev-dependencies]
 keel-core = { path = "../keel-core" }
+proptest.workspace = true

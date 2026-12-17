@@ -645,7 +645,7 @@ impl BtlePackageInstallTransport {
         })
     }
 
-    fn expect_erase_ok(
+    pub(super) fn expect_erase_ok(
         &self,
         command: u8,
         payload: &[u8],
@@ -664,7 +664,7 @@ impl BtlePackageInstallTransport {
         }
     }
 
-    fn expect_write_ok(
+    pub(super) fn expect_write_ok(
         &self,
         command: u8,
         payload: &[u8],

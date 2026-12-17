@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1448,36 +1449,69 @@ fn session_transport_rejects_malformed_and_wrong_keel_replies_immediately() {
 
 #[test]
 fn session_transport_unrelated_traffic_does_not_extend_deadline() {
-    let (mut transport, device) = spawn_stream_session(Duration::from_millis(50), |rx, tx| {
-        let mut decoder = PacketDecoder::default();
-        while let Ok(bytes) = rx.recv() {
-            for packet in decoder.push(&bytes).expect("host wire packet") {
-                if packet.first().copied() == Some(COMM_CUSTOM_APP_DATA) {
-                    for index in 0..80_u8 {
-                        if tx
-                            .send(app_data_packet(&[b'N', b'O', b'P', index]))
-                            .is_err()
-                        {
-                            return;
+    let stop = Arc::new((Mutex::new(false), Condvar::new()));
+    let flood_exhausted = Arc::new(AtomicBool::new(false));
+    let device_stop = Arc::clone(&stop);
+    let device_exhausted = Arc::clone(&flood_exhausted);
+
+    let (mut transport, device) =
+        spawn_stream_session(Duration::from_millis(100), move |rx, tx| {
+            let mut decoder = PacketDecoder::default();
+            while let Ok(bytes) = rx.recv() {
+                for packet in decoder.push(&bytes).expect("host wire packet") {
+                    if packet.first().copied() == Some(COMM_CUSTOM_APP_DATA) {
+                        for index in 0_u16..500 {
+                            let tag = u8::try_from(index & 0xff).expect("masked byte");
+                            if tx.send(app_data_packet(&[b'N', b'O', b'P', tag])).is_err() {
+                                return;
+                            }
+                            let (lock, cvar) = &*device_stop;
+                            let guard = lock.lock().expect("stop mutex");
+                            if *guard {
+                                return;
+                            }
+                            let (guard, _) = cvar
+                                .wait_timeout(guard, Duration::from_millis(10))
+                                .expect("stop condvar");
+                            if *guard {
+                                return;
+                            }
                         }
-                        thread::sleep(Duration::from_millis(2));
+                        device_exhausted.store(true, Ordering::Release);
                     }
                 }
             }
-        }
-    });
+        });
 
-    let started = Instant::now();
     let err = transport
         .exchange(&empty_request(EmptyRequest::Status))
         .expect_err("unrelated app-data flood must time out");
-    let elapsed = started.elapsed();
+    let exhausted_before_timeout = flood_exhausted.load(Ordering::Acquire);
+    {
+        let (lock, cvar) = &*stop;
+        *lock.lock().expect("stop mutex") = true;
+        cvar.notify_all();
+    }
     assert!(
         matches!(err, TransportError::Client(ref client) if client.step() == VescClientFailure::ReplyTimeout),
         "{err}"
     );
     assert!(err.to_string().contains("ReplyTimeout"), "{err}");
-    assert!(elapsed < Duration::from_millis(300), "elapsed {elapsed:?}");
+    assert!(
+        !exhausted_before_timeout,
+        "deadline must fire before the unrelated-traffic flood completes"
+    );
+
+    let mut drained = 0_usize;
+    while transport
+        .session_mut()
+        .receive_unsolicited_packet(Duration::ZERO)
+        .unwrap()
+        .is_some()
+    {
+        drained += 1;
+    }
+    assert!(drained > 0, "expected unrelated traffic before timeout");
 
     transport.disconnect().unwrap();
     device.join().unwrap();

@@ -50,4 +50,5 @@ vescpkg-client = { path = "../vescpkg-client", features = ["cli"], optional = tr
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 
 [dev-dependencies]
+proptest.workspace = true
 same-file = "1"
