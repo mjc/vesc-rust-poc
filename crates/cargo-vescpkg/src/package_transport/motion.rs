@@ -144,6 +144,185 @@ fn record(
     })
 }
 
+const MONITOR_CSV_HEADER: &str = "sample,firmware,elapsed_ms,bus_v,motor_total_a,input_total_a,duty,erpm,speed_m_s,fault,controller_id,controllers,odometer_m,uptime_ms";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MonitorFormat {
+    Table,
+    Jsonl,
+    Csv,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MonitorOptions {
+    pub(crate) format: MonitorFormat,
+    pub(crate) interval: Duration,
+    pub(crate) samples: Option<NonZeroU16>,
+    pub(crate) output: Option<std::path::PathBuf>,
+}
+
+fn stream_monitor(
+    mut out: impl Write,
+    firmware: &str,
+    format: MonitorFormat,
+    interval: Duration,
+    samples: Option<NonZeroU16>,
+    mut read: impl FnMut(u8, &[u8]) -> Result<Vec<u8>, PackageInstallError>,
+) -> Result<u64, Box<dyn Error>> {
+    let start = Instant::now();
+    let mut controller_id = None;
+    match format {
+        MonitorFormat::Table => {
+            writeln!(
+                out,
+                "{:>6} {:>9} {:>7} {:>8} {:>8} {:>7} {:>8} {:>8} {:>5} {:>4} {:>8}",
+                "SAMPLE",
+                "ELAPSED_MS",
+                "BUS_V",
+                "MOTOR_A",
+                "INPUT_A",
+                "DUTY",
+                "ERPM",
+                "SPEED",
+                "FAULT",
+                "ID",
+                "ODO_M"
+            )?;
+        }
+        MonitorFormat::Csv => {
+            writeln!(out, "{MONITOR_CSV_HEADER}")?;
+        }
+        MonitorFormat::Jsonl => {}
+    }
+
+    let mut count = 0_u64;
+    loop {
+        if let Some(limit) = samples
+            && count >= u64::from(limit.get())
+        {
+            break;
+        }
+        let sample_start = Instant::now();
+        let raw = read(COMM_GET_VALUES_SETUP_SELECTIVE, &SETUP_MASK.to_be_bytes())?;
+        let reading = wheel(&raw)?;
+        if *controller_id.get_or_insert(reading.id) != reading.id {
+            return Err("controller changed during device monitor".into());
+        }
+        let elapsed_ms = start.elapsed().as_millis();
+        match format {
+            MonitorFormat::Table => {
+                writeln!(
+                    out,
+                    "{count:>6} {elapsed_ms:>9} {:>7.1} {:>8.2} {:>8.2} {:>7.3} {:>8} {:>8.2} {:>5} {:>4} {:>8}",
+                    reading.voltage,
+                    reading.motor,
+                    reading.input,
+                    reading.duty,
+                    reading.erpm,
+                    reading.speed,
+                    reading.fault,
+                    reading.id,
+                    reading.odometer,
+                )?;
+            }
+            MonitorFormat::Csv => {
+                writeln!(
+                    out,
+                    "{count},{firmware},{elapsed_ms},{},{},{},{},{},{},{},{},{},{},{}",
+                    reading.voltage,
+                    reading.motor,
+                    reading.input,
+                    reading.duty,
+                    reading.erpm,
+                    reading.speed,
+                    reading.fault,
+                    reading.id,
+                    reading.controllers,
+                    reading.odometer,
+                    reading.uptime,
+                )?;
+            }
+            MonitorFormat::Jsonl => {
+                let row = serde_json::json!({
+                    "sample": count,
+                    "firmware": firmware,
+                    "elapsed_ms": elapsed_ms,
+                    "bus_v": reading.voltage,
+                    "motor_total_a": reading.motor,
+                    "input_total_a": reading.input,
+                    "duty": reading.duty,
+                    "erpm": reading.erpm,
+                    "speed_m_s": reading.speed,
+                    "fault": reading.fault,
+                    "controller_id": reading.id,
+                    "controllers": reading.controllers,
+                    "odometer_m": reading.odometer,
+                    "uptime_ms": reading.uptime,
+                });
+                writeln!(out, "{row}")?;
+            }
+        }
+        out.flush()?;
+        count += 1;
+        if let Some(limit) = samples
+            && count >= u64::from(limit.get())
+        {
+            break;
+        }
+        if let Some(remaining) = interval.checked_sub(sample_start.elapsed())
+            && !remaining.is_zero()
+        {
+            std::thread::sleep(remaining);
+        }
+    }
+    Ok(count)
+}
+
+fn record_monitor(
+    link: &BtlePackageInstallTransport,
+    out: impl Write,
+    format: MonitorFormat,
+    interval: Duration,
+    samples: Option<NonZeroU16>,
+) -> Result<u64, Box<dyn Error>> {
+    let version = link.firmware_version()?;
+    let firmware = format!("{}.{}", version.major(), version.minor());
+    stream_monitor(out, &firmware, format, interval, samples, |cmd, payload| {
+        link.write_command(cmd, payload, TIMEOUT)
+    })
+}
+
+pub(crate) fn monitor(
+    target: LoopbackTarget,
+    options: &MonitorOptions,
+) -> Result<u64, Box<dyn Error>> {
+    let link = BtlePackageInstallTransport::new()?;
+    link.open(target)?;
+    let result = if let Some(path) = &options.output {
+        (|| {
+            let file = File::create_new(path)?;
+            record_monitor(
+                &link,
+                std::io::BufWriter::new(file),
+                options.format,
+                options.interval,
+                options.samples,
+            )
+        })()
+    } else {
+        let stdout = std::io::stdout();
+        record_monitor(
+            &link,
+            std::io::BufWriter::new(stdout.lock()),
+            options.format,
+            options.interval,
+            options.samples,
+        )
+    };
+    link.close();
+    result
+}
+
 pub(crate) fn log(
     target: LoopbackTarget,
     path: &Path,

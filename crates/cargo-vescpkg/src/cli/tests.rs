@@ -1589,3 +1589,37 @@ fn device_profile_cli_lifecycle_and_deploy_coexistence() {
     let removed = run_profile(&["remove", "shop-board"]).expect("remove");
     assert!(removed.contains("Removed device profile `shop-board`"));
 }
+
+#[test]
+fn parse_args_supports_device_monitor_formats_and_bounds() {
+    let Command::Device(device_cmd) = parse_args([
+        "cargo-vescpkg",
+        "device",
+        "monitor",
+        "--format",
+        "jsonl",
+        "--interval-ms",
+        "100",
+        "--samples",
+        "5",
+        "--output",
+        "telemetry.jsonl",
+        "--usb",
+    ])
+    .expect("parse device monitor") else {
+        panic!("expected Device command");
+    };
+    let super::DeviceCommand::Monitor(monitor) = device_cmd.command else {
+        panic!("expected DeviceCommand::Monitor");
+    };
+    assert_eq!(monitor.format, super::DeviceMonitorFormat::Jsonl);
+    assert_eq!(monitor.interval_ms, 100);
+    assert_eq!(monitor.samples, Some(std::num::NonZeroU16::new(5).unwrap()));
+    assert_eq!(monitor.output, Some(PathBuf::from("telemetry.jsonl")));
+    assert!(monitor.device.usb);
+
+    assert!(
+        parse_args(["cargo-vescpkg", "device", "monitor", "--interval-ms", "10"]).is_err(),
+        "interval below 50 ms must be rejected"
+    );
+}

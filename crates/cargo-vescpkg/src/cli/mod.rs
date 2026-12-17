@@ -116,9 +116,37 @@ enum DeviceCommand {
     Config(DeviceConfigArgs),
     Firmware(DeviceFirmwareArgs),
     Message(DeviceMessageArgs),
+    /// Stream read-only firmware setup values as a table, JSONL, or CSV.
+    Monitor(DeviceMonitorArgs),
     /// Manage saved user-owned VESC device profiles (add, rename, remove, list, show, resolve).
     Profile(profiles::DeviceProfileArgs),
     Qml(DeviceQmlArgs),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+enum DeviceMonitorFormat {
+    #[default]
+    Table,
+    Jsonl,
+    Csv,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct DeviceMonitorArgs {
+    #[command(flatten)]
+    device: DeviceArgs,
+    /// Output format (`table`, `jsonl`, or `csv`).
+    #[arg(long, value_enum, default_value_t = DeviceMonitorFormat::Table)]
+    format: DeviceMonitorFormat,
+    /// Polling interval in milliseconds (50–60000).
+    #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u16).range(50..=60000))]
+    interval_ms: u16,
+    /// Optional finite number of samples to record before exiting.
+    #[arg(long)]
+    samples: Option<NonZeroU16>,
+    /// Write samples to a new file instead of stdout.
+    #[arg(short = 'o', long)]
+    output: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Args)]
@@ -568,6 +596,43 @@ fn run_command(command: Command) -> ExitCode {
             DeviceCommand::Message(message) => match message.command {
                 DeviceMessageCommand::AppData(args) => probes::run_custom_app_data(args),
                 DeviceMessageCommand::Raw(args) => probes::run_raw_message(args),
+            },
+            DeviceCommand::Monitor(args) => match args.device.try_into_loopback_target() {
+                Err(error) => {
+                    eprintln!("Device monitor failed: {error}");
+                    ExitCode::FAILURE
+                }
+                Ok(target) => {
+                    let format = match args.format {
+                        DeviceMonitorFormat::Table => {
+                            crate::package_transport::motion::MonitorFormat::Table
+                        }
+                        DeviceMonitorFormat::Jsonl => {
+                            crate::package_transport::motion::MonitorFormat::Jsonl
+                        }
+                        DeviceMonitorFormat::Csv => {
+                            crate::package_transport::motion::MonitorFormat::Csv
+                        }
+                    };
+                    let options = crate::package_transport::motion::MonitorOptions {
+                        format,
+                        interval: std::time::Duration::from_millis(u64::from(args.interval_ms)),
+                        samples: args.samples,
+                        output: args.output.clone(),
+                    };
+                    match crate::package_transport::motion::monitor(target, &options) {
+                        Ok(count) => {
+                            if let Some(path) = &args.output {
+                                eprintln!("Recorded {count} monitor samples in {}", path.display());
+                            }
+                            ExitCode::SUCCESS
+                        }
+                        Err(error) => {
+                            eprintln!("Device monitor failed: {error}");
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
             },
             DeviceCommand::Profile(args) => profiles::run_device_profile(args),
             DeviceCommand::Qml(qml) => match qml.command {

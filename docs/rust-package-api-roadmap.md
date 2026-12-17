@@ -39,12 +39,22 @@ nextest profile.
 
 ## Package-Author API Surface
 
-Package code running inside the controller should import the common surface with
-`use vescpkg_rs::prelude::*;`. That prelude exposes the curated core package-authoring
-surface (lifecycle controllers, thread/sync primitives, callback and effect handles,
-LispBM extension types, and core physical units), while specialized and domain-specific
-VESC types remain explicitly importable from `vescpkg_rs::*`. It does not re-export the
-raw `ffi` module.
+Package code running inside the controller should import the core runtime surface with
+`use vescpkg_rs::prelude::*;`. That prelude is kept narrow: it exports lifecycle
+controllers (`VescPackage`, `PackageStart`, `StatefulPackageStart`), workers/threads and
+sync primitives (`Worker`, `ThreadSpec`, `FirmwareMutex`, `FirmwareSemaphore`),
+callback and effect handles, `LispBM` extension traits, core time/unit types, and
+feature-gated allocator/derive entrypoints (`VescConfig`, `VescMessage`). Specialized
+subsystems and VESC semantic wrapper types live in named public domain modules
+(`vescpkg_rs::bms`, `vescpkg_rs::eeprom`, `vescpkg_rs::gpio`, `vescpkg_rs::imu`,
+`vescpkg_rs::motor`, `vescpkg_rs::plot`, `vescpkg_rs::types`, and so on) and remain
+re-exported at the crate root. Internal implementation modules (`bindings`, `ffi`,
+`units`) stay private.
+
+New packages should declare entrypoints with `vescpkg_rs::vesc_package!` and wire/config
+layouts with `#[derive(VescMessage)]` and `#[derive(VescConfig)]`. The older
+`package_start!` and `generated_custom_config_*!` macros are deprecated compatibility
+helpers.
 
 Raw ABI bools can remain in `vescpkg-rs-sys` and low-level binding traits.
 Package-author APIs should translate firmware success/failure into named
