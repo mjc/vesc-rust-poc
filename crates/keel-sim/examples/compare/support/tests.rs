@@ -440,3 +440,202 @@ fn original_85kg_crest_recovery_settles_in_both_directions_at_limited_current() 
         }
     }
 }
+
+type QualifiedRegression = (
+    Profile,
+    Maneuver,
+    Terrain,
+    f64,
+    f64,
+    f64,
+    bool,
+    &'static [usize],
+);
+
+fn qualified_run<const N: usize>(
+    case: Case,
+    profile: Profile,
+    terrain: Terrain,
+    conditions: Conditions,
+    mode: Mode,
+) -> Run {
+    let mut rows = Vec::new();
+    let score = trial_with_oracle::<N, 0>(
+        case,
+        profile,
+        terrain.model(case),
+        2500,
+        conditions,
+        (mode, None),
+        |row| rows.push(row),
+    );
+    Run { score, rows }
+}
+
+fn assert_qualified_case<const N: usize>(
+    case: Case,
+    profile: Profile,
+    terrain: Terrain,
+    conditions: Conditions,
+    imu_ms: usize,
+) {
+    for mode in [Mode::Ride, Mode::RideTransient] {
+        assert_qualified_mode::<N>(case, profile, terrain, conditions, mode, imu_ms);
+    }
+}
+
+fn assert_qualified_mode<const N: usize>(
+    case: Case,
+    profile: Profile,
+    terrain: Terrain,
+    conditions: Conditions,
+    mode: Mode,
+    imu_ms: usize,
+) {
+    let run = qualified_run::<N>(case, profile, terrain, conditions, mode);
+    let label = format!(
+        "{profile:?} {:?} {terrain:?}, mass={} kg, speed={} m/s, authority={} A, \
+         jitter={}, IMU={imu_ms} ms, direction={}, mode={mode:?}",
+        case.maneuver,
+        case.mass,
+        conditions.speed_m_s,
+        conditions.limit_a,
+        conditions.jitter,
+        case.direction
+    );
+    let exit = run.score.exit().map_or_else(
+        || "completed".to_owned(),
+        |(tick, reason)| format!("{reason:?}@{}ms", 2 * tick),
+    );
+    assert!(run.score.is_completed(), "{label}: got {exit}");
+    let (_, final_contact) = run
+        .score
+        .final_contact
+        .expect("tire-contact trial should retain final contact");
+    assert_eq!(final_contact.mode, ContactMode::Rolling, "{label}");
+    let contact = run.contact_fields();
+    let fields = contact.split(',').collect::<Vec<_>>();
+    assert_eq!(fields[10], "true", "{label}: final contact did not settle");
+    assert_eq!(
+        fields[11], "settled",
+        "{label}: contact remained unresolved"
+    );
+    assert!(
+        run.rows
+            .iter()
+            .all(|row| row.current.abs() <= conditions.limit_a),
+        "{label}: delivered current exceeded external authority"
+    );
+}
+
+#[expect(
+    clippy::float_cmp,
+    reason = "load fixtures use exact configured speed and current values"
+)]
+fn assert_transient_load<const N: usize>(load: LoadScenario) {
+    for fixture in [
+        LimitFixture::Original,
+        LimitFixture::Matched55_35,
+        LimitFixture::Symmetric35,
+    ] {
+        let scenario = load.scenario;
+        let conditions = scenario.conditions(true, fixture);
+        assert_eq!(conditions.speed_m_s, 5.);
+        assert_eq!(conditions.limit_a, 35.);
+        assert!(conditions.jitter);
+        assert_qualified_mode::<N>(
+            scenario.case,
+            scenario.profile,
+            scenario.terrain,
+            conditions,
+            Mode::RideTransient,
+            2 * N,
+        );
+    }
+}
+
+#[test]
+fn qualified_uphill_transient_support_completes_for_heavier_riders() {
+    let loads = load_scenarios()
+        .into_iter()
+        .filter(|load| {
+            [97., 113.].contains(&load.rider_mass_kg)
+                && load.scenario.case.maneuver == Maneuver::Accelerate
+                && matches!(load.scenario.terrain, Terrain::Uphill)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(loads.len() * 2 * 3, 48);
+    for load in loads {
+        assert_transient_load::<2>(load);
+        assert_transient_load::<3>(load);
+    }
+}
+
+#[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "load scenarios use the exact 97 kg rider fixture"
+)]
+fn qualified_97kg_rider_brake_crest_transient_support_completes() {
+    let loads = load_scenarios()
+        .into_iter()
+        .filter(|load| {
+            load.rider_mass_kg == 97.
+                && load.scenario.case.maneuver == Maneuver::Brake
+                && matches!(load.scenario.terrain, Terrain::Crest)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(loads.len() * 2 * 3, 24);
+    for load in loads {
+        assert_transient_load::<2>(load);
+        assert_transient_load::<3>(load);
+    }
+}
+
+#[test]
+fn qualified_transient_support_regressions_complete_with_contact_in_both_directions() {
+    use Maneuver::{Brake, Coast};
+    use Profile::{Original, Reduced};
+    use Terrain::{Crest, Level};
+
+    let regressions: [QualifiedRegression; 10] = [
+        (Reduced, Brake, Crest, 85., 2., 35., true, &[2, 3]),
+        (Reduced, Brake, Crest, 97., 4., 35., true, &[2, 3]),
+        (Reduced, Brake, Crest, 97., 4.5, 35., true, &[2, 3]),
+        (Reduced, Brake, Crest, 105., 4., 35., true, &[2, 3]),
+        (Reduced, Brake, Crest, 105., 4.5, 35., true, &[2, 3]),
+        (Reduced, Brake, Crest, 112., 4., 35., true, &[2, 3]),
+        (Original, Coast, Crest, 112., 5.75, 35., true, &[3]),
+        (Original, Coast, Crest, 128., 5.5, 35., true, &[2]),
+        (Reduced, Brake, Level, 128., 5.5, 60., false, &[2, 3]),
+        (Original, Brake, Level, 105., 5.75, 35., true, &[3]),
+    ];
+    assert_eq!(regressions.iter().map(|row| row.7.len()).sum::<usize>(), 17);
+
+    for &(profile, maneuver, terrain, mass, speed, authority, jitter, delays) in &regressions {
+        for &imu_ticks in delays {
+            let imu_ms = 2 * imu_ticks;
+            for direction in [1., -1.] {
+                let case = Case {
+                    maneuver,
+                    direction,
+                    mass,
+                    rider_rate_gain: 0.05,
+                    ..Case::default()
+                };
+                let conditions = Conditions {
+                    speed_m_s: speed,
+                    limit_a: authority,
+                    jitter,
+                    contact_model: ContactModel::Tire,
+                    ..Conditions::default()
+                };
+                match imu_ticks {
+                    2 => assert_qualified_case::<2>(case, profile, terrain, conditions, imu_ms),
+                    3 => assert_qualified_case::<3>(case, profile, terrain, conditions, imu_ms),
+                    _ => unreachable!("fixture IMU delays must be 2 or 3 ticks"),
+                }
+            }
+        }
+    }
+}

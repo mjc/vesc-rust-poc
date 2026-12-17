@@ -660,11 +660,16 @@ fn physical_equilibrium_is_continuous_across_assistance_sweep_in_both_directions
 
 #[cfg(not(target_arch = "arm"))]
 fn transient_sample(pitch: f32, speed: f32) -> Observation {
+    transient_observation(pitch, 0.0, speed, 6.0)
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn transient_observation(pitch: f32, rate_rad_s: f32, speed: f32, iq: f32) -> Observation {
     Observation {
         pitch: Angle::from_degrees(pitch),
-        rate: AngularVelocity::ZERO,
+        rate: AngularVelocity::from_radians_per_second(rate_rad_s),
         speed: Speed::from_meters_per_second(speed),
-        iq: Current::from_amps(6.0),
+        iq: Current::from_amps(iq),
         dt: VescSeconds::from_seconds(0.002),
     }
 }
@@ -673,20 +678,53 @@ fn transient_sample(pitch: f32, speed: f32) -> Observation {
 fn warmed_physical_ride(bounds: Bounds) -> Ride {
     let mut ride = Ride::default();
     for _ in 0..100 {
-        ride.update(transient_sample(0.0, 3.0), Acceleration::ZERO, bounds)
+        ride.update(transient_sample(0.0, 4.0), Acceleration::ZERO, bounds)
             .unwrap();
     }
     ride
 }
 
 #[cfg(not(target_arch = "arm"))]
+fn transient_directional_components(
+    bounds: Bounds,
+    direction: f32,
+    speed_mps: f32,
+    current_direction: f32,
+) -> (f32, f32) {
+    let mut ordinary = Ride::default();
+    let steady = transient_observation(
+        0.0,
+        0.0,
+        direction * speed_mps,
+        direction * current_direction,
+    );
+    for _ in 0..400 {
+        ordinary.update(steady, Acceleration::ZERO, bounds).unwrap();
+    }
+    let mut candidate = ordinary.with_transient_support();
+    let moving = transient_observation(
+        direction,
+        direction * 0.2,
+        direction * speed_mps,
+        direction * current_direction,
+    );
+    candidate
+        .control(
+            moving,
+            context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO),
+        )
+        .unwrap();
+    (candidate.attitude_amps(), candidate.equilibrium_amps())
+}
+
+#[cfg(not(target_arch = "arm"))]
 #[test]
-fn transient_support_is_opt_in_and_leaves_full_pushback_and_rate_damping() {
+fn transient_support_is_opt_in_and_preserves_pushback_with_conditional_rate_response() {
     let bounds = Bounds::try_symmetric(60.0).unwrap();
     let warmed = warmed_physical_ride(bounds);
     let mut candidate = warmed.with_transient_support();
     let mut default_copy = warmed;
-    let rolling = transient_sample(1.0, 3.0);
+    let rolling = transient_sample(1.0, 4.0);
     let active_context = context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO);
     let default_output = default_copy.control(rolling, active_context).unwrap();
     let assisted_output = candidate.control(rolling, active_context).unwrap();
@@ -707,17 +745,32 @@ fn transient_support_is_opt_in_and_leaves_full_pushback_and_rate_damping() {
         attitude::PROPORTIONAL_AMPS_PER_DEG * 0.5 * warmed.params().attitude_torque_scale();
     assert!((observed_delta - expected_delta).abs() < 0.1);
 
-    let rate_sample = Observation {
-        rate: AngularVelocity::from_radians_per_second(0.2),
-        ..rolling
-    };
     let mut ordinary_rate = warmed;
     let mut assisted_rate = warmed.with_transient_support();
+    let rate_sample = transient_observation(1.0, 0.2, 4.0, 6.0);
     ordinary_rate.control(rate_sample, active_context).unwrap();
     assisted_rate.control(rate_sample, active_context).unwrap();
     let rate_response_delta = assisted_rate.attitude_amps() - ordinary_rate.attitude_amps();
     let pitch_response_delta = candidate.attitude_amps() - default_copy.attitude_amps();
-    assert!((rate_response_delta - pitch_response_delta).abs() < 0.1);
+    let drive_share = (ordinary_rate.equilibrium_amps() / 2.0).clamp(0.0, 1.0) * 0.5;
+    let limited_rate_current = attitude::RATE_AMPS_PER_DEG_PER_S
+        * rate_sample.rate.as_degrees_per_second()
+        * warmed.params().attitude_torque_scale();
+    let expected_rate_delta =
+        (0.45 / attitude::RATE_AMPS_PER_DEG_PER_S - 1.0) * limited_rate_current * drive_share;
+    assert!((rate_response_delta - pitch_response_delta - expected_rate_delta).abs() < 0.1);
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn transient_support_mirrors_drive_and_braking_loads_in_both_directions() {
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    for (speed, current_direction) in [(4.0, 6.0), (5.0, -6.0)] {
+        let forward = transient_directional_components(bounds, 1.0, speed, current_direction);
+        let reverse = transient_directional_components(bounds, -1.0, speed, current_direction);
+        assert!((forward.0 + reverse.0).abs() < 0.15);
+        assert!((forward.1 + reverse.1).abs() < 0.15);
+    }
 }
 
 #[cfg(not(target_arch = "arm"))]
@@ -750,6 +803,38 @@ fn transient_support_is_inactive_when_stationary_disabled_or_integral() {
     assert_eq!(
         stationary.control(still, active_context),
         stationary_reference.control(still, active_context)
+    );
+
+    let mut slow_candidate = Ride::default().with_transient_support();
+    let mut slow_reference = Ride::default();
+    let slow = transient_sample(1.0, 2.9);
+    assert_eq!(
+        slow_candidate.control(slow, active_context),
+        slow_reference.control(slow, active_context)
+    );
+
+    let mut unloaded_load = Ride::default();
+    let mut unloaded_candidate = Ride::default().with_transient_support();
+    let no_load = transient_observation(1.0, 0.2, 4.0, 0.0);
+    for _ in 0..100 {
+        unloaded_load
+            .update(
+                transient_observation(0.0, 0.0, 4.0, 0.0),
+                Acceleration::ZERO,
+                bounds,
+            )
+            .unwrap();
+        unloaded_candidate
+            .update(
+                transient_observation(0.0, 0.0, 4.0, 0.0),
+                Acceleration::ZERO,
+                bounds,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        unloaded_candidate.control(no_load, active_context),
+        unloaded_load.control(no_load, active_context)
     );
 
     let mut integral = Ride::new(EquilibriumMode::Integral).with_transient_support();
@@ -799,6 +884,14 @@ fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
         unloading_reference.equilibrium_current()
     );
 
+    let mut slipping_candidate = warmed.with_transient_support();
+    let mut slipping_reference = warmed;
+    let slipping_sample = transient_sample(1.0, 4.2);
+    assert_eq!(
+        slipping_candidate.control(slipping_sample, active_context),
+        slipping_reference.control(slipping_sample, active_context)
+    );
+
     let mut candidate = warmed.with_transient_support();
     candidate.control(rolling, active_context).unwrap();
     let mut released = candidate;
@@ -829,6 +922,97 @@ fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
         assert_eq!(cleared.equilibrium_current(), fresh.equilibrium_current());
         assert_eq!(cleared.attitude_current(), fresh.attitude_current());
     }
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn transient_support_disturbance_and_speed_histories_decay() {
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    let mut drive = warmed_physical_ride(bounds).with_transient_support();
+    let active = context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO);
+    drive
+        .control(
+            transient_sample(0.0, 4.0),
+            context(
+                bounds,
+                1.0,
+                Acceleration::from_meters_per_second_squared(0.5),
+                Angle::ZERO,
+            ),
+        )
+        .unwrap();
+    let initial = drive.transient_support.unwrap();
+    assert!(initial.drive_disturbance() > 0.99);
+    assert!(initial.vertical_motion() > 0.49);
+    for _ in 0..2500 {
+        drive.control(transient_sample(0.0, 4.0), active).unwrap();
+    }
+    let decayed = drive.transient_support.unwrap();
+    assert!(decayed.drive_disturbance() < 0.01);
+    assert!(decayed.vertical_motion() < 0.001);
+
+    let mut braking = Ride::default();
+    let opposing = transient_observation(0.0, 0.0, 5.0, -6.0);
+    for _ in 0..400 {
+        braking
+            .update(opposing, Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    let mut braking = braking.with_transient_support();
+    braking
+        .control(
+            opposing,
+            context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO),
+        )
+        .unwrap();
+    let opposing_state = braking.transient_support.unwrap();
+    assert!(opposing_state.opposing_load() > 0.99);
+    assert!(opposing_state.drive_disturbance() > 0.99);
+    assert!(opposing_state.vertical_motion() < f32::EPSILON);
+    let resumed_drive = transient_observation(0.0, 0.0, 5.0, 6.0);
+    for _ in 0..3000 {
+        braking
+            .control(
+                resumed_drive,
+                context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO),
+            )
+            .unwrap();
+    }
+    assert!(braking.transient_support.unwrap().opposing_load() < 0.2);
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn transient_crest_correction_is_directional_weighted_and_bounded() {
+    let correction = super::transient::crest_load_correction;
+    let vertical_down = Acceleration::from_meters_per_second_squared(-1.0);
+    let vertical_up = Acceleration::from_meters_per_second_squared(1.0);
+    assert_eq!(correction(vertical_down, 0.0, 1.0), Current::ZERO);
+    assert_eq!(
+        correction(vertical_down, 0.5, 1.0),
+        Current::from_amps(-6.0)
+    );
+    assert_eq!(correction(vertical_up, 0.5, 1.0), Current::from_amps(-4.0));
+    assert_eq!(
+        correction(vertical_down, 1.0, -1.0),
+        Current::from_amps(12.0)
+    );
+    assert_eq!(
+        correction(
+            Acceleration::from_meters_per_second_squared(-10.0),
+            1.0,
+            1.0
+        ),
+        Current::from_amps(-40.0)
+    );
+    let proportional = super::transient::brake_proportional_gain;
+    let damping = super::transient::brake_rate_gain;
+    assert!((proportional(0.0) - 10.0).abs() < f32::EPSILON);
+    assert!((proportional(0.5) - 6.0).abs() < f32::EPSILON);
+    assert!((proportional(1.0) - 2.0).abs() < f32::EPSILON);
+    assert!((damping(0.0) - 0.55).abs() < f32::EPSILON);
+    assert!((damping(0.5) - 0.625).abs() < f32::EPSILON);
+    assert!((damping(1.0) - 0.70).abs() < f32::EPSILON);
 }
 
 #[test]

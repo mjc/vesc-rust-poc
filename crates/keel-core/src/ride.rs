@@ -20,7 +20,7 @@ pub(crate) use observer::{Assistance, ContactInput};
 use observer::{EquilibriumTracker, ValidatedSample};
 use thresholds::attitude;
 #[cfg(not(target_arch = "arm"))]
-use transient::TransientSupport;
+use transient::{Feedback, TransientSupport};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ControlContext {
@@ -346,14 +346,17 @@ impl Ride {
             Some(state) => {
                 let corrections = state.update(
                     sample,
-                    equilibrium.amps,
-                    self.equilibrium.slip_active(),
-                    recovery_weight,
-                    pitch - center + equilibrium.posture,
-                    torque_scale,
+                    Feedback {
+                        equilibrium: equilibrium.amps,
+                        slip_active: self.equilibrium.slip_active(),
+                        recovery_weight,
+                        pitch_error: pitch - center + equilibrium.posture,
+                        rate_current,
+                        torque_scale,
+                    },
                 );
                 (
-                    attitude + corrections.proportional,
+                    attitude + corrections.attitude,
                     equilibrium.amps + corrections.equilibrium,
                 )
             }
