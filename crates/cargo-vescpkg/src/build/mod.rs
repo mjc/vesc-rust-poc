@@ -81,7 +81,7 @@ impl PackageMetadata {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct VescPackageMetadata {
     name: Option<String>,
     version: Option<String>,
@@ -91,6 +91,21 @@ struct VescPackageMetadata {
     qml_fullscreen: bool,
     readme: Option<String>,
     description: Option<String>,
+}
+
+impl Default for VescPackageMetadata {
+    fn default() -> Self {
+        Self {
+            name: None,
+            version: None,
+            audit_builtins: true,
+            deny_panic: false,
+            qml: None,
+            qml_fullscreen: false,
+            readme: None,
+            description: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -697,7 +712,7 @@ fn parse_vescpkg_metadata(package: &Value) -> Result<VescPackageMetadata, BuildE
             })
             .transpose()
     };
-    let optional_bool = |key: &str| -> Result<bool, BuildError> {
+    let optional_bool = |key: &str, default: bool| -> Result<bool, BuildError> {
         vescpkg
             .get(key)
             .map(|value| {
@@ -706,16 +721,16 @@ fn parse_vescpkg_metadata(package: &Value) -> Result<VescPackageMetadata, BuildE
                 })
             })
             .transpose()
-            .map(Option::unwrap_or_default)
+            .map(|value| value.unwrap_or(default))
     };
 
     Ok(VescPackageMetadata {
         name: optional_string("name")?,
         version: optional_string("version")?,
-        audit_builtins: optional_bool("audit-builtins")?,
-        deny_panic: optional_bool("deny-panic")?,
+        audit_builtins: optional_bool("audit-builtins", true)?,
+        deny_panic: optional_bool("deny-panic", false)?,
         qml: optional_string("qml")?,
-        qml_fullscreen: optional_bool("qml-fullscreen")?,
+        qml_fullscreen: optional_bool("qml-fullscreen", false)?,
         readme: optional_string("readme")?,
         description: optional_string("description")?,
     })
@@ -1107,7 +1122,7 @@ mod strict_metadata_tests {
         assert_eq!(selected.display_name, "demo");
         assert_eq!(selected.version, "0.1.0");
         assert!(!selected.qml_fullscreen);
-        assert!(!selected.audit_builtins);
+        assert!(selected.audit_builtins);
         assert!(!selected.deny_panic);
     }
 

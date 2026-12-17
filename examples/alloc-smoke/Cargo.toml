@@ -9,6 +9,8 @@ publish = false
 
 [package.metadata.vescpkg]
 name = "Rust alloc smoke package"
+# Intentionally exercises `alloc::vec::Vec` against `VescAllocator`, which links `core::panicking::panic_nounwind_fmt`.
+audit-builtins = false
 
 [lints]
 workspace = true
