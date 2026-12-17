@@ -14,8 +14,8 @@ mod terrain;
 mod tests;
 mod trail_feel;
 use keel_sim::{
-    AppliedLoads, BoardMechanics, EnvelopeExit, FrictionLimit, GRAVITY, Plant, PlantState,
-    RiderMechanics, TerrainProfile, TimeStep,
+    AppliedLoads, BoardMechanics, ContactMode, ContactState, EnvelopeExit, FrictionLimit, GRAVITY,
+    Plant, PlantState, RiderMechanics, TerrainProfile, TimeStep,
     timing::{CurrentAuthority, Delivered, Drive, FiniteCurrent, MotorLag, Sensor},
     units::{Angle, Current, Force, Mass, Seconds, Speed, Torque},
 };
@@ -150,6 +150,41 @@ struct Row {
     ankle: f64,
     force: f64,
     accel: f64,
+    contact: Option<ContactSample>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ContactSample {
+    mode: ContactMode,
+    gap_m: f64,
+    wheel_speed_m_s: f64,
+    axle_speed_m_s: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ContactModel {
+    #[default]
+    Legacy,
+    Tire,
+}
+
+impl ContactSample {
+    fn mode_name(self) -> &'static str {
+        match self.mode {
+            ContactMode::Rolling => "rolling",
+            ContactMode::Slipping => "slipping",
+            ContactMode::Airborne => "airborne",
+        }
+    }
+}
+
+fn contact_sample(contact: ContactState, state: PlantState) -> ContactSample {
+    ContactSample {
+        mode: contact.mode(),
+        gap_m: contact.gap().as_meters(),
+        wheel_speed_m_s: contact.wheel_speed().as_meters_per_second(),
+        axle_speed_m_s: state.speed().as_meters_per_second(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -184,6 +219,7 @@ struct Score {
     constrained_ms: u32,
     normal_range: Option<(f64, f64)>,
     invalid_detail: Option<InvalidDetail>,
+    final_contact: Option<(u32, ContactSample)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -203,6 +239,7 @@ struct Conditions {
     lean_deg: f64,
     bump: bool,
     reversal: bool,
+    contact_model: ContactModel,
 }
 
 impl Default for Conditions {
@@ -214,6 +251,7 @@ impl Default for Conditions {
             lean_deg: 3.,
             bump: false,
             reversal: false,
+            contact_model: ContactModel::Legacy,
         }
     }
 }
@@ -238,6 +276,7 @@ struct Experiment<const N: usize, const R: usize> {
     filter: impedance::Filter,
     support: support::Filter,
     rolling_oracle: Option<rolling::Oracle>,
+    contact: Option<ContactState>,
     invalid_detail: Option<InvalidDetail>,
 }
 
@@ -270,8 +309,11 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
     fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> Option<f64> {
         let deck = state.deck().as_radians();
         let deck_rate = state.deck_rate().as_radians_per_second();
+        let wheel_speed = self
+            .contact
+            .map_or(state.speed(), ContactState::wheel_speed);
         let rotor =
-            (state.speed() / plant.board().radius() - state.deck_rate()).as_radians_per_second();
+            (wheel_speed / plant.board().radius() - state.deck_rate()).as_radians_per_second();
         if let Mode::Study(policy, stress) = mode {
             return Some(
                 self.bench
@@ -537,12 +579,22 @@ fn prepare_tick_loads<const N: usize, const R: usize>(
         let drag = Force::from_newtons(-case.direction * plant.total_mass().as_kilograms() * 0.20);
         loads = loads.try_with_force(drag).ok()?;
     }
-    if let Mode::Ride | Mode::Support(_) = mode {
+    let needs_observation = match mode {
+        Mode::Ride | Mode::Support(_) => true,
+        _ => rig.conditions.contact_model == ContactModel::Tire,
+    };
+    if needs_observation {
         // Sample before computing the command, with the previous interval's torque.
         loads = loads
             .try_with_motor(Torque::from_newton_meters(KT * rig.delivered_mean))
             .ok()?;
-        let imu = plant.observe(state, loads).expect("valid rolling sample");
+        let imu = rig
+            .contact
+            .map_or_else(
+                || plant.observe(state, loads),
+                |contact| contact.observe(loads),
+            )
+            .ok()?;
         rig.acceleration = imu.up().as_meters_per_second_squared() * state.deck().cos()
             - imu.forward().as_meters_per_second_squared() * state.deck().sin()
             - GRAVITY.as_meters_per_second_squared();
@@ -631,34 +683,121 @@ pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
     );
     let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt");
     let friction_limit = FrictionLimit::try_new(0.8).expect("valid friction");
-    let (mut state, initial_speed) = match initial_state(case, conditions) {
-        Ok(initial) => initial,
-        Err(score) => return score,
+    let Some((state, initial_speed)) = initial_state(case, conditions) else {
+        let mut score = Score::default();
+        score.reject(0, InvalidDetail::RejectedAt("initial_state"));
+        return score;
+    };
+    let context = TrialContext {
+        case,
+        mode,
+        plant,
+        end,
+        conditions,
+        dt,
+        friction_limit,
+    };
+    let mut progress = TrialProgress {
+        state,
+        in_band: case.release(),
+        squares: 0.0,
+        count: 0,
     };
     let mut rider = riders::Rider::new(profile);
+    let contact = if conditions.contact_model == ContactModel::Tire {
+        Some(ContactState::new(plant, state, friction_limit))
+    } else {
+        None
+    };
     let mut rig = Experiment::<N, R> {
         conditions,
         rolling_oracle: rolling_binary.map(rolling::Oracle::new),
+        contact,
         ..Experiment::default()
     };
-    let mut score = Score::default();
-    let mut in_band = case.release();
-    let mut squares = 0.0;
-    let mut count = 0;
+    let mut score = Score {
+        final_contact: contact.map(|contact| (0, contact_sample(contact, state))),
+        ..Score::default()
+    };
+    simulate_trials::<N, R>(
+        &context,
+        &mut progress,
+        &mut rig,
+        &mut rider,
+        &mut score,
+        &mut record,
+    );
+    if let Some(oracle) = rig.rolling_oracle.take() {
+        oracle.finish();
+    }
+    score.finalize(
+        progress.state.speed().as_meters_per_second() - initial_speed,
+        progress.squares,
+        progress.count,
+        end,
+        progress.in_band,
+        case.release(),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct TrialContext {
+    case: Case,
+    mode: Mode,
+    plant: Plant,
+    end: u32,
+    conditions: Conditions,
+    dt: TimeStep,
+    friction_limit: FrictionLimit,
+}
+
+struct TrialProgress {
+    state: PlantState,
+    in_band: u32,
+    squares: f64,
+    count: u32,
+}
+
+fn simulate_trials<const N: usize, const R: usize>(
+    context: &TrialContext,
+    progress: &mut TrialProgress,
+    rig: &mut Experiment<N, R>,
+    rider: &mut riders::Rider,
+    score: &mut Score,
+    record: &mut impl FnMut(Row),
+) {
+    let TrialContext {
+        case,
+        mode,
+        plant,
+        end,
+        conditions,
+        dt,
+        friction_limit,
+        ..
+    } = *context;
+    let TrialProgress {
+        state,
+        in_band,
+        squares,
+        count,
+    } = progress;
     let radius = plant.board().radius().as_meters();
     for tick in 0..end {
-        let body = rig.sample_body(tick, state);
+        let body = rig.sample_body(tick, *state);
         let base_loads = rider.loads_with(case, tick, body, plant, conditions);
-        let Some(loads) = prepare_tick_loads(&mut rig, case, mode, tick, state, plant, base_loads)
+        let Some(loads) =
+            prepare_tick_loads(&mut *rig, case, mode, tick, *state, plant, base_loads)
         else {
             score.reject(tick, InvalidDetail::RejectedAt("tick_loads"));
             break;
         };
-        let Some(request) = rig.command(tick, state, plant, mode) else {
-            let detail = rig
-                .invalid_detail
-                .unwrap_or(InvalidDetail::RejectedAt("command"));
-            score.reject(tick, detail);
+        let Some(request) = rig.command(tick, *state, plant, mode) else {
+            score.reject(
+                tick,
+                rig.invalid_detail
+                    .unwrap_or(InvalidDetail::RejectedAt("command")),
+            );
             break;
         };
         let Some(delivered) = rig.apply(request) else {
@@ -671,75 +810,101 @@ pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
             score.reject(tick, InvalidDetail::RejectedAt("motor_torque"));
             break;
         };
-        // Diagnostic oracle only. Add the external impulse at the plant
-        // boundary so it ages with the measured current for this interval.
-        rig.bench.mean_iq = if let Mode::Study(momentum::Policy::KnownForce, _) = mode {
-            delivered_mean + loads.force().as_newtons() * radius / KT
-        } else {
-            delivered_mean
-        };
-        let response = match plant.evaluate(state, loads) {
+        rig.bench.mean_iq = bench_current(mode, delivered_mean, loads, radius);
+        let response = match rig.contact.map_or_else(
+            || plant.evaluate(*state, loads),
+            |contact| contact.evaluate(loads),
+        ) {
             Ok(response) => response,
             Err(error) => {
                 score.reject(tick, InvalidDetail::PlantEvaluate(error));
                 break;
             }
         };
-        let _ = score.record_sample(state, response, plant);
+        let contact = rig.contact.map(|contact| contact_sample(contact, *state));
+        score.final_contact = contact.map(|sample| (tick, sample));
+        let _ = score.record_sample(*state, response, plant);
         record(Row {
             tick,
-            state,
+            state: *state,
             request,
             current: delivered_mean,
             ankle: loads.ankle().as_newton_meters(),
             force: loads.force().as_newtons(),
             accel: response.axle().as_meters_per_second_squared(),
+            contact,
         });
-        if let Err(exit) = response.check_envelope(state, friction_limit) {
+        let exit = trial_exit(*state, response, conditions, friction_limit);
+        if let Some(exit) = exit {
             score.mark_exit(tick, Exit::from(exit));
             break;
         }
-        score.record_release_metrics(tick, case, state, response, plant, &mut in_band);
+        score.record_release_metrics(tick, case, *state, response, plant, in_band);
         if delivered.is_limited() || rig.reference.limited() || request.abs() >= conditions.limit_a
         {
             score.constrained_ms += 2;
         }
-        squares += delivered_mean.powi(2);
-        count += 1;
-        let next = match plant.step(state, loads, dt) {
-            Ok(next) => next,
+        *squares += delivered_mean.powi(2);
+        *count += 1;
+        match advance_state(rig, plant, *state, loads, dt) {
+            Ok(next) => {
+                *state = next;
+                if let Some(contact) = rig.contact {
+                    score.final_contact = Some((tick + 1, contact_sample(contact, next)));
+                }
+            }
             Err(error) => {
                 score.reject(tick, InvalidDetail::PlantStep(error));
                 break;
             }
-        };
-        state = next;
+        }
     }
-    if let Some(oracle) = rig.rolling_oracle.take() {
-        oracle.finish();
-    }
-    score.finalize(
-        state.speed().as_meters_per_second() - initial_speed,
-        squares,
-        count,
-        end,
-        in_band,
-        case.release(),
-    )
 }
 
-fn initial_state(case: Case, conditions: Conditions) -> Result<(PlantState, f64), Score> {
+fn bench_current(mode: Mode, delivered_mean: f64, loads: AppliedLoads, radius: f64) -> f64 {
+    if let Mode::Study(momentum::Policy::KnownForce, _) = mode {
+        delivered_mean + loads.force().as_newtons() * radius / KT
+    } else {
+        delivered_mean
+    }
+}
+
+fn trial_exit(
+    state: PlantState,
+    response: keel_sim::Response,
+    conditions: Conditions,
+    friction_limit: FrictionLimit,
+) -> Option<EnvelopeExit> {
+    if conditions.contact_model == ContactModel::Tire {
+        (state.rider().abs().max(state.deck().abs()) > keel_sim::ENVELOPE_ANGLE_LIMIT)
+            .then_some(EnvelopeExit::Angle)
+    } else {
+        response.check_envelope(state, friction_limit).err()
+    }
+}
+
+fn advance_state<const N: usize, const R: usize>(
+    rig: &mut Experiment<N, R>,
+    plant: Plant,
+    state: PlantState,
+    loads: AppliedLoads,
+    dt: TimeStep,
+) -> Result<PlantState, keel_sim::PhysicsError> {
+    if let Some(contact) = rig.contact {
+        let next = contact.step(loads, dt)?;
+        rig.contact = Some(next);
+        Ok(next.state())
+    } else {
+        plant.step(state, loads, dt)
+    }
+}
+
+fn initial_state(case: Case, conditions: Conditions) -> Option<(PlantState, f64)> {
     let initial_speed = conditions.speed_m_s * case.direction;
     let state = PlantState::at_rest()
         .try_with_speed(Speed::from_meters_per_second(initial_speed))
         .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)));
-    if let Ok(state) = state {
-        Ok((state, initial_speed))
-    } else {
-        let mut score = Score::default();
-        score.reject(0, InvalidDetail::RejectedAt("initial_state"));
-        Err(score)
-    }
+    state.ok().map(|state| (state, initial_speed))
 }
 
 struct Delta {
@@ -930,6 +1095,9 @@ fn main() {
         [arg] if arg == "--response" => return response::report(),
         [arg] if arg == "--support" => return support::report(None),
         [arg, binary] if arg == "--support" => return support::report(Some(binary)),
+        [arg, binary] if arg == "--support-contact" => {
+            return support::report_contact(binary);
+        }
         [arg] if arg == "--impedance" => return impedance::report(),
         [arg, rider, board, height, radius] if arg == "--forward" => {
             let setup = match impedance::ForwardSetup::parse([rider, board, height, radius]) {
@@ -949,7 +1117,7 @@ fn main() {
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support [REFLOAT_BINARY] | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support [REFLOAT_BINARY] | --support-contact REFLOAT_BINARY | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }

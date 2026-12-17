@@ -1,4 +1,6 @@
+use super::super::ContactSample;
 use super::*;
+use crate::PlantState;
 
 #[test]
 fn shaping_is_bounded_and_separates_support_and_onset_variants() {
@@ -70,7 +72,7 @@ fn measured_effort_and_onset_are_observable_for_a_completed_acceleration() {
     };
     let metrics = Variant::ALL.map(|variant| {
         scenario
-            .run(Mode::Support(variant), None)
+            .run(Mode::Support(variant), None, false)
             .measure(case)
             .unwrap()
     });
@@ -104,4 +106,129 @@ fn upstream_option_covers_the_same_48_cases_including_reverse_and_crest_exits() 
             && matches!(scenario.terrain, Terrain::Crest)
             && scenario.case.direction.is_sign_negative()
     }));
+}
+
+#[test]
+fn contact_metrics_report_events_slip_and_an_unresolved_final_mode() {
+    let sample = |mode, gap_m, wheel_speed_m_s, axle_speed_m_s| ContactSample {
+        mode,
+        gap_m,
+        wheel_speed_m_s,
+        axle_speed_m_s,
+    };
+    let samples = [
+        (0, sample(ContactMode::Rolling, 0.0, 0.0, 0.0)),
+        (1, sample(ContactMode::Slipping, 0.001, 0.2, 0.1)),
+        (2, sample(ContactMode::Airborne, 0.004, 0.5, 0.1)),
+        (3, sample(ContactMode::Airborne, 0.006, 0.8, 0.1)),
+        (4, sample(ContactMode::Rolling, 0.0, 0.1, 0.1)),
+    ];
+    let run = Run {
+        score: Score {
+            final_contact: Some(samples[4]),
+            ..Score::default()
+        },
+        rows: samples
+            .iter()
+            .map(|(tick, contact)| Row {
+                tick: *tick,
+                state: PlantState::at_rest(),
+                request: 0.0,
+                current: 0.0,
+                ankle: 0.0,
+                force: 0.0,
+                accel: 0.0,
+                contact: Some(*contact),
+            })
+            .collect(),
+    };
+    let fields = run.contact_fields();
+    let fields = fields.split(',').collect::<Vec<_>>();
+    assert_eq!(fields.len(), 12);
+    assert_eq!(
+        &fields[..8],
+        ["2", "4", "1", "slip", "2", "4", "8", "6.000"]
+    );
+    assert_eq!(fields[8], "0.700000");
+    assert_eq!(fields[9], "rolling");
+    assert_eq!(fields[10], "false");
+    assert_eq!(fields[11], "contacted_unsettled");
+
+    let mut unresolved = run;
+    unresolved.score.final_contact = Some((5, sample(ContactMode::Airborne, 0.007, 0.9, 0.1)));
+    let fields = unresolved.contact_fields();
+    assert!(fields.ends_with(",airborne,false,unresolved_airborne"));
+}
+
+#[test]
+fn contact_scenario_samples_contact_while_legacy_support_keeps_empty_contact_data() {
+    let case = Case {
+        maneuver: Maneuver::Coast,
+        mass: 85.0,
+        direction: 1.0,
+        rider_rate_gain: 0.05,
+        ..Case::default()
+    };
+    let scenario = Scenario {
+        case,
+        profile: Profile::Original,
+        terrain: Terrain::Level,
+        holdout: false,
+    };
+    let legacy = scenario.run(Mode::Ride, None, false);
+    assert!(legacy.rows.iter().all(|row| row.contact.is_none()));
+    let contact = scenario.run(Mode::Ride, None, true);
+    assert!(!contact.rows.is_empty());
+    assert!(contact.rows.iter().all(|row| row.contact.is_some()));
+    assert!(contact.score.final_contact.is_some());
+}
+
+#[test]
+fn crest_contact_restarts_and_continues_past_the_legacy_exit() {
+    let case = Case {
+        maneuver: Maneuver::Coast,
+        mass: 85.0,
+        direction: 1.0,
+        rider_rate_gain: 0.05,
+        ..Case::default()
+    };
+    let scenario = Scenario {
+        case,
+        profile: Profile::Original,
+        terrain: Terrain::Crest,
+        holdout: false,
+    };
+    let legacy = scenario.run(Mode::Ride, None, false);
+    let (legacy_exit_tick, legacy_exit) = legacy
+        .score
+        .exit()
+        .expect("legacy crest has an early envelope exit");
+    assert!(
+        matches!(
+            legacy_exit,
+            super::super::Exit::Lift | super::super::Exit::Slip
+        ),
+        "unexpected early crest exit: {legacy_exit:?}"
+    );
+
+    let contact = scenario.run(Mode::Ride, None, true);
+    let last_tick = contact.rows.last().expect("contact crest trace").tick;
+    assert!(last_tick > legacy_exit_tick);
+    assert!(
+        contact
+            .rows
+            .iter()
+            .filter_map(|row| row.contact)
+            .any(|sample| { matches!(sample.mode, ContactMode::Airborne | ContactMode::Slipping) })
+    );
+    assert!(
+        contact
+            .contact_fields()
+            .split(',')
+            .nth(2)
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+            > 0
+    );
 }

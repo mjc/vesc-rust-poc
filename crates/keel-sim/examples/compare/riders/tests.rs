@@ -255,6 +255,7 @@ fn the_full_window_includes_both_edges_of_the_ramp() {
             force: 0.,
             ankle: 0.,
             accel: 0.,
+            contact: None,
         };
         m.record(c, row, c.end());
     }

@@ -36,6 +36,7 @@ cargo run -p keel-sim --release --example turns -- --qualify-demo > handling.csv
 target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 python3 crates/keel-sim/examples/compare/refloat/verify.py --effort "$REFLOAT" "$target_dir/release/examples/compare" > rolling-effort.csv
 python3 crates/keel-sim/examples/compare/refloat/verify.py --support "$REFLOAT" "$target_dir/release/examples/compare" > support-upstream.csv
+python3 crates/keel-sim/examples/compare/refloat/verify.py --support-contact "$REFLOAT" "$target_dir/release/examples/compare" > support-contact.csv
 ```
 
 - **Effort.** Compare entry, hold, release and recovery for each rider policy and
@@ -62,6 +63,13 @@ python3 crates/keel-sim/examples/compare/refloat/verify.py --support "$REFLOAT" 
   controllers share the host motor's ±60 A limit, reduced to ±35 A for the
   97 kg holdout. The upstream C controller also keeps its internal 55 A drive
   and 35 A brake limits. Blank fields indicate missing measurements.
+  `--support-contact` runs the same 48 cases and 480 controller rows with tire
+  slip and airborne dynamics. It adds contact duration, lift/touchdown timing,
+  recontacts, peak gap and wheel slip, final contact mode and settling
+  columns. The verifier also exercises and clears the pinned Refloat wheelslip
+  detector. `contact_settled` means the final 250 ms stayed rolling with at
+  most 1 mm of gap; `settle_ms` measures pitch recovery after stimulus release.
+  Exits and unresolved contact states remain in the CSV.
 - **Handling.** The demo uses prescribed paths and synthetic observations.
   Measuring initiation requires an independent cue. Line error needs a measured
   trajectory and a reference path. Pitch alone cannot establish steering response.

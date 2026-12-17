@@ -194,13 +194,17 @@ impl Plant {
     }
 }
 
-fn net_ankle_torque(rider: RiderMechanics, state: PlantState, loads: AppliedLoads) -> Torque {
+pub(crate) fn net_ankle_torque(
+    rider: RiderMechanics,
+    state: PlantState,
+    loads: AppliedLoads,
+) -> Torque {
     let relative_ankle_angle = state.rider() - state.deck();
     let relative_ankle_rate = state.rider_rate() - state.deck_rate();
     loads.ankle() - rider.stiffness() * relative_ankle_angle - rider.damping() * relative_ankle_rate
 }
 
-fn centripetal_normal_accel(curvature: Curvature, speed: Speed) -> Acceleration {
+pub(crate) fn centripetal_normal_accel(curvature: Curvature, speed: Speed) -> Acceleration {
     let speed_mps = speed.as_meters_per_second();
     Acceleration::from_meters_per_second_squared(curvature.as_per_meter() * speed_mps.powi(2))
 }
@@ -298,7 +302,7 @@ fn rotor_angular_velocity(board: BoardMechanics, state: PlantState) -> AngularVe
     state.speed() / board.radius() - state.deck_rate()
 }
 
-fn project_specific_force_to_deck(
+pub(crate) fn project_specific_force_to_deck(
     axle_accel: Acceleration,
     normal_accel: Acceleration,
     track_angle: Angle,

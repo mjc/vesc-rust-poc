@@ -8,6 +8,10 @@
 #include "pid_control.inc"
 
 static float rpm, iq, duty, volts;
+static systime_t host_ticks;
+static bool wheelslip_enabled;
+static bool wheelslip_trace;
+static systime_t read_time_ticks(void) { return host_ticks; }
 static float read_rpm(void) { return rpm; }
 static float read_speed(void) { return rpm * (2 * M_PI * 0.1325 / (60 * 15)); }
 static float read_current(void) { return iq * sign(rpm); }
@@ -27,12 +31,31 @@ vesc_c_if host_api = {
     .mc_get_tot_current_in_filtered = read_pack,
     .mc_get_input_voltage_filtered = read_volts,
     .mc_temp_fet_filtered = temperature, .mc_temp_motor_filtered = temperature,
+    .system_time_ticks = read_time_ticks,
 };
 
-// The mount is level and the base reference stays at zero. No remote,
-// protection reference, wheel slip, or darkride in this rolling experiment.
+static void update_wheelslip(Data *d) {
+    bool previous = d->state.wheelslip;
+#include "wheelslip.inc"
+    if (wheelslip_trace && previous != d->state.wheelslip) {
+        fprintf(
+            stderr,
+            "wheelslip=%d tick=%u\n",
+            d->state.wheelslip,
+            (unsigned)(host_ticks * 500 / SYSTEM_TICK_RATE_HZ)
+        );
+    }
+}
+
+// The mount is level and the base reference stays at zero. Wheelslip detection
+// runs only for the support-contact experiment.
 static void update(Data *d, float dt) {
     motor_data_update(&d->motor, dt);
+    if (wheelslip_enabled) {
+        host_ticks += (systime_t)(dt * SYSTEM_TICK_RATE_HZ);
+        time_update(&d->time, d->state.state);
+        update_wheelslip(d);
+    }
     float setpoint = 0;
 #include "adjustments.inc"
     pid_control(d, dt);
@@ -49,6 +72,8 @@ int main(void) {
     }
     d.state.mode = MODE_NORMAL;
     d.state.state = STATE_RUNNING;
+    wheelslip_enabled = getenv("KEEL_COMPARE_WHEELSLIP") != NULL;
+    wheelslip_trace = getenv("KEEL_COMPARE_WHEELSLIP_TRACE") != NULL;
     motor_data_init(&d.motor);
     d.motor.speed_constant = 1.0 / 0.62775;
     d.motor.current_max = 55;
@@ -56,6 +81,13 @@ int main(void) {
     d.motor.battery_current_max = 22;
     d.motor.battery_current_min = 6;
     motor_data_configure(&d.motor, d.float_conf.atr_filter, 500);
+    if (wheelslip_enabled) {
+        // SMA configuration resets before assigning its window length.
+        // Reset again now that its backing memory and length are initialized.
+        sma_reset(&d.motor.acceleration);
+        d.motor.duty_max_with_margin = 0.90f; // fixture max duty 0.95 minus upstream 0.05
+        time_init(&d.time);
+    }
     motor_control_init(&d.motor_control);
     pid_init(&d.pid);
     pid_configure(&d.pid, 500);

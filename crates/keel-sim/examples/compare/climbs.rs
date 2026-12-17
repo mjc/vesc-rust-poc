@@ -226,6 +226,7 @@ impl Run {
                 ankle: loads.ankle().as_newton_meters(),
                 force: loads.force().as_newtons(),
                 accel: response.axle().as_meters_per_second_squared(),
+                contact: None,
             });
             if let Err(exit) = response.check_envelope(state, friction_limit) {
                 run.exit = Some((tick, exit.into()));

@@ -21,6 +21,15 @@ def adjustments(src: Path, work: Path, main: str) -> None:
     begin = main.index("                torque_tilt_update(")
     end = main.index("d->setpoint = setpoint;", begin) + len("d->setpoint = setpoint;")
     (work / "adjustments.inc").write_text("if (!d->state.darkride) {\n" + main[begin:end] + "\n")
+    detector = main.index("static void calculate_setpoint_target(Data *d) {")
+    slip_begin = main.index("d->state.mode != MODE_FLYWHEEL &&", detector)
+    slip_end = main.index(
+        "} else if (d->motor.duty_cycle.value > d->float_conf.tiltback_duty)", slip_begin
+    )
+    slip_branch = "if (" + main[slip_begin:slip_end].strip() + "}"
+    (work / "wheelslip.inc").write_text(
+        "if (wheelslip_enabled) {\n" + slip_branch + "\n}\n"
+    )
     defaults = []
     for param in ET.parse(src / "conf/settings.xml").getroot().find("Params"):
         if param.tag.startswith(("kp", "ki", "atr", "torquetilt", "torque_tilt.", "braketilt",
@@ -59,7 +68,7 @@ def build(repo: Path, work: Path, *, rolling: bool = False) -> Path:
     if rolling:
         adjustments(src, work, main)
         sources += ["lib/utils.c", "atr.c", "torque_tilt.c", "turn_tilt.c", "brake_tilt.c",
-                    "filters/biquad.c", "filters/sma.c", "filters/smooth_setpoint.c"]
+                    "time.c", "filters/biquad.c", "filters/sma.c", "filters/smooth_setpoint.c"]
         flags = ["-include", str(work / "host.h")]
     binary = work / "oracle"
     subprocess.run(
@@ -239,6 +248,60 @@ def support(binary: Path, compare: Path) -> None:
     sys.stdout.write(result.stdout)
 
 
+def support_contact(binary: Path, compare: Path) -> None:
+    env = os.environ.copy()
+    env.pop("KEEL_COMPARE_ZERO_KI", None)
+    env["KEEL_COMPARE_WHEELSLIP"] = "1"
+    check_rolling(binary, env)
+    output = subprocess.run(
+        [compare.resolve(), "--support-contact", str(binary.resolve())],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    if output.returncode:
+        raise RuntimeError(output.stderr)
+    rows = list(csv.DictReader(output.stdout.splitlines()))
+    columns = ("policy", "maneuver", "terrain", "direction", "mass_kg", "holdout")
+    full = [row for row in rows if row["variant"] == "RefloatRolling"]
+    level = [row for row in rows if row["variant"] == "RefloatLevel"]
+    def case_keys(group: list[dict[str, str]]) -> list[tuple[str, ...]]:
+        return [tuple(row[column] for column in columns) for row in group]
+
+    rolling_keys, level_keys = case_keys(full), case_keys(level)
+    if (
+        len(rows) != 480
+        or
+        len(rolling_keys) != 48 or len(set(rolling_keys)) != 48
+        or len(level_keys) != 48 or len(set(level_keys)) != 48
+        or set(rolling_keys) != set(level_keys)
+    ):
+        raise ValueError(
+            f"Expected 48 matched contact RefloatRolling and RefloatLevel cases; "
+            f"got {len(rolling_keys)} and {len(level_keys)}"
+        )
+    sys.stdout.write(output.stdout)
+
+    probe = {**env, "KEEL_COMPARE_WHEELSLIP_TRACE": "1"}
+    ramp = [f"0 0 {2500 + 100 * i} 0 0.5 58\n" for i in range(300)]
+    ramp.extend("0 0 32500 0 0 58\n" for _ in range(300))
+    result = subprocess.run(
+        [binary], input="".join(ramp), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=probe, check=True,
+    )
+    if len(result.stdout.splitlines()) != len(ramp):
+        raise ValueError("Incomplete Refloat wheelslip probe")
+    transitions = [
+        tuple(int(value.split("=", 1)[1]) for value in line.split())
+        for line in result.stderr.splitlines() if line.startswith("wheelslip=")
+    ]
+    if (
+        len(transitions) != 2
+        or [state for state, _ in transitions] != [1, 0]
+        or transitions[0][1] < 20
+        or transitions[1][1] - transitions[0][1] < 100
+    ):
+        raise ValueError(f"Pinned Refloat wheelslip detector did not trigger and clear: {transitions}")
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         if len(sys.argv) == 5 and sys.argv[1] == "--rolling":
@@ -253,10 +316,14 @@ if __name__ == "__main__":
         elif len(sys.argv) == 4 and sys.argv[1] == "--support":
             binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
             support(binary, Path(sys.argv[3]))
+        elif len(sys.argv) == 4 and sys.argv[1] == "--support-contact":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support_contact(binary, Path(sys.argv[3]))
         elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
             check(build(Path(sys.argv[1]), Path(directory)))
         else:
             sys.exit("usage: compare --trace | python3 verify.py REFLOAT_REPO\n"
                      "    or python3 verify.py --effort REFLOAT_REPO COMPARE_BINARY\n"
                      "    or python3 verify.py --support REFLOAT_REPO COMPARE_BINARY\n"
+                     "    or python3 verify.py --support-contact REFLOAT_REPO COMPARE_BINARY\n"
                      "    or python3 verify.py --rolling REFLOAT_REPO COMPARE_BINARY OUTPUT_DIR")

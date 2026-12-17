@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod contact;
 pub mod dynamics;
 pub mod integrator;
 pub mod recording;
@@ -13,6 +14,7 @@ pub mod terrain;
 pub mod timing;
 pub mod vehicle;
 
+pub use contact::{ContactMode, ContactState};
 pub use dynamics::PhysicsError;
 pub use state::{
     AppliedLoads, AxleObservation, ENVELOPE_ANGLE_LIMIT, EnvelopeExit, FrictionLimit, PlantState,

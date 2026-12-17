@@ -1,7 +1,7 @@
 //! Host-only support shaping around the existing ride command.
 use super::{
-    Case, Conditions, DT, Maneuver, Mode, Row, RunOutcome, START, Score, Settlement, flags,
-    riders::Profile, status, terrain::Terrain, trial_with_oracle,
+    Case, Conditions, ContactMode, ContactModel, DT, Maneuver, Mode, Row, RunOutcome, START, Score,
+    Settlement, flags, riders::Profile, status, terrain::Terrain, trial_with_oracle,
 };
 
 #[cfg(test)]
@@ -98,17 +98,29 @@ struct Run {
 }
 
 impl Scenario {
-    fn run(self, mode: Mode, binary: Option<&str>) -> Run {
+    fn run(self, mode: Mode, binary: Option<&str>, contact_model: bool) -> Run {
         let mut rows = Vec::new();
         let conditions = if self.holdout {
             Conditions {
                 speed_m_s: 5.,
                 limit_a: 35.,
                 jitter: true,
+                contact_model: if contact_model {
+                    ContactModel::Tire
+                } else {
+                    ContactModel::Legacy
+                },
                 ..Conditions::default()
             }
         } else {
-            Conditions::default()
+            Conditions {
+                contact_model: if contact_model {
+                    ContactModel::Tire
+                } else {
+                    ContactModel::Legacy
+                },
+                ..Conditions::default()
+            }
         };
         let score = trial_with_oracle::<2, 0>(
             self.case,
@@ -239,37 +251,158 @@ impl Run {
             m.response, m.effort, m.jerk, m.release_peak_deg, m.tail, self.score.impulse
         )
     }
+
+    fn contact_fields(&self) -> String {
+        let mut samples = self
+            .rows
+            .iter()
+            .filter_map(|row| row.contact.map(|sample| (row.tick, sample)))
+            .collect::<Vec<_>>();
+        if let Some((tick, sample)) = self.score.final_contact
+            && samples
+                .last()
+                .is_none_or(|(last_tick, _)| tick > *last_tick)
+        {
+            samples.push((tick, sample));
+        }
+        let Some((_, final_sample)) = samples.last().copied() else {
+            return "0,0,0,,,,,0.000,0.000,unobserved,false,unobserved".into();
+        };
+        let exit_tick = self.score.exit().map(|(tick, _)| tick);
+        let slip_ms = self
+            .rows
+            .iter()
+            .filter(|row| exit_tick != Some(row.tick))
+            .filter_map(|row| row.contact)
+            .filter(|sample| sample.mode == ContactMode::Slipping)
+            .count()
+            * 2;
+        let airborne_ms = self
+            .rows
+            .iter()
+            .filter(|row| exit_tick != Some(row.tick))
+            .filter_map(|row| row.contact)
+            .filter(|sample| sample.mode == ContactMode::Airborne)
+            .count()
+            * 2;
+        let mut first_event = None;
+        let mut first_lift = None;
+        let mut first_touchdown = None;
+        let mut recontacts = 0;
+        if let Some((tick, sample)) = samples.first()
+            && sample.mode != ContactMode::Rolling
+        {
+            let name = if sample.mode == ContactMode::Slipping {
+                "slip"
+            } else {
+                "airborne"
+            };
+            first_event = Some((*tick * 2, name));
+            if sample.mode == ContactMode::Airborne {
+                first_lift = Some(*tick * 2);
+            }
+        }
+        for pair in samples.windows(2) {
+            let ((_, before), (tick, after)) = (pair[0], pair[1]);
+            if before.mode == ContactMode::Rolling && after.mode == ContactMode::Slipping {
+                first_event.get_or_insert((tick * 2, "slip"));
+            }
+            if before.mode != ContactMode::Airborne && after.mode == ContactMode::Airborne {
+                first_event.get_or_insert((tick * 2, "airborne"));
+                first_lift.get_or_insert(tick * 2);
+            }
+            if before.mode == ContactMode::Airborne && after.mode != ContactMode::Airborne {
+                recontacts += 1;
+                first_touchdown.get_or_insert(tick * 2);
+            }
+        }
+        let peak_gap_mm = samples
+            .iter()
+            .map(|(_, sample)| sample.gap_m.max(0.0) * 1000.0)
+            .fold(0.0, f64::max);
+        let peak_slip = samples
+            .iter()
+            .map(|(_, sample)| (sample.wheel_speed_m_s - sample.axle_speed_m_s).abs())
+            .fold(0.0, f64::max);
+        let settled = samples
+            .iter()
+            .rev()
+            .take(125)
+            .all(|(_, sample)| sample.mode == ContactMode::Rolling && sample.gap_m <= 0.001)
+            && samples.len() >= 125;
+        let contact_end = match final_sample.mode {
+            ContactMode::Slipping => "unresolved_slip",
+            ContactMode::Airborne => "unresolved_airborne",
+            ContactMode::Rolling if settled => "settled",
+            ContactMode::Rolling => "contacted_unsettled",
+        };
+        let event_name = first_event.map_or_else(String::new, |(_, name)| name.to_string());
+        let event_ms = first_event.map_or_else(String::new, |(ms, _)| ms.to_string());
+        let lift_ms = first_lift.map_or_else(String::new, |ms| ms.to_string());
+        let touchdown_ms = first_touchdown.map_or_else(String::new, |ms| ms.to_string());
+        format!(
+            "{slip_ms},{airborne_ms},{recontacts},{event_name},{event_ms},{lift_ms},{touchdown_ms},{peak_gap_mm:.3},{peak_slip:.6},{},{settled},{contact_end}",
+            final_sample.mode_name()
+        )
+    }
 }
 
-fn compare(s: Scenario, binary: Option<&str>) {
+fn compare(s: Scenario, binary: Option<&str>, contact_model: bool) {
     let case = s.case;
     let key = format!(
         "{:?},{:?},{:?},{},{},{}",
         s.profile, case.maneuver, s.terrain, case.direction, case.mass, s.holdout
     );
-    let baseline = s.run(Mode::Ride, None);
-    let reference = s.run(Mode::Refloat, None);
-    let trail = s.run(Mode::Trail, None);
+    let baseline = s.run(Mode::Ride, None, contact_model);
+    let reference = s.run(Mode::Refloat, None, contact_model);
+    let trail = s.run(Mode::Trail, None, contact_model);
     for (name, run) in [
         ("Keel", &baseline),
         ("RefloatLevel", &reference),
         ("TrailFeel", &trail),
     ] {
-        println!("{key},{name},{},,", run.fields(case));
+        if contact_model {
+            println!(
+                "{key},{name},{},,,{}",
+                run.fields(case),
+                run.contact_fields()
+            );
+        } else {
+            println!("{key},{name},{},,", run.fields(case));
+        }
     }
-    let rolling_reference = binary.map(|binary| s.run(Mode::RefloatRolling, Some(binary)));
+    let rolling_reference =
+        binary.map(|binary| s.run(Mode::RefloatRolling, Some(binary), contact_model));
     if let Some(run) = &rolling_reference {
-        println!("{key},RefloatRolling,{},,", run.fields(case));
+        if contact_model {
+            println!(
+                "{key},RefloatRolling,{},,,{}",
+                run.fields(case),
+                run.contact_fields()
+            );
+        } else {
+            println!("{key},RefloatRolling,{},,", run.fields(case));
+        }
     }
     let refloat_guard = rolling_reference.as_ref().unwrap_or(&reference);
     for variant in Variant::ALL {
-        let run = s.run(Mode::Support(variant), None);
-        println!(
-            "{key},{variant:?},{},{},{}",
-            run.fields(case),
-            run.guard(case, &baseline),
-            run.guard(case, refloat_guard)
-        );
+        let run = s.run(Mode::Support(variant), None, contact_model);
+        if contact_model {
+            println!(
+                "{key},{variant:?},{},{},{},{}",
+                run.fields(case),
+                run.guard(case, &baseline),
+                run.guard(case, refloat_guard),
+                run.contact_fields()
+            );
+        } else {
+            println!(
+                "{key},{variant:?},{},{},{}",
+                run.fields(case),
+                run.guard(case, &baseline),
+                run.guard(case, refloat_guard)
+            );
+        }
     }
 }
 
@@ -307,10 +440,23 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 pub(super) fn report(binary: Option<&str>) {
-    println!(
-        "policy,maneuver,terrain,direction,mass_kg,holdout,variant,status,peak_deg,constrained_ms,delta_speed_mps,rms_ankle_nm,onset_ms,peak_jerk_mps3,release_peak_deg,release_speed_drift_mps,release_impulse_ns,settle_ms,vs_keel,vs_refloat"
-    );
+    report_with_contact(binary, false);
+}
+
+pub(super) fn report_contact(binary: &str) {
+    report_with_contact(Some(binary), true);
+}
+
+fn report_with_contact(binary: Option<&str>, contact_model: bool) {
+    let header = "policy,maneuver,terrain,direction,mass_kg,holdout,variant,status,peak_deg,constrained_ms,delta_speed_mps,rms_ankle_nm,onset_ms,peak_jerk_mps3,release_peak_deg,release_speed_drift_mps,release_impulse_ns,settle_ms,vs_keel,vs_refloat";
+    if contact_model {
+        println!(
+            "{header},slip_ms,airborne_ms,recontacts,first_event,first_event_ms,first_lift_ms,first_touchdown_ms,peak_gap_mm,peak_slip_mps,final_contact_mode,contact_settled,contact_end"
+        );
+    } else {
+        println!("{header}");
+    }
     for scenario in scenarios() {
-        compare(scenario, binary);
+        compare(scenario, binary, contact_model);
     }
 }
