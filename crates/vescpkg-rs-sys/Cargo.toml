@@ -19,3 +19,6 @@ syn = { version = "3", features = ["full"] }
 clang = "2.1"
 quote = "1"
 syn = { version = "3", features = ["full"] }
+
+[target.'cfg(not(target_arch = "arm"))'.dev-dependencies]
+proptest.workspace = true

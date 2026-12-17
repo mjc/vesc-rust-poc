@@ -34,3 +34,6 @@ keel-core = { path = "../keel-core", features = ["host-replay"] }
 keel-sim = { path = "../keel-sim" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 vescpkg-rs = { path = "../vescpkg-rs", default-features = false, features = ["global-allocator", "in-place-init", "macros", "math", "panic-never", "test-support"] }
+
+[target.'cfg(not(target_arch = "arm"))'.dev-dependencies]
+proptest.workspace = true

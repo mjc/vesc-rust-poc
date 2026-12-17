@@ -19,4 +19,5 @@ vescpkg-rs-units = { path = "../../vescpkg-rs-units" }
 
 [dev-dependencies]
 cargo-vescpkg = { path = "../../cargo-vescpkg", features = ["cli"] }
+proptest.workspace = true
 tempfile = "3"

@@ -11,3 +11,6 @@ workspace = true
 
 [dependencies]
 keel-protocol = { path = "../keel-protocol" }
+
+[dev-dependencies]
+proptest.workspace = true

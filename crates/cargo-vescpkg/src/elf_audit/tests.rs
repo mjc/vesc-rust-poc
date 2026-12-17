@@ -1453,3 +1453,38 @@ fn stack_audit_section_parsing_and_validation() {
     let nobits_elf = build_arm_elf(2, 40, &bad_nobits, &symbols[..2]);
     assert!(super::inspect_elf_stack_audit(&nobits_elf).is_err());
 }
+
+mod proptests {
+    use proptest::collection::vec;
+    use proptest::prelude::{ProptestConfig, any, prop_oneof, proptest};
+
+    use super::{AuditOptions, demangle_rust_symbol};
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn demangle_rust_symbol_never_panics_on_arbitrary_or_prefixed_symbols(
+            prefix in prop_oneof!["", "_ZN", "_R", "_RN", "_RM", "_RI", "_RF", "_RD", "_ZNC"],
+            body in any::<String>(),
+            suffix in prop_oneof!["", ".llvm.deadbeef01234567", ".cold.1", ".part.0"],
+        ) {
+            let candidate = format!("{prefix}{body}{suffix}");
+            let _ = demangle_rust_symbol(&candidate);
+        }
+
+        #[test]
+        fn elf_audit_parsers_never_panic_on_arbitrary_bytes(bytes in vec(any::<u8>(), 0..1024)) {
+            let _ = super::super::audit_elf_bytes(
+                &bytes,
+                AuditOptions {
+                    audit_builtins: true,
+                    strict_writable_and_got: true,
+                    deny_panic: true,
+                },
+            );
+            let _ = super::super::inspect_elf_sizes(&bytes);
+            let _ = super::super::inspect_elf_stack_audit(&bytes);
+        }
+    }
+}

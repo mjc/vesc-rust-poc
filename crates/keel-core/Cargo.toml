@@ -15,3 +15,6 @@ keel-protocol = { path = "../keel-protocol" }
 
 [lints]
 workspace = true
+
+[target.'cfg(not(target_arch = "arm"))'.dev-dependencies]
+proptest.workspace = true

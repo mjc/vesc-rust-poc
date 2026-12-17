@@ -35,3 +35,6 @@ test-support = []
 
 [dev-dependencies]
 rstest = "0.28"
+
+[target.'cfg(not(target_arch = "arm"))'.dev-dependencies]
+proptest.workspace = true
