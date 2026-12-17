@@ -1,4 +1,4 @@
-//! Host-only direction-aware corrections for transient rolling loads.
+//! Direction-aware corrections for transient rolling loads.
 
 use vescpkg_rs_units::{Acceleration, Angle, Current, Speed, VescSeconds};
 
@@ -14,7 +14,7 @@ const CURRENT_FILTER_TIME: VescSeconds = VescSeconds::from_seconds(0.10);
 const VERTICAL_FILTER_TIME: VescSeconds = VescSeconds::from_seconds(0.04);
 const EQUILIBRIUM_BASELINE_SLEW_AMPS_PER_S: f32 = 5.0;
 
-// Host simulation calibration only; these are not physical constants.
+// Calibrated against the coupled rolling simulation suite; not physical constants.
 const DRIVE_PROPORTIONAL_AMPS_PER_DEG: f32 = 2.5;
 const DRIVE_RATE_GAIN: f32 = 0.45;
 const DRIVE_EQUILIBRIUM_GAIN: f32 = 8.0;

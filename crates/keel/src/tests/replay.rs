@@ -868,3 +868,81 @@ fn simulated_free_spin_braking_slows_the_wheel_without_a_release_gap() {
         );
     }
 }
+
+#[test]
+fn registered_worker_applies_transient_support_on_rolling_loads() {
+    use vescpkg_rs::{
+        DirectionalMotorCurrent, DutyCycle, ElectricalSpeed, InputCurrent, Rpm, SignedRatio,
+        TotalMotorCurrent, VehicleSpeed,
+    };
+
+    let fw = firmware()
+        .with_directional_motor_current(DirectionalMotorCurrent::new(Current::from_amps(20.0)));
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut replay = Replay::start(&fw, &package, Plot::Off);
+    let board = package.with_state(|s| s.settings.board()).unwrap();
+    let mut reference = keel_core::lifecycle::Rolling::with_params(board);
+    let mut baseline =
+        keel_core::lifecycle::Rolling::with_ride(keel_core::ride::Ride::with_params(board));
+    assert!(reference.ride().has_transient_support());
+    assert!(!baseline.ride().has_transient_support());
+
+    let publish = |speed: f32, iq: f32| {
+        let rpm = speed * f32::from(board.pole_pairs()) * 60.0
+            / (core::f32::consts::TAU * board.radius_m());
+        fw.set_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(rpm)),
+            VehicleSpeed::new(Speed::from_meters_per_second(speed)),
+            TotalMotorCurrent::new(Current::from_amps(iq)),
+            InputCurrent::new(Current::from_amps(6.0)),
+            DutyCycle::new(SignedRatio::clamped(0.35)),
+        );
+    };
+
+    let level_imu = static_tilt_imu_sample(Angle::ZERO);
+    let tilted_imu = static_tilt_imu_sample(Angle::from_degrees(1.0));
+    let mut requests = 0_usize;
+    let mut saw_divergence = false;
+
+    for i in 0_u16..2600 {
+        let (pad, speed, imu) = if i < 60 {
+            (0.0, 0.0, level_imu)
+        } else if i < 160 {
+            (2.4, 0.0, level_imu)
+        } else if i < 2410 {
+            // Physically consistent 1.0 m/s^2 climb ramp under 20 A motor current -> 4.5 m/s.
+            let fraction = f32::from(i - 160) / 2250.0;
+            (2.4, 4.5 * fraction, level_imu)
+        } else if i < 2520 {
+            (2.4, 4.5, level_imu)
+        } else {
+            (2.4, 4.5, tilted_imu)
+        };
+        publish(speed, 20.0);
+        replay.sample_pads_with_imu(pad, pad, imu);
+        let reading = package.with_state(|s| s.reading().unwrap()).unwrap();
+        let mut frame = reading.frame;
+        frame.sample.speed = Speed::from_meters_per_second(
+            frame.sample.speed.as_meters_per_second()
+                + board.radius_m() * frame.sample.rate.as_radians_per_second(),
+        );
+        let expected = reference.tick(frame, frame.acquired, reading.margin);
+        let base_expected = baseline.tick(frame, frame.acquired, reading.margin);
+        let actual = replay.step();
+        if let (Decision::Request(req), Decision::Request(base_req)) = (expected, base_expected) {
+            requests += 1;
+            assert_eq!(actual.current_bits, req.as_amps().to_bits(), "frame {i}");
+            if (req.as_amps() - base_req.as_amps()).abs() > 0.5 {
+                saw_divergence = true;
+            }
+        }
+    }
+
+    assert!(requests > 2000, "expected driving requests, got {requests}");
+    assert!(
+        saw_divergence,
+        "rolling worker should apply transient load support distinct from unassisted Ride"
+    );
+    drop(replay);
+    assert!(package.stop());
+}
