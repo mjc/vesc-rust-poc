@@ -38,6 +38,8 @@ pub(super) mod slip {
         Acceleration::from_meters_per_second_squared(12.0);
     pub(in crate::ride) const CLEAR_WHEEL_ACCEL: Acceleration =
         Acceleration::from_meters_per_second_squared(6.0);
+    pub(in crate::ride) const SUPPORT_LOSS_ACCEL: Acceleration =
+        Acceleration::from_meters_per_second_squared(-6.0);
     pub(in crate::ride) const REACQUIRE_HOLD: VescSeconds = VescSeconds::from_seconds(0.05);
 }
 
@@ -67,7 +69,7 @@ pub(super) mod observer {
 }
 
 pub(super) mod attitude {
-    use super::{Current, Frequency};
+    use super::{Current, Frequency, VescSeconds};
 
     pub(in crate::ride) const REFERENCE_KT_NM_PER_A: f32 = 0.6075;
     pub(in crate::ride) const CENTER_SLEW_DEG_PER_S: f32 = 30.0;
@@ -75,6 +77,10 @@ pub(super) mod attitude {
     pub(in crate::ride) const RATE_AMPS_PER_DEG_PER_S: f32 = 0.6;
     pub(in crate::ride) const RATE_SOFT_START_AMPS_PER_S: f32 = 100.0;
     pub(in crate::ride) const RATE_MAX: Current = Current::from_amps(60.0);
+    // Recovery gains and blend are simulated controller tuning, not physical constants.
+    pub(in crate::ride) const RECOVERY_PROPORTIONAL_SCALE: f32 = 0.25;
+    pub(in crate::ride) const RECOVERY_RATE_SCALE: f32 = 2.0;
+    pub(in crate::ride) const RECOVERY_BLEND: VescSeconds = VescSeconds::from_seconds(0.45);
     pub(in crate::ride) const OUTPUT_CUTOFF: Frequency = Frequency::from_hertz(25.0);
 }
 

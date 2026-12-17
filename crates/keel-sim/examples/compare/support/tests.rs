@@ -283,3 +283,54 @@ fn crest_contact_restarts_and_continues_past_the_legacy_exit() {
             > 0
     );
 }
+
+#[test]
+fn original_85kg_crest_recovery_settles_in_both_directions_at_limited_current() {
+    for fixture in [LimitFixture::Symmetric35, LimitFixture::Matched55_35] {
+        for direction in [1.0, -1.0] {
+            for maneuver in [Maneuver::Coast, Maneuver::Brake] {
+                let case = Case {
+                    maneuver,
+                    direction,
+                    mass: 85.0,
+                    rider_rate_gain: 0.05,
+                    ..Case::default()
+                };
+                let scenario = Scenario {
+                    case,
+                    profile: Profile::Original,
+                    terrain: Terrain::Crest,
+                    holdout: false,
+                };
+                let run = scenario.run(Mode::Ride, None, true, fixture);
+                let label = format!("{fixture:?} {maneuver:?} direction={direction}");
+
+                assert!(
+                    run.score.is_completed(),
+                    "{label}: expected completed Ride trial, got {:?}",
+                    run.score.exit()
+                );
+                let (_, final_contact) = run
+                    .score
+                    .final_contact
+                    .expect("tire-contact trial should retain final contact");
+                assert_eq!(
+                    final_contact.mode,
+                    ContactMode::Rolling,
+                    "{label}: final contact should be rolling"
+                );
+                let contact_fields = run.contact_fields();
+                let fields = contact_fields.split(',').collect::<Vec<_>>();
+                assert!(
+                    !fields[3].is_empty(),
+                    "{label}: expected an observed contact loss event: {contact_fields}"
+                );
+                assert_eq!(fields[10], "true", "{label}: final contact did not settle");
+                assert_eq!(
+                    fields[11], "settled",
+                    "{label}: contact remained unresolved"
+                );
+            }
+        }
+    }
+}

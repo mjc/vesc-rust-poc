@@ -80,8 +80,13 @@ fn attitude_feedback_current(
     posture: Angle,
     rate_current: Current,
     torque_scale: f32,
+    proportional_scale: f32,
 ) -> Current {
-    let error = pitch - center + pushback + posture;
+    let error = if proportional_scale >= 1.0 {
+        pitch - center + pushback + posture
+    } else {
+        Angle::from_degrees((pitch - center + posture).as_degrees() * proportional_scale) + pushback
+    };
     Current::from_amps(attitude::PROPORTIONAL_AMPS_PER_DEG * error.as_degrees() * torque_scale)
         + rate_current
 }
@@ -285,10 +290,17 @@ impl Ride {
         if is_first {
             self.equilibrium.on_initial_sample(sample.speed);
         }
-        let rate_current = self
-            .soft_start
-            .damped_rate_current(sample.rate, torque_scale, dt);
         let equilibrium = self.equilibrium.update(self.params, sample, center);
+        let recovery_weight = self.equilibrium.recovery_weight();
+        let proportional_scale =
+            1.0 - (1.0 - attitude::RECOVERY_PROPORTIONAL_SCALE) * (1.0 - recovery_weight);
+        let recovery_rate_scale =
+            1.0 + (attitude::RECOVERY_RATE_SCALE - 1.0) * (1.0 - recovery_weight);
+        let rate_current = self.soft_start.damped_rate_current(
+            sample.rate,
+            torque_scale * recovery_rate_scale,
+            dt,
+        );
         self.last_pitch_target = Some(center - pushback - equilibrium.posture);
         let attitude = attitude_feedback_current(
             pitch,
@@ -297,6 +309,7 @@ impl Ride {
             equilibrium.posture,
             rate_current,
             torque_scale,
+            proportional_scale,
         );
         self.last_attitude = attitude;
         self.last_equilibrium = equilibrium.amps;

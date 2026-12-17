@@ -3,7 +3,7 @@
 use super::ControlContext;
 use super::board_params::{BoardParams, EquilibriumMode};
 use super::thresholds::{
-    bank, integral, observer, rolling_gate, sample_envelope, slip, vertical_bias,
+    attitude, bank, integral, observer, rolling_gate, sample_envelope, slip, vertical_bias,
 };
 use crate::balance::{Bounds, Observation, relax};
 use vescpkg_rs_units::{Acceleration, Angle, AngularVelocity, Current, Speed, VescSeconds};
@@ -241,6 +241,7 @@ pub(super) struct PhysicalObserver {
     vertical_bias: VerticalBiasTracker,
     slip: SlipState,
     last_roll_rad: Option<f32>,
+    equilibrium_weight: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -347,6 +348,7 @@ impl PhysicalObserver {
             vertical_bias: VerticalBiasTracker::new(),
             slip: SlipState::Tracking,
             last_roll_rad: None,
+            equilibrium_weight: 1.0,
         }
     }
 
@@ -357,6 +359,7 @@ impl PhysicalObserver {
     pub(super) fn reset_load(&mut self, speed: Speed) {
         self.speed = speed;
         self.load_n = 0.0;
+        self.equilibrium_weight = 1.0;
     }
 
     #[must_use]
@@ -367,6 +370,10 @@ impl PhysicalObserver {
     #[must_use]
     pub(super) const fn slip_active(&self) -> bool {
         self.slip.is_active()
+    }
+
+    pub(super) const fn recovery_weight(&self) -> f32 {
+        self.equilibrium_weight
     }
 
     #[cfg(test)]
@@ -439,6 +446,14 @@ impl PhysicalObserver {
         self.slip = self.slip.decay(wheel_accel, sample.dt);
 
         let prediction = self.load_n + change_n;
+        let confirmed_support_loss =
+            self.slip.is_active() && sample.vertical < slip::SUPPORT_LOSS_ACCEL;
+        if confirmed_support_loss {
+            self.equilibrium_weight = 0.0;
+        } else if !self.slip.is_active() {
+            let alpha = relax(sample.dt / attitude::RECOVERY_BLEND);
+            self.equilibrium_weight += (1.0 - self.equilibrium_weight) * alpha;
+        }
         let obs_alpha = relax(sample.dt / observer::TIME_CONSTANT) * bank_stable;
         let (low_n, high_n) = authority_load_bounds(params, sample.bounds);
         self.load_n = crate::clamp_f32(
@@ -454,9 +469,14 @@ impl PhysicalObserver {
             eq_low,
             eq_high,
         );
-        let amps = Current::from_amps(crate::clamp_f32(eq_amps + lead.as_amps(), eq_low, eq_high));
+        let amps = Current::from_amps(
+            crate::clamp_f32(eq_amps + lead.as_amps(), eq_low, eq_high) * self.equilibrium_weight,
+        );
         let posture = Angle::from_degrees(
-            params.posture_gain_deg_per_grade() * (self.load_n / weight_n) * opt,
+            params.posture_gain_deg_per_grade()
+                * (self.load_n / weight_n)
+                * opt
+                * self.equilibrium_weight,
         );
         EquilibriumOutput { amps, posture }
     }
@@ -581,6 +601,14 @@ impl EquilibriumTracker {
         match self {
             Self::Physical(observer) => observer.slip_active(),
             Self::Integral(_) => false,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn recovery_weight(&self) -> f32 {
+        match self {
+            Self::Physical(observer) => observer.recovery_weight(),
+            Self::Integral(_) => 1.0,
         }
     }
 

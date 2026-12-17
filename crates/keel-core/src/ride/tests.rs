@@ -518,11 +518,109 @@ fn wheelslip_spike_does_not_drive_equilibrium_negative() {
         };
         ride.update(s, Acceleration::ZERO, bounds).unwrap();
     }
-    assert!(
-        (ride.equilibrium_amps() - before).abs() < 0.5,
-        "wheelslip should freeze momentum update: before={before} after={}",
-        ride.equilibrium_amps()
-    );
+    assert!(ride.slip_active());
+    assert!((ride.equilibrium_amps() - before).abs() < 1e-4);
+
+    for _ in 0..25 {
+        let s = Observation {
+            pitch: Angle::ZERO,
+            rate: AngularVelocity::ZERO,
+            speed: Speed::from_meters_per_second(speed),
+            iq: Current::from_amps(climb_amps),
+            dt: VescSeconds::from_seconds(0.002),
+        };
+        ride.update(s, Acceleration::ZERO, bounds).unwrap();
+    }
+    assert!(!ride.slip_active());
+    assert!((ride.equilibrium_amps() - before).abs() < 0.5);
+}
+
+#[test]
+fn slip_recovery_requires_unloading_and_preserves_pushback() {
+    let bounds = Bounds::try_symmetric(60.0).unwrap();
+    let climb_amps = WEIGHT * 0.05 * RADIUS / KT;
+    let sample = |pitch: f32, rate: f32, speed: f32| Observation {
+        pitch: Angle::from_degrees(pitch),
+        rate: AngularVelocity::from_radians_per_second(rate),
+        speed: Speed::from_meters_per_second(speed),
+        iq: Current::from_amps(climb_amps),
+        dt: VescSeconds::from_seconds(0.002),
+    };
+
+    let mut ride = Ride::default();
+    for _ in 0..1000 {
+        ride.update(sample(0.0, 0.0, 3.0), Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    for _ in 0..50 {
+        ride.update(sample(0.0, 0.1, 3.0), Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    let baseline = ride.attitude_amps();
+    let equilibrium_before = ride.equilibrium_amps();
+    ride.update(sample(0.0, 0.1, 3.04), Acceleration::ZERO, bounds)
+        .unwrap();
+    assert!(ride.slip_active());
+    assert!((ride.equilibrium.recovery_weight() - 1.0).abs() < f32::EPSILON);
+    assert!((ride.attitude_amps() - baseline).abs() < 1e-4);
+    assert!((ride.equilibrium_amps() - equilibrium_before).abs() < 1e-4);
+
+    for _ in 0..25 {
+        ride.update(sample(0.0, 0.1, 3.04), Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    assert!(!ride.slip_active());
+    assert!((ride.equilibrium.recovery_weight() - 1.0).abs() < f32::EPSILON);
+
+    let mut unloading = Ride::default();
+    for _ in 0..1000 {
+        unloading
+            .update(sample(0.0, 0.0, 3.0), Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    for _ in 0..50 {
+        unloading
+            .update(sample(0.0, 0.1, 3.0), Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    let mut control = context(bounds, 1.0, Acceleration::ZERO, Angle::ZERO);
+    control.pushback = Angle::from_degrees(0.5);
+    unloading.control(sample(1.0, 0.1, 3.0), control).unwrap();
+    let full_stiffness = unloading.attitude_amps();
+    unloading
+        .control(
+            sample(1.0, 0.1, 3.04),
+            ControlContext {
+                vertical: Acceleration::from_meters_per_second_squared(-9.81),
+                ..control
+            },
+        )
+        .unwrap();
+    let reduced_stiffness = unloading.attitude_amps();
+    assert!(unloading.slip_active());
+    assert!(unloading.equilibrium.recovery_weight().abs() < f32::EPSILON);
+    assert_eq!(unloading.equilibrium_current(), Current::ZERO);
+    let torque_scale = unloading.params().attitude_torque_scale();
+    let base_rate_current =
+        0.6 * AngularVelocity::from_radians_per_second(0.1).as_degrees_per_second();
+    assert!((full_stiffness - (30.0 + base_rate_current) * torque_scale).abs() < 0.1);
+    assert!((reduced_stiffness - (15.0 + 2.0 * base_rate_current) * torque_scale).abs() < 0.1);
+
+    for _ in 0..25 {
+        unloading
+            .update(sample(1.0, 0.1, 3.04), Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    assert!(!unloading.slip_active());
+    let after_reacquisition = unloading.attitude_amps();
+    for _ in 0..150 {
+        unloading
+            .update(sample(1.0, 0.1, 3.04), Acceleration::ZERO, bounds)
+            .unwrap();
+    }
+    let blended_back = unloading.attitude_amps();
+    assert!(blended_back > after_reacquisition);
+    assert!(blended_back < full_stiffness);
 }
 
 #[test]
