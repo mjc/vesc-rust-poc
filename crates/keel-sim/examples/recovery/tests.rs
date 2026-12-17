@@ -631,3 +631,103 @@ fn carve_support_acts_under_drive_is_cancelled_under_braking_and_is_symmetric() 
         rev_m.peak_pitch_delta_deg
     );
 }
+
+#[test]
+fn propulsion_mismatch_creates_apparent_load_and_false_release_bump() {
+    use super::studies::{measure_mismatch_trail, mismatch_cases};
+
+    let cases = mismatch_cases();
+    let cal_85 = measure_mismatch_trail(&cases[0], TrailPreset::Trail);
+    let m60_uncal = measure_mismatch_trail(&cases[1], TrailPreset::Trail);
+    let m60_cal = measure_mismatch_trail(&cases[2], TrailPreset::Trail);
+    let m110_uncal = measure_mismatch_trail(&cases[3], TrailPreset::Trail);
+    let m110_cal = measure_mismatch_trail(&cases[4], TrailPreset::Trail);
+
+    for case in &cases {
+        if matches!(case.name, "mass_110_matched" | "validation_loss_stale_110") {
+            continue;
+        }
+        let m = measure_mismatch_trail(case, TrailPreset::Trail);
+        assert!(m.completed, "mismatch case {} exited", case.name);
+    }
+
+    // ±25 kg on 2.0 m/s^2 flat acceleration + 0.18 rolling produces large opposite-sign
+    // apparent load (~+0.72 / -0.82 m/s^2 in closed loop; ~±0.64 m/s^2 static sensitivity).
+    let delta_up = m110_uncal.mean_accel_residual_mps2 - cal_85.mean_accel_residual_mps2;
+    let delta_down = m60_uncal.mean_accel_residual_mps2 - cal_85.mean_accel_residual_mps2;
+    assert!(
+        delta_up > 0.55 && delta_down < -0.55,
+        "expected strong ±apparent load, got up={delta_up:.4} down={delta_down:.4}"
+    );
+    // Matched-mass controls restore nominal apparent load.
+    assert!((m60_cal.mean_accel_residual_mps2 - cal_85.mean_accel_residual_mps2).abs() < 0.05);
+    assert!((m110_cal.mean_accel_residual_mps2 - cal_85.mean_accel_residual_mps2).abs() < 0.05);
+    // Uncalibrated 110 kg flat accel injects false optional current; 60 kg release creates a
+    // positive false bump transient without any real impact.
+    assert!(
+        m110_uncal.opt_impulse_as > cal_85.opt_impulse_as + 1.0,
+        "110 kg mismatch should inject false optional impulse ({:.4} vs {:.4})",
+        m110_uncal.opt_impulse_as,
+        cal_85.opt_impulse_as
+    );
+    assert!(
+        m60_uncal.false_bump_peak_mps2 > cal_85.false_bump_peak_mps2 * 2.0,
+        "60 kg release from negative residual should produce positive false bump ({:.4} vs {:.4})",
+        m60_uncal.false_bump_peak_mps2,
+        cal_85.false_bump_peak_mps2
+    );
+}
+
+#[test]
+fn load_and_bump_paths_differentiate_contributions_and_flat_control_stays_quiet() {
+    use super::studies::{load_path_scenarios, measure_load_path};
+
+    let specs = load_path_scenarios();
+    for spec in specs {
+        for ablation in Ablation::LOAD_PATHS {
+            let mut ctrl =
+                TrailBaselineAdapter::new(TrailPreset::Trail, ablation, spec.scenario.mass_kg);
+            let m = measure_load_path(spec, &mut ctrl);
+            assert!(m.completed, "{} {ablation:?} exited", spec.name);
+        }
+        let mut keel = KeelRideAdapter::new(spec.scenario.mass_kg, true);
+        let km = measure_load_path(spec, &mut keel);
+        assert!(km.completed, "{} keel_transient exited", spec.name);
+    }
+
+    // Lossless flat negative control stays quiet with zero optional impulse across paths.
+    let mut flat_full = TrailBaselineAdapter::new(TrailPreset::Trail, Ablation::Full, 85.0);
+    let flat_m = measure_load_path(specs[5], &mut flat_full);
+    assert!(
+        flat_m.peak_opt_a < 1e-6 && flat_m.peak_pitch_deg < 1e-6,
+        "flat control should stay quiet: opt={:.4} pitch={:.4}",
+        flat_m.peak_opt_a,
+        flat_m.peak_pitch_deg
+    );
+
+    // Impact pulse and double impact differentiate full, sustained-only, and clean decomposition.
+    let mut imp_full = TrailBaselineAdapter::new(TrailPreset::Trail, Ablation::Full, 85.0);
+    let mut imp_sust =
+        TrailBaselineAdapter::new(TrailPreset::Trail, Ablation::SustainedAngleOnly, 85.0);
+    let mut dbl_full = TrailBaselineAdapter::new(TrailPreset::Trail, Ablation::Full, 85.0);
+    let mut dbl_clean =
+        TrailBaselineAdapter::new(TrailPreset::Trail, Ablation::CleanSustainedTransient, 85.0);
+    let mf = measure_load_path(specs[0], &mut imp_full);
+    let ms = measure_load_path(specs[0], &mut imp_sust);
+    let df = measure_load_path(specs[4], &mut dbl_full);
+    let dc = measure_load_path(specs[4], &mut dbl_clean);
+    assert!(
+        mf.peak_opt_a > ms.peak_opt_a + 1.0 && mf.peak_pitch_deg < ms.peak_pitch_deg,
+        "transient paths should add impact response: full=({:.4} A, {:.4} deg) sust=({:.4} A, {:.4} deg)",
+        mf.peak_opt_a,
+        mf.peak_pitch_deg,
+        ms.peak_opt_a,
+        ms.peak_pitch_deg
+    );
+    assert!(
+        dc.post_release_impulse_as < df.post_release_impulse_as * 0.25,
+        "clean_sustained_transient should cut double-impact post-release impulse ({:.4} vs {:.4})",
+        dc.post_release_impulse_as,
+        df.post_release_impulse_as
+    );
+}

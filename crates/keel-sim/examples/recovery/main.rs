@@ -9,6 +9,7 @@ mod clock;
 mod downhill;
 mod maneuvers;
 mod plant;
+mod studies;
 #[cfg(test)]
 mod tests;
 
@@ -22,8 +23,9 @@ use plant::{
     Direction, ElectricalModel, RecoveryController, RunSummary, Scenario, SensorProfile,
     StimulusProfile, run_isolated,
 };
+use studies::{run_loads_table, run_mismatch_table};
 
-const HELP: &str = "usage: recovery [--summary | --presets | --sensitivity | --validation | --clock | --downhill | --downhill-eval | --brake | --carve | --trace <SCENARIO>]
+const HELP: &str = "usage: recovery [--summary | --presets | --sensitivity | --validation | --clock | --downhill | --downhill-eval | --brake | --carve | --mismatch | --loads | --trace <SCENARIO>]
 
 Commands:
   --summary        Run all matched-control, sensitivity, and validation tables (default)
@@ -35,6 +37,8 @@ Commands:
   --downhill-eval  Evaluate continuous downhill bound on launch, brake onset, step latency, and edge descents
   --brake          Compare brake compensation vs removal and stale-request discard across fast/slow/coast releases
   --carve          Compare 0.25 g carve support vs turn-disabled across neutral, drive, braking, S-turn, slopes, and rough surface
+  --mismatch       Compare propulsion model mismatch (mass, radius, Kt, drag, delay, stale) against matched terrain
+  --loads          Measure individual load, bump-lead, and feedforward path contributions at the actuator
   --trace <NAME>   Emit per-tick CSV trace (sustained_ride, heavy_accel_110kg, descent_brake, dynamic_pack)";
 
 const SUMMARY_HEADER: &str = "section,scenario,controller,ablation,mass_kg,delay_ms,damping_s_inv,authority_a,electrical,direction,ticks_run,completed,exit_reason,exit_tick,peak_pitch_deg,peak_rate_deg_s,peak_emitted_a,peak_applied_a,final_speed_mps,final_pitch_deg,saturated_ticks,limited_ticks,settled";
@@ -347,6 +351,14 @@ fn main() -> ExitCode {
         }
         Some("--carve") => {
             run_carve_table();
+            ExitCode::SUCCESS
+        }
+        Some("--mismatch") => {
+            run_mismatch_table();
+            ExitCode::SUCCESS
+        }
+        Some("--loads") => {
+            run_loads_table();
             ExitCode::SUCCESS
         }
         Some("--trace") => {
