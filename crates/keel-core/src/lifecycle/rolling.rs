@@ -261,10 +261,10 @@ impl Rolling {
         Self::with_ride(Ride::new(mode))
     }
 
-    /// Create a rolling session with a proven-valid board profile.
+    /// Create a rolling session with a proven-valid board profile and transient load support enabled.
     #[must_use]
     pub fn with_params(params: BoardParams) -> Self {
-        Self::with_ride(Ride::with_params(params))
+        Self::with_ride(Ride::with_params(params).with_transient_support())
     }
 
     /// Board and rider configuration for this session.

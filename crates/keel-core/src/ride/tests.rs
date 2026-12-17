@@ -658,12 +658,10 @@ fn physical_equilibrium_is_continuous_across_assistance_sweep_in_both_directions
     }
 }
 
-#[cfg(not(target_arch = "arm"))]
 fn transient_sample(pitch: f32, speed: f32) -> Observation {
     transient_observation(pitch, 0.0, speed, 6.0)
 }
 
-#[cfg(not(target_arch = "arm"))]
 fn transient_observation(pitch: f32, rate_rad_s: f32, speed: f32, iq: f32) -> Observation {
     Observation {
         pitch: Angle::from_degrees(pitch),
@@ -674,7 +672,6 @@ fn transient_observation(pitch: f32, rate_rad_s: f32, speed: f32, iq: f32) -> Ob
     }
 }
 
-#[cfg(not(target_arch = "arm"))]
 fn warmed_physical_ride(bounds: Bounds) -> Ride {
     let mut ride = Ride::default();
     for _ in 0..100 {
@@ -684,7 +681,6 @@ fn warmed_physical_ride(bounds: Bounds) -> Ride {
     ride
 }
 
-#[cfg(not(target_arch = "arm"))]
 fn transient_directional_components(
     bounds: Bounds,
     direction: f32,
@@ -717,7 +713,6 @@ fn transient_directional_components(
     (candidate.attitude_amps(), candidate.equilibrium_amps())
 }
 
-#[cfg(not(target_arch = "arm"))]
 #[test]
 fn transient_support_is_opt_in_and_preserves_pushback_with_conditional_rate_response() {
     let bounds = Bounds::try_symmetric(60.0).unwrap();
@@ -761,7 +756,6 @@ fn transient_support_is_opt_in_and_preserves_pushback_with_conditional_rate_resp
     assert!((rate_response_delta - pitch_response_delta - expected_rate_delta).abs() < 0.1);
 }
 
-#[cfg(not(target_arch = "arm"))]
 #[test]
 fn transient_support_mirrors_drive_and_braking_loads_in_both_directions() {
     let bounds = Bounds::try_symmetric(60.0).unwrap();
@@ -773,7 +767,6 @@ fn transient_support_mirrors_drive_and_braking_loads_in_both_directions() {
     }
 }
 
-#[cfg(not(target_arch = "arm"))]
 #[test]
 fn transient_support_is_inactive_when_stationary_disabled_or_integral() {
     let bounds = Bounds::try_symmetric(60.0).unwrap();
@@ -855,7 +848,6 @@ fn transient_support_is_inactive_when_stationary_disabled_or_integral() {
     }
 }
 
-#[cfg(not(target_arch = "arm"))]
 #[test]
 fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
     let bounds = Bounds::try_symmetric(60.0).unwrap();
@@ -954,7 +946,6 @@ fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
     }
 }
 
-#[cfg(not(target_arch = "arm"))]
 #[test]
 fn transient_support_disturbance_and_speed_histories_decay() {
     let bounds = Bounds::try_symmetric(60.0).unwrap();
@@ -1023,7 +1014,6 @@ fn transient_support_disturbance_and_speed_histories_decay() {
     assert!(braking.transient_support.unwrap().brake_damping() < 0.05);
 }
 
-#[cfg(not(target_arch = "arm"))]
 #[test]
 fn transient_brake_load_correction_and_backoff_anti_windup_are_directional_and_bounded() {
     let correction = super::transient::brake_load_correction;

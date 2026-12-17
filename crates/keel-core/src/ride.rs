@@ -5,7 +5,6 @@ mod observer;
 #[cfg(test)]
 mod tests;
 mod thresholds;
-#[cfg(not(target_arch = "arm"))]
 mod transient;
 
 use core::f32::consts::TAU;
@@ -19,7 +18,6 @@ pub use board_params::{
 pub(crate) use observer::{Assistance, ContactInput};
 use observer::{EquilibriumTracker, ValidatedSample};
 use thresholds::attitude;
-#[cfg(not(target_arch = "arm"))]
 use transient::{Feedback, TransientSupport, backoff_filter_base};
 
 #[derive(Clone, Copy)]
@@ -106,7 +104,6 @@ pub struct Ride {
     filtered: Current,
     last_equilibrium: Current,
     last_attitude: Current,
-    #[cfg(not(target_arch = "arm"))]
     transient_support: Option<TransientSupport>,
     last_pitch_target: Option<Angle>,
 }
@@ -139,7 +136,6 @@ impl Ride {
             filtered: Current::ZERO,
             last_equilibrium: Current::ZERO,
             last_attitude: Current::ZERO,
-            #[cfg(not(target_arch = "arm"))]
             transient_support: None,
             last_pitch_target: None,
         }
@@ -170,14 +166,20 @@ impl Ride {
         }
     }
 
-    /// Enable the host-only transient support experiment.
+    /// Enable direction-aware transient load support during rolling drive and braking.
     ///
-    /// The option is unavailable in ARM builds and is off by default.
-    #[cfg(not(target_arch = "arm"))]
+    /// Off by default on bare [`Ride::default`] / [`Ride::with_params`] so paired baseline
+    /// comparisons remain explicit; enabled by [`crate::lifecycle::Rolling::with_params`].
     #[must_use]
-    pub fn with_transient_support(mut self) -> Self {
+    pub const fn with_transient_support(mut self) -> Self {
         self.transient_support = Some(TransientSupport::new());
         self
+    }
+
+    /// Whether transient load support is enabled on this controller.
+    #[must_use]
+    pub const fn has_transient_support(&self) -> bool {
+        self.transient_support.is_some()
     }
 
     /// Equilibrium torque strategy active on this controller.
@@ -199,7 +201,6 @@ impl Ride {
         Self {
             #[cfg(all(feature = "host-replay", not(target_arch = "arm")))]
             replay_controller: self.replay_controller,
-            #[cfg(not(target_arch = "arm"))]
             transient_support: match self.transient_support {
                 Some(_) => Some(TransientSupport::new()),
                 None => None,
@@ -334,7 +335,6 @@ impl Ride {
             torque_scale,
             proportional_scale,
         );
-        #[cfg(not(target_arch = "arm"))]
         let (attitude, equilibrium_current, anti_windup) = match self.transient_support.as_mut() {
             Some(state) => match sample.contact {
                 ContactInput::Released => {
@@ -365,17 +365,12 @@ impl Ride {
             },
             None => (attitude, equilibrium.amps, false),
         };
-        #[cfg(target_arch = "arm")]
-        let equilibrium_current = equilibrium.amps;
         self.last_attitude = attitude;
         self.last_equilibrium = equilibrium_current;
 
         let alpha = relax(TAU * attitude::OUTPUT_CUTOFF.as_hertz() * dt.as_seconds());
         let target = Current::from_amps(bounds.project((attitude + equilibrium_current).as_amps()));
-        #[cfg(not(target_arch = "arm"))]
         let filter_base = backoff_filter_base(self.filtered, target, sample.iq, anti_windup);
-        #[cfg(target_arch = "arm")]
-        let filter_base = self.filtered;
         self.filtered =
             Current::from_amps(bounds.project(filter_base.lerp(target, alpha).as_amps()));
         self.filtered
