@@ -139,3 +139,117 @@ fn serial_peer_observes_only_version_and_motion_queries() {
     assert_eq!(csv.lines().count(), 4);
     assert!(csv.lines().last().unwrap().starts_with("2,7.0,"));
 }
+
+#[test]
+fn device_monitor_formats_table_jsonl_and_csv_and_detects_controller_change() {
+    for format in [
+        MonitorFormat::Table,
+        MonitorFormat::Jsonl,
+        MonitorFormat::Csv,
+    ] {
+        let mut out = Vec::new();
+        let mut replies = [packets(19)[1].clone(), packets(19)[1].clone()].into_iter();
+        let count = stream_monitor(
+            &mut out,
+            "7.0",
+            format,
+            Duration::ZERO,
+            Some(NonZeroU16::new(2).unwrap()),
+            |cmd, payload| {
+                assert_eq!(cmd, COMM_GET_VALUES_SETUP_SELECTIVE);
+                assert_eq!(payload, SETUP_MASK.to_be_bytes());
+                Ok(replies.next().unwrap())
+            },
+        )
+        .expect("stream monitor");
+        assert_eq!(count, 2);
+        let text = String::from_utf8(out).expect("UTF-8 output");
+        match format {
+            MonitorFormat::Table => {
+                let lines: Vec<_> = text.lines().collect();
+                assert_eq!(lines.len(), 3);
+                assert!(lines[0].contains("BUS_V"));
+                assert!(lines[1].contains("52.4"));
+            }
+            MonitorFormat::Csv => {
+                let lines: Vec<_> = text.lines().collect();
+                assert_eq!(lines.len(), 3);
+                assert_eq!(lines[0], MONITOR_CSV_HEADER);
+                assert!(
+                    lines[1].contains(",52.4,12.34,-1.23,-0.125,-900,-3.03,3,19,1,123456,765432")
+                );
+            }
+            MonitorFormat::Jsonl => {
+                let lines: Vec<_> = text.lines().collect();
+                assert_eq!(lines.len(), 2);
+                let row: serde_json::Value = serde_json::from_str(lines[0]).expect("JSONL row");
+                assert_eq!(row["firmware"], "7.0");
+                assert_eq!(row["bus_v"], 52.4);
+                assert_eq!(row["fault"], 3);
+                assert_eq!(row["controller_id"], 19);
+                assert_eq!(row["odometer_m"], 123456);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut switched = [packets(19)[1].clone(), packets(20)[1].clone()].into_iter();
+    let error = stream_monitor(
+        &mut out,
+        "7.0",
+        MonitorFormat::Jsonl,
+        Duration::ZERO,
+        Some(NonZeroU16::new(2).unwrap()),
+        |_, _| Ok(switched.next().unwrap()),
+    )
+    .expect_err("controller change must fail");
+    assert!(error.to_string().contains("controller changed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn device_monitor_serial_peer_observes_only_version_and_selective_setup_reads() {
+    use crate::vesc_uart::encode_packet;
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+
+    let (host, mut device) = UnixStream::pair().unwrap();
+    host.set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    device.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let peer = std::thread::spawn(move || {
+        let mut answer = |query: &[u8], response: &[u8]| {
+            let request = encode_packet(query);
+            let mut actual = vec![0; request.len()];
+            device.read_exact(&mut actual).unwrap();
+            assert_eq!(actual, request);
+            device.write_all(&encode_packet(response)).unwrap();
+        };
+        let mut version = b"\x00\x07\x00VESC\0".to_vec();
+        version.extend([0; 12]);
+        version.extend([0, 0, 1, 0, 0, 0, 1]);
+        answer(&[0], &version);
+        for _ in 0..2 {
+            let [_, setup] = packets(7);
+            answer(&[51, 0, 0x37, 0, 0xfc], &setup);
+        }
+        assert_eq!(device.read(&mut [0]).unwrap(), 0);
+    });
+    let link = BtlePackageInstallTransport::new().unwrap();
+    link.open_serial_stream_for_test(Box::new(host.try_clone().unwrap()), Box::new(host), true)
+        .unwrap();
+    let mut out = Vec::new();
+    let count = record_monitor(
+        &link,
+        &mut out,
+        MonitorFormat::Jsonl,
+        Duration::ZERO,
+        Some(NonZeroU16::new(2).unwrap()),
+    )
+    .unwrap();
+    link.close();
+    peer.join().unwrap();
+    assert_eq!(count, 2);
+    let output = String::from_utf8(out).unwrap();
+    assert_eq!(output.lines().count(), 2);
+}

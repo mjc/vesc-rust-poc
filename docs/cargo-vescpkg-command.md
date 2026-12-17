@@ -69,7 +69,8 @@ This table is checked against the live Clap subcommand list by a unit test.
 | `custom-config` | compatibility alias | Same raw custom-config read as `device config custom read`, retaining its existing flags |
 | `firmware-values` | compatibility alias | Same odometer and uptime read as `device firmware values`, retaining its existing flags |
 | `motion-log` | read-only | Record paired firmware IMU and setup replies in a new CSV file |
-| `device` | device operations | Group generic firmware, config, message, profile, and QML operations; `device firmware` reads identity, setup values, and Lisp stats, with config, package-message, saved profile, and QML commands in their own namespaces |
+| `device` | device operations | Group generic firmware, config, message, monitor, profile, and QML operations; `device firmware` reads identity, setup values, and Lisp stats, with config, package-message, read-only monitor streaming, saved profile, and QML commands in their own namespaces |
+| `device monitor` | read-only | Poll selective firmware setup values (`COMM_GET_VALUES_SETUP_SELECTIVE`) at `--interval-ms` (`50–60000`, default `250`) and stream bus voltage, motor/input current, duty, ERPM, speed, fault code, controller ID, odometer, and uptime as `--format table\|jsonl\|csv` to stdout or a new `--output` file |
 | `device profile add` | host-only | Persist a named VESC device profile with a stable UUID and explicit BLE or USB serial route |
 | `device profile rename` | host-only | Rename a saved device profile by name or stable UUID while preserving its identity and default flag |
 | `device profile remove` | host-only | Remove a saved device profile by name or stable UUID |

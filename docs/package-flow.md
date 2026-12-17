@@ -24,16 +24,19 @@ QML, LispBM, description, descriptor, and default-generation contracts.
 ## Build pipeline
 
 ```console
+cargo run -p cargo-vescpkg -- doctor
+cargo run -p cargo-vescpkg -- new my-package --template worker
+cargo run -p cargo-vescpkg -- check -p vesc-example-float-out-boy
 cargo run -p cargo-vescpkg -- build -p vesc-example-float-out-boy
 ```
 
-The command:
+`check`, `build`, `elf-audit` (`audit`), `size-report` (`size`), and `inspect` resolve one shared build plan. A build:
 
 1. resolves the selected package with `cargo metadata`;
 2. runs one target Cargo build with JSON diagnostics;
 3. selects exactly one final binary or static-library artifact;
 4. performs the package's final ARM link when the input is a static library;
-5. checks the ELF machine, layout, load range, relocation safety, and size;
+5. checks the ELF machine, layout, load range, relocation safety, forbidden builtins and strict `.got`/writable sections (enabled by default unless `audit-builtins = false`), stack budgets, and size;
 6. converts the linked ELF to the flat native payload;
 7. stages package assets under Cargo's target directory;
 8. assembles the `.vescpkg`; and
