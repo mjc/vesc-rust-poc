@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use super::clock::{CommonClockRow, ControlDecision};
+
 /// Nominal fixed simulation step (`500 Hz`).
 pub(crate) const NOMINAL_DT_S: f64 = 0.002;
 /// Nominal Pint loaded rolling radius in metres.
@@ -93,12 +95,6 @@ impl ElectricalModel {
         }
     }
 
-    /// Project a lagged motor current into the instantaneous electrical envelope.
-    pub(crate) fn clamp_actuator(self, lagged_a: f64, wheel_speed_mps: f64) -> f64 {
-        let (lo, hi) = self.bounds(wheel_speed_mps);
-        lagged_a.clamp(lo, hi)
-    }
-
     fn feasible_magnitude(cap: f64, wheel_speed_mps: f64, sign: f64) -> f64 {
         let emf = (wheel_speed_mps / RADIUS_M) * POLE_PAIRS * MOTOR_FLUX_WB * sign;
         let power = |amps: f64| 1.5 * (emf + MOTOR_PHASE_OHM * amps) * amps;
@@ -128,8 +124,8 @@ impl ElectricalModel {
     }
 }
 
-/// Per-channel sensor delay, cadence jitter, and motor stall configuration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Per-channel sensor delay, cadence jitter, validity, protection, and stall profile.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SensorProfile {
     /// IMU pitch and gyro delay in 2 ms ticks (e.g. 1 = 2 ms, 2 = 4 ms, 4 = 8 ms).
     pub(crate) imu_delay_ticks: usize,
@@ -141,6 +137,12 @@ pub(crate) struct SensorProfile {
     pub(crate) jitter_cadence: bool,
     /// Optional motor stall / dropout window `[start_tick, end_tick)` forcing 0 A output.
     pub(crate) stall_window: Option<(u32, u32)>,
+    /// Optional protection-entry window `[start_tick, end_tick)` masking optional angles/current.
+    pub(crate) protection_window: Option<(u32, u32)>,
+    /// Optional stale-sample window `[start_tick, end_tick)` freezing observations and flagging invalid.
+    pub(crate) stale_window: Option<(u32, u32)>,
+    /// Optional sudden headroom drop `[start_tick, end_tick, reduced_cap_a]`.
+    pub(crate) headroom_drop_window: Option<(u32, u32, f64)>,
 }
 
 impl SensorProfile {
@@ -151,6 +153,9 @@ impl SensorProfile {
             current_delay_ticks: delay_ticks,
             jitter_cadence: false,
             stall_window: None,
+            protection_window: None,
+            stale_window: None,
+            headroom_drop_window: None,
         }
     }
 
@@ -170,6 +175,27 @@ impl SensorProfile {
         match self.stall_window {
             Some((start, end)) => tick >= start && tick < end,
             None => false,
+        }
+    }
+
+    pub(crate) const fn is_protection_active(self, tick: u32) -> bool {
+        match self.protection_window {
+            Some((start, end)) => tick >= start && tick < end,
+            None => false,
+        }
+    }
+
+    pub(crate) const fn is_stale(self, tick: u32) -> bool {
+        match self.stale_window {
+            Some((start, end)) => tick >= start && tick < end,
+            None => false,
+        }
+    }
+
+    pub(crate) const fn headroom_cap_override(self, tick: u32) -> Option<f64> {
+        match self.headroom_drop_window {
+            Some((start, end, cap_a)) if tick >= start && tick < end => Some(cap_a),
+            _ => None,
         }
     }
 }
@@ -221,6 +247,13 @@ pub(crate) enum StimulusProfile {
         demand_end: u32,
         demand_mps2: f64,
         lateral_g: f64,
+    },
+    /// Smooth cosine transition into sustained resisting/assisting grade (e.g. -1 m/s^2 downhill)
+    /// with zero rider acceleration demand.
+    SmoothGradeTransition {
+        transition_start: u32,
+        transition_ticks: u32,
+        target_extra_resistance_mps2: f64,
     },
 }
 
@@ -339,6 +372,26 @@ impl Scenario {
                     lateral_g: if in_demand { lateral_g } else { 0.0 },
                 }
             }
+            StimulusProfile::SmoothGradeTransition {
+                transition_start,
+                transition_ticks,
+                target_extra_resistance_mps2,
+            } => {
+                let extra = if tick < transition_start {
+                    0.0
+                } else if transition_ticks == 0 || tick >= transition_start + transition_ticks {
+                    target_extra_resistance_mps2
+                } else {
+                    let frac = f64::from(tick - transition_start) / f64::from(transition_ticks);
+                    let smooth = 0.5 * (1.0 - (std::f64::consts::PI * frac).cos());
+                    target_extra_resistance_mps2 * smooth
+                };
+                ManeuverInput {
+                    accel_demand_mps2: 0.0,
+                    resistance_mps2: rolling + dir * extra,
+                    lateral_g: 0.0,
+                }
+            }
         }
     }
 }
@@ -355,6 +408,11 @@ pub(crate) struct DelayedObservation {
     pub(crate) i_min_a: f64,
     pub(crate) i_max_a: f64,
     pub(crate) stalled: bool,
+    pub(crate) sample_valid: bool,
+    pub(crate) protection_active: bool,
+    pub(crate) imu_age_ms: f64,
+    pub(crate) encoder_age_ms: f64,
+    pub(crate) current_age_ms: f64,
 }
 
 /// Reason a simulated run exited the linear recovery envelope.
@@ -392,6 +450,7 @@ pub(crate) struct StepRecord {
     pub(crate) limit_min_a: f64,
     pub(crate) limit_max_a: f64,
     pub(crate) exit: Option<ExitReason>,
+    pub(crate) clock: CommonClockRow,
 }
 
 /// Summary metrics for one isolated run.
@@ -419,12 +478,13 @@ impl RunSummary {
 
 /// Controller trait implemented by baseline adapters and production Keel controllers.
 pub(crate) trait RecoveryController {
-    /// Compute the commanded motor phase current (amps) for one delayed observation.
-    fn step(&mut self, obs: DelayedObservation) -> f64;
+    /// Compute the commanded motor phase current (amps) and common-clock telemetry.
+    fn step_with_telemetry(&mut self, obs: DelayedObservation) -> ControlDecision;
 }
 
 #[derive(Clone, Copy, Debug)]
 struct RawSample {
+    time_ms: f64,
     pitch_rad: f64,
     rate_rad_s: f64,
     wheel_speed_mps: f64,
@@ -439,6 +499,7 @@ struct PlantState {
     applied_a: f64,
     command_pipe: [f64; COMMAND_DELAY_TICKS],
     sensor_ring: [RawSample; SENSOR_HISTORY_LEN],
+    last_valid_obs: Option<DelayedObservation>,
     drive_gain: f64,
     time_ms: f64,
     saturated_ticks: u32,
@@ -453,6 +514,7 @@ impl PlantState {
         let cap = scenario.electrical.phase_limit_a();
         let init_iq = (init_input.resistance_mps2 / drive_gain).clamp(-cap, cap);
         let initial_sample = RawSample {
+            time_ms: 0.0,
             pitch_rad: 0.0,
             rate_rad_s: 0.0,
             wheel_speed_mps: speed_mps,
@@ -466,10 +528,110 @@ impl PlantState {
             applied_a: init_iq,
             command_pipe: [init_iq; COMMAND_DELAY_TICKS],
             sensor_ring: [initial_sample; SENSOR_HISTORY_LEN],
+            last_valid_obs: None,
             drive_gain,
             time_ms: 0.0,
             saturated_ticks: 0,
             actuator_limited_ticks: 0,
+        }
+    }
+
+    fn build_observation(
+        &mut self,
+        scenario: Scenario,
+        tick: u32,
+        dt_s: f64,
+    ) -> DelayedObservation {
+        let idx = (tick as usize) % SENSOR_HISTORY_LEN;
+        let sample_at = |delay: usize| {
+            let clamped = delay.min(SENSOR_HISTORY_LEN - 1);
+            self.sensor_ring[(idx + SENSOR_HISTORY_LEN - clamped) % SENSOR_HISTORY_LEN]
+        };
+        let stalled = scenario.sensors.is_stalled(tick);
+        let protection_active = scenario.sensors.is_protection_active(tick);
+        let stale = scenario.sensors.is_stale(tick);
+
+        let imu_s = sample_at(scenario.sensors.imu_delay_ticks);
+        let enc_s = sample_at(scenario.sensors.encoder_delay_ticks);
+        let iq_s = sample_at(scenario.sensors.current_delay_ticks);
+        let (mut obs_min_a, mut obs_max_a) = scenario.electrical.bounds(enc_s.wheel_speed_mps);
+        if let Some(cap) = scenario.sensors.headroom_cap_override(tick) {
+            obs_min_a = obs_min_a.max(-cap);
+            obs_max_a = obs_max_a.min(cap);
+        }
+
+        if stale && let Some(mut held) = self.last_valid_obs {
+            held.dt_s = dt_s;
+            held.sample_valid = false;
+            held.protection_active = protection_active;
+            held.stalled = stalled;
+            held.i_min_a = obs_min_a;
+            held.i_max_a = obs_max_a;
+            held.imu_age_ms += dt_s * 1_000.0;
+            held.encoder_age_ms += dt_s * 1_000.0;
+            held.current_age_ms += dt_s * 1_000.0;
+            self.last_valid_obs = Some(held);
+            return held;
+        }
+
+        let obs = DelayedObservation {
+            dt_s,
+            pitch_rad: imu_s.pitch_rad,
+            rate_rad_s: imu_s.rate_rad_s,
+            wheel_speed_mps: enc_s.wheel_speed_mps,
+            measured_iq_a: iq_s.measured_iq_a,
+            lateral_g: imu_s.lateral_g,
+            i_min_a: obs_min_a,
+            i_max_a: obs_max_a,
+            stalled,
+            sample_valid: !stale,
+            protection_active,
+            imu_age_ms: (self.time_ms - imu_s.time_ms).max(0.0),
+            encoder_age_ms: (self.time_ms - enc_s.time_ms).max(0.0),
+            current_age_ms: (self.time_ms - iq_s.time_ms).max(0.0),
+        };
+        if !stale {
+            self.last_valid_obs = Some(obs);
+        }
+        obs
+    }
+
+    fn build_clock_row(
+        &self,
+        tick: u32,
+        obs: DelayedObservation,
+        decision: ControlDecision,
+        emitted_a: f64,
+    ) -> CommonClockRow {
+        let t = decision.telemetry;
+        CommonClockRow {
+            tick,
+            time_ms: self.time_ms,
+            dt_s: obs.dt_s,
+            sample_valid: obs.sample_valid,
+            protection_active: obs.protection_active,
+            imu_age_ms: obs.imu_age_ms,
+            encoder_age_ms: obs.encoder_age_ms,
+            current_age_ms: obs.current_age_ms,
+            base_reference_deg: t.base_reference_deg,
+            requested_load_deg: t.requested_load_deg,
+            requested_brake_deg: t.requested_brake_deg,
+            requested_turn_deg: t.requested_turn_deg,
+            combined_slew_angle_deg: t.combined_slew_angle_deg,
+            measured_pitch_deg: self.pitch_rad.to_degrees(),
+            measured_rate_deg_s: self.rate_rad_s.to_degrees(),
+            feedback_raw_a: t.feedback_raw_a,
+            feedback_filtered_a: t.feedback_filtered_a,
+            net_optional_demand_a: t.net_optional_demand_a,
+            directional_headroom_a: t.directional_headroom_a,
+            allowed_min_a: obs.i_min_a,
+            allowed_max_a: obs.i_max_a,
+            granted_optional_a: t.granted_optional_a,
+            final_command_a: emitted_a,
+            measured_iq_a: obs.measured_iq_a,
+            observer_residual_mps2: t.observer_residual_mps2,
+            launch_guard_active: t.launch_guard_active,
+            disposition: t.disposition,
         }
     }
 
@@ -482,34 +644,15 @@ impl PlantState {
         let dt_s = scenario.sensors.dt_s(tick);
         let input = scenario.scripted_input(tick);
         let idx = (tick as usize) % SENSOR_HISTORY_LEN;
-        let sample_at = |delay: usize| {
-            let clamped = delay.min(SENSOR_HISTORY_LEN - 1);
-            self.sensor_ring[(idx + SENSOR_HISTORY_LEN - clamped) % SENSOR_HISTORY_LEN]
-        };
-
-        let imu_s = sample_at(scenario.sensors.imu_delay_ticks);
-        let enc_s = sample_at(scenario.sensors.encoder_delay_ticks);
-        let iq_s = sample_at(scenario.sensors.current_delay_ticks);
-        let stalled = scenario.sensors.is_stalled(tick);
-        let (obs_min_a, obs_max_a) = scenario.electrical.bounds(enc_s.wheel_speed_mps);
-
-        let raw_emitted = controller.step(DelayedObservation {
-            dt_s,
-            pitch_rad: imu_s.pitch_rad,
-            rate_rad_s: imu_s.rate_rad_s,
-            wheel_speed_mps: enc_s.wheel_speed_mps,
-            measured_iq_a: iq_s.measured_iq_a,
-            lateral_g: imu_s.lateral_g,
-            i_min_a: obs_min_a,
-            i_max_a: obs_max_a,
-            stalled,
-        });
+        let obs = self.build_observation(scenario, tick, dt_s);
+        let decision = controller.step_with_telemetry(obs);
+        let raw_emitted = decision.command_a;
         let emitted_a = if raw_emitted.is_finite() {
-            raw_emitted.clamp(obs_min_a, obs_max_a)
+            raw_emitted.clamp(obs.i_min_a, obs.i_max_a)
         } else {
             0.0
         };
-        if (emitted_a - obs_min_a).abs() <= 0.05 || (obs_max_a - emitted_a).abs() <= 0.05 {
+        if (emitted_a - obs.i_min_a).abs() <= 0.05 || (obs.i_max_a - emitted_a).abs() <= 0.05 {
             self.saturated_ticks = self.saturated_ticks.saturating_add(1);
         }
 
@@ -519,13 +662,17 @@ impl PlantState {
 
         let alpha = 1.0 - (-dt_s / MOTOR_LAG_TAU_S).exp();
         let lagged_a = self.applied_a + alpha * (delayed_cmd - self.applied_a);
-        let (act_min_a, act_max_a) = scenario.electrical.bounds(self.speed_mps);
-        let next_applied_a = if stalled {
+        let (mut act_min_a, mut act_max_a) = scenario.electrical.bounds(self.speed_mps);
+        if let Some(cap) = scenario.sensors.headroom_cap_override(tick) {
+            act_min_a = act_min_a.max(-cap);
+            act_max_a = act_max_a.min(cap);
+        }
+        let next_applied_a = if obs.stalled {
             0.0
         } else {
-            scenario.electrical.clamp_actuator(lagged_a, self.speed_mps)
+            lagged_a.clamp(act_min_a, act_max_a)
         };
-        if !stalled && (next_applied_a - lagged_a).abs() > 1e-3 {
+        if !obs.stalled && (next_applied_a - lagged_a).abs() > 1e-3 {
             self.actuator_limited_ticks = self.actuator_limited_ticks.saturating_add(1);
         }
         self.applied_a = next_applied_a;
@@ -539,14 +686,6 @@ impl PlantState {
         self.pitch_rad += self.rate_rad_s * dt_s;
         self.speed_mps += realized_accel_mps2 * dt_s;
 
-        self.sensor_ring[idx] = RawSample {
-            pitch_rad: self.pitch_rad,
-            rate_rad_s: self.rate_rad_s,
-            wheel_speed_mps: self.speed_mps,
-            measured_iq_a: self.applied_a,
-            lateral_g: input.lateral_g,
-        };
-
         let pitch_deg = self.pitch_rad.to_degrees();
         let rate_deg_s = self.rate_rad_s.to_degrees();
         let exit = if !(self.pitch_rad.is_finite()
@@ -559,6 +698,17 @@ impl PlantState {
             Some(ExitReason::AngleExceeded)
         } else {
             None
+        };
+
+        let clock = self.build_clock_row(tick, obs, decision, emitted_a);
+
+        self.sensor_ring[idx] = RawSample {
+            time_ms: self.time_ms,
+            pitch_rad: self.pitch_rad,
+            rate_rad_s: self.rate_rad_s,
+            wheel_speed_mps: self.speed_mps,
+            measured_iq_a: self.applied_a,
+            lateral_g: input.lateral_g,
         };
 
         let record = StepRecord {
@@ -577,6 +727,7 @@ impl PlantState {
             limit_min_a: act_min_a,
             limit_max_a: act_max_a,
             exit,
+            clock,
         };
         self.time_ms += dt_s * 1_000.0;
         record

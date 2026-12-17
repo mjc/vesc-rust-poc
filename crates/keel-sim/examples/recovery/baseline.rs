@@ -14,7 +14,10 @@ use vescpkg_rs_units::{
     VescSeconds,
 };
 
-use super::plant::{DelayedObservation, KT_NM_PER_A, RADIUS_M, RecoveryController};
+use super::{
+    clock::{AdmissionDisposition, CancellationCause, ControlDecision, ControllerTelemetry},
+    plant::{DelayedObservation, Direction, KT_NM_PER_A, RADIUS_M, RecoveryController},
+};
 
 /// Base reference PID gains specified by the sustained-riding reference experiment.
 const BASE_KP: f64 = 20.0;
@@ -22,6 +25,10 @@ const BASE_RATE: f64 = 0.6;
 const BASE_KI: f64 = 0.005;
 const INTEGRAL_LIMIT: f64 = 30.0;
 const TORQUE_SCALE: f64 = 0.6075 / KT_NM_PER_A;
+/// Launch-overshoot guard threshold in travel-frame measured acceleration (`m/s^2`).
+pub(crate) const LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_MPS2: f64 = 0.15;
+/// Feedback filter cutoff (`25 Hz`) for pre/post-filter telemetry.
+const FEEDBACK_EMA_CUTOFF_HZ: f64 = 25.0;
 
 /// Five board-sport ride presets for the Trail Feel baseline adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +244,10 @@ pub(crate) enum Ablation {
     NoBrakeTilt,
     /// Remove only carve turn tilt.
     NoTurnTilt,
+    /// Remove only negative (downhill) load angle while keeping climb angle.
+    NoDownhillAngle,
+    /// Remove only the `0.15 m/s^2` launch-overshoot suppression guard.
+    NoLaunchGuard,
 }
 
 impl Ablation {
@@ -250,6 +261,14 @@ impl Ablation {
         Self::NoTurnTilt,
     ];
 
+    pub(crate) const DOWNHILL: [Self; 5] = [
+        Self::Full,
+        Self::NoBrakeTilt,
+        Self::NoDownhillAngle,
+        Self::NoLaunchGuard,
+        Self::NoOptional,
+    ];
+
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Full => "full",
@@ -259,19 +278,22 @@ impl Ablation {
             Self::NoGainSchedule => "no_gain_schedule",
             Self::NoBrakeTilt => "no_brake_tilt",
             Self::NoTurnTilt => "no_turn_tilt",
+            Self::NoDownhillAngle => "no_downhill_angle",
+            Self::NoLaunchGuard => "no_launch_guard",
         }
     }
 }
 
 /// Isolated per-run Trail Feel baseline controller with separate PID, observer,
-/// load setpoint, brake, turn, and gain-schedule filters.
+/// load setpoint, brake, turn, feedback filter, and gain-schedule state.
 #[derive(Clone, Debug)]
 pub(crate) struct TrailBaselineAdapter {
     tuning: PresetTuning,
     ablation: Ablation,
     mass_kg: f64,
-    // Independent PID state
+    // Independent PID & feedback filter state
     integral: f64,
+    feedback_filtered_a: f64,
     // Independent observer state
     prev_speed: Option<f64>,
     filt_speed_accel: f64,
@@ -293,6 +315,7 @@ impl TrailBaselineAdapter {
             ablation,
             mass_kg,
             integral: 0.0,
+            feedback_filtered_a: 0.0,
             prev_speed: None,
             filt_speed_accel: 0.0,
             r_slow: 0.0,
@@ -306,7 +329,66 @@ impl TrailBaselineAdapter {
         }
     }
 
-    fn update_observer(&mut self, obs: DelayedObservation) -> (f64, f64, f64) {
+    /// Evaluate the settled downhill load target angle (signed in world nose-up frame)
+    /// at fixed travel-frame load `travel_load_mps2` and travel-frame measured acceleration
+    /// `travel_meas_accel_mps2`, isolating the `0.15 m/s^2` launch-guard discontinuity.
+    pub(crate) fn static_downhill_target_deg(
+        preset: TrailPreset,
+        ablation: Ablation,
+        direction: Direction,
+        travel_load_mps2: f64,
+        travel_meas_accel_mps2: f64,
+    ) -> (f64, bool) {
+        let t = preset.tuning();
+        let (target, launch_guard) = Self::raw_load_target_deg(
+            t,
+            ablation,
+            travel_load_mps2,
+            0.0,
+            7.0,
+            travel_meas_accel_mps2,
+        );
+        (direction.sign() * target, launch_guard)
+    }
+
+    fn raw_load_target_deg(
+        t: PresetTuning,
+        ablation: Ablation,
+        r_slow: f64,
+        r_transient: f64,
+        speed_abs: f64,
+        travel_meas_accel: f64,
+    ) -> (f64, bool) {
+        let eff_slow = if r_slow.abs() <= t.load_deadband {
+            0.0
+        } else {
+            r_slow - t.load_deadband.copysign(r_slow)
+        };
+        let speed_factor = 1.0 + t.speed_boost * (speed_abs / 7.0).clamp(0.0, 1.5);
+        let steep_factor = 1.0 + t.steep_ramp * (eff_slow.abs() / 1.5).clamp(0.0, 2.0);
+        let launch_guard = !matches!(ablation, Ablation::NoLaunchGuard)
+            && eff_slow < 0.0
+            && travel_meas_accel > LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_MPS2;
+        let base_deg = if eff_slow >= 0.0 {
+            eff_slow * t.load_gain_up * speed_factor * steep_factor
+        } else if launch_guard || matches!(ablation, Ablation::NoDownhillAngle) {
+            0.0
+        } else {
+            eff_slow * t.load_gain_down
+        };
+        let bump_deg = r_transient * t.load_bump_gain;
+        let min_deg = if launch_guard || matches!(ablation, Ablation::NoDownhillAngle) {
+            0.0
+        } else {
+            -t.theta_max_down
+        };
+        (
+            (base_deg + bump_deg).clamp(min_deg, t.theta_max_up),
+            launch_guard,
+        )
+    }
+
+    fn update_observer(&mut self, obs: DelayedObservation) -> (f64, f64, f64, f64) {
         let dt = obs.dt_s;
         if obs.wheel_speed_mps.abs() > 0.3 {
             self.held_dir = obs.wheel_speed_mps.signum();
@@ -327,25 +409,29 @@ impl TrailBaselineAdapter {
         self.r_fast += fast_alpha * (resistance - self.r_fast);
         let r_transient = self.r_fast - self.r_slow;
         let speed_scale = ((obs.wheel_speed_mps.abs() - 0.8) / 1.5).clamp(0.0, 1.0);
-        (self.r_slow, r_transient, speed_scale)
+        let travel_meas_accel = self.filt_speed_accel * self.held_dir;
+        (self.r_slow, r_transient, speed_scale, travel_meas_accel)
     }
 
-    fn step_setpoint(&mut self, dt: f64, r_slow: f64, r_transient: f64, speed_abs: f64) -> f64 {
+    fn step_setpoint(
+        &mut self,
+        dt: f64,
+        r_slow: f64,
+        r_transient: f64,
+        speed_abs: f64,
+        travel_meas_accel: f64,
+        masked: bool,
+    ) -> (f64, f64, bool) {
         let t = self.tuning;
-        let eff_slow = if r_slow.abs() <= t.load_deadband {
-            0.0
-        } else {
-            r_slow - t.load_deadband.copysign(r_slow)
-        };
-        let speed_factor = 1.0 + t.speed_boost * (speed_abs / 7.0).clamp(0.0, 1.5);
-        let steep_factor = 1.0 + t.steep_ramp * (eff_slow.abs() / 1.5).clamp(0.0, 2.0);
-        let base_deg = if eff_slow >= 0.0 {
-            eff_slow * t.load_gain_up * speed_factor * steep_factor
-        } else {
-            eff_slow * t.load_gain_down
-        };
-        let bump_deg = r_transient * t.load_bump_gain;
-        let target = (base_deg + bump_deg).clamp(-t.theta_max_down, t.theta_max_up);
+        let (raw_target, launch_guard) = Self::raw_load_target_deg(
+            t,
+            self.ablation,
+            r_slow,
+            r_transient,
+            speed_abs,
+            travel_meas_accel,
+        );
+        let target = if masked { 0.0 } else { raw_target };
         let releasing = target.abs() < self.theta_load.abs() || target * self.theta_load < 0.0;
         let rate = if releasing {
             t.rate_release
@@ -359,67 +445,180 @@ impl TrailBaselineAdapter {
         };
         let max_step = rate * dt;
         self.theta_load += (target - self.theta_load).clamp(-max_step, max_step);
-        self.theta_load
+        (raw_target, self.theta_load, launch_guard)
     }
 
-    fn step_brake_tilt(&mut self, obs: DelayedObservation) -> f64 {
+    fn step_brake_tilt(&mut self, obs: DelayedObservation, masked: bool) -> (f64, f64) {
         let t = self.tuning;
         let brake_a = (-obs.measured_iq_a * self.held_dir - t.brake_i_deadband).max(0.0);
-        let target = -(brake_a / t.brake_i_ref).clamp(0.0, 1.0) * t.theta_brake_max;
+        let raw_target = -(brake_a / t.brake_i_ref).clamp(0.0, 1.0) * t.theta_brake_max;
+        let target = if masked { 0.0 } else { raw_target };
         let alpha = obs.dt_s / (0.08 + obs.dt_s);
         self.theta_brake += alpha * (target - self.theta_brake);
-        self.theta_brake
+        (raw_target, self.theta_brake)
     }
 
-    fn step_turn_tilt(&mut self, obs: DelayedObservation) -> f64 {
+    fn step_turn_tilt(&mut self, obs: DelayedObservation, masked: bool) -> (f64, f64) {
         let t = self.tuning;
-        let target = obs.lateral_g.abs().min(t.turn_c_max_g) * t.turn_k_deg_per_g;
+        let raw_target = obs.lateral_g.abs().min(t.turn_c_max_g) * t.turn_k_deg_per_g;
+        let target = if masked { 0.0 } else { raw_target };
         let alpha = obs.dt_s / (0.10 + obs.dt_s);
         self.theta_turn += alpha * (target - self.theta_turn);
-        self.theta_turn
+        (raw_target, self.theta_turn)
     }
-}
 
-impl RecoveryController for TrailBaselineAdapter {
-    fn step(&mut self, obs: DelayedObservation) -> f64 {
-        let (r_slow, r_transient, speed_scale) = self.update_observer(obs);
+    fn admit_optional(
+        obs: DelayedObservation,
+        feedback_a: f64,
+        optional_demand_a: f64,
+    ) -> (f64, f64, AdmissionDisposition) {
+        let clamped_fb = feedback_a.clamp(obs.i_min_a, obs.i_max_a);
+        let headroom = if optional_demand_a >= 0.0 {
+            (obs.i_max_a - clamped_fb).max(0.0)
+        } else {
+            (clamped_fb - obs.i_min_a).max(0.0)
+        };
+        if !obs.sample_valid {
+            return (
+                headroom,
+                0.0,
+                AdmissionDisposition::HardCancellation(CancellationCause::StaleMeasurement),
+            );
+        }
+        if obs.protection_active {
+            return (
+                headroom,
+                0.0,
+                AdmissionDisposition::HardCancellation(CancellationCause::ProtectionEntry),
+            );
+        }
+        if obs.stalled {
+            return (
+                headroom,
+                0.0,
+                AdmissionDisposition::HardCancellation(CancellationCause::MotorStall),
+            );
+        }
+        if optional_demand_a.abs() <= 1e-4 {
+            return (headroom, 0.0, AdmissionDisposition::FullGrant);
+        }
+        if clamped_fb.abs() > 1e-2 && optional_demand_a * clamped_fb < 0.0 {
+            return (
+                headroom,
+                0.0,
+                AdmissionDisposition::HardCancellation(CancellationCause::SignChange),
+            );
+        }
+        if headroom <= 1e-4 {
+            return (headroom, 0.0, AdmissionDisposition::HeadroomClipped);
+        }
+        let granted = optional_demand_a.clamp(-headroom, headroom);
+        let disposition = if (granted - optional_demand_a).abs() > 1e-3 {
+            AdmissionDisposition::NormalShedding
+        } else {
+            AdmissionDisposition::FullGrant
+        };
+        (headroom, granted, disposition)
+    }
 
+    fn step_optional_angles(
+        &mut self,
+        obs: DelayedObservation,
+        r_slow: f64,
+        r_transient: f64,
+        speed_scale: f64,
+        travel_meas_accel: f64,
+        hard_mask: bool,
+    ) -> OptionalAngles {
         let enable_optional = !matches!(self.ablation, Ablation::NoOptional);
         let enable_setpoint = enable_optional && !matches!(self.ablation, Ablation::NoSetpoint);
-        let enable_ff = enable_optional && !matches!(self.ablation, Ablation::NoFeedforward);
-        let enable_gains = enable_optional && !matches!(self.ablation, Ablation::NoGainSchedule);
         let enable_brake = enable_optional && !matches!(self.ablation, Ablation::NoBrakeTilt);
         let enable_turn = enable_optional && !matches!(self.ablation, Ablation::NoTurnTilt);
 
-        let theta_load = if enable_setpoint {
-            self.step_setpoint(obs.dt_s, r_slow, r_transient, obs.wheel_speed_mps.abs())
-                * speed_scale
+        let (requested_load_deg, theta_load, launch_guard) = if enable_setpoint {
+            let (raw, slewed, guard) = self.step_setpoint(
+                obs.dt_s,
+                r_slow,
+                r_transient,
+                obs.wheel_speed_mps.abs(),
+                travel_meas_accel,
+                hard_mask,
+            );
+            (
+                Some(self.held_dir * raw * speed_scale),
+                slewed * speed_scale,
+                guard,
+            )
         } else {
             self.theta_load = 0.0;
-            0.0
+            (None, 0.0, false)
         };
-        let theta_brake = if enable_brake {
-            self.step_brake_tilt(obs) * speed_scale
+        let (requested_brake_deg, theta_brake) = if enable_brake {
+            let (raw, slewed) = self.step_brake_tilt(obs, hard_mask);
+            (
+                Some(self.held_dir * raw * speed_scale),
+                slewed * speed_scale,
+            )
         } else {
             self.theta_brake = 0.0;
-            0.0
+            (None, 0.0)
         };
-        let theta_turn = if enable_turn {
-            self.step_turn_tilt(obs) * speed_scale
+        let (requested_turn_deg, theta_turn) = if enable_turn {
+            let (raw, slewed) = self.step_turn_tilt(obs, hard_mask);
+            (
+                Some(self.held_dir * raw * speed_scale),
+                slewed * speed_scale,
+            )
         } else {
             self.theta_turn = 0.0;
-            0.0
+            (None, 0.0)
         };
 
-        // Plant convention: theta'' = g*theta + a - a_demand - b*theta' (positive pitch is nose-up).
-        // Optional load/brake/turn tilt raises the nose in the travel direction (+held_dir).
-        let target_pitch_deg = self.held_dir * (theta_load + theta_brake + theta_turn);
+        let combined_slew_deg = if hard_mask {
+            0.0
+        } else {
+            self.held_dir * (theta_load + theta_brake + theta_turn)
+        };
 
-        // Gain scheduling smoothly scales P/rate/I under heavy rolling load.
+        OptionalAngles {
+            requested_load_deg,
+            requested_brake_deg,
+            requested_turn_deg,
+            combined_slew_deg,
+            launch_guard,
+        }
+    }
+}
+
+struct OptionalAngles {
+    requested_load_deg: Option<f64>,
+    requested_brake_deg: Option<f64>,
+    requested_turn_deg: Option<f64>,
+    combined_slew_deg: f64,
+    launch_guard: bool,
+}
+
+impl RecoveryController for TrailBaselineAdapter {
+    fn step_with_telemetry(&mut self, obs: DelayedObservation) -> ControlDecision {
+        let (r_slow, r_transient, speed_scale, travel_meas_accel) = self.update_observer(obs);
+        let hard_mask = obs.protection_active || !obs.sample_valid || obs.stalled;
+
+        let enable_optional = !matches!(self.ablation, Ablation::NoOptional);
+        let enable_ff = enable_optional && !matches!(self.ablation, Ablation::NoFeedforward);
+        let enable_gains = enable_optional && !matches!(self.ablation, Ablation::NoGainSchedule);
+        let angles = self.step_optional_angles(
+            obs,
+            r_slow,
+            r_transient,
+            speed_scale,
+            travel_meas_accel,
+            hard_mask,
+        );
+
         let load_ratio = ((r_slow.abs() - self.tuning.load_deadband) / 1.5).clamp(0.0, 1.0);
         let sched_alpha = obs.dt_s / (self.tuning.gain_tau_s + obs.dt_s);
         self.sched_weight += sched_alpha * (load_ratio * speed_scale - self.sched_weight);
-        let (kp, rate_gain, ki) = if enable_gains {
+        let (kp, rate_gain, ki) = if enable_gains && !hard_mask {
             (
                 BASE_KP * (1.0 + self.tuning.gain_delta_p * self.sched_weight),
                 BASE_RATE * (1.0 + self.tuning.gain_delta_r * self.sched_weight),
@@ -429,8 +628,7 @@ impl RecoveryController for TrailBaselineAdapter {
             (BASE_KP, BASE_RATE, BASE_KI)
         };
 
-        // Feedforward current from observer load and transient hit.
-        let ff_target = if enable_ff && !obs.stalled {
+        let ff_target = if enable_ff && !hard_mask {
             let amps_per_mps2 = self.mass_kg * RADIUS_M / KT_NM_PER_A;
             let raw = self.held_dir
                 * amps_per_mps2
@@ -443,23 +641,53 @@ impl RecoveryController for TrailBaselineAdapter {
         let max_ff_step = 250.0 * obs.dt_s;
         self.ff_current += (ff_target - self.ff_current).clamp(-max_ff_step, max_ff_step);
 
-        // Reference PID (P = 20, rate = 0.6, I = 0.005) on delayed nose-up pitch & gyro:
-        // nose-up error (pitch > target) demands negative (braking) current to pull the nose back down.
-        let pitch_err_deg = target_pitch_deg - obs.pitch_rad.to_degrees();
+        // Separate base feedback (zero reference) from net optional current demand so
+        // feedback always gets first claim on directional headroom.
+        let base_pitch_err_deg = -obs.pitch_rad.to_degrees();
         let rate_deg_s = -obs.rate_rad_s.to_degrees();
         let next_integral =
-            (self.integral + pitch_err_deg * ki).clamp(-INTEGRAL_LIMIT, INTEGRAL_LIMIT);
-        let feedback_a =
-            (kp * pitch_err_deg + rate_gain * rate_deg_s + next_integral) * TORQUE_SCALE;
-        let command_a = (feedback_a + self.ff_current).clamp(obs.i_min_a, obs.i_max_a);
+            (self.integral + base_pitch_err_deg * ki).clamp(-INTEGRAL_LIMIT, INTEGRAL_LIMIT);
+        let feedback_raw_a =
+            (kp * base_pitch_err_deg + rate_gain * rate_deg_s + next_integral) * TORQUE_SCALE;
+        let fb_alpha = 1.0 - (-std::f64::consts::TAU * FEEDBACK_EMA_CUTOFF_HZ * obs.dt_s).exp();
+        self.feedback_filtered_a += fb_alpha * (feedback_raw_a - self.feedback_filtered_a);
 
-        // Anti-windup: freeze integral when saturated in the error direction.
-        let saturated_same_sign = (command_a >= obs.i_max_a - 1e-4 && pitch_err_deg > 0.0)
-            || (command_a <= obs.i_min_a + 1e-4 && pitch_err_deg < 0.0);
+        let optional_angle_current_a = kp * angles.combined_slew_deg * TORQUE_SCALE;
+        let net_optional_demand_a = if enable_optional {
+            optional_angle_current_a + self.ff_current
+        } else {
+            0.0
+        };
+        let (headroom_a, granted_optional_a, disposition) =
+            Self::admit_optional(obs, self.feedback_filtered_a, net_optional_demand_a);
+        let command_a =
+            (self.feedback_filtered_a + granted_optional_a).clamp(obs.i_min_a, obs.i_max_a);
+
+        let total_err_deg = angles.combined_slew_deg - obs.pitch_rad.to_degrees();
+        let saturated_same_sign = (command_a >= obs.i_max_a - 1e-4 && total_err_deg > 0.0)
+            || (command_a <= obs.i_min_a + 1e-4 && total_err_deg < 0.0);
         if !saturated_same_sign {
             self.integral = next_integral;
         }
-        command_a
+
+        ControlDecision {
+            command_a,
+            telemetry: ControllerTelemetry {
+                base_reference_deg: 0.0,
+                requested_load_deg: angles.requested_load_deg,
+                requested_brake_deg: angles.requested_brake_deg,
+                requested_turn_deg: angles.requested_turn_deg,
+                combined_slew_angle_deg: Some(angles.combined_slew_deg),
+                feedback_raw_a: Some(feedback_raw_a),
+                feedback_filtered_a: Some(self.feedback_filtered_a),
+                net_optional_demand_a: Some(net_optional_demand_a),
+                directional_headroom_a: Some(headroom_a),
+                granted_optional_a: Some(granted_optional_a),
+                observer_residual_mps2: Some(r_slow),
+                launch_guard_active: Some(angles.launch_guard),
+                disposition,
+            },
+        }
     }
 }
 
@@ -489,7 +717,7 @@ impl KeelRideAdapter {
 }
 
 impl RecoveryController for KeelRideAdapter {
-    fn step(&mut self, obs: DelayedObservation) -> f64 {
+    fn step_with_telemetry(&mut self, obs: DelayedObservation) -> ControlDecision {
         // Plant uses nose-up positive pitch (theta'' = g*theta + a - a_demand - b*theta');
         // Keel Ride uses nose-down positive pitch with forward-positive speed and current.
         #[expect(
@@ -508,11 +736,19 @@ impl RecoveryController for KeelRideAdapter {
             reason = "Bounds operates in f32 firmware precision"
         )]
         let Ok(bounds) = Bounds::parse(obs.i_min_a as f32, obs.i_max_a as f32) else {
-            return 0.0;
+            return ControlDecision {
+                command_a: 0.0,
+                telemetry: ControllerTelemetry::unobserved(0.0),
+            };
         };
-        self.ride
+        let command_a = self
+            .ride
             .update(sample, Acceleration::ZERO, bounds)
-            .map_or(0.0, |c| f64::from(c.as_amps()))
+            .map_or(0.0, |c| f64::from(c.as_amps()));
+        ControlDecision {
+            command_a,
+            telemetry: ControllerTelemetry::unobserved(0.0),
+        }
     }
 }
 
@@ -629,13 +865,16 @@ impl KeelRollingAdapter {
 }
 
 impl RecoveryController for KeelRollingAdapter {
-    fn step(&mut self, obs: DelayedObservation) -> f64 {
+    fn step_with_telemetry(&mut self, obs: DelayedObservation) -> ControlDecision {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "Bounds uses f32 firmware precision"
         )]
         let Ok(bounds) = Bounds::parse(obs.i_min_a as f32, obs.i_max_a as f32) else {
-            return 0.0;
+            return ControlDecision {
+                command_a: 0.0,
+                telemetry: ControllerTelemetry::unobserved(0.0),
+            };
         };
         self.ensure_engaged(obs, bounds);
         #[expect(
@@ -663,9 +902,13 @@ impl RecoveryController for KeelRollingAdapter {
             pads: Pads::Both,
             protection: Protection::Available(bounds),
         };
-        match self.rolling.tick(frame, self.now, Ratio::FULL) {
+        let command_a = match self.rolling.tick(frame, self.now, Ratio::FULL) {
             Decision::Request(current) => f64::from(current.as_amps()),
             _ => 0.0,
+        };
+        ControlDecision {
+            command_a,
+            telemetry: ControllerTelemetry::unobserved(0.0),
         }
     }
 }
