@@ -20,12 +20,18 @@ impl FloatOutBoyLedMode {
     /// Return whether internal/status LEDs are enabled in this mode.
     #[must_use]
     pub const fn uses_internal_leds(self) -> bool {
-        matches!(self, Self::Internal | Self::Both)
+        match self {
+            Self::Internal | Self::Both => true,
+            Self::Off | Self::External => false,
+        }
     }
 
     /// Return whether external LCM LEDs are enabled in this mode.
     #[must_use]
     pub const fn uses_external_leds(self) -> bool {
-        matches!(self, Self::External | Self::Both)
+        match self {
+            Self::External | Self::Both => true,
+            Self::Off | Self::Internal => false,
+        }
     }
 }

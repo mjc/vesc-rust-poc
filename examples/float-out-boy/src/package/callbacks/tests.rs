@@ -67,6 +67,29 @@ fn app_data_callback_logs_exact_truncated_header_lengths_before_dispatch() {
 }
 
 #[test]
+fn recorder_responses_and_reserved_debug_are_rejected_without_state_access() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(sample_all_data_payloads());
+    let mut context = TestCallbackContext::new(&mut state);
+
+    for command in [
+        FloatOutBoyAppDataCommand::DataRecordHeader,
+        FloatOutBoyAppDataCommand::DataRecordData,
+        FloatOutBoyAppDataCommand::LcmDebug,
+    ] {
+        let packet = [FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, command.id()];
+        let (handled, reply) = context.with_reply(|context, reply| {
+            super::dispatch_app_data(context, &firmware.telemetry(), reply, &packet, &mut || {
+                SystemInstant::from_ticks(0)
+            })
+        });
+        assert!(!handled, "{command:?}");
+        assert_eq!(reply.as_bytes(), None, "{command:?}");
+        assert_eq!(context.state_phase_count(), 0, "{command:?}");
+    }
+}
+
+#[test]
 fn handler_rejects_empty_and_sends_valid_packets() {
     let app_data = SystemInstant::from_ticks(0);
     let mut sent = Vec::new();

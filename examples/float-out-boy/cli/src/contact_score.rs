@@ -4,10 +4,13 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::num::NonZeroU64;
+use std::path::PathBuf;
 
 use float_out_boy_protocol::trail_contact::ContactRegime;
 use serde::Serialize;
+
+use crate::FobError;
 
 const EXPECTED_CSV_HEADER: &str = "host_elapsed_ms,device_time_us,interval_sample_count,reset_generation,regime_latest,valid_latest,flags_latest,flags_latched,normal_load_g_latest,obstacle_memory_latest,traction_coupling_min,runaway_spin_max,obstacle_contact_max,admittance_excess_max_mps2,slip_med_max_mps2,kinematics_aid_trust_latest,apparent_mass_ratio_latest,unloaded_spin_episodes,airborne_episodes,obstacle_episodes_total,obstacle_episodes_ge_80ms,obstacle_max_episode_ms,unloaded_spin_max_episode_ms";
 const EXPECTED_COLUMN_COUNT: usize = 23;
@@ -15,7 +18,7 @@ const CONTROL_RATE_HZ: f64 = 500.0;
 const CRUISE_MIN_ACTIVE_S: f64 = 600.0;
 const CRUISE_MAX_OBSTACLE_BRIEF_PER_10M: f64 = 1.0;
 const TEN_MINUTES_S: f64 = 600.0;
-const DEFAULT_RECALL_MIN_REPS: u64 = 5;
+const DEFAULT_RECALL_MIN_REPS: NonZeroU64 = NonZeroU64::MIN.saturating_add(4);
 
 /// Episode class targeted by `--recall <spin|air|obstacle>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -39,21 +42,89 @@ impl RecallClass {
     }
 }
 
-/// Parsed CLI options for `vescpkg-fob contact-score`.
+/// Output format selected for `vescpkg-fob contact-score`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScoreOutputFormat {
+    /// Emit a human-readable summary report.
+    #[default]
+    Human,
+    /// Emit machine-readable JSON [`ContactScoreReport`] to stdout.
+    Json,
+}
+
+/// Configuration for `--cruise-gate`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CruiseGateConfig {
+    /// Waive the `600.0 s` minimum active duration requirement.
+    pub allow_short: bool,
+}
+
+/// Configuration for `--recall <spin|air|obstacle>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecallGateConfig {
+    /// Episode class targeted by the recall gate.
+    pub class: RecallClass,
+    /// Minimum episode count required to pass (default `5`).
+    pub min_reps: NonZeroU64,
+}
+
+/// Validated CLI options for `vescpkg-fob contact-score`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScoreOptions {
+    input_paths: Vec<PathBuf>,
+    cruise_gate: Option<CruiseGateConfig>,
+    recall: Option<RecallGateConfig>,
+    output: ScoreOutputFormat,
+}
+
+impl ScoreOptions {
+    /// Construct validated scoring options from a non-empty list of input CSV paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FobError::InvalidInput`] when `input_paths` is empty.
+    pub fn try_new(
+        input_paths: Vec<PathBuf>,
+        cruise_gate: Option<CruiseGateConfig>,
+        recall: Option<RecallGateConfig>,
+        output: ScoreOutputFormat,
+    ) -> Result<Self, FobError> {
+        if input_paths.is_empty() {
+            return Err(FobError::invalid_input(
+                "at least one CSV input path is required",
+            ));
+        }
+        Ok(Self {
+            input_paths,
+            cruise_gate,
+            recall,
+            output,
+        })
+    }
+
     /// Input CSV file paths captured by `fob-contact-log`.
-    pub input_paths: Vec<String>,
-    /// Enforce Phase 2 cruise false-positive gate.
-    pub cruise_gate: bool,
-    /// Waive the 600.0 s minimum active duration on `--cruise-gate`.
-    pub allow_short: bool,
-    /// Enforce minimum episode recall count for a specific episode class.
-    pub recall: Option<RecallClass>,
-    /// Minimum episode count required by `--recall` (default `5`).
-    pub min_reps: u64,
-    /// Emit machine-readable JSON report to stdout.
-    pub json_output: bool,
+    #[must_use]
+    pub fn input_paths(&self) -> &[PathBuf] {
+        &self.input_paths
+    }
+
+    /// Cruise false-positive gate configuration, when enabled.
+    #[must_use]
+    pub const fn cruise_gate(&self) -> Option<CruiseGateConfig> {
+        self.cruise_gate
+    }
+
+    /// Recall gate configuration, when enabled.
+    #[must_use]
+    pub const fn recall(&self) -> Option<RecallGateConfig> {
+        self.recall
+    }
+
+    /// Selected output format.
+    #[must_use]
+    pub const fn output(&self) -> ScoreOutputFormat {
+        self.output
+    }
 }
 
 /// Aggregated metrics for one contiguous `reset_generation` segment inside a CSV file.
@@ -268,28 +339,39 @@ impl SegmentAccumulator {
 /// # Errors
 ///
 /// Returns an error when CLI flags, input CSV files, or requested cruise/recall gates fail.
-pub fn run_fob_contact_score(args: &[String]) -> Result<(), String> {
+pub fn run_fob_contact_score(args: &[String]) -> Result<(), FobError> {
     let opts = parse_args(args)?;
-    let mut sources = Vec::with_capacity(opts.input_paths.len());
-    for path in &opts.input_paths {
-        let text = fs::read_to_string(Path::new(path))
-            .map_err(|err| format!("failed to read `{path}`: {err}"))?;
-        sources.push((path.clone(), text));
+    let mut sources = Vec::with_capacity(opts.input_paths().len());
+    for path in opts.input_paths() {
+        let text = fs::read_to_string(path)
+            .map_err(|err| FobError::io(format!("failed to read `{}`", path.display()), err))?;
+        sources.push((path.to_string_lossy().into_owned(), text));
     }
     let report = score_csv_sources(&sources, &opts)?;
-    if opts.json_output {
-        let json = serde_json::to_string_pretty(&report)
-            .map_err(|err| format!("failed to encode score JSON: {err}"))?;
-        println!("{json}");
-    } else {
-        print!("{}", format_human_report(&report));
+    match opts.output() {
+        ScoreOutputFormat::Json => {
+            let json = serde_json::to_string_pretty(&report)
+                .map_err(|err| FobError::json("failed to encode score JSON", err))?;
+            println!("{json}");
+        }
+        ScoreOutputFormat::Human => {
+            print!("{}", format_human_report(&report));
+        }
     }
     if let Some(gate) = &report.gate
         && !gate.passed
     {
-        return Err(gate.failures.join("; "));
+        return Err(FobError::GateFailed(gate.failures.clone()));
     }
     Ok(())
+}
+
+fn parse_min_reps(raw: &str) -> Result<NonZeroU64, FobError> {
+    let count = raw
+        .parse::<u64>()
+        .map_err(|err| FobError::parse_int(format!("invalid --min-reps `{raw}`"), err))?;
+    NonZeroU64::new(count)
+        .ok_or_else(|| FobError::invalid_input("--min-reps must be greater than zero"))
 }
 
 /// Parse CLI arguments for `fob-contact-score`.
@@ -297,13 +379,13 @@ pub fn run_fob_contact_score(args: &[String]) -> Result<(), String> {
 /// # Errors
 ///
 /// Returns an error on missing paths, invalid flag values, or unknown flags.
-pub fn parse_args(args: &[String]) -> Result<ScoreOptions, String> {
+pub fn parse_args(args: &[String]) -> Result<ScoreOptions, FobError> {
     let mut input_paths = Vec::new();
     let mut cruise_gate = false;
     let mut allow_short = false;
     let mut recall: Option<RecallClass> = None;
-    let mut min_reps = DEFAULT_RECALL_MIN_REPS;
-    let mut json_output = false;
+    let mut min_reps: Option<NonZeroU64> = None;
+    let mut output = ScoreOutputFormat::Human;
 
     let mut i = 0;
     while i < args.len() {
@@ -313,56 +395,64 @@ pub fn parse_args(args: &[String]) -> Result<ScoreOptions, String> {
         } else if arg == "--allow-short" {
             allow_short = true;
         } else if arg == "--json" {
-            json_output = true;
+            output = ScoreOutputFormat::Json;
         } else if arg == "--recall" {
             i += 1;
-            let val = args.get(i).ok_or("--recall requires <spin|air|obstacle>")?;
+            let val = args
+                .get(i)
+                .ok_or_else(|| FobError::invalid_input("--recall requires <spin|air|obstacle>"))?;
             recall = Some(parse_recall_class(val)?);
         } else if let Some(val) = arg.strip_prefix("--recall=") {
             recall = Some(parse_recall_class(val)?);
         } else if arg == "--min-reps" {
             i += 1;
-            let val = args.get(i).ok_or("--min-reps requires an integer")?;
-            min_reps = val
-                .parse::<u64>()
-                .map_err(|err| format!("invalid --min-reps `{val}`: {err}"))?;
+            let val = args
+                .get(i)
+                .ok_or_else(|| FobError::invalid_input("--min-reps requires an integer"))?;
+            min_reps = Some(parse_min_reps(val)?);
         } else if let Some(val) = arg.strip_prefix("--min-reps=") {
-            min_reps = val
-                .parse::<u64>()
-                .map_err(|err| format!("invalid --min-reps `{val}`: {err}"))?;
+            min_reps = Some(parse_min_reps(val)?);
         } else if arg.starts_with('-') {
-            return Err(format!("unknown flag `{arg}`"));
+            return Err(FobError::invalid_input(format!("unknown flag `{arg}`")));
         } else {
-            input_paths.push(arg.to_owned());
+            input_paths.push(PathBuf::from(arg));
         }
         i += 1;
     }
 
     if input_paths.is_empty() {
-        return Err(
-            "usage: vescpkg-fob contact-score <CSV>... [--cruise-gate] [--allow-short] [--recall <spin|air|obstacle>] [--min-reps <N>] [--json]"
-                .to_owned(),
-        );
+        return Err(FobError::invalid_input(
+            "usage: vescpkg-fob contact-score <CSV>... [--cruise-gate] [--allow-short] [--recall <spin|air|obstacle>] [--min-reps <N>] [--json]",
+        ));
+    }
+    if allow_short && !cruise_gate {
+        return Err(FobError::invalid_input(
+            "--allow-short requires --cruise-gate",
+        ));
+    }
+    if min_reps.is_some() && recall.is_none() {
+        return Err(FobError::invalid_input("--min-reps requires --recall"));
     }
 
-    Ok(ScoreOptions {
+    ScoreOptions::try_new(
         input_paths,
-        cruise_gate,
-        allow_short,
-        recall,
-        min_reps,
-        json_output,
-    })
+        cruise_gate.then_some(CruiseGateConfig { allow_short }),
+        recall.map(|class| RecallGateConfig {
+            class,
+            min_reps: min_reps.unwrap_or(DEFAULT_RECALL_MIN_REPS),
+        }),
+        output,
+    )
 }
 
-fn parse_recall_class(raw: &str) -> Result<RecallClass, String> {
+fn parse_recall_class(raw: &str) -> Result<RecallClass, FobError> {
     match raw {
         "spin" => Ok(RecallClass::Spin),
         "air" => Ok(RecallClass::Air),
         "obstacle" => Ok(RecallClass::Obstacle),
-        other => Err(format!(
+        other => Err(FobError::invalid_input(format!(
             "invalid --recall class `{other}` (expected spin, air, or obstacle)"
-        )),
+        ))),
     }
 }
 
@@ -374,9 +464,11 @@ fn parse_recall_class(raw: &str) -> Result<RecallClass, String> {
 pub fn score_csv_sources(
     sources: &[(String, String)],
     opts: &ScoreOptions,
-) -> Result<ContactScoreReport, String> {
+) -> Result<ContactScoreReport, FobError> {
     if sources.is_empty() {
-        return Err("at least one CSV source is required".to_owned());
+        return Err(FobError::invalid_input(
+            "at least one CSV source is required",
+        ));
     }
 
     let mut files = Vec::with_capacity(sources.len());
@@ -466,17 +558,17 @@ fn evaluate_gates(
     report: &ContactScoreReport,
     opts: &ScoreOptions,
 ) -> Option<ContactScoreGateResult> {
-    if !opts.cruise_gate && opts.recall.is_none() {
+    if opts.cruise_gate.is_none() && opts.recall.is_none() {
         return None;
     }
     let mut failures = Vec::new();
-    if opts.cruise_gate {
-        if !opts.allow_short && report.active_s < CRUISE_MIN_ACTIVE_S {
+    if let Some(cruise) = opts.cruise_gate {
+        if !cruise.allow_short && report.active_s < CRUISE_MIN_ACTIVE_S {
             failures.push(format!(
                 "cruise gate: active_s {:.2}s < required {CRUISE_MIN_ACTIVE_S:.1}s",
                 report.active_s
             ));
-        } else if opts.allow_short && report.active_s <= 0.0 {
+        } else if cruise.allow_short && report.active_s <= 0.0 {
             failures.push(format!(
                 "cruise gate: active_s {:.2}s must be > 0.0s",
                 report.active_s
@@ -510,18 +602,18 @@ fn evaluate_gates(
         }
     }
 
-    if let Some(target) = opts.recall {
-        let observed = match target {
+    if let Some(recall) = opts.recall {
+        let observed = match recall.class {
             RecallClass::Spin => report.unloaded_spin_episodes,
             RecallClass::Air => report.airborne_episodes,
             RecallClass::Obstacle => report.obstacle_episodes_total,
         };
-        if observed < opts.min_reps {
+        if observed < recall.min_reps.get() {
             failures.push(format!(
                 "recall gate ({}): {} episodes < required {}",
-                target.as_str(),
+                recall.class.as_str(),
                 observed,
-                opts.min_reps
+                recall.min_reps
             ));
         }
     }
@@ -537,7 +629,7 @@ fn parse_file_segments(
     label: &str,
     text: &str,
     out: &mut Vec<ContactScoreSegment>,
-) -> Result<(), String> {
+) -> Result<(), FobError> {
     let mut saw_header = false;
     let mut row_count = 0_usize;
     let mut segment_index = 0_usize;
@@ -551,9 +643,9 @@ fn parse_file_segments(
         }
         if !saw_header {
             if line != EXPECTED_CSV_HEADER {
-                return Err(format!(
+                return Err(FobError::invalid_input(format!(
                     "{label}:{line_no}: invalid CSV header (expected `{EXPECTED_CSV_HEADER}`, got `{line}`)"
-                ));
+                )));
             }
             saw_header = true;
             continue;
@@ -589,10 +681,14 @@ fn parse_file_segments(
     }
 
     if !saw_header {
-        return Err(format!("{label}: missing CSV header"));
+        return Err(FobError::invalid_input(format!(
+            "{label}: missing CSV header"
+        )));
     }
     if row_count == 0 {
-        return Err(format!("{label}: CSV contains no sample rows"));
+        return Err(FobError::invalid_input(format!(
+            "{label}: CSV contains no sample rows"
+        )));
     }
     if let Some(finished) = current {
         out.push(finished.finish());
@@ -600,13 +696,13 @@ fn parse_file_segments(
     Ok(())
 }
 
-fn parse_csv_row(label: &str, line_no: usize, line: &str) -> Result<ParsedRow, String> {
+fn parse_csv_row(label: &str, line_no: usize, line: &str) -> Result<ParsedRow, FobError> {
     let cols: Vec<&str> = line.split(',').collect();
     if cols.len() != EXPECTED_COLUMN_COUNT {
-        return Err(format!(
+        return Err(FobError::invalid_input(format!(
             "{label}:{line_no}: expected {EXPECTED_COLUMN_COUNT} columns, got {}",
             cols.len()
-        ));
+        )));
     }
 
     let _host_elapsed_ms = parse_u64(cols[0], label, line_no, "host_elapsed_ms")?;
@@ -615,15 +711,15 @@ fn parse_csv_row(label: &str, line_no: usize, line: &str) -> Result<ParsedRow, S
     let reset_generation = parse_u16(cols[3], label, line_no, "reset_generation")?;
     let regime_id = parse_u8(cols[4], label, line_no, "regime_latest")?;
     if ContactRegime::from_wire_id(regime_id).is_none() {
-        return Err(format!(
+        return Err(FobError::invalid_input(format!(
             "{label}:{line_no}: invalid regime_latest `{regime_id}`"
-        ));
+        )));
     }
     let valid_raw = cols[5].trim();
     if valid_raw != "0" && valid_raw != "1" {
-        return Err(format!(
+        return Err(FobError::invalid_input(format!(
             "{label}:{line_no}: invalid valid_latest `{valid_raw}` (expected 0 or 1)"
-        ));
+        )));
     }
     let _flags_latest = parse_u16_hex_or_dec(cols[6], label, line_no, "flags_latest")?;
     let flags_latched = parse_u16_hex_or_dec(cols[7], label, line_no, "flags_latched")?;
@@ -667,48 +763,57 @@ fn parse_csv_row(label: &str, line_no: usize, line: &str) -> Result<ParsedRow, S
     })
 }
 
-fn parse_u64(raw: &str, label: &str, line_no: usize, col: &str) -> Result<u64, String> {
-    raw.trim()
-        .parse::<u64>()
-        .map_err(|err| format!("{label}:{line_no}: invalid {col} `{raw}`: {err}"))
+fn parse_u64(raw: &str, label: &str, line_no: usize, col: &str) -> Result<u64, FobError> {
+    raw.trim().parse::<u64>().map_err(|err| {
+        FobError::parse_int(format!("{label}:{line_no}: invalid {col} `{raw}`"), err)
+    })
 }
 
-fn parse_u16(raw: &str, label: &str, line_no: usize, col: &str) -> Result<u16, String> {
-    raw.trim()
-        .parse::<u16>()
-        .map_err(|err| format!("{label}:{line_no}: invalid {col} `{raw}`: {err}"))
+fn parse_u16(raw: &str, label: &str, line_no: usize, col: &str) -> Result<u16, FobError> {
+    raw.trim().parse::<u16>().map_err(|err| {
+        FobError::parse_int(format!("{label}:{line_no}: invalid {col} `{raw}`"), err)
+    })
 }
 
-fn parse_u8(raw: &str, label: &str, line_no: usize, col: &str) -> Result<u8, String> {
-    raw.trim()
-        .parse::<u8>()
-        .map_err(|err| format!("{label}:{line_no}: invalid {col} `{raw}`: {err}"))
+fn parse_u8(raw: &str, label: &str, line_no: usize, col: &str) -> Result<u8, FobError> {
+    raw.trim().parse::<u8>().map_err(|err| {
+        FobError::parse_int(format!("{label}:{line_no}: invalid {col} `{raw}`"), err)
+    })
 }
 
-fn parse_u16_hex_or_dec(raw: &str, label: &str, line_no: usize, col: &str) -> Result<u16, String> {
+fn parse_u16_hex_or_dec(
+    raw: &str,
+    label: &str,
+    line_no: usize,
+    col: &str,
+) -> Result<u16, FobError> {
     let trimmed = raw.trim();
     if let Some(hex) = trimmed
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
     {
-        u16::from_str_radix(hex, 16)
-            .map_err(|err| format!("{label}:{line_no}: invalid hex {col} `{raw}`: {err}"))
+        u16::from_str_radix(hex, 16).map_err(|err| {
+            FobError::parse_int(format!("{label}:{line_no}: invalid hex {col} `{raw}`"), err)
+        })
     } else {
-        trimmed
-            .parse::<u16>()
-            .map_err(|err| format!("{label}:{line_no}: invalid {col} `{raw}`: {err}"))
+        trimmed.parse::<u16>().map_err(|err| {
+            FobError::parse_int(format!("{label}:{line_no}: invalid {col} `{raw}`"), err)
+        })
     }
 }
 
-fn parse_f64_or_nan(raw: &str, label: &str, line_no: usize, col: &str) -> Result<f64, String> {
+fn parse_f64_or_nan(raw: &str, label: &str, line_no: usize, col: &str) -> Result<f64, FobError> {
     let trimmed = raw.trim();
-    let val = trimmed
-        .parse::<f64>()
-        .map_err(|err| format!("{label}:{line_no}: invalid float {col} `{raw}`: {err}"))?;
+    let val = trimmed.parse::<f64>().map_err(|err| {
+        FobError::parse_float(
+            format!("{label}:{line_no}: invalid float {col} `{raw}`"),
+            err,
+        )
+    })?;
     if val.is_infinite() {
-        return Err(format!(
+        return Err(FobError::invalid_input(format!(
             "{label}:{line_no}: non-finite infinity in {col} `{raw}`"
-        ));
+        )));
     }
     Ok(val)
 }
@@ -795,10 +900,13 @@ fn format_human_report(report: &ContactScoreReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        EXPECTED_CSV_HEADER, RecallClass, ScoreOptions, parse_args, run_fob_contact_score,
-        score_csv_sources,
+        CruiseGateConfig, EXPECTED_CSV_HEADER, RecallClass, RecallGateConfig, ScoreOptions,
+        ScoreOutputFormat, parse_args, run_fob_contact_score, score_csv_sources,
     };
+    use std::error::Error as _;
     use std::fs;
+    use std::num::NonZeroU64;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[allow(clippy::too_many_arguments)]
@@ -839,14 +947,13 @@ mod tests {
     }
 
     fn default_opts() -> ScoreOptions {
-        ScoreOptions {
-            input_paths: vec!["a.csv".to_owned()],
-            cruise_gate: false,
-            allow_short: false,
-            recall: None,
-            min_reps: 5,
-            json_output: false,
-        }
+        ScoreOptions::try_new(
+            vec![PathBuf::from("a.csv")],
+            None,
+            None,
+            ScoreOutputFormat::Human,
+        )
+        .expect("valid default opts")
     }
 
     #[test]
@@ -869,8 +976,13 @@ mod tests {
             100, 400_000, 200, 5, 0x0001, "0.75", "0.30", "0.10", "2.00", "NaN", 0, 2, 1, 1, 96, 0,
         )]);
 
-        let mut opts = default_opts();
-        opts.input_paths = vec!["a.csv".to_owned(), "b.csv".to_owned()];
+        let opts = ScoreOptions::try_new(
+            vec![PathBuf::from("a.csv"), PathBuf::from("b.csv")],
+            None,
+            None,
+            ScoreOutputFormat::Human,
+        )
+        .expect("valid opts");
         let report = score_csv_sources(
             &[("a.csv".to_owned(), csv_a), ("b.csv".to_owned(), csv_b)],
             &opts,
@@ -943,7 +1055,7 @@ mod tests {
             ),
         ]);
         let mut opts = default_opts();
-        opts.cruise_gate = true;
+        opts.cruise_gate = Some(CruiseGateConfig { allow_short: false });
         let pass = score_csv_sources(&[("cruise.csv".to_owned(), pass_csv.clone())], &opts)
             .expect("score");
         assert!(pass.gate.as_ref().expect("gate").passed);
@@ -956,13 +1068,13 @@ mod tests {
             score_csv_sources(&[("short.csv".to_owned(), short_clean_csv.clone())], &opts)
                 .expect("score");
         assert!(!short_fail.gate.as_ref().expect("gate").passed);
-        opts.allow_short = true;
+        opts.cruise_gate = Some(CruiseGateConfig { allow_short: true });
         let short_pass =
             score_csv_sources(&[("short.csv".to_owned(), short_clean_csv)], &opts).expect("score");
         assert!(short_pass.gate.as_ref().expect("gate").passed);
 
         // Brief obstacle rate > 1.0/10m fails (2 brief episodes in 600.0 s => 2.0/10m).
-        opts.allow_short = false;
+        opts.cruise_gate = Some(CruiseGateConfig { allow_short: false });
         let high_rate_csv = make_csv(&[
             make_row(
                 100, 100_000, 50_000, 1, 0, "0.90", "0.10", "0.10", "0.50", "NaN", 0, 0, 2, 0, 30,
@@ -989,7 +1101,7 @@ mod tests {
         assert!(!rate_fail.gate.as_ref().expect("gate").passed);
 
         // ge_80ms > 0 fails even with --allow-short.
-        opts.allow_short = true;
+        opts.cruise_gate = Some(CruiseGateConfig { allow_short: true });
         let ge80_csv = make_csv(&[make_row(
             100, 100_000, 50_000, 1, 0, "0.90", "0.10", "0.80", "0.50", "NaN", 0, 0, 1, 1, 90, 0,
         )]);
@@ -1020,26 +1132,40 @@ mod tests {
         )]);
 
         let mut opts = default_opts();
-        opts.recall = Some(RecallClass::Spin);
+        opts.recall = Some(RecallGateConfig {
+            class: RecallClass::Spin,
+            min_reps: NonZeroU64::new(5).expect("non-zero"),
+        });
         let spin_default =
             score_csv_sources(&[("r.csv".to_owned(), csv.clone())], &opts).expect("score");
         assert!(spin_default.gate.as_ref().expect("gate").passed);
 
-        opts.recall = Some(RecallClass::Air);
+        opts.recall = Some(RecallGateConfig {
+            class: RecallClass::Air,
+            min_reps: NonZeroU64::new(5).expect("non-zero"),
+        });
         let air_default =
             score_csv_sources(&[("r.csv".to_owned(), csv.clone())], &opts).expect("score");
         assert!(!air_default.gate.as_ref().expect("gate").passed);
-        opts.min_reps = 3;
+        opts.recall = Some(RecallGateConfig {
+            class: RecallClass::Air,
+            min_reps: NonZeroU64::new(3).expect("non-zero"),
+        });
         let air_three =
             score_csv_sources(&[("r.csv".to_owned(), csv.clone())], &opts).expect("score");
         assert!(air_three.gate.as_ref().expect("gate").passed);
 
-        opts.recall = Some(RecallClass::Obstacle);
-        opts.min_reps = 2;
+        opts.recall = Some(RecallGateConfig {
+            class: RecallClass::Obstacle,
+            min_reps: NonZeroU64::new(2).expect("non-zero"),
+        });
         let obs_two =
             score_csv_sources(&[("r.csv".to_owned(), csv.clone())], &opts).expect("score");
         assert!(obs_two.gate.as_ref().expect("gate").passed);
-        opts.min_reps = 3;
+        opts.recall = Some(RecallGateConfig {
+            class: RecallClass::Obstacle,
+            min_reps: NonZeroU64::new(3).expect("non-zero"),
+        });
         let obs_three = score_csv_sources(&[("r.csv".to_owned(), csv)], &opts).expect("score");
         assert!(!obs_three.gate.as_ref().expect("gate").passed);
     }
@@ -1058,12 +1184,22 @@ mod tests {
             "--json".to_owned(),
         ])
         .expect("parse args");
-        assert_eq!(parsed.input_paths, vec!["one.csv", "two.csv"]);
-        assert!(parsed.cruise_gate);
-        assert!(parsed.allow_short);
-        assert_eq!(parsed.recall, Some(RecallClass::Obstacle));
-        assert_eq!(parsed.min_reps, 7);
-        assert!(parsed.json_output);
+        assert_eq!(
+            parsed.input_paths(),
+            &[PathBuf::from("one.csv"), PathBuf::from("two.csv")]
+        );
+        assert_eq!(
+            parsed.cruise_gate(),
+            Some(CruiseGateConfig { allow_short: true })
+        );
+        assert_eq!(
+            parsed.recall(),
+            Some(RecallGateConfig {
+                class: RecallClass::Obstacle,
+                min_reps: NonZeroU64::new(7).expect("non-zero"),
+            })
+        );
+        assert_eq!(parsed.output(), ScoreOutputFormat::Json);
 
         assert!(parse_args(&[]).is_err());
         assert!(parse_args(&["a.csv".to_owned(), "--unknown".to_owned()]).is_err());
@@ -1072,6 +1208,20 @@ mod tests {
                 "a.csv".to_owned(),
                 "--recall".to_owned(),
                 "bogus".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(parse_args(&["a.csv".to_owned(), "--allow-short".to_owned()]).is_err());
+        assert!(
+            parse_args(&["a.csv".to_owned(), "--min-reps".to_owned(), "3".to_owned()]).is_err()
+        );
+        assert!(
+            parse_args(&[
+                "a.csv".to_owned(),
+                "--recall".to_owned(),
+                "spin".to_owned(),
+                "--min-reps".to_owned(),
+                "0".to_owned()
             ])
             .is_err()
         );
@@ -1094,10 +1244,10 @@ mod tests {
     fn rejects_malformed_csv_and_runs_from_disk() {
         let opts = default_opts();
         assert!(score_csv_sources(&[("empty.csv".to_owned(), String::new())], &opts).is_err());
-        assert!(score_csv_sources(&[("hdr_only.csv".to_owned(), make_csv(&[]))], &opts,).is_err());
+        assert!(score_csv_sources(&[("hdr_only.csv".to_owned(), make_csv(&[]))], &opts).is_err());
         assert!(
             score_csv_sources(
-                &[("bad_hdr.csv".to_owned(), "wrong,header\n1,2\n".to_owned(),)],
+                &[("bad_hdr.csv".to_owned(), "wrong,header\n1,2\n".to_owned())],
                 &opts,
             )
             .is_err()
@@ -1112,32 +1262,35 @@ mod tests {
             )
             .is_err()
         );
+        let bad_float_err = score_csv_sources(
+            &[(
+                "bad_float.csv".to_owned(),
+                make_csv(&[make_row(
+                    100,
+                    100_000,
+                    500,
+                    1,
+                    0,
+                    "not_a_float",
+                    "0.0",
+                    "0.0",
+                    "0.0",
+                    "NaN",
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                )]),
+            )],
+            &opts,
+        )
+        .expect_err("bad float should fail");
         assert!(
-            score_csv_sources(
-                &[(
-                    "bad_float.csv".to_owned(),
-                    make_csv(&[make_row(
-                        100,
-                        100_000,
-                        500,
-                        1,
-                        0,
-                        "not_a_float",
-                        "0.0",
-                        "0.0",
-                        "0.0",
-                        "NaN",
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                    )]),
-                )],
-                &opts,
-            )
-            .is_err()
+            bad_float_err
+                .source()
+                .is_some_and(<dyn std::error::Error>::is::<std::num::ParseFloatError>)
         );
 
         let nanos = SystemTime::now()

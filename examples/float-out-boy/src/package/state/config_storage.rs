@@ -209,6 +209,22 @@ pub(in crate::package) fn store_persisted_config(
     stored
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReconfigureMode {
+    LedEffectsOnly,
+    WithLedHardware,
+}
+
+impl ReconfigureMode {
+    fn for_config_change(previous: &FloatOutBoyConfigImage, next: &FloatOutBoyConfigImage) -> Self {
+        if previous.hardware_led_config_bytes() == next.hardware_led_config_bytes() {
+            Self::LedEffectsOnly
+        } else {
+            Self::WithLedHardware
+        }
+    }
+}
+
 impl FloatOutBoyPackageState {
     pub(in crate::package) fn acknowledge_command_config_write(&mut self, now: SystemInstant) {
         self.alert_beeper(FloatOutBoyBeeperAlert::Short(1));
@@ -335,30 +351,28 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(super) fn replace_active_config(&mut self, config: &FloatOutBoyConfigImage) {
-        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
-            != config.hardware_led_config_bytes();
+        let mode = ReconfigureMode::for_config_change(&self.serialized_config, config);
         self.serialized_config = *config;
-        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.reconfigure_with_mode(mode);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn reconfigure_active_config(&mut self) {
-        self.reconfigure_active_config_with_led_hardware(false);
+        self.reconfigure_with_mode(ReconfigureMode::LedEffectsOnly);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn reconfigure_tune_config(&mut self) {
-        self.reconfigure_active_config_with_led_hardware(false);
+        self.reconfigure_with_mode(ReconfigureMode::LedEffectsOnly);
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
-    fn reconfigure_active_config_with_led_hardware(&mut self, hardware_leds_changed: bool) {
+    fn reconfigure_with_mode(&mut self, mode: ReconfigureMode) {
         self.refresh_balance_filter_config();
         self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
-        if hardware_leds_changed {
-            self.refresh_led_config_runtime_state();
-        } else {
-            super::config_runtime::refresh_led_effects(self);
+        match mode {
+            ReconfigureMode::WithLedHardware => self.refresh_led_config_runtime_state(),
+            ReconfigureMode::LedEffectsOnly => super::config_runtime::refresh_led_effects(self),
         }
         self.refresh_config_runtime_state();
     }
@@ -383,10 +397,9 @@ impl FloatOutBoyPackageState {
         loaded: &FloatOutBoyPersistedConfig,
         now: SystemInstant,
     ) {
-        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
-            != loaded.value().hardware_led_config_bytes();
+        let mode = ReconfigureMode::for_config_change(&self.serialized_config, loaded.value());
         self.apply_persisted_config(loaded);
-        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.reconfigure_with_mode(mode);
         self.refresh_idle_epoch(now);
     }
 
@@ -403,16 +416,9 @@ impl FloatOutBoyPackageState {
         &self,
         config: &[u8],
     ) -> Option<FloatOutBoyConfigImage> {
-        let mut config = FloatOutBoyConfigImage::from_serialized(config)?;
-        let ride_state = self.all_data_payloads.ride_state();
-        if !matches!(ride_state.mode(), FloatOutBoyMode::Normal) {
-            return None;
-        }
-        if ride_state.run_state() == FloatOutBoyRunState::Running {
-            config.editor().keep_enabled_while_running();
-        }
-        config.editor().clear_meta_is_default();
-        Some(config)
+        let mut candidate = FloatOutBoyConfigImage::defaults();
+        self.prepare_custom_config_into(config, &mut candidate)
+            .then_some(candidate)
     }
 
     #[cfg(test)]
@@ -421,33 +427,45 @@ impl FloatOutBoyPackageState {
         config: &FloatOutBoyConfigImage,
         now: SystemInstant,
     ) {
-        let hardware_leds_changed = self.serialized_config.hardware_led_config_bytes()
-            != config.hardware_led_config_bytes();
+        let mode = ReconfigureMode::for_config_change(&self.serialized_config, config);
         self.serialized_config = *config;
-        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.reconfigure_with_mode(mode);
         self.refresh_idle_epoch(now);
     }
 
-    #[cfg_attr(target_arch = "arm", inline(never))]
-    fn stage_custom_config_bytes(&mut self, bytes: &[u8]) -> Option<bool> {
+    fn prepare_custom_config_into(
+        &self,
+        bytes: &[u8],
+        candidate: &mut FloatOutBoyConfigImage,
+    ) -> bool {
         let ride_state = self.all_data_payloads.ride_state();
-        if !matches!(ride_state.mode(), FloatOutBoyMode::Normal) {
-            return None;
+        match ride_state.mode() {
+            FloatOutBoyMode::Normal => {}
+            FloatOutBoyMode::HandTest | FloatOutBoyMode::Flywheel => return false,
         }
-        let raw = <&[u8; crate::config::FLOAT_OUT_BOY_CONFIG_LEN]>::try_from(bytes).ok()?;
-        let mut candidate = FloatOutBoyConfigImage::defaults();
+        let Ok(raw) = <&[u8; FLOAT_OUT_BOY_CONFIG_LEN]>::try_from(bytes) else {
+            return false;
+        };
         candidate.copy_from_bytes(raw);
         if !candidate.has_valid_startup_signature_and_semantics() {
-            return None;
+            return false;
         }
         if ride_state.run_state() == FloatOutBoyRunState::Running {
             candidate.editor().keep_enabled_while_running();
         }
         candidate.editor().clear_meta_is_default();
-        let changed = self.serialized_config.hardware_led_config_bytes()
-            != candidate.hardware_led_config_bytes();
+        true
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    fn stage_custom_config_bytes(&mut self, bytes: &[u8]) -> Option<ReconfigureMode> {
+        let mut candidate = FloatOutBoyConfigImage::defaults();
+        if !self.prepare_custom_config_into(bytes, &mut candidate) {
+            return None;
+        }
+        let mode = ReconfigureMode::for_config_change(&self.serialized_config, &candidate);
         self.serialized_config = candidate;
-        Some(changed)
+        Some(mode)
     }
 
     pub(in crate::package) fn apply_custom_config(
@@ -455,10 +473,10 @@ impl FloatOutBoyPackageState {
         bytes: &[u8],
         now: SystemInstant,
     ) -> bool {
-        let Some(hardware_leds_changed) = self.stage_custom_config_bytes(bytes) else {
+        let Some(mode) = self.stage_custom_config_bytes(bytes) else {
             return false;
         };
-        self.reconfigure_active_config_with_led_hardware(hardware_leds_changed);
+        self.reconfigure_with_mode(mode);
         self.refresh_idle_epoch(now);
         true
     }
@@ -487,10 +505,7 @@ impl FloatOutBoyPackageState {
     ) {
         self.apply_persisted_config(loaded);
         self.initialize_time_epochs(now);
-        self.refresh_balance_filter_config();
-        self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
-        super::config_runtime::refresh_led_effects(self);
-        self.refresh_config_runtime_state();
+        self.reconfigure_with_mode(ReconfigureMode::LedEffectsOnly);
     }
 
     pub(in crate::package) fn finish_startup_configure(&mut self, migration: FirmwareImuMigration) {
@@ -511,10 +526,7 @@ impl FloatOutBoyPackageState {
 
     #[cfg(test)]
     pub(in crate::package) fn configure_loaded_config_on_main_thread(&mut self) {
-        self.refresh_balance_filter_config();
-        self.reconfigure_main_loop_filters(self.frequency_trackers.main.filter_frequency());
-        super::config_runtime::refresh_led_effects(self);
-        self.refresh_config_runtime_state();
+        self.reconfigure_with_mode(ReconfigureMode::LedEffectsOnly);
         let migration =
             vescpkg_rs::test_support::with_firmware_effects(migrate_legacy_firmware_imu_settings);
         self.finish_startup_configure(migration);

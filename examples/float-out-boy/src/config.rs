@@ -63,11 +63,21 @@ pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_LOOP_TIME_US: u32 = 2_000;
 pub(crate) const FLOAT_OUT_BOY_MAIN_THREAD_PERIOD: VescSeconds =
     VescSeconds::from_seconds(1.0 / 500.0);
 
+const TUNE_DEFAULT_BYTE_RANGES: &[core::ops::RangeInclusive<usize>] = &[
+    4..=17,
+    24..=27,
+    87..=94,
+    97..=98,
+    108..=117,
+    119..=134,
+    143..=179,
+    248..=248,
+];
+
 fn is_tune_default_byte(index: usize) -> bool {
-    matches!(
-        index,
-        4..=17 | 24..=27 | 87..=94 | 97..=98 | 108..=117 | 119..=134 | 143..=179 | 248
-    )
+    TUNE_DEFAULT_BYTE_RANGES
+        .iter()
+        .any(|range| range.contains(&index))
 }
 
 fn wire_speed_kph(value: WireByte) -> Speed {
@@ -225,6 +235,7 @@ impl FloatOutBoyConfigImage {
     fn has_valid_semantics(&self) -> bool {
         let balance = self.balance();
         let haptic = self.haptic();
+        let bms = self.bms();
         (0.01..=4.0).contains(&balance.atr_filter_time_constant().as_seconds())
             && Self::INPUT_TILT_DEADBAND_FIELD
                 .read(self.inner())
@@ -240,6 +251,16 @@ impl FloatOutBoyConfigImage {
             && haptic.duty_frequency().as_hertz() > 0.0
             && haptic.error_frequency().as_hertz() > 0.0
             && haptic.vibrate_frequency().as_hertz() > 0.0
+            && (!bms.enabled()
+                || BmsThresholds::try_new(
+                    bms.cell_low_voltage(),
+                    bms.cell_high_voltage(),
+                    bms.cell_balance_voltage(),
+                    bms.cell_low_temperature(),
+                    bms.cell_high_temperature(),
+                    bms.bms_high_temperature(),
+                )
+                .is_ok())
     }
 
     pub(crate) fn copy_from_bytes(&mut self, bytes: &[u8; FLOAT_OUT_BOY_CONFIG_LEN]) {
@@ -340,13 +361,13 @@ fn decode_led_config(
     let bytes = <&[u8; 67]>::try_from(bytes.get(180..247)?).ok()?;
     let mut cursor = LedConfigReader::new(bytes);
     let leds = FloatOutBoyLedsConfig {
-        on: cursor.boolean(),
-        headlights_on: cursor.boolean(),
+        on: cursor.boolean()?,
+        headlights_on: cursor.boolean()?,
         headlights_transition: cursor.enum_value()?,
         direction_transition: cursor.enum_value()?,
         lifted: crate::leds::FloatOutBoyLiftedLedsConfig {
-            lights_off: cursor.boolean(),
-            status_on_front: cursor.boolean(),
+            lights_off: cursor.boolean()?,
+            status_on_front: cursor.boolean()?,
         },
         front: decode_led_bar(&mut cursor)?,
         rear: decode_led_bar(&mut cursor)?,
@@ -355,7 +376,7 @@ fn decode_led_config(
         status: FloatOutBoyStatusBarConfig {
             brightness_headlights_off: cursor.scaled_ratio()?,
             brightness_headlights_on: cursor.scaled_ratio()?,
-            show_sensors_while_running: cursor.boolean(),
+            show_sensors_while_running: cursor.boolean()?,
             duty_threshold: cursor.scaled_ratio()?,
             red_bar_percentage: cursor.scaled_ratio()?,
             idle_timeout: cursor.be_u16(),
@@ -399,8 +420,12 @@ impl<'a> LedConfigReader<'a> {
         value
     }
 
-    fn boolean(&mut self) -> bool {
-        self.byte() != 0
+    fn boolean(&mut self) -> Option<bool> {
+        match self.byte() {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
     }
 
     fn enum_value<T>(&mut self) -> Option<T>
@@ -425,19 +450,22 @@ impl<'a> LedConfigReader<'a> {
 }
 
 fn validate_led_fields(mut cursor: LedConfigReader<'_>) -> Option<()> {
-    cursor.skip(2);
+    cursor.boolean()?;
+    cursor.boolean()?;
     for _ in 0..2 {
         cursor.enum_value::<FloatOutBoyLedTransition>()?;
     }
-    cursor.skip(2);
+    cursor.boolean()?;
+    cursor.boolean()?;
     for _ in 0..4 {
         decode_led_bar(&mut cursor)?;
     }
-    for trailing_skip in [1, 2] {
-        cursor.scaled_ratio()?;
-        cursor.scaled_ratio()?;
-        cursor.skip(trailing_skip);
-    }
+    cursor.scaled_ratio()?;
+    cursor.scaled_ratio()?;
+    cursor.boolean()?;
+    cursor.scaled_ratio()?;
+    cursor.scaled_ratio()?;
+    cursor.skip(2);
     decode_led_bar(&mut cursor)?;
     cursor.enum_value::<FloatOutBoyLedMode>()?;
     cursor.enum_value::<FloatOutBoyLedPin>()?;
@@ -464,7 +492,7 @@ fn decode_led_strip(cursor: &mut LedConfigReader<'_>) -> Option<FloatOutBoyLedSt
         order: cursor.enum_value()?,
         count: cursor.byte(),
         color_order: cursor.enum_value()?,
-        reverse: cursor.boolean(),
+        reverse: cursor.boolean()?,
     })
 }
 

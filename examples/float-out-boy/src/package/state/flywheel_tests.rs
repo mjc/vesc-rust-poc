@@ -1096,3 +1096,20 @@ fn headlights_konami_only_toggles_in_ready_state() {
         "headlights Konami must toggle headlights in Ready"
     );
 }
+
+#[test]
+fn uncalibrated_flywheel_attitude_preserves_raw_angles_until_calibrated() {
+    let state = FloatOutBoyPackageState::new(ready_at(
+        Angle::from_degrees(15.0),
+        Angle::from_degrees(7.0),
+    ));
+
+    assert_eq!(
+        state.flywheel_attitude(
+            FloatOutBoyMode::Flywheel,
+            Angle::from_degrees(15.0),
+            Angle::from_degrees(7.0),
+        ),
+        (Angle::from_degrees(15.0), Angle::from_degrees(7.0)),
+    );
+}

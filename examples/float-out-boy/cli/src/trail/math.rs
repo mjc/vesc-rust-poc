@@ -137,17 +137,6 @@ impl KinematicsAidedOrientation {
         Self(orientation)
     }
 
-    /// Wrap an orientation produced immediately after a verified kinematics-aided update.
-    #[cfg(test)]
-    #[expect(
-        dead_code,
-        reason = "Retained as the test-only constructor used by firmware Trail unit tests."
-    )]
-    #[must_use]
-    pub(crate) const fn from_active_aided(orientation: ImuOrientation) -> Self {
-        Self(orientation)
-    }
-
     /// Return the underlying [`ImuOrientation`].
     #[must_use]
     pub const fn as_imu_orientation(self) -> ImuOrientation {

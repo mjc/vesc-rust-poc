@@ -4,6 +4,7 @@ use super::realtime::{
     write_counted_item_ids,
 };
 use super::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand};
+use crate::leds::FloatOutBoyLedMode;
 use vescpkg_rs::SYSTEM_TICK_RATE_HZ;
 use vescpkg_rs::VescMessage;
 
@@ -82,10 +83,12 @@ pub fn encode_float_out_boy_info_response(
     gnss_capable: bool,
 ) -> FloatOutBoyInfoResponse {
     let version = request_payload.first().copied().unwrap_or(1);
+    let hardware_led_mode =
+        FloatOutBoyLedMode::try_from(hardware_led_mode).unwrap_or(FloatOutBoyLedMode::Off);
     let mut packet = FloatOutBoyPacket::new();
     if version == 1 {
-        let legacy_led_type = if hardware_led_mode & 0x2 == 0 {
-            hardware_led_mode
+        let legacy_led_type = if hardware_led_mode.id() & 0x2 == 0 {
+            hardware_led_mode.id()
         } else {
             3
         };
@@ -109,7 +112,7 @@ pub fn encode_float_out_boy_info_response(
     // Upstream derives capabilities from data-recorder, LED config, and GNSS at
     // `third_party/float-out-boy/src/main.c:2462-2478`. Bit 0 is the LED
     // surface, bit 1 is the external LCM surface, and bit 2 is GNSS availability.
-    let external_leds_operational = hardware_led_mode & 0x2 != 0;
+    let external_leds_operational = hardware_led_mode.id() & 0x2 != 0;
     let mut capabilities = u32::from(internal_leds_operational || external_leds_operational)
         | (u32::from(external_leds_operational) << 1)
         | (u32::from(gnss_capable) << 2);

@@ -360,10 +360,16 @@ impl FloatOutBoyRealtimeDataHeader {
     #[must_use]
     pub const fn data_mask_compat(self) -> u8 {
         flag_if(
-            matches!(self.ride_state.run_state(), RunState::Running),
+            match self.ride_state.run_state() {
+                RunState::Running => true,
+                RunState::Disabled | RunState::Startup | RunState::Ready => false,
+            },
             0x1,
         ) | flag_if(
-            matches!(self.ride_state.charging(), ChargingState::Charging),
+            match self.ride_state.charging() {
+                ChargingState::Charging => true,
+                ChargingState::NotCharging => false,
+            },
             0x2,
         ) | 0x4
     }

@@ -63,9 +63,24 @@ pub(super) struct Torques {
     pub(super) integral: MotorTorque,
 }
 
-#[inline]
-const fn selected_scale(positive: bool, accel: PidScale, brake: PidScale) -> PidScale {
-    if positive { accel } else { brake }
+impl PidState {
+    #[inline]
+    const fn angle_scale(self, error: Angle) -> PidScale {
+        if error.is_positive() {
+            self.kp_accel_scale
+        } else {
+            self.kp_brake_scale
+        }
+    }
+
+    #[inline]
+    const fn rate_scale(self, rate_damping: MotorTorque) -> PidScale {
+        if rate_damping.is_positive() {
+            self.kp2_accel_scale
+        } else {
+            self.kp2_brake_scale
+        }
+    }
 }
 
 impl LoopState {
@@ -76,7 +91,7 @@ impl LoopState {
         config: &LoopConfig,
         input: &LoopInput,
         elapsed: vescpkg_rs::VescSeconds,
-        alpha_1hz: f32,
+        alpha_1hz: super::EmaAlpha,
     ) -> (Torques, Self) {
         let error = input.setpoint - input.balance_pitch;
         let increment = (error * config.ki).scaled_by(PidScale::new(720.0 * elapsed.as_seconds()));
@@ -93,21 +108,13 @@ impl LoopState {
         };
         // pid.c applies this sample's smoothed scales to this sample's torque.
         let updated = self.with_updated_pid_state(config, input.motor_erpm, integral, alpha_1hz);
-        let angle_scale = selected_scale(
-            error.is_positive(),
-            updated.pid.kp_accel_scale,
-            updated.pid.kp_brake_scale,
-        );
+        let angle_scale = updated.pid.angle_scale(error);
         let angle_proportional = REFLOAT_COMPAT_TORQUE_CONSTANT
             .torque_from_motor_current(error * config.kp.scaled_by(angle_scale));
 
         let rate_damping = REFLOAT_COMPAT_TORQUE_CONSTANT
             .torque_from_motor_current(input.pitch_rate * -config.kp2);
-        let rate_scale = selected_scale(
-            rate_damping.is_positive(),
-            updated.pid.kp2_accel_scale,
-            updated.pid.kp2_brake_scale,
-        );
+        let rate_scale = updated.pid.rate_scale(rate_damping);
         let rate_damping = rate_damping.scaled_by(rate_scale.value());
 
         let torques = Torques {
@@ -126,7 +133,7 @@ impl LoopState {
         config: &LoopConfig,
         motor_erpm: ElectricalSpeed,
         integral: MotorTorque,
-        alpha: f32,
+        alpha: super::EmaAlpha,
     ) -> Self {
         let unity = PidScale::new(1.0);
         let erpm = motor_erpm.rpm();
@@ -138,6 +145,7 @@ impl LoopState {
             } else {
                 ((unity, unity), (config.kp_brake, config.kp2_brake))
             };
+        let alpha = alpha.as_ratio();
         Self {
             pid: PidState {
                 integral_torque: integral,

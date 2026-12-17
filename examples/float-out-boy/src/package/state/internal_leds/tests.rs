@@ -36,7 +36,7 @@ fn detached_led_tick_preserves_live_status_and_applies_concurrent_config_and_con
 
     let mut tick: FloatOutBoyInternalLedTick =
         state.prepare_internal_led_tick(SystemInstant::from_ticks(3_000));
-    assert!(state.internal_leds.is_none());
+    assert!(!state.has_internal_led_runtime_for_test());
     assert!(state.internal_leds_operational());
     state.update_internal_led_config(&updated_config);
     state.start_internal_led_confirmation(SystemInstant::from_ticks(3_000));
@@ -202,13 +202,41 @@ fn failed_refresh_teardown_retains_confirmation_for_retry() {
     tick.run_with_teardown(&firmware.telemetry(), 0.3, |_| false, |_| {});
     state.finish_internal_led_tick(tick);
 
-    assert!(state.internal_led_refresh_pending);
+    assert!(state.internal_led_refresh_pending_for_test());
     state.start_internal_led_confirmation(SystemInstant::from_ticks(11_100));
     assert_eq!(
         state
-            .internal_led_confirmation_pending
+            .pending_internal_led_confirmation_for_test()
             .map(|timestamp| timestamp.since_wrap().as_vesc_seconds().as_seconds()),
         Some(1.11)
+    );
+}
+
+#[test]
+fn failed_refresh_keeps_the_newer_confirmation_queued_during_teardown() {
+    let firmware = FirmwareTest::new();
+    let mut state = FloatOutBoyPackageState::new(FloatOutBoyAllDataPayloads::default());
+    let hardware = FloatOutBoyHardwareLedsConfig {
+        mode: FloatOutBoyLedMode::Internal,
+        front: strip_of(FloatOutBoyLedStripOrder::First, 1),
+        ..Default::default()
+    };
+    state.configure_internal_leds(hardware, FloatOutBoyLedsConfig::default());
+    state.request_internal_led_refresh();
+    let original = SystemInstant::from_ticks(3_000);
+    state.start_internal_led_confirmation(original);
+    let mut tick = state.prepare_internal_led_tick(original);
+    let newer = SystemInstant::from_ticks(11_001);
+    state.start_internal_led_confirmation(newer);
+    state.request_internal_led_refresh();
+    tick.run_with_teardown(&firmware.telemetry(), 1.100_1, |_| false, |_| {});
+    state.finish_internal_led_tick(tick);
+
+    assert!(state.has_internal_led_runtime_for_test());
+    assert!(state.internal_led_refresh_pending_for_test());
+    assert_eq!(
+        state.pending_internal_led_confirmation_for_test(),
+        Some(newer)
     );
 }
 
@@ -308,10 +336,10 @@ fn confirmation_cooldown_uses_single_wrapping_tick_gate_across_boundaries_and_ro
     state.start_internal_led_confirmation(pre_wrap);
     let mut tick = state.prepare_internal_led_tick(pre_wrap);
     state.start_internal_led_confirmation(SystemInstant::from_ticks(5_999));
-    assert!(state.internal_led_confirmation_pending.is_none());
+    assert!(state.pending_internal_led_confirmation_for_test().is_none());
     state.start_internal_led_confirmation(SystemInstant::from_ticks(6_000));
     assert_eq!(
-        state.internal_led_confirmation_pending,
+        state.pending_internal_led_confirmation_for_test(),
         Some(SystemInstant::from_ticks(6_000))
     );
     tick.run(&firmware.telemetry(), 0.6, |_| {});
@@ -351,7 +379,7 @@ fn failed_refresh_retry_expires_stale_confirmation_cooldown_across_long_gaps() {
     let mut expired_retry = state.prepare_internal_led_tick(SystemInstant::from_ticks(11_001));
     expired_retry.run_with_teardown(&firmware.telemetry(), 1.100_1, |_| false, |_| {});
     state.finish_internal_led_tick(expired_retry);
-    assert!(state.internal_led_confirmation_pending.is_none());
+    assert!(state.pending_internal_led_confirmation_for_test().is_none());
 
     let mut late_retry = state.prepare_internal_led_tick(SystemInstant::from_ticks(2_160_002_800));
     late_retry.run_with_teardown(&firmware.telemetry(), 216_000.28, |_| false, |_| {});
@@ -359,5 +387,8 @@ fn failed_refresh_retry_expires_stale_confirmation_cooldown_across_long_gaps() {
 
     let sixty_hours = SystemInstant::from_ticks(2_160_003_000);
     state.start_internal_led_confirmation(sixty_hours);
-    assert_eq!(state.internal_led_confirmation_pending, Some(sixty_hours));
+    assert_eq!(
+        state.pending_internal_led_confirmation_for_test(),
+        Some(sixty_hours)
+    );
 }

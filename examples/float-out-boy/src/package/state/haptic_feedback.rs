@@ -128,10 +128,12 @@ fn feedback_type(
     config: FloatOutBoyHapticConfig<'_>,
     input: HapticFeedbackInput,
 ) -> Option<HapticFeedbackType> {
-    if input.run_state != FloatOutBoyRunState::Running
-        || matches!(input.mode, FloatOutBoyMode::HandTest)
-    {
+    if input.run_state != FloatOutBoyRunState::Running {
         return None;
+    }
+    match input.mode {
+        FloatOutBoyMode::HandTest => return None,
+        FloatOutBoyMode::Normal | FloatOutBoyMode::Flywheel => {}
     }
     if input.fatal_error {
         return Some(HapticFeedbackType::ErrorFatal);
@@ -151,7 +153,9 @@ fn feedback_type(
         FloatOutBoySetpointAdjustment::PushbackLowVoltage
         | FloatOutBoySetpointAdjustment::PushbackHighVoltage
         | FloatOutBoySetpointAdjustment::PushbackError => Some(HapticFeedbackType::ErrorVoltage),
-        _ => None,
+        FloatOutBoySetpointAdjustment::None
+        | FloatOutBoySetpointAdjustment::Centering
+        | FloatOutBoySetpointAdjustment::ReverseStop => None,
     };
     pushback.or_else(|| {
         let threshold = config.current_threshold();

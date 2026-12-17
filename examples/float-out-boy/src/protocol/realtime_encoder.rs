@@ -69,16 +69,15 @@ pub fn encode_float_out_boy_get_realtime_data_response_with_remote(
     }
 
     packet.extend(&compat_state_and_switch_bytes(payloads));
-    let (slot1, slot2) = if matches!(ride_state.charging(), FloatOutBoyChargingState::Charging) {
-        (
+    let (slot1, slot2) = match ride_state.charging() {
+        FloatOutBoyChargingState::Charging => (
             payloads.charging_current().current().as_amps(),
             payloads.charging_voltage().voltage().as_volts(),
-        )
-    } else {
-        (
+        ),
+        FloatOutBoyChargingState::NotCharging => (
             payloads.booster_torque().as_newton_meters(),
             payloads.directional_motor_current().current().as_amps(),
-        )
+        ),
     };
     for value in [
         footpad.left_voltage().as_volts(),
@@ -114,7 +113,10 @@ pub fn encode_float_out_boy_realtime_data_response_with_runtime(
     let mut packet = FloatOutBoyPacket::new();
     let ride_state = payloads.ride_state();
     let running = ride_state.run_state() == FloatOutBoyRunState::Running;
-    let charging = matches!(ride_state.charging(), FloatOutBoyChargingState::Charging);
+    let charging = match ride_state.charging() {
+        FloatOutBoyChargingState::Charging => true,
+        FloatOutBoyChargingState::NotCharging => false,
+    };
 
     // Upstream `cmd_realtime_data` writes the realtime packet in
     // `third_party/float-out-boy/src/main.c:1904-1960`; QML consumes it at `ui.qml.in:853-925`.

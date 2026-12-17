@@ -1,19 +1,13 @@
 use crate::leds::{
-    FloatOutBoyHardwareLedsConfig, FloatOutBoyLedPin, FloatOutBoyLedRenderer,
-    FloatOutBoyLedTravelDirection, FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
+    FloatOutBoyHardwareLedsConfig, FloatOutBoyLedRenderer, FloatOutBoyLedTravelDirection,
+    FloatOutBoyLedUpdate, FloatOutBoyLedsConfig,
 };
 use vescpkg_rs::{MotorTelemetry, SystemInstant, TickDuration};
 
 use super::FloatOutBoyPackageState;
 
 mod driver;
-#[cfg_attr(
-    target_arch = "arm",
-    expect(
-        unsafe_code,
-        reason = "the ARM-only adapter owns the source-mapped STM32 timer, DMA, and pad MMIO boundary"
-    )
-)]
+#[cfg(not(target_arch = "arm"))]
 mod hardware;
 
 use driver::FloatOutBoyInternalLedDriver;
@@ -48,25 +42,20 @@ pub(super) type RuntimeAllocation = InlineAllocation<FloatOutBoyInternalLedRunti
 #[derive(Clone, Copy)]
 enum LedRefresh {
     Unchanged,
-    Replace(Option<(FloatOutBoyHardwareLedsConfig, FloatOutBoyLedsConfig)>),
+    Replace {
+        configuration: Option<(FloatOutBoyHardwareLedsConfig, FloatOutBoyLedsConfig)>,
+        confirmation: Option<SystemInstant>,
+    },
+    Retry(Option<SystemInstant>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ConfirmationCooldown {
+enum ConfirmationCooldown {
     Ready,
     Active(SystemInstant),
 }
 
 impl ConfirmationCooldown {
-    fn from_pending(pending: Option<SystemInstant>, now: SystemInstant) -> Self {
-        let mut cooldown = match pending {
-            None => Self::Ready,
-            Some(timestamp) => Self::Active(timestamp),
-        };
-        cooldown.expire(now);
-        cooldown
-    }
-
     fn can_trigger(self, now: SystemInstant) -> bool {
         match self {
             Self::Ready => true,
@@ -102,75 +91,110 @@ impl FloatOutBoyInternalLedRuntime {
     }
 }
 
+#[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
+pub(super) struct InternalLedRuntime {
+    // Keep the DMA owner and config storage out of the lifecycle transitions.
+    runtime: Option<RuntimeAllocation>,
+    pending_config: Option<FloatOutBoyLedsConfig>,
+    phase: LedPhase,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum LedPhase {
+    #[default]
+    Idle,
+    PendingRefresh(Option<SystemInstant>),
+    InFlightTick {
+        status: DriverStatus,
+        requests: TickRequests,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriverStatus {
+    Offline,
+    Operational,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TickRequests {
+    Unchanged(ConfirmationCooldown),
+    Confirm(SystemInstant),
+    Refresh(Option<SystemInstant>),
+}
+
+impl TickRequests {
+    fn confirmation(self) -> Option<SystemInstant> {
+        match self {
+            Self::Unchanged(_) => None,
+            Self::Confirm(timestamp) => Some(timestamp),
+            Self::Refresh(pending) => pending,
+        }
+    }
+
+    fn request_confirmation(&mut self, now: SystemInstant) {
+        let cooldown = match self {
+            Self::Unchanged(cooldown) => *cooldown,
+            Self::Confirm(timestamp) => ConfirmationCooldown::Active(*timestamp),
+            Self::Refresh(pending) => {
+                queue_confirmation(pending, now);
+                return;
+            }
+        };
+        if cooldown.can_trigger(now) {
+            *self = Self::Confirm(now);
+        }
+    }
+}
+
+fn queue_confirmation(pending: &mut Option<SystemInstant>, now: SystemInstant) {
+    if pending.is_none_or(|timestamp| ConfirmationCooldown::Active(timestamp).can_trigger(now)) {
+        *pending = Some(now);
+    }
+}
+
 impl FloatOutBoyPackageState {
-    fn internal_leds_ref(&self) -> Option<&FloatOutBoyInternalLedRuntime> {
-        self.internal_leds.as_deref()
-    }
-
-    fn internal_leds_mut(&mut self) -> Option<&mut FloatOutBoyInternalLedRuntime> {
-        self.internal_leds.as_deref_mut()
-    }
-
     pub(super) fn request_internal_led_refresh(&mut self) {
-        self.internal_led_refresh_pending = true;
-        self.reset_internal_led_confirmation_cooldown_for_refresh();
-    }
-
-    fn reset_internal_led_confirmation_cooldown_for_refresh(&mut self) {
-        self.internal_led_confirmation_cooldown = Some(
-            self.internal_led_confirmation_pending
-                .map_or(ConfirmationCooldown::Ready, |timestamp| {
-                    ConfirmationCooldown::Active(timestamp)
-                }),
-        );
+        match &mut self.internal_leds.phase {
+            phase @ LedPhase::Idle => *phase = LedPhase::PendingRefresh(None),
+            LedPhase::PendingRefresh(_) => {}
+            LedPhase::InFlightTick { requests, .. } => {
+                *requests = TickRequests::Refresh(requests.confirmation());
+            }
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn apply_pending_internal_led_refresh(&mut self) {
-        if !core::mem::take(&mut self.internal_led_refresh_pending) {
+        let LedPhase::PendingRefresh(confirmation) = self.internal_leds.phase else {
             return;
-        }
+        };
         if !self.destroy_internal_leds() {
-            self.internal_led_refresh_pending = true;
             return;
         }
+        self.internal_leds.phase = LedPhase::Idle;
         if let Some((hardware, config)) = self.effective_led_config() {
             self.refresh_internal_leds_from_config(hardware, config);
         }
-        if let Some(timestamp) = self.internal_led_confirmation_pending.take() {
+        if let Some(timestamp) = confirmation {
             self.start_internal_led_confirmation(timestamp);
         }
     }
 
     pub(crate) fn start_internal_led_confirmation(&mut self, system_time_ticks: SystemInstant) {
-        if self.internal_led_refresh_pending {
-            let cooldown_elapsed = self
-                .internal_led_confirmation_cooldown
-                .is_none_or(|cooldown| cooldown.can_trigger(system_time_ticks));
-            if cooldown_elapsed {
-                self.internal_led_confirmation_pending = Some(system_time_ticks);
-                self.internal_led_confirmation_cooldown =
-                    Some(ConfirmationCooldown::Active(system_time_ticks));
-            }
-            return;
-        }
-        if self.internal_led_tick.is_some() {
-            match &mut self.internal_led_confirmation_cooldown {
-                Some(cooldown) => {
-                    if cooldown.can_trigger(system_time_ticks) {
-                        self.internal_led_confirmation_pending = Some(system_time_ticks);
-                        *cooldown = ConfirmationCooldown::Active(system_time_ticks);
-                    }
-                }
-                None => {
-                    self.internal_led_confirmation_pending
-                        .get_or_insert(system_time_ticks);
+        match &mut self.internal_leds.phase {
+            LedPhase::Idle => {
+                if let Some(runtime) = self.internal_leds.runtime.as_deref_mut() {
+                    runtime.start_confirmation(system_time_ticks);
                 }
             }
-            return;
-        }
-        if let Some(runtime) = self.internal_leds_mut() {
-            runtime.start_confirmation(system_time_ticks);
+            LedPhase::PendingRefresh(pending) => {
+                queue_confirmation(pending, system_time_ticks);
+            }
+            LedPhase::InFlightTick { requests, .. } => {
+                requests.request_confirmation(system_time_ticks);
+            }
         }
     }
 
@@ -182,8 +206,7 @@ impl FloatOutBoyPackageState {
         hardware: FloatOutBoyHardwareLedsConfig,
         config: FloatOutBoyLedsConfig,
     ) {
-        self.internal_leds = configure_runtime(hardware, config);
-        self.internal_led_tick = None;
+        self.internal_leds.runtime = configure_runtime(hardware, config);
     }
 
     #[cfg(test)]
@@ -201,131 +224,182 @@ impl FloatOutBoyPackageState {
         &mut self,
         system_time_ticks: SystemInstant,
     ) -> FloatOutBoyInternalLedTick {
-        if let Some(runtime) = self.internal_leds_mut() {
-            runtime.confirmation_cooldown.expire(system_time_ticks);
-        }
-        let refresh = if core::mem::take(&mut self.internal_led_refresh_pending) {
-            LedRefresh::Replace(self.effective_led_config())
-        } else {
-            LedRefresh::Unchanged
-        };
-        let runtime = self.internal_leds.take();
-        let runtime_operational = runtime
+        let mut runtime = self.internal_leds.runtime.take();
+        let status = if runtime
             .as_deref()
-            .is_some_and(|runtime| runtime.driver.is_operational());
-        self.internal_led_tick = Some(runtime_operational);
-        let mut confirmation = self.internal_led_confirmation_pending.take();
-        self.internal_led_confirmation_cooldown = if let LedRefresh::Replace(_) = refresh {
-            let cooldown = ConfirmationCooldown::from_pending(confirmation, system_time_ticks);
-            if cooldown == ConfirmationCooldown::Ready {
-                confirmation = None;
-            }
-            Some(cooldown)
+            .is_some_and(|runtime| runtime.driver.is_operational())
+        {
+            DriverStatus::Operational
         } else {
-            runtime
-                .as_deref()
-                .map(|runtime| runtime.confirmation_cooldown)
+            DriverStatus::Offline
+        };
+        let (refresh, cooldown) = match self.internal_leds.phase {
+            LedPhase::PendingRefresh(pending) => {
+                let confirmation = pending.filter(|&timestamp| {
+                    !ConfirmationCooldown::Active(timestamp).can_trigger(system_time_ticks)
+                });
+                let cooldown =
+                    confirmation.map_or(ConfirmationCooldown::Ready, ConfirmationCooldown::Active);
+                (
+                    LedRefresh::Replace {
+                        configuration: self.effective_led_config(),
+                        confirmation,
+                    },
+                    cooldown,
+                )
+            }
+            LedPhase::Idle | LedPhase::InFlightTick { .. } => {
+                let cooldown =
+                    runtime
+                        .as_deref_mut()
+                        .map_or(ConfirmationCooldown::Ready, |runtime| {
+                            runtime.confirmation_cooldown.expire(system_time_ticks);
+                            runtime.confirmation_cooldown
+                        });
+                (LedRefresh::Unchanged, cooldown)
+            }
+        };
+        self.internal_leds.phase = LedPhase::InFlightTick {
+            status,
+            requests: TickRequests::Unchanged(cooldown),
         };
         let (motor_saturation, battery_saturation) = self.current_saturations();
         FloatOutBoyInternalLedTick {
             runtime,
             refresh,
-            confirmation,
-            prepared_at: system_time_ticks,
             ride_state: self.all_data_payloads.ride_state(),
             footpad: self.all_data_payloads.footpad().state(),
             pitch: self.all_data_payloads.pitch(),
             duty_cycle: self.all_data_payloads.duty_cycle().ratio().as_ratio(),
             motor_saturation,
             battery_saturation,
-            retry_refresh: false,
             #[cfg(test)]
             drop_probe: None,
         }
     }
 
     pub(crate) fn finish_internal_led_tick(&mut self, mut tick: FloatOutBoyInternalLedTick) {
-        let prepared_at = tick.prepared_at;
-        self.internal_leds = tick.runtime.take();
-        self.internal_led_tick = None;
-        self.internal_led_confirmation_cooldown = None;
-        if let Some(config) = self.internal_led_config_pending.take()
-            && let Some(runtime) = self.internal_leds_mut()
+        self.internal_leds.runtime = tick.runtime.take();
+        if let Some(config) = self.internal_leds.pending_config.take()
+            && let Some(runtime) = self.internal_leds.runtime.as_deref_mut()
         {
             runtime.config = config;
         }
-        self.internal_led_refresh_pending |= tick.retry_refresh;
-        if tick.retry_refresh
-            && let Some(confirmation) = tick.confirmation.take()
-        {
-            self.internal_led_confirmation_pending
-                .get_or_insert(confirmation);
+        let LedPhase::InFlightTick { requests, .. } = self.internal_leds.phase else {
+            return;
+        };
+        self.internal_leds.phase = LedPhase::Idle;
+        if let LedRefresh::Retry(confirmation) = tick.refresh {
+            self.internal_leds.phase =
+                LedPhase::PendingRefresh(requests.confirmation().or(confirmation));
+            return;
         }
-        if self.internal_led_refresh_pending {
-            self.internal_led_confirmation_cooldown = Some(ConfirmationCooldown::from_pending(
-                self.internal_led_confirmation_pending,
-                prepared_at,
-            ));
-        }
-        if !self.internal_led_refresh_pending
-            && let Some(timestamp) = self.internal_led_confirmation_pending.take()
-        {
-            self.start_internal_led_confirmation(timestamp);
+        match requests {
+            TickRequests::Unchanged(_) => {}
+            TickRequests::Confirm(timestamp) => self.start_internal_led_confirmation(timestamp),
+            TickRequests::Refresh(pending) => {
+                self.internal_leds.phase = LedPhase::PendingRefresh(pending);
+            }
         }
     }
 
     #[cfg_attr(target_arch = "arm", inline(never))]
     pub(super) fn update_internal_led_config(&mut self, config: &FloatOutBoyLedsConfig) {
-        if let Some(runtime) = self.internal_leds_mut() {
+        if let LedPhase::InFlightTick { .. } = self.internal_leds.phase {
+            self.internal_leds.pending_config = Some(*config);
+        } else if let Some(runtime) = self.internal_leds.runtime.as_deref_mut() {
             runtime.config = *config;
-        } else if self.internal_led_tick.is_some() {
-            self.internal_led_config_pending = Some(*config);
         }
     }
 
     pub(crate) fn destroy_internal_leds(&mut self) -> bool {
-        self.destroy_internal_leds_with(hardware::teardown)
+        self.try_close_internal_leds(FloatOutBoyInternalLedDriver::close)
     }
 
+    #[cfg(test)]
     pub(crate) fn destroy_internal_leds_with(
         &mut self,
-        teardown: impl FnOnce(FloatOutBoyLedPin) -> bool,
+        teardown: impl FnOnce(crate::leds::FloatOutBoyLedPin) -> bool,
+    ) -> bool {
+        self.try_close_internal_leds(|driver| driver.destroy(teardown))
+    }
+
+    fn try_close_internal_leds(
+        &mut self,
+        close: impl FnOnce(&mut FloatOutBoyInternalLedDriver) -> bool,
     ) -> bool {
         let destroyed = self
-            .internal_leds_mut()
-            .is_none_or(|runtime| runtime.driver.destroy(teardown));
-
+            .internal_leds
+            .runtime
+            .as_deref_mut()
+            .is_none_or(|runtime| close(&mut runtime.driver));
         if destroyed {
-            self.internal_leds = None;
-            self.internal_led_tick = None;
-            self.internal_led_confirmation_cooldown = None;
+            self.internal_leds.runtime = None;
         }
         destroyed
     }
 
     pub(crate) fn internal_leds_operational(&self) -> bool {
-        self.internal_led_tick == Some(true)
-            || self
-                .internal_leds_ref()
-                .is_some_and(|runtime| runtime.driver.is_operational())
+        match self.internal_leds.phase {
+            LedPhase::InFlightTick { status, .. } => status == DriverStatus::Operational,
+            LedPhase::Idle | LedPhase::PendingRefresh(_) => self
+                .internal_leds
+                .runtime
+                .as_deref()
+                .is_some_and(|runtime| runtime.driver.is_operational()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn internal_led_refresh_pending_for_test(&self) -> bool {
+        matches!(
+            self.internal_leds.phase,
+            LedPhase::PendingRefresh(_)
+                | LedPhase::InFlightTick {
+                    requests: TickRequests::Refresh(_),
+                    ..
+                }
+        )
+    }
+
+    #[cfg(test)]
+    fn pending_internal_led_confirmation_for_test(&self) -> Option<SystemInstant> {
+        match self.internal_leds.phase {
+            LedPhase::Idle => None,
+            LedPhase::PendingRefresh(pending) => pending,
+            LedPhase::InFlightTick { requests, .. } => requests.confirmation(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_internal_led_runtime_for_test(&self) -> bool {
+        self.internal_leds.runtime.is_some()
     }
 
     #[cfg(test)]
     fn internal_led_config_for_test(&self) -> Option<FloatOutBoyLedsConfig> {
-        self.internal_leds_ref().map(|runtime| runtime.config)
+        self.internal_leds
+            .runtime
+            .as_deref()
+            .map(|runtime| runtime.config)
     }
 
     #[cfg(test)]
     pub(crate) fn internal_led_renderer_for_test(&self) -> Option<FloatOutBoyLedRenderer> {
-        self.internal_leds_ref().map(|runtime| runtime.renderer)
+        self.internal_leds
+            .runtime
+            .as_deref()
+            .map(|runtime| runtime.renderer)
     }
 
     #[cfg(test)]
     pub(crate) fn internal_led_confirmation_start_for_test(&self) -> Option<f32> {
-        self.internal_leds_ref()
+        self.internal_leds
+            .runtime
+            .as_deref()
             .map(|runtime| runtime.renderer.confirmation_start)
             .or_else(|| {
-                self.internal_led_confirmation_pending
+                self.pending_internal_led_confirmation_for_test()
                     .map(|timestamp| timestamp.since_wrap().as_vesc_seconds().as_seconds())
             })
     }
@@ -337,15 +411,12 @@ mod tests;
 pub(crate) struct FloatOutBoyInternalLedTick {
     runtime: Option<RuntimeAllocation>,
     refresh: LedRefresh,
-    confirmation: Option<SystemInstant>,
-    prepared_at: SystemInstant,
     ride_state: crate::protocol::FloatOutBoyRideState,
     footpad: crate::protocol::FloatOutBoyFootpadState,
     pitch: vescpkg_rs::Angle,
     duty_cycle: f32,
     motor_saturation: f32,
     battery_saturation: f32,
-    retry_refresh: bool,
     #[cfg(test)]
     drop_probe: Option<std::rc::Rc<core::cell::Cell<bool>>>,
 }
@@ -380,7 +451,7 @@ impl FloatOutBoyInternalLedTick {
         self.run_with_teardown(
             telemetry,
             current_time,
-            |runtime| runtime.driver.destroy(hardware::teardown),
+            |runtime| runtime.driver.close(),
             paint,
         );
     }
@@ -392,25 +463,28 @@ impl FloatOutBoyInternalLedTick {
         teardown: impl FnOnce(&mut FloatOutBoyInternalLedRuntime) -> bool,
         paint: impl FnOnce(&FloatOutBoyLedRenderer),
     ) {
-        let refresh = core::mem::replace(&mut self.refresh, LedRefresh::Unchanged);
-        if let LedRefresh::Replace(configuration) = refresh {
-            let teardown_succeeded = self.runtime.as_deref_mut().is_none_or(teardown);
-            if teardown_succeeded {
+        if let LedRefresh::Replace {
+            configuration,
+            confirmation,
+        } = self.refresh
+        {
+            if self.runtime.as_deref_mut().is_none_or(teardown) {
+                self.refresh = LedRefresh::Unchanged;
                 self.runtime = None;
                 if let Some((hardware, config)) = configuration {
                     self.runtime = configure_runtime(hardware, config);
                 }
+                if let Some(runtime) = self.runtime.as_deref_mut()
+                    && let Some(timestamp) = confirmation
+                {
+                    runtime.start_confirmation(timestamp);
+                }
             } else {
-                self.retry_refresh = true;
+                self.refresh = LedRefresh::Retry(confirmation);
             }
         }
 
         if let Some(runtime) = self.runtime.as_deref_mut() {
-            if !self.retry_refresh
-                && let Some(timestamp) = self.confirmation.take()
-            {
-                runtime.start_confirmation(timestamp);
-            }
             let ride_state = self.ride_state;
             let frame = FloatOutBoyLedUpdate {
                 run_state: ride_state.run_state(),
@@ -437,9 +511,7 @@ impl FloatOutBoyInternalLedTick {
             if runtime
                 .renderer
                 .update_ref(&runtime.config, &frame, current_time)
-                && runtime
-                    .driver
-                    .paint(&runtime.renderer, hardware::quiesce, hardware::restart)
+                && runtime.driver.render(&runtime.renderer)
             {
                 paint(&runtime.renderer);
             }
@@ -476,9 +548,7 @@ fn configure_runtime(
     };
     #[cfg(not(target_arch = "arm"))]
     let mut runtime = InlineAllocation(runtime);
-    if !runtime.driver.setup(hardware::setup, |pin| {
-        let _ = hardware::teardown(pin);
-    }) {
+    if !runtime.driver.open() {
         return None;
     }
     Some(runtime)

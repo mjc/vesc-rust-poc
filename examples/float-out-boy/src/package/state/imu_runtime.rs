@@ -634,13 +634,19 @@ fn evaluate_transition_phase(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MotorTemperatureWarning {
+    WarningOnly(FloatOutBoyBeepReason),
+    Tiltback(FloatOutBoyBeepReason),
+}
+
 struct ProtectionSignals {
     high_voltage_threshold: Voltage,
     low_voltage_threshold: Voltage,
     battery_voltage: Voltage,
     bms_faults: BmsFaults,
     bms_temperature_reason: Option<FloatOutBoyBeepReason>,
-    motor_temperature_warning: Option<(FloatOutBoyBeepReason, bool)>,
+    motor_temperature_warning: Option<MotorTemperatureWarning>,
 }
 
 impl ProtectionSignals {
@@ -683,7 +689,13 @@ fn protection_signals(state: &FloatOutBoyPackageState) -> ProtectionSignals {
     ]
     .into_iter()
     .find_map(|(temperature, threshold, reason)| {
-        (temperature > threshold).then_some((reason, temperature > threshold + tiltback_margin))
+        if temperature > threshold + tiltback_margin {
+            Some(MotorTemperatureWarning::Tiltback(reason))
+        } else if temperature > threshold {
+            Some(MotorTemperatureWarning::WarningOnly(reason))
+        } else {
+            None
+        }
     });
     ProtectionSignals {
         high_voltage_threshold: pack_voltage_threshold(
@@ -709,40 +721,80 @@ fn directional_angle(angle: Angle, motor_erpm: Rpm) -> Angle {
     }
 }
 
-struct ProtectiveDecision {
-    adjustment: Option<FloatOutBoySetpointAdjustment>,
-    target: Option<Angle>,
-    beep_reason: Option<FloatOutBoyBeepReason>,
-    beeper_alert: Option<FloatOutBoyBeeperAlert>,
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ProtectiveAlertAction {
+    HoldCurrent,
+    ReturnToZero,
+    Tiltback {
+        adjustment: FloatOutBoySetpointAdjustment,
+        target: Angle,
+    },
 }
 
-impl ProtectiveDecision {
-    fn pushback(
-        adjustment: FloatOutBoySetpointAdjustment,
-        angle: Option<Angle>,
-        inactive_target: Option<Angle>,
-        motor_erpm: Rpm,
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ProtectiveDecision {
+    DutyPushback {
+        target: Angle,
+    },
+    FlywheelDutyPushback {
+        target: Angle,
+    },
+    SpeedPushback {
+        target: Angle,
+    },
+    Alert {
+        action: ProtectiveAlertAction,
         beep_reason: FloatOutBoyBeepReason,
         beeper_alert: FloatOutBoyBeeperAlert,
-    ) -> Self {
-        Self {
-            adjustment: Some(match angle {
-                Some(_) => adjustment,
-                None => FloatOutBoySetpointAdjustment::None,
-            }),
-            target: angle
-                .map(|degrees| directional_angle(degrees, motor_erpm))
-                .or(inactive_target),
-            beep_reason: Some(beep_reason),
-            beeper_alert: Some(beeper_alert),
-        }
-    }
+    },
+    ClearPushback,
+    ReturnToZero,
 }
 
 fn exceeds_low_voltage_sag_ratio(voltage_delta: Voltage, motor_current: Current) -> bool {
     // Preserve upstream C operation order (`(v_diff * 20.0f / current) > 1.0f`)
     // rather than multiplying current by inexact `0.05_f32` ohms.
     voltage_delta.as_volts() * 20.0 / motor_current.as_amps() > 1.0
+}
+
+fn select_high_voltage_decision(
+    state: &FloatOutBoyPackageState,
+    phase: &TransitionPhase,
+    signals: &ProtectionSignals,
+    system_time_ticks: SystemInstant,
+    duty: f32,
+) -> Option<ProtectiveDecision> {
+    if !(duty > 0.05
+        && (signals.battery_voltage > signals.high_voltage_threshold
+            || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE)))
+    {
+        return None;
+    }
+    let beep_reason = if signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE) {
+        FloatOutBoyBeepReason::CellHighVoltage
+    } else {
+        FloatOutBoyBeepReason::HighVoltage
+    };
+    let tiltback = system_time_ticks.wrapping_duration_since(state.high_voltage_ticks)
+        > TickDuration::saturating_from_millis(500)
+        || signals.battery_voltage > signals.high_voltage_threshold + Voltage::from_volts(1.0)
+        || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE);
+    let action = if tiltback {
+        ProtectiveAlertAction::Tiltback {
+            adjustment: FloatOutBoySetpointAdjustment::PushbackHighVoltage,
+            target: directional_angle(
+                state.serialized_config.high_voltage_pushback_angle(),
+                phase.motor_erpm,
+            ),
+        }
+    } else {
+        ProtectiveAlertAction::HoldCurrent
+    };
+    Some(ProtectiveDecision::Alert {
+        action,
+        beep_reason,
+        beeper_alert: FloatOutBoyBeeperAlert::Short(3),
+    })
 }
 
 fn select_voltage_or_temp_decision(
@@ -752,57 +804,58 @@ fn select_voltage_or_temp_decision(
     system_time_ticks: SystemInstant,
     duty: f32,
 ) -> Option<ProtectiveDecision> {
-    if duty > 0.05
-        && (signals.battery_voltage > signals.high_voltage_threshold
-            || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE))
+    if let Some(decision) =
+        select_high_voltage_decision(state, phase, signals, system_time_ticks, duty)
     {
-        let beep_reason = if signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE) {
-            FloatOutBoyBeepReason::CellHighVoltage
-        } else {
-            FloatOutBoyBeepReason::HighVoltage
-        };
-        let tiltback = system_time_ticks.wrapping_duration_since(state.high_voltage_ticks)
-            > TickDuration::saturating_from_millis(500)
-            || signals.battery_voltage > signals.high_voltage_threshold + Voltage::from_volts(1.0)
-            || signals.has_bms_fault(BmsFaults::CELL_OVER_VOLTAGE);
-        return Some(ProtectiveDecision::pushback(
-            FloatOutBoySetpointAdjustment::PushbackHighVoltage,
-            tiltback.then(|| state.serialized_config.high_voltage_pushback_angle()),
-            None,
-            phase.motor_erpm,
-            beep_reason,
-            FloatOutBoyBeeperAlert::Short(3),
-        ));
+        return Some(decision);
     }
     if signals.has_bms_fault(BmsFaults::CONNECTION) {
-        return Some(ProtectiveDecision::pushback(
-            FloatOutBoySetpointAdjustment::PushbackError,
-            Some(state.serialized_config.high_voltage_pushback_angle()),
-            None,
-            phase.motor_erpm,
-            FloatOutBoyBeepReason::BmsConnection,
-            FloatOutBoyBeeperAlert::Long(3),
-        ));
+        return Some(ProtectiveDecision::Alert {
+            action: ProtectiveAlertAction::Tiltback {
+                adjustment: FloatOutBoySetpointAdjustment::PushbackError,
+                target: directional_angle(
+                    state.serialized_config.high_voltage_pushback_angle(),
+                    phase.motor_erpm,
+                ),
+            },
+            beep_reason: FloatOutBoyBeepReason::BmsConnection,
+            beeper_alert: FloatOutBoyBeeperAlert::Long(3),
+        });
     }
-    if let Some((reason, tiltback)) = signals.motor_temperature_warning {
-        return Some(ProtectiveDecision::pushback(
-            FloatOutBoySetpointAdjustment::PushbackTemperature,
-            tiltback.then(|| state.serialized_config.low_voltage_pushback_angle()),
-            None,
-            phase.motor_erpm,
-            reason,
-            FloatOutBoyBeeperAlert::Long(3),
-        ));
+    if let Some(warning) = signals.motor_temperature_warning {
+        let (beep_reason, action) = match warning {
+            MotorTemperatureWarning::WarningOnly(reason) => {
+                (reason, ProtectiveAlertAction::HoldCurrent)
+            }
+            MotorTemperatureWarning::Tiltback(reason) => (
+                reason,
+                ProtectiveAlertAction::Tiltback {
+                    adjustment: FloatOutBoySetpointAdjustment::PushbackTemperature,
+                    target: directional_angle(
+                        state.serialized_config.low_voltage_pushback_angle(),
+                        phase.motor_erpm,
+                    ),
+                },
+            ),
+        };
+        return Some(ProtectiveDecision::Alert {
+            action,
+            beep_reason,
+            beeper_alert: FloatOutBoyBeeperAlert::Long(3),
+        });
     }
     if let Some(reason) = signals.bms_temperature_reason {
-        return Some(ProtectiveDecision::pushback(
-            FloatOutBoySetpointAdjustment::PushbackTemperature,
-            Some(state.serialized_config.low_voltage_pushback_angle()),
-            None,
-            phase.motor_erpm,
-            reason,
-            FloatOutBoyBeeperAlert::Long(3),
-        ));
+        return Some(ProtectiveDecision::Alert {
+            action: ProtectiveAlertAction::Tiltback {
+                adjustment: FloatOutBoySetpointAdjustment::PushbackTemperature,
+                target: directional_angle(
+                    state.serialized_config.low_voltage_pushback_angle(),
+                    phase.motor_erpm,
+                ),
+            },
+            beep_reason: reason,
+            beeper_alert: FloatOutBoyBeeperAlert::Long(3),
+        });
     }
     if duty > 0.05
         && (signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE)
@@ -823,14 +876,22 @@ fn select_voltage_or_temp_decision(
             || motor_current < Current::from_amps(5.0)
             || exceeds_low_voltage_sag_ratio(voltage_delta, motor_current)
             || signals.has_bms_fault(BmsFaults::CELL_UNDER_VOLTAGE);
-        return Some(ProtectiveDecision::pushback(
-            FloatOutBoySetpointAdjustment::PushbackLowVoltage,
-            tiltback.then(|| state.serialized_config.low_voltage_pushback_angle()),
-            Some(Angle::ZERO),
-            phase.motor_erpm,
+        let action = if tiltback {
+            ProtectiveAlertAction::Tiltback {
+                adjustment: FloatOutBoySetpointAdjustment::PushbackLowVoltage,
+                target: directional_angle(
+                    state.serialized_config.low_voltage_pushback_angle(),
+                    phase.motor_erpm,
+                ),
+            }
+        } else {
+            ProtectiveAlertAction::ReturnToZero
+        };
+        return Some(ProtectiveDecision::Alert {
+            action,
             beep_reason,
-            FloatOutBoyBeeperAlert::Short(3),
-        ));
+            beeper_alert: FloatOutBoyBeeperAlert::Short(3),
+        });
     }
     None
 }
@@ -843,15 +904,12 @@ fn select_protective_setpoint(
 ) -> ProtectiveDecision {
     let duty = state.all_data_payloads.duty_cycle().ratio().as_ratio();
     if duty > state.runtime_duty_pushback_threshold().as_ratio() {
-        return ProtectiveDecision {
-            adjustment: (phase.ride_state.mode() != FloatOutBoyMode::Flywheel)
-                .then_some(FloatOutBoySetpointAdjustment::PushbackDuty),
-            target: Some(directional_angle(
-                state.runtime_duty_pushback_angle(),
-                phase.motor_erpm,
-            )),
-            beep_reason: None,
-            beeper_alert: None,
+        let target = directional_angle(state.runtime_duty_pushback_angle(), phase.motor_erpm);
+        return match phase.ride_state.mode() {
+            FloatOutBoyMode::Flywheel => ProtectiveDecision::FlywheelDutyPushback { target },
+            FloatOutBoyMode::Normal | FloatOutBoyMode::HandTest => {
+                ProtectiveDecision::DutyPushback { target }
+            }
         };
     }
     if let Some(decision) =
@@ -862,26 +920,18 @@ fn select_protective_setpoint(
     let speed = state.all_data_payloads.vehicle_speed().speed();
     let threshold = state.serialized_config.speed_pushback_threshold();
     if threshold.is_positive() && speed.abs() > threshold {
-        return ProtectiveDecision {
-            adjustment: Some(FloatOutBoySetpointAdjustment::PushbackSpeed),
-            target: Some(if speed.is_positive() {
+        return ProtectiveDecision::SpeedPushback {
+            target: if speed.is_positive() {
                 state.runtime_duty_pushback_angle()
             } else {
                 -state.runtime_duty_pushback_angle()
-            }),
-            beep_reason: Some(FloatOutBoyBeepReason::Speed),
-            beeper_alert: None,
+            },
         };
     }
-    ProtectiveDecision {
-        adjustment: phase
-            .ride_state
-            .setpoint_adjustment()
-            .is_pushback()
-            .then_some(FloatOutBoySetpointAdjustment::None),
-        target: Some(Angle::ZERO),
-        beep_reason: None,
-        beeper_alert: None,
+    if phase.ride_state.setpoint_adjustment().is_pushback() {
+        ProtectiveDecision::ClearPushback
+    } else {
+        ProtectiveDecision::ReturnToZero
     }
 }
 
@@ -893,18 +943,50 @@ fn apply_protective_setpoint(
     system_time_ticks: SystemInstant,
     target: &mut Angle,
 ) {
-    let decision = select_protective_setpoint(state, phase, signals, system_time_ticks);
-    if let Some(adjustment) = decision.adjustment {
-        phase.set_adjustment(adjustment);
-    }
-    if let Some(reason) = decision.beep_reason {
-        phase.beep_reason = reason;
-    }
-    if let Some(alert) = decision.beeper_alert {
-        phase.beeper_alert = Some(alert);
-    }
-    if let Some(angle) = decision.target {
-        *target = angle;
+    match select_protective_setpoint(state, phase, signals, system_time_ticks) {
+        ProtectiveDecision::DutyPushback { target: pushback } => {
+            phase.set_adjustment(FloatOutBoySetpointAdjustment::PushbackDuty);
+            *target = pushback;
+        }
+        ProtectiveDecision::FlywheelDutyPushback { target: pushback } => {
+            *target = pushback;
+        }
+        ProtectiveDecision::SpeedPushback { target: pushback } => {
+            phase.set_adjustment(FloatOutBoySetpointAdjustment::PushbackSpeed);
+            *target = pushback;
+            phase.beep_reason = FloatOutBoyBeepReason::Speed;
+        }
+        ProtectiveDecision::Alert {
+            action,
+            beep_reason,
+            beeper_alert,
+        } => {
+            phase.beep_reason = beep_reason;
+            phase.beeper_alert = Some(beeper_alert);
+            match action {
+                ProtectiveAlertAction::HoldCurrent => {
+                    phase.set_adjustment(FloatOutBoySetpointAdjustment::None);
+                }
+                ProtectiveAlertAction::ReturnToZero => {
+                    phase.set_adjustment(FloatOutBoySetpointAdjustment::None);
+                    *target = Angle::ZERO;
+                }
+                ProtectiveAlertAction::Tiltback {
+                    adjustment,
+                    target: pushback,
+                } => {
+                    phase.set_adjustment(adjustment);
+                    *target = pushback;
+                }
+            }
+        }
+        ProtectiveDecision::ClearPushback => {
+            phase.set_adjustment(FloatOutBoySetpointAdjustment::None);
+            *target = Angle::ZERO;
+        }
+        ProtectiveDecision::ReturnToZero => {
+            *target = Angle::ZERO;
+        }
     }
 }
 

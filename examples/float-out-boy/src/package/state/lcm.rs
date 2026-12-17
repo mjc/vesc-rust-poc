@@ -18,7 +18,7 @@ const MAX_LCM_PAYLOAD_LENGTH: usize = 64;
 const POLL_RESPONSE_CAPACITY: usize = LcmPollHeader::WIRE_LEN + MAX_LCM_PAYLOAD_LENGTH;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Brightness(u8);
+pub(in crate::package) struct Brightness(u8);
 
 impl Brightness {
     const ZERO: Self = Self(0);
@@ -39,7 +39,7 @@ impl Brightness {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LcmPayload {
+pub(in crate::package) struct LcmPayload {
     bytes: [u8; MAX_LCM_PAYLOAD_LENGTH],
     size: usize,
 }
@@ -213,18 +213,22 @@ impl LcmState {
 
     #[cfg(test)]
     fn light_info_response(self) -> FloatOutBoyPacket<12> {
-        LcmLightInfoSnapshot {
-            enabled: self.enabled(),
-            brightness: self.brightness,
+        if self.enabled() {
+            LcmLightInfoSnapshot::Enabled {
+                brightness: self.brightness,
+            }
+        } else {
+            LcmLightInfoSnapshot::Disabled
         }
         .encode()
     }
 
     #[cfg(test)]
     fn device_info_response(self) -> FloatOutBoyPacket<22> {
-        LcmDeviceInfoSnapshot {
-            enabled: self.enabled(),
-            name: self.name,
+        if self.enabled() {
+            LcmDeviceInfoSnapshot::Enabled { name: self.name }
+        } else {
+            LcmDeviceInfoSnapshot::Disabled
         }
         .encode()
     }
@@ -254,27 +258,29 @@ impl LcmPollTelemetrySnapshot {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::package) struct LcmPollSnapshot {
-    enabled: bool,
-    lights_off_when_lifted: bool,
-    brightness: [Brightness; 3],
-    payload: LcmPayload,
-    ride_state: FloatOutBoyRideState,
-    footpad_state: FloatOutBoyFootpadState,
-    duty_cycle_abs_percent: u8,
-    pitch: Angle,
+pub(in crate::package) enum LcmPollSnapshot {
+    Disabled,
+    Enabled {
+        lights_off_when_lifted: bool,
+        brightness: [Brightness; 3],
+        payload: LcmPayload,
+        ride_state: FloatOutBoyRideState,
+        footpad_state: FloatOutBoyFootpadState,
+        duty_cycle_abs_percent: u8,
+        pitch: Angle,
+    },
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::package) struct LcmLightInfoSnapshot {
-    enabled: bool,
-    brightness: [Brightness; 3],
+pub(in crate::package) enum LcmLightInfoSnapshot {
+    Disabled,
+    Enabled { brightness: [Brightness; 3] },
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::package) struct LcmDeviceInfoSnapshot {
-    enabled: bool,
-    name: [u8; MAX_LCM_NAME_LENGTH],
+pub(in crate::package) enum LcmDeviceInfoSnapshot {
+    Disabled,
+    Enabled { name: [u8; MAX_LCM_NAME_LENGTH] },
 }
 
 impl LcmPollSnapshot {
@@ -282,20 +288,29 @@ impl LcmPollSnapshot {
         self,
         telemetry: LcmPollTelemetrySnapshot,
     ) -> FloatOutBoyPacket<POLL_RESPONSE_CAPACITY> {
-        if !self.enabled {
+        let Self::Enabled {
+            lights_off_when_lifted,
+            brightness,
+            payload,
+            ride_state,
+            footpad_state,
+            duty_cycle_abs_percent,
+            pitch,
+        } = self
+        else {
             return lcm_packet(FloatOutBoyAppDataCommand::LcmPoll);
-        }
+        };
 
-        let ride_state = self.ride_state;
         let mut state = ride_state.float_state_compat() & 0x0f;
-        state |= self.footpad_state.id() << 4;
-        if matches!(ride_state.mode(), FloatOutBoyMode::HandTest) {
-            state |= 0x80;
+        state |= footpad_state.id() << 4;
+        match ride_state.mode() {
+            FloatOutBoyMode::HandTest => state |= 0x80,
+            FloatOutBoyMode::Normal | FloatOutBoyMode::Flywheel => {}
         }
         let duty_or_pitch = if ride_state.run_state() == FloatOutBoyRunState::Running {
-            self.duty_cycle_abs_percent
-        } else if self.lights_off_when_lifted {
-            crate::protocol::saturating_trunc_f32_to_u8(degrees(self.pitch).abs())
+            duty_cycle_abs_percent
+        } else if lights_off_when_lifted {
+            crate::protocol::saturating_trunc_f32_to_u8(degrees(pitch).abs())
         } else {
             0
         };
@@ -309,11 +324,11 @@ impl LcmPollSnapshot {
                 electrical_speed_rpm: telemetry.electrical_speed_rpm,
                 battery_current_amps: telemetry.battery_current_amps,
                 input_voltage_volts: telemetry.input_voltage_volts,
-                brightness: self.brightness.map(Brightness::as_percent),
+                brightness: brightness.map(Brightness::as_percent),
             }
             .to_wire_bytes(),
         );
-        packet.extend(self.payload.as_slice());
+        packet.extend(payload.as_slice());
         packet
     }
 }
@@ -323,13 +338,12 @@ impl LcmLightInfoSnapshot {
         let mut packet = FloatOutBoyPacket::new();
         // Refloat `lcm_light_info_response` always appends 3 when enabled or 0 when disabled.
         // Refloat's Float-specific LED fields are intentionally not sent through this LCM interface.
-        let response = if self.enabled {
-            LcmResponse::LightInfoEnabled {
-                brightness: self.brightness.map(Brightness::as_percent),
+        let response = match self {
+            Self::Disabled => LcmResponse::LightInfoDisabled,
+            Self::Enabled { brightness } => LcmResponse::LightInfoEnabled {
+                brightness: brightness.map(Brightness::as_percent),
                 reserved: [0; 6],
-            }
-        } else {
-            LcmResponse::LightInfoDisabled
+            },
         };
         let response_len = response.wire_len();
         let mut response_bytes = [0_u8; 12];
@@ -346,8 +360,9 @@ impl LcmLightInfoSnapshot {
 impl LcmDeviceInfoSnapshot {
     pub(in crate::package) fn encode(self) -> FloatOutBoyPacket<22> {
         let mut packet = lcm_packet(FloatOutBoyAppDataCommand::LcmDeviceInfo);
-        if self.enabled {
-            packet.extend(nul_terminated_prefix(&self.name));
+        match self {
+            Self::Disabled => {}
+            Self::Enabled { name } => packet.extend(nul_terminated_prefix(&name)),
         }
         packet
     }
@@ -395,9 +410,10 @@ fn lcm_packet<const N: usize>(command: FloatOutBoyAppDataCommand) -> FloatOutBoy
 impl FloatOutBoyPackageState {
     pub(in crate::package) fn take_lcm_poll_snapshot(&mut self, payload: &[u8]) -> LcmPollSnapshot {
         self.lcm.poll_request(payload);
-        let enabled = self.lcm.enabled();
-        let snapshot = LcmPollSnapshot {
-            enabled,
+        if !self.lcm.enabled() {
+            return LcmPollSnapshot::Disabled;
+        }
+        let snapshot = LcmPollSnapshot::Enabled {
             lights_off_when_lifted: self.lcm.lights_off_when_lifted,
             brightness: self.lcm.brightness,
             payload: self.lcm.payload,
@@ -409,16 +425,17 @@ impl FloatOutBoyPackageState {
             ),
             pitch: self.all_data_payloads.pitch(),
         };
-        if enabled {
-            self.lcm.payload.clear();
-        }
+        self.lcm.payload.clear();
         snapshot
     }
 
     pub(in crate::package) const fn lcm_light_info_snapshot(&self) -> LcmLightInfoSnapshot {
-        LcmLightInfoSnapshot {
-            enabled: self.lcm.enabled(),
-            brightness: self.lcm.brightness,
+        if self.lcm.enabled() {
+            LcmLightInfoSnapshot::Enabled {
+                brightness: self.lcm.brightness,
+            }
+        } else {
+            LcmLightInfoSnapshot::Disabled
         }
     }
 
@@ -427,9 +444,12 @@ impl FloatOutBoyPackageState {
     }
 
     pub(in crate::package) const fn lcm_device_info_snapshot(&self) -> LcmDeviceInfoSnapshot {
-        LcmDeviceInfoSnapshot {
-            enabled: self.lcm.enabled(),
-            name: self.lcm.name,
+        if self.lcm.enabled() {
+            LcmDeviceInfoSnapshot::Enabled {
+                name: self.lcm.name,
+            }
+        } else {
+            LcmDeviceInfoSnapshot::Disabled
         }
     }
 

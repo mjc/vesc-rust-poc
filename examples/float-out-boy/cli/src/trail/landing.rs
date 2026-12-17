@@ -141,7 +141,7 @@ impl LandingState {
         }
     }
 
-    const fn output(self) -> LandingOutput {
+    pub(super) const fn output(self) -> LandingOutput {
         let (phase, boost_excess) = match self {
             Self::Grounded { boost_excess, .. } => (LandingPhase::Grounded, boost_excess),
             Self::InAir { .. } => (LandingPhase::InAir, 0.0),

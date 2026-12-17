@@ -50,7 +50,7 @@ impl LoopState {
     ) -> MotorCurrent {
         self.balance_current = self
             .balance_current
-            .lerp(target, super::ema_alpha(25.0, elapsed));
+            .lerp(target, super::ema_alpha(25.0, elapsed).as_ratio());
         self.balance_current
     }
 }

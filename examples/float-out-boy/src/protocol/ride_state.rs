@@ -14,12 +14,52 @@ use super::{
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FloatOutBoyRideState {
     run_state: FloatOutBoyRunState,
-    mode: FloatOutBoyMode,
+    mode_state: FloatOutBoyRideModeState,
     setpoint_adjustment: FloatOutBoySetpointAdjustment,
     stop_condition: FloatOutBoyStopCondition,
-    charging: FloatOutBoyChargingState,
     wheelslip: FloatOutBoyWheelSlipState,
     darkride: FloatOutBoyDarkRideState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FloatOutBoyRideModeState {
+    NotCharging(FloatOutBoyMode),
+    Charging(FloatOutBoyMode),
+}
+
+impl Default for FloatOutBoyRideModeState {
+    fn default() -> Self {
+        Self::NotCharging(FloatOutBoyMode::default())
+    }
+}
+
+impl FloatOutBoyRideModeState {
+    const fn mode(self) -> FloatOutBoyMode {
+        match self {
+            Self::NotCharging(mode) | Self::Charging(mode) => mode,
+        }
+    }
+
+    const fn charging(self) -> FloatOutBoyChargingState {
+        match self {
+            Self::NotCharging(_) => FloatOutBoyChargingState::NotCharging,
+            Self::Charging(_) => FloatOutBoyChargingState::Charging,
+        }
+    }
+
+    const fn with_mode(self, mode: FloatOutBoyMode) -> Self {
+        match self {
+            Self::NotCharging(_) => Self::NotCharging(mode),
+            Self::Charging(_) => Self::Charging(mode),
+        }
+    }
+
+    const fn with_charging(self, charging: FloatOutBoyChargingState) -> Self {
+        match charging {
+            FloatOutBoyChargingState::NotCharging => Self::NotCharging(self.mode()),
+            FloatOutBoyChargingState::Charging => Self::Charging(self.mode()),
+        }
+    }
 }
 
 impl FloatOutBoyRideState {
@@ -33,10 +73,9 @@ impl FloatOutBoyRideState {
     ) -> Self {
         Self {
             run_state,
-            mode,
+            mode_state: FloatOutBoyRideModeState::NotCharging(mode),
             setpoint_adjustment,
             stop_condition,
-            charging: FloatOutBoyChargingState::NotCharging,
             wheelslip: FloatOutBoyWheelSlipState::None,
             darkride: FloatOutBoyDarkRideState::Upright,
         }
@@ -45,10 +84,6 @@ impl FloatOutBoyRideState {
     vescpkg_rs::const_field_builders! {
         /// Return this state with the requested top-level run state.
         pub fn with_run_state(run_state: FloatOutBoyRunState) => run_state;
-        /// Return this state with the requested runtime mode.
-        pub fn with_mode(mode: FloatOutBoyMode) => mode;
-        /// Return this state with the requested charging state.
-        pub fn with_charging(charging: FloatOutBoyChargingState) => charging;
         /// Return this state with the requested wheel-slip state.
         pub fn with_wheelslip(wheelslip: FloatOutBoyWheelSlipState) => wheelslip;
         /// Return this state with the requested darkride/upside-down state.
@@ -65,28 +100,48 @@ impl FloatOutBoyRideState {
         /// Mirrors upstream `d->state.state`, read by `set_cfg` at
         /// `third_party/float-out-boy/src/main.c:2369-2372`.
         pub fn run_state -> FloatOutBoyRunState = run_state;
-        /// Return the runtime mode.
-        ///
-        /// Mirrors upstream `d->state.mode`, read by `set_cfg` at
-        /// `third_party/float-out-boy/src/main.c:2362-2365`.
-        pub fn mode -> FloatOutBoyMode = mode;
         /// Return the setpoint adjustment/pushback state.
         pub fn setpoint_adjustment -> FloatOutBoySetpointAdjustment = setpoint_adjustment;
         /// Return the stop condition.
         pub fn stop_condition -> FloatOutBoyStopCondition = stop_condition;
-        /// Return the charging state.
-        pub fn charging -> FloatOutBoyChargingState = charging;
         /// Return the wheel-slip state.
         pub fn wheelslip -> FloatOutBoyWheelSlipState = wheelslip;
         /// Return the darkride/upside-down state.
         pub fn darkride -> FloatOutBoyDarkRideState = darkride;
     }
 
+    /// Return this state with the requested runtime mode.
+    #[must_use]
+    pub const fn with_mode(mut self, mode: FloatOutBoyMode) -> Self {
+        self.mode_state = self.mode_state.with_mode(mode);
+        self
+    }
+
+    /// Return this state with the requested charging state.
+    #[must_use]
+    pub const fn with_charging(mut self, charging: FloatOutBoyChargingState) -> Self {
+        self.mode_state = self.mode_state.with_charging(charging);
+        self
+    }
+
+    /// Return the runtime mode.
+    #[must_use]
+    pub const fn mode(self) -> FloatOutBoyMode {
+        self.mode_state.mode()
+    }
+
+    /// Return the charging state.
+    #[must_use]
+    pub const fn charging(self) -> FloatOutBoyChargingState {
+        self.mode_state.charging()
+    }
+
     /// Return the Float Out Boy app-data Float State compatibility value.
     #[must_use]
     pub const fn float_state_compat(self) -> u8 {
-        if matches!(self.charging, FloatOutBoyChargingState::Charging) {
-            return 14;
+        match self.charging() {
+            FloatOutBoyChargingState::Charging => return 14,
+            FloatOutBoyChargingState::NotCharging => {}
         }
 
         match self.run_state {
@@ -129,14 +184,13 @@ impl FloatOutBoyRideState {
     const fn running_float_state_compat(self) -> u8 {
         if self.setpoint_adjustment.is_float_state_tiltback() {
             2
-        } else if matches!(self.wheelslip, FloatOutBoyWheelSlipState::Detected) {
-            3
-        } else if matches!(self.darkride, FloatOutBoyDarkRideState::Active) {
-            4
-        } else if matches!(self.mode, FloatOutBoyMode::Flywheel) {
-            5
         } else {
-            1
+            match (self.wheelslip, self.darkride, self.mode()) {
+                (FloatOutBoyWheelSlipState::Detected, _, _) => 3,
+                (_, FloatOutBoyDarkRideState::Active, _) => 4,
+                (_, _, FloatOutBoyMode::Flywheel) => 5,
+                _ => 1,
+            }
         }
     }
 }

@@ -1655,6 +1655,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "pin-init",
+ "proptest",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",
@@ -1715,6 +1716,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "float-out-boy-protocol",
+ "proptest",
  "serde",
  "serde_json",
  "vesc-protocol",

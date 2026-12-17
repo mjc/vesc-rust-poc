@@ -170,14 +170,25 @@ pub(super) struct PhysicalRemoteInput {
     pub(super) move_grace: VescSeconds,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum RemoteInputOwnership {
+    #[default]
+    Unclaimed,
+    Command {
+        epoch: SystemInstant,
+    },
+    PhysicalMove {
+        idle_epoch: SystemInstant,
+    },
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct RemoteControlState {
     input: SignedRatio,
     tilt_setpoint: SmoothSetpoint,
-    command_epoch: Option<SystemInstant>,
+    ownership: RemoteInputOwnership,
     move_target: Option<Speed>,
     move_integral: MotorTorque,
-    move_idle_epoch: Option<SystemInstant>,
 }
 
 fn move_grace_elapsed(now: SystemInstant, disengage_epoch: SystemInstant) -> bool {
@@ -200,7 +211,12 @@ impl RemoteControlState {
         self.tilt_setpoint.reset();
         self.move_target = None;
         self.move_integral = MotorTorque::ZERO;
-        self.move_idle_epoch = None;
+        match self.ownership {
+            RemoteInputOwnership::Unclaimed | RemoteInputOwnership::Command { .. } => {}
+            RemoteInputOwnership::PhysicalMove { .. } => {
+                self.ownership = RemoteInputOwnership::Unclaimed;
+            }
+        }
     }
 
     pub(super) fn handle_command(
@@ -223,7 +239,7 @@ impl RemoteControlState {
             };
             self.move_target = Some(remote_move_target(input, maximum));
         }
-        self.command_epoch = Some(now);
+        self.ownership = RemoteInputOwnership::Command { epoch: now };
         true
     }
 
@@ -237,13 +253,15 @@ impl RemoteControlState {
             maximum_move_speed,
             move_grace,
         } = sample;
-        if self
-            .command_epoch
-            .is_some_and(|epoch| remote_command_owns_input(now, epoch))
-        {
-            return;
+        match self.ownership {
+            RemoteInputOwnership::Command { epoch } if remote_command_owns_input(now, epoch) => {
+                return;
+            }
+            RemoteInputOwnership::Command { .. } => {
+                self.ownership = RemoteInputOwnership::Unclaimed;
+            }
+            RemoteInputOwnership::Unclaimed | RemoteInputOwnership::PhysicalMove { .. } => {}
         }
-        self.command_epoch = None;
 
         let Some(raw_input) = raw_input else {
             self.input = SignedRatio::from_ratio_const(0.0);
@@ -259,15 +277,24 @@ impl RemoteControlState {
         };
         let move_input = SignedRatio::clamped(normalized);
         if normalized == 0.0 {
-            self.move_target = self
-                .move_idle_epoch
-                .filter(|epoch| now.wrapping_duration_since(*epoch) <= REMOTE_MOVE_IDLE_TIMEOUT)
-                .map(|_| Speed::ZERO);
+            self.move_target = match self.ownership {
+                RemoteInputOwnership::PhysicalMove { idle_epoch }
+                    if now.wrapping_duration_since(idle_epoch) <= REMOTE_MOVE_IDLE_TIMEOUT =>
+                {
+                    Some(Speed::ZERO)
+                }
+                RemoteInputOwnership::Unclaimed
+                | RemoteInputOwnership::Command { .. }
+                | RemoteInputOwnership::PhysicalMove { .. } => {
+                    self.ownership = RemoteInputOwnership::Unclaimed;
+                    None
+                }
+            };
         } else if maximum_move_speed > Speed::ZERO
             && now.wrapping_duration_since(disengage_epoch) > move_grace.saturating_to_ticks()
         {
             self.move_target = Some(remote_move_target(move_input, maximum_move_speed));
-            self.move_idle_epoch = Some(now);
+            self.ownership = RemoteInputOwnership::PhysicalMove { idle_epoch: now };
         }
         self.input = SignedRatio::clamped(if inverted { -normalized } else { normalized });
     }

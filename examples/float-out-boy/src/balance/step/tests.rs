@@ -122,7 +122,7 @@ fn base_elapsed() -> VescSeconds {
 }
 
 fn alpha(cutoff_hertz: f32) -> f32 {
-    super::super::ema_alpha(cutoff_hertz, base_elapsed())
+    super::super::ema_alpha(cutoff_hertz, base_elapsed()).as_ratio()
 }
 
 #[test]
@@ -976,6 +976,505 @@ fn reset_runtime_zeroes_all_reengage_state_from_arbitrary_values() {
                 assert_f32_eq!(state.booster_torque.as_newton_meters(), 0.0);
                 assert!(state.softstart_pid_limit.current().is_zero());
                 assert_f32_eq!(state.pid.integral_torque.as_newton_meters(), 0.0);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+mod proptests {
+    use proptest::prelude::{
+        Just, ProptestConfig, Strategy, any, prop_assert, prop_assert_eq, prop_oneof, proptest,
+    };
+    use vescpkg_rs::{
+        Angle, AngleCurrentGain, AngularVelocity, Current, DirectionalCurrentLimits,
+        ElectricalSpeed, IntegralCurrentGain, MotorCurrent, MotorCurrentLimit, PidScale,
+        RateCurrentGain, Rpm, VescSeconds,
+    };
+
+    use super::super::super::{
+        booster::Branch,
+        loop_io::{LoopConfig, LoopInput, LoopState, PidState},
+        pid::pitch_rate,
+    };
+    use crate::motor_torque::{MotorTorque, REFLOAT_COMPAT_TORQUE_CONSTANT};
+    use crate::protocol::FloatOutBoyMode;
+
+    fn arb_mode() -> impl Strategy<Value = FloatOutBoyMode> {
+        prop_oneof![
+            Just(FloatOutBoyMode::Normal),
+            Just(FloatOutBoyMode::HandTest),
+            Just(FloatOutBoyMode::Flywheel),
+        ]
+    }
+
+    fn arb_branch() -> impl Strategy<Value = Branch> {
+        prop_oneof![Just(Branch::Accel), Just(Branch::Brake)]
+    }
+
+    fn arb_angle_radians() -> impl Strategy<Value = f32> {
+        prop_oneof![
+            -10.0_f32..=10.0_f32,
+            -1_000_000.0_f32..=1_000_000.0_f32,
+            Just(0.0_f32),
+            Just(-0.0_f32),
+            Just(core::f32::consts::FRAC_PI_2),
+            Just(-core::f32::consts::FRAC_PI_2),
+            Just(core::f32::consts::PI),
+            Just(-core::f32::consts::PI),
+            Just(core::f32::consts::TAU),
+            Just(-core::f32::consts::TAU),
+            Just(1.0e35_f32),
+            Just(-1.0e35_f32),
+            Just(f32::MIN_POSITIVE),
+        ]
+    }
+
+    fn approx_eq(left: f32, right: f32, tolerance: f32) -> bool {
+        left.is_finite() && right.is_finite() && (left - right).abs() <= tolerance
+    }
+
+    fn default_test_config() -> LoopConfig {
+        LoopConfig {
+            kp: AngleCurrentGain::new(0.0),
+            kp2: RateCurrentGain::new(0.0),
+            ki: IntegralCurrentGain::new(0.0),
+            kp_brake: PidScale::new(1.0),
+            kp2_brake: PidScale::new(1.0),
+            ki_limit: MotorCurrentLimit::ZERO,
+            booster_angle: Angle::ZERO,
+            booster_ramp: Angle::ZERO,
+            booster_current: MotorCurrent::new(Current::ZERO),
+            brkbooster_angle: Angle::ZERO,
+            brkbooster_ramp: Angle::ZERO,
+            brkbooster_current: MotorCurrent::new(Current::ZERO),
+        }
+    }
+
+    fn default_test_input() -> LoopInput {
+        LoopInput {
+            setpoint: Angle::ZERO,
+            brake_tilt_setpoint: Angle::ZERO,
+            balance_pitch: Angle::ZERO,
+            raw_pitch: Angle::ZERO,
+            pitch_rate: AngularVelocity::ZERO,
+            motor_erpm: ElectricalSpeed::new(Rpm::ZERO),
+            motor_current: MotorCurrent::new(Current::ZERO),
+            motor_current_limits: DirectionalCurrentLimits::new(
+                MotorCurrentLimit::from_amps(100.0),
+                MotorCurrentLimit::from_amps(100.0),
+            ),
+            mode: FloatOutBoyMode::Normal,
+            motor_torque_constant: REFLOAT_COMPAT_TORQUE_CONSTANT,
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn bounded_sin_cos_satisfies_unit_circle_and_symmetry_via_pitch_rate(
+            angle in arb_angle_radians(),
+            gyro_pitch in -500.0_f32..=500.0_f32,
+            gyro_yaw in -500.0_f32..=500.0_f32,
+        ) {
+            let roll = Angle::from_radians(angle);
+            let unit_pitch = AngularVelocity::from_degrees_per_second(1.0);
+            let unit_yaw = AngularVelocity::from_degrees_per_second(1.0);
+            let zero_vel = AngularVelocity::ZERO;
+
+            let cosine_sq = pitch_rate(roll, unit_pitch, zero_vel).as_degrees_per_second();
+            let sine_cosine = pitch_rate(roll, zero_vel, unit_yaw).as_degrees_per_second();
+
+            prop_assert!(
+                cosine_sq.is_finite() && sine_cosine.is_finite(),
+                "pitch_rate projections must remain finite for angle {angle}"
+            );
+            prop_assert!(
+                (-1e-5_f32..=1.000_01_f32).contains(&cosine_sq),
+                "cos^2 out of bounds: {cosine_sq} for angle {angle}"
+            );
+
+            let unit_sum = if cosine_sq >= 0.25 {
+                (sine_cosine * sine_cosine) / cosine_sq + cosine_sq
+            } else {
+                let shifted = if angle >= 0.0 {
+                    angle - core::f32::consts::FRAC_PI_2
+                } else {
+                    angle + core::f32::consts::FRAC_PI_2
+                };
+                let sine_sq = pitch_rate(Angle::from_radians(shifted), unit_pitch, zero_vel)
+                    .as_degrees_per_second();
+                sine_sq + cosine_sq
+            };
+
+            prop_assert!(
+                (unit_sum - 1.0).abs() <= 1e-5,
+                "sin^2 + cos^2 = {unit_sum} deviated from 1.0 for angle {angle}"
+            );
+
+            let direct = pitch_rate(
+                roll,
+                AngularVelocity::from_degrees_per_second(gyro_pitch),
+                AngularVelocity::from_degrees_per_second(gyro_yaw),
+            )
+            .as_degrees_per_second();
+            let negated_inputs = pitch_rate(
+                roll,
+                AngularVelocity::from_degrees_per_second(-gyro_pitch),
+                AngularVelocity::from_degrees_per_second(-gyro_yaw),
+            )
+            .as_degrees_per_second();
+            let mirrored_roll = pitch_rate(
+                Angle::from_radians(-angle),
+                AngularVelocity::from_degrees_per_second(gyro_pitch),
+                AngularVelocity::from_degrees_per_second(-gyro_yaw),
+            )
+            .as_degrees_per_second();
+
+            let neg_direct = -direct;
+            prop_assert!(
+                approx_eq(negated_inputs, neg_direct, 1e-3),
+                "pitch_rate must be linear in negated gyro rates: {negated_inputs} vs {neg_direct}"
+            );
+            prop_assert!(
+                approx_eq(mirrored_roll, direct, 1e-3),
+                "pitch_rate must respect roll odd/even symmetry: {mirrored_roll} vs {direct}"
+            );
+        }
+
+        #[test]
+        fn booster_target_torque_respects_deadband_symmetry_monotonicity_and_saturation(
+            branch in arb_branch(),
+            angle_deg in 0.0_f32..=20.0_f32,
+            ramp_deg in 0.01_f32..=20.0_f32,
+            max_amps in 0.0_f32..=150.0_f32,
+            erpm in -30_000.0_f32..=30_000.0_f32,
+            inside_fraction in -0.999_f32..=0.999_f32,
+            probe_low in 0.0_f32..=45.0_f32,
+            probe_delta in 0.0_f32..=45.0_f32,
+        ) {
+            let config = LoopConfig {
+                booster_angle: Angle::from_degrees(angle_deg),
+                booster_ramp: Angle::from_degrees(ramp_deg),
+                booster_current: MotorCurrent::new(Current::from_amps(max_amps)),
+                brkbooster_angle: Angle::from_degrees(angle_deg),
+                brkbooster_ramp: Angle::from_degrees(ramp_deg),
+                brkbooster_current: MotorCurrent::new(Current::from_amps(max_amps)),
+                ..default_test_config()
+            };
+            let speed = ElectricalSpeed::new(Rpm::from_revolutions_per_minute(erpm));
+            let stiffness = ((erpm.abs() - 3_000.0) / 10_000.0).clamp(0.0, 1.0);
+            let effective_deadband = match branch {
+                Branch::Accel => angle_deg / (1.0 + stiffness),
+                Branch::Brake => angle_deg,
+            };
+
+            let inside = Angle::from_degrees(effective_deadband * inside_fraction);
+            let deadband_torque = branch.target_torque(&config, speed, inside);
+            prop_assert_eq!(
+                deadband_torque.as_newton_meters().to_bits(),
+                0_u32,
+                "booster must return zero inside deadband"
+            );
+
+            let probe_high = probe_low + probe_delta;
+            let low_torque = branch
+                .target_torque(&config, speed, Angle::from_degrees(probe_low))
+                .as_newton_meters();
+            let high_torque = branch
+                .target_torque(&config, speed, Angle::from_degrees(probe_high))
+                .as_newton_meters();
+            let flipped_torque = branch
+                .target_torque(&config, speed, Angle::from_degrees(-probe_high))
+                .as_newton_meters();
+
+            let base_max_torque = REFLOAT_COMPAT_TORQUE_CONSTANT
+                .torque_from_motor_current(MotorCurrent::new(Current::from_amps(max_amps)))
+                .as_newton_meters();
+            let effective_max_torque = match branch {
+                Branch::Accel => base_max_torque,
+                Branch::Brake => base_max_torque * (1.0 + stiffness),
+            };
+
+            prop_assert!(
+                low_torque <= high_torque + 1e-5,
+                "booster must be monotonically non-decreasing: {low_torque} > {high_torque}"
+            );
+            prop_assert!(
+                high_torque <= effective_max_torque + 1e-4,
+                "booster exceeded max torque: {high_torque} > {effective_max_torque}"
+            );
+            let neg_high = -high_torque;
+            prop_assert!(
+                approx_eq(flipped_torque, neg_high, 1e-4),
+                "booster must satisfy signed odd symmetry: {flipped_torque} vs {neg_high}"
+            );
+        }
+
+        #[test]
+        fn pid_update_respects_erpm_deadband_odd_symmetry_and_monotonicity(
+            angle_gain in 0.0_f32..=25.0_f32,
+            rate_gain in 0.0_f32..=10.0_f32,
+            integral_gain in 0.0_f32..=5.0_f32,
+            brake_scale in 0.1_f32..=5.0_f32,
+            deadband_erpm in -500.0_f32..=500.0_f32,
+            error_low in 0.0_f32..=20.0_f32,
+            error_delta in 0.0_f32..=20.0_f32,
+            rate_deg_s in -100.0_f32..=100.0_f32,
+        ) {
+            let config = LoopConfig {
+                kp: AngleCurrentGain::new(angle_gain),
+                kp2: RateCurrentGain::new(rate_gain),
+                ki: IntegralCurrentGain::new(integral_gain),
+                kp_brake: PidScale::new(brake_scale),
+                kp2_brake: PidScale::new(brake_scale),
+                ki_limit: MotorCurrentLimit::ZERO,
+                ..default_test_config()
+            };
+            let elapsed = VescSeconds::from_seconds(0.01);
+            let alpha_1hz = super::super::super::ema_alpha(1.0, elapsed);
+            let state = LoopState {
+                pid: PidState::default(),
+                ..LoopState::default()
+            };
+
+            let erpm = ElectricalSpeed::new(Rpm::from_revolutions_per_minute(deadband_erpm));
+            let deadband_state = state.with_updated_pid_state(
+                &config,
+                erpm,
+                MotorTorque::ZERO,
+                alpha_1hz,
+            );
+            let unity_bits = 1.0_f32.to_bits();
+            prop_assert_eq!(
+                deadband_state.pid.kp_brake_scale.value().to_bits(),
+                unity_bits,
+                "kp_brake_scale must remain 1.0 inside ERPM deadband"
+            );
+            prop_assert_eq!(
+                deadband_state.pid.kp2_brake_scale.value().to_bits(),
+                unity_bits,
+                "kp2_brake_scale must remain 1.0 inside ERPM deadband"
+            );
+            prop_assert_eq!(
+                deadband_state.pid.kp_accel_scale.value().to_bits(),
+                unity_bits,
+                "kp_accel_scale must remain 1.0 inside ERPM deadband"
+            );
+            prop_assert_eq!(
+                deadband_state.pid.kp2_accel_scale.value().to_bits(),
+                unity_bits,
+                "kp2_accel_scale must remain 1.0 inside ERPM deadband"
+            );
+
+            let zero_input = LoopInput {
+                motor_erpm: erpm,
+                ..default_test_input()
+            };
+            let (zero_torques, _) = state.update_pid(&config, &zero_input, elapsed, alpha_1hz);
+            prop_assert_eq!(
+                zero_torques
+                    .angle_proportional
+                    .as_newton_meters()
+                    .abs()
+                    .to_bits(),
+                0_u32,
+                "zero angle error must give zero proportional torque"
+            );
+            prop_assert_eq!(
+                zero_torques.rate_damping.as_newton_meters().abs().to_bits(),
+                0_u32,
+                "zero pitch rate must give zero rate damping torque"
+            );
+
+            let error_high = error_low + error_delta;
+            let pos_low_input = LoopInput {
+                setpoint: Angle::from_degrees(error_low),
+                pitch_rate: AngularVelocity::from_degrees_per_second(rate_deg_s),
+                motor_erpm: erpm,
+                ..default_test_input()
+            };
+            let pos_high_input = LoopInput {
+                setpoint: Angle::from_degrees(error_high),
+                pitch_rate: AngularVelocity::from_degrees_per_second(rate_deg_s),
+                motor_erpm: erpm,
+                ..default_test_input()
+            };
+            let neg_high_input = LoopInput {
+                setpoint: Angle::from_degrees(-error_high),
+                pitch_rate: AngularVelocity::from_degrees_per_second(-rate_deg_s),
+                motor_erpm: erpm,
+                ..default_test_input()
+            };
+
+            let (torques_low, _) = state.update_pid(&config, &pos_low_input, elapsed, alpha_1hz);
+            let (torques_high, _) = state.update_pid(&config, &pos_high_input, elapsed, alpha_1hz);
+            let (torques_neg, _) = state.update_pid(&config, &neg_high_input, elapsed, alpha_1hz);
+
+            prop_assert!(
+                torques_low.angle_proportional.as_newton_meters()
+                    <= torques_high.angle_proportional.as_newton_meters() + 1e-4,
+                "proportional torque must be monotone in positive error"
+            );
+            prop_assert!(
+                torques_low.integral.as_newton_meters()
+                    <= torques_high.integral.as_newton_meters() + 1e-4,
+                "integral torque must be monotone in positive error"
+            );
+            prop_assert!(
+                approx_eq(
+                    torques_neg.angle_proportional.as_newton_meters(),
+                    -torques_high.angle_proportional.as_newton_meters(),
+                    1e-3,
+                ),
+                "proportional torque must satisfy odd symmetry inside ERPM deadband"
+            );
+            prop_assert!(
+                approx_eq(
+                    torques_neg.rate_damping.as_newton_meters(),
+                    -torques_high.rate_damping.as_newton_meters(),
+                    1e-3,
+                ),
+                "rate damping torque must satisfy odd symmetry inside ERPM deadband"
+            );
+            prop_assert!(
+                approx_eq(
+                    torques_neg.integral.as_newton_meters(),
+                    -torques_high.integral.as_newton_meters(),
+                    1e-3,
+                ),
+                "integral torque must satisfy odd symmetry"
+            );
+        }
+
+        #[test]
+        fn mode_current_caps_hold_across_arbitrary_finite_inputs(
+            mode in arb_mode(),
+            angle_gain in 0.0_f32..=50.0_f32,
+            rate_gain in 0.0_f32..=20.0_f32,
+            setpoint_deg in -45.0_f32..=45.0_f32,
+            pitch_rate_deg_s in -300.0_f32..=300.0_f32,
+            motor_current_amps in -200.0_f32..=200.0_f32,
+            positive_limit_amps in -300.0_f32..=300.0_f32,
+            negative_limit_amps in -300.0_f32..=300.0_f32,
+            softstart_amps in 0.0_f32..=300.0_f32,
+            elapsed_secs in 0.000_5_f32..=0.05_f32,
+        ) {
+            let config = LoopConfig {
+                kp: AngleCurrentGain::new(angle_gain),
+                kp2: RateCurrentGain::new(rate_gain),
+                ki: IntegralCurrentGain::new(0.5),
+                kp_brake: PidScale::new(1.5),
+                kp2_brake: PidScale::new(1.5),
+                ki_limit: MotorCurrentLimit::from_amps(50.0),
+                booster_angle: Angle::from_degrees(2.0),
+                booster_ramp: Angle::from_degrees(3.0),
+                booster_current: MotorCurrent::new(Current::from_amps(30.0)),
+                brkbooster_angle: Angle::from_degrees(2.0),
+                brkbooster_ramp: Angle::from_degrees(3.0),
+                brkbooster_current: MotorCurrent::new(Current::from_amps(30.0)),
+            };
+            let input = LoopInput {
+                setpoint: Angle::from_degrees(setpoint_deg),
+                pitch_rate: AngularVelocity::from_degrees_per_second(pitch_rate_deg_s),
+                motor_current: MotorCurrent::new(Current::from_amps(motor_current_amps)),
+                motor_current_limits: DirectionalCurrentLimits::new(
+                    MotorCurrentLimit::new(Current::from_amps(positive_limit_amps)),
+                    MotorCurrentLimit::new(Current::from_amps(negative_limit_amps)),
+                ),
+                mode,
+                ..default_test_input()
+            };
+            let state = LoopState {
+                softstart_pid_limit: MotorCurrent::new(Current::from_amps(softstart_amps)),
+                ..LoopState::default()
+            };
+
+            let expected_cap = match mode {
+                FloatOutBoyMode::HandTest => 7.0,
+                FloatOutBoyMode::Flywheel => 40.0,
+                FloatOutBoyMode::Normal => {
+                    if motor_current_amps < 0.0 {
+                        negative_limit_amps.abs()
+                    } else {
+                        positive_limit_amps.abs()
+                    }
+                }
+            };
+
+            prop_assert_eq!(
+                input.current_limit().as_amps().to_bits(),
+                expected_cap.to_bits(),
+                "mode current limit must match expected cap"
+            );
+
+            let output = state.advance_balance_loop_elapsed(
+                config,
+                input,
+                VescSeconds::from_seconds(elapsed_secs),
+            );
+            let target_amps = output.target_current.current().as_amps();
+            prop_assert!(
+                target_amps.is_finite(),
+                "target current must stay finite for finite inputs: {target_amps}"
+            );
+            prop_assert!(
+                target_amps.abs() <= expected_cap + 1e-5,
+                "target current {target_amps} exceeded mode cap {expected_cap} in {mode:?}"
+            );
+        }
+
+        #[test]
+        fn current_limit_selection_follows_mode_for_any_finite_limits(
+            mode in arb_mode(),
+            motor_current_amps in -1.0e6_f32..=1.0e6_f32,
+            positive_limit_amps in -1.0e6_f32..=1.0e6_f32,
+            negative_limit_amps in -1.0e6_f32..=1.0e6_f32,
+            negative_flag in any::<bool>(),
+        ) {
+            let signed_current = if negative_flag {
+                -motor_current_amps.abs()
+            } else {
+                motor_current_amps.abs()
+            };
+            let input = LoopInput {
+                motor_current: MotorCurrent::new(Current::from_amps(signed_current)),
+                motor_current_limits: DirectionalCurrentLimits::new(
+                    MotorCurrentLimit::new(Current::from_amps(positive_limit_amps)),
+                    MotorCurrentLimit::new(Current::from_amps(negative_limit_amps)),
+                ),
+                mode,
+                ..default_test_input()
+            };
+            let cap = input.current_limit().as_amps();
+            match mode {
+                FloatOutBoyMode::HandTest => prop_assert_eq!(
+                    cap.to_bits(),
+                    7.0_f32.to_bits(),
+                    "HandTest cap must equal 7 A"
+                ),
+                FloatOutBoyMode::Flywheel => prop_assert_eq!(
+                    cap.to_bits(),
+                    40.0_f32.to_bits(),
+                    "Flywheel cap must equal 40 A"
+                ),
+                FloatOutBoyMode::Normal => {
+                    let expected = if signed_current < 0.0 {
+                        negative_limit_amps.abs()
+                    } else {
+                        positive_limit_amps.abs()
+                    };
+                    prop_assert_eq!(
+                        cap.to_bits(),
+                        expected.to_bits(),
+                        "Normal cap must match directional limit"
+                    );
+                }
             }
         }
     }

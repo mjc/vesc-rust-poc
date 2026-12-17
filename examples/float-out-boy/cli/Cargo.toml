@@ -18,3 +18,6 @@ vescpkg-client = { path = "../../../crates/vescpkg-client", features = ["cli"] }
 vescpkg-rs-units = { path = "../../../crates/vescpkg-rs-units", features = ["fmt"] }
 vesc-protocol = { path = "../../../crates/vesc-protocol", features = ["fmt"] }
 vescpkg-rs = { path = "../../../crates/vescpkg-rs", default-features = false, features = ["math"] }
+
+[dev-dependencies]
+proptest.workspace = true

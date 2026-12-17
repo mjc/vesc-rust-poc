@@ -50,9 +50,11 @@ pub(super) fn timeout(
     last_update: SystemInstant,
 ) {
     let ride_state = payloads.ride_state();
-    if !matches!(ride_state.charging(), FloatOutBoyChargingState::Charging)
-        || now.wrapping_duration_since(last_update) <= TickDuration::saturating_from_secs(5)
-    {
+    match ride_state.charging() {
+        FloatOutBoyChargingState::NotCharging => return,
+        FloatOutBoyChargingState::Charging => {}
+    }
+    if now.wrapping_duration_since(last_update) <= TickDuration::saturating_from_secs(5) {
         return;
     }
 

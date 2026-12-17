@@ -1,107 +1,99 @@
-//! Float Out Boy app-data command wire-ID characterization tests.
+//! Behavioral tests for Float Out Boy's app-data command wire protocol.
 
-use super::FloatOutBoyAppDataCommand;
+use super::{FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, FloatOutBoyAppDataCommand as Command};
+use crate::protocol::FloatOutBoyRealtimeSelectedRequest;
+
+const COMMANDS: [(Command, u8); 32] = [
+    (Command::Info, 0),
+    (Command::GetRealtimeData, 1),
+    (Command::RuntimeTune, 2),
+    (Command::TuneDefaults, 3),
+    (Command::ConfigSave, 4),
+    (Command::ConfigRestore, 5),
+    (Command::TuneOther, 6),
+    (Command::Booster, 8),
+    (Command::PrintInfo, 9),
+    (Command::GetAllData, 10),
+    (Command::Experiment, 11),
+    (Command::Lock, 12),
+    (Command::HandTest, 13),
+    (Command::TuneTilt, 14),
+    (Command::Remote, 15),
+    (Command::LightsControl, 20),
+    (Command::Flywheel, 22),
+    (Command::LcmPoll, 24),
+    (Command::LcmLightInfo, 25),
+    (Command::LcmLightControl, 26),
+    (Command::LcmDeviceInfo, 27),
+    (Command::ChargingState, 28),
+    (Command::LcmGetBattery, 29),
+    (Command::RealtimeData, 31),
+    (Command::RealtimeDataIds, 32),
+    (Command::RealtimeDataSelected, 33),
+    (Command::AlertsList, 35),
+    (Command::AlertsControl, 36),
+    (Command::DataRecordRequest, 41),
+    (Command::DataRecordHeader, 42),
+    (Command::DataRecordData, 43),
+    (Command::LcmDebug, 99),
+];
 
 #[test]
-fn protocol_reference_command_table_matches_typed_discriminants() {
-    let reference = include_str!("../../../../../docs/float-out-boy-protocol.md");
-    for (command, id) in [
-        ("Info", FloatOutBoyAppDataCommand::Info),
-        (
-            "GetRealtimeData",
-            FloatOutBoyAppDataCommand::GetRealtimeData,
-        ),
-        ("RuntimeTune", FloatOutBoyAppDataCommand::RuntimeTune),
-        ("TuneDefaults", FloatOutBoyAppDataCommand::TuneDefaults),
-        ("ConfigSave", FloatOutBoyAppDataCommand::ConfigSave),
-        ("ConfigRestore", FloatOutBoyAppDataCommand::ConfigRestore),
-        ("TuneOther", FloatOutBoyAppDataCommand::TuneOther),
-        ("Booster", FloatOutBoyAppDataCommand::Booster),
-        ("PrintInfo", FloatOutBoyAppDataCommand::PrintInfo),
-        ("GetAllData", FloatOutBoyAppDataCommand::GetAllData),
-        ("Experiment", FloatOutBoyAppDataCommand::Experiment),
-        ("Lock", FloatOutBoyAppDataCommand::Lock),
-        ("HandTest", FloatOutBoyAppDataCommand::HandTest),
-        ("TuneTilt", FloatOutBoyAppDataCommand::TuneTilt),
-        ("Remote", FloatOutBoyAppDataCommand::Remote),
-        ("LightsControl", FloatOutBoyAppDataCommand::LightsControl),
-        ("Flywheel", FloatOutBoyAppDataCommand::Flywheel),
-        ("LcmPoll", FloatOutBoyAppDataCommand::LcmPoll),
-        ("LcmLightInfo", FloatOutBoyAppDataCommand::LcmLightInfo),
-        (
-            "LcmLightControl",
-            FloatOutBoyAppDataCommand::LcmLightControl,
-        ),
-        ("LcmDeviceInfo", FloatOutBoyAppDataCommand::LcmDeviceInfo),
-        ("ChargingState", FloatOutBoyAppDataCommand::ChargingState),
-        ("LcmGetBattery", FloatOutBoyAppDataCommand::LcmGetBattery),
-        ("RealtimeData", FloatOutBoyAppDataCommand::RealtimeData),
-        (
-            "RealtimeDataIds",
-            FloatOutBoyAppDataCommand::RealtimeDataIds,
-        ),
-        (
-            "RealtimeDataSelected",
-            FloatOutBoyAppDataCommand::RealtimeDataSelected,
-        ),
-        ("AlertsList", FloatOutBoyAppDataCommand::AlertsList),
-        ("AlertsControl", FloatOutBoyAppDataCommand::AlertsControl),
-        (
-            "DataRecordRequest",
-            FloatOutBoyAppDataCommand::DataRecordRequest,
-        ),
-        (
-            "DataRecordHeader",
-            FloatOutBoyAppDataCommand::DataRecordHeader,
-        ),
-        ("DataRecordData", FloatOutBoyAppDataCommand::DataRecordData),
-        ("LcmDebug", FloatOutBoyAppDataCommand::LcmDebug),
-    ] {
-        let row = std::format!("| `{command}` | `{}` |", id.id());
-        assert!(
-            reference.contains(&row),
-            "protocol reference is missing `{row}`"
+fn command_wire_ids_round_trip_and_parse_with_payload() {
+    for (command, id) in COMMANDS {
+        assert_eq!(command.id(), id);
+        assert_eq!(Command::try_from(id), Ok(command));
+        let packet = [FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, id, 0xa5, 0x5a];
+        assert_eq!(
+            vescpkg_rs::protocol_app_data::parse_app_data_command::<Command>(
+                &packet,
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            ),
+            Some((command, &[0xa5, 0x5a][..]))
         );
     }
 }
 
 #[test]
-fn every_refloat_command_id_round_trips_through_the_typed_model() {
-    for (command, id) in [
-        (FloatOutBoyAppDataCommand::Info, 0),
-        (FloatOutBoyAppDataCommand::GetRealtimeData, 1),
-        (FloatOutBoyAppDataCommand::RuntimeTune, 2),
-        (FloatOutBoyAppDataCommand::TuneDefaults, 3),
-        (FloatOutBoyAppDataCommand::ConfigSave, 4),
-        (FloatOutBoyAppDataCommand::ConfigRestore, 5),
-        (FloatOutBoyAppDataCommand::TuneOther, 6),
-        (FloatOutBoyAppDataCommand::Booster, 8),
-        (FloatOutBoyAppDataCommand::PrintInfo, 9),
-        (FloatOutBoyAppDataCommand::GetAllData, 10),
-        (FloatOutBoyAppDataCommand::Experiment, 11),
-        (FloatOutBoyAppDataCommand::Lock, 12),
-        (FloatOutBoyAppDataCommand::HandTest, 13),
-        (FloatOutBoyAppDataCommand::TuneTilt, 14),
-        (FloatOutBoyAppDataCommand::Remote, 15),
-        (FloatOutBoyAppDataCommand::LightsControl, 20),
-        (FloatOutBoyAppDataCommand::Flywheel, 22),
-        (FloatOutBoyAppDataCommand::LcmPoll, 24),
-        (FloatOutBoyAppDataCommand::LcmLightInfo, 25),
-        (FloatOutBoyAppDataCommand::LcmLightControl, 26),
-        (FloatOutBoyAppDataCommand::LcmDeviceInfo, 27),
-        (FloatOutBoyAppDataCommand::ChargingState, 28),
-        (FloatOutBoyAppDataCommand::LcmGetBattery, 29),
-        (FloatOutBoyAppDataCommand::RealtimeData, 31),
-        (FloatOutBoyAppDataCommand::RealtimeDataIds, 32),
-        (FloatOutBoyAppDataCommand::RealtimeDataSelected, 33),
-        (FloatOutBoyAppDataCommand::AlertsList, 35),
-        (FloatOutBoyAppDataCommand::AlertsControl, 36),
-        (FloatOutBoyAppDataCommand::DataRecordRequest, 41),
-        (FloatOutBoyAppDataCommand::DataRecordHeader, 42),
-        (FloatOutBoyAppDataCommand::DataRecordData, 43),
-        (FloatOutBoyAppDataCommand::LcmDebug, 99),
+fn unknown_commands_and_truncated_headers_are_rejected() {
+    assert!(Command::try_from(7).is_err());
+    assert!(Command::try_from(255).is_err());
+    for packet in [
+        &[][..],
+        &[FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID][..],
+        &[FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, 255][..],
     ] {
-        assert_eq!(command.id(), id);
-        assert_eq!(FloatOutBoyAppDataCommand::try_from(id), Ok(command));
+        assert_eq!(
+            vescpkg_rs::protocol_app_data::parse_app_data_command::<Command>(
+                packet,
+                FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
+            ),
+            None
+        );
+    }
+}
+
+#[test]
+fn selected_realtime_parser_rejects_truncated_payloads() {
+    for payload in [&[][..], &[0][..], &[0, 0, 0, 0][..]] {
+        assert_eq!(FloatOutBoyRealtimeSelectedRequest::parse(payload), None);
+    }
+    assert!(FloatOutBoyRealtimeSelectedRequest::parse(&[0, 0, 0, 0, 1]).is_some());
+}
+
+#[test]
+fn tune_command_classification_is_explicit() {
+    for (command, _) in COMMANDS {
+        assert_eq!(
+            command.is_tune_command(),
+            matches!(
+                command,
+                Command::RuntimeTune
+                    | Command::TuneDefaults
+                    | Command::TuneTilt
+                    | Command::TuneOther
+                    | Command::Booster
+            )
+        );
     }
 }
