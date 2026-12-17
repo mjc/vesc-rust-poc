@@ -11,7 +11,7 @@ pub use control_loop::{
     ControlLoopProbeError, ControlLoopProbeReport, ControlLoopTimingStats, run_control_loop_probe,
 };
 pub use probes::{
-    CustomAppDataProbeReport, FirmwareImuProbeError, FirmwareValuesProbeReport,
+    CustomAppDataProbeReport, FirmwareImuProbeError, FirmwareValuesProbeReport, ImuAction,
     run_custom_app_data_probe, run_custom_config_probe, run_firmware_identity_probe,
     run_firmware_imu_probe, run_firmware_values_probe, run_lisp_stats_probe, run_loopback_probe,
     run_raw_message_probe,
@@ -39,4 +39,12 @@ impl std::fmt::Display for DeployError {
     }
 }
 
-impl std::error::Error for DeployError {}
+impl std::error::Error for DeployError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Transport(error) => Some(error),
+            Self::Loopback(error) => Some(error),
+            Self::ControlLoop(error) => Some(error),
+        }
+    }
+}

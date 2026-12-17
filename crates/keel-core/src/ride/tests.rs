@@ -831,6 +831,7 @@ fn transient_support_is_inactive_when_stationary_disabled_or_integral() {
     );
 
     let mut integral = Ride::new(EquilibriumMode::Integral).with_transient_support();
+    assert!(!integral.has_transient_support());
     let mut integral_reference = Ride::new(EquilibriumMode::Integral);
     for _ in 0..20 {
         assert_eq!(
@@ -885,7 +886,7 @@ fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
     );
     assert!(
         slipping_candidate
-            .transient_support
+            .transient_support()
             .unwrap()
             .brake_unloading()
             .abs()
@@ -906,7 +907,7 @@ fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
         .unwrap();
     assert!(
         (confirmed_unloaded
-            .transient_support
+            .transient_support()
             .unwrap()
             .brake_unloading()
             - 1.0)
@@ -918,7 +919,7 @@ fn transient_support_respects_unloading_and_resets_after_release_and_clear() {
     candidate.control(rolling, active_context).unwrap();
     let mut released = candidate;
     let mut released_reference = candidate;
-    released_reference.transient_support = Some(TransientSupport::new());
+    released_reference.reset_transient_support();
     let released_context = ControlContext {
         contact: ContactInput::Released,
         ..active_context
@@ -962,12 +963,12 @@ fn transient_support_disturbance_and_speed_histories_decay() {
             ),
         )
         .unwrap();
-    let initial = drive.transient_support.unwrap();
+    let initial = drive.transient_support().unwrap();
     assert!(initial.drive_disturbance() > 0.99);
     for _ in 0..2500 {
         drive.control(transient_sample(0.0, 4.0), active).unwrap();
     }
-    let decayed = drive.transient_support.unwrap();
+    let decayed = drive.transient_support().unwrap();
     assert!(decayed.drive_disturbance() < 0.01);
 
     // Forward drive history suppresses brake damping on a transient dip right after driving
@@ -981,12 +982,12 @@ fn transient_support_disturbance_and_speed_histories_decay() {
     }
     let mut after_drive = after_drive.with_transient_support();
     after_drive.control(strong_drive, active).unwrap();
-    assert!(after_drive.transient_support.unwrap().drive_history() > 0.99);
+    assert!(after_drive.transient_support().unwrap().drive_history() > 0.99);
     let settled_drive = transient_observation(0.0, 0.0, 4.5, 0.0);
     for _ in 0..3500 {
         after_drive.control(settled_drive, active).unwrap();
     }
-    assert!(after_drive.transient_support.unwrap().drive_history() < 0.05);
+    assert!(after_drive.transient_support().unwrap().drive_history() < 0.05);
 
     let mut braking = Ride::default();
     let opposing = transient_observation(0.0, 0.0, 5.0, -12.0);
@@ -997,7 +998,7 @@ fn transient_support_disturbance_and_speed_histories_decay() {
     }
     let mut braking = braking.with_transient_support();
     braking.control(opposing, active).unwrap();
-    let opposing_state = braking.transient_support.unwrap();
+    let opposing_state = braking.transient_support().unwrap();
     assert!(opposing_state.brake_damping() > 0.99);
     assert!(opposing_state.drive_disturbance() > 0.99);
     // Strong forward recovery current releases the brake-damping hold even while pitch is nonzero.
@@ -1006,12 +1007,12 @@ fn transient_support_disturbance_and_speed_histories_decay() {
     for _ in 0..800 {
         forward_catch.control(strong_forward, active).unwrap();
     }
-    assert!(forward_catch.transient_support.unwrap().brake_damping() < 0.05);
+    assert!(forward_catch.transient_support().unwrap().brake_damping() < 0.05);
     let settled = transient_observation(0.0, 0.0, 5.0, 0.0);
     for _ in 0..2500 {
         braking.control(settled, active).unwrap();
     }
-    assert!(braking.transient_support.unwrap().brake_damping() < 0.05);
+    assert!(braking.transient_support().unwrap().brake_damping() < 0.05);
 }
 
 #[test]
@@ -1319,6 +1320,39 @@ fn validated_sample_parse_rejects_out_of_range_or_nan() {
             SampleError::DtOutOfRange,
         );
     }
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_err(
+            base,
+            ControlContext {
+                roll: Angle::from_radians(bad),
+                ..ctx
+            },
+            SampleError::ContextOutOfRange,
+        );
+        assert_err(
+            base,
+            ControlContext {
+                pushback: Angle::from_radians(bad),
+                ..ctx
+            },
+            SampleError::ContextOutOfRange,
+        );
+    }
+}
+
+#[test]
+fn assistance_from_factor_rejects_nonfinite_and_clamps_positive() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.5] {
+        assert_eq!(Assistance::from_factor(bad), Assistance::Off);
+    }
+    assert_eq!(
+        Assistance::from_factor(0.5),
+        Assistance::Active(vescpkg_rs_units::Ratio::clamped(0.5))
+    );
+    assert_eq!(
+        Assistance::from_factor(2.0),
+        Assistance::Active(vescpkg_rs_units::Ratio::FULL)
+    );
 }
 
 #[test]

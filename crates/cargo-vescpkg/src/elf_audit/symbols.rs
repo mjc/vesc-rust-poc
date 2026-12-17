@@ -131,10 +131,15 @@ fn strip_tagged_clone_suffix(symbol: &str) -> Option<&str> {
     let (stem, tag) = before_digits.rsplit_once('.')?;
     if !stem.is_empty()
         && stem.strip_suffix(".L").is_none()
-        && matches!(
-            tag,
-            "part" | "isra" | "constprop" | "lto_priv" | "cold" | "localalias"
-        )
+        && [
+            "part",
+            "isra",
+            "constprop",
+            "lto_priv",
+            "cold",
+            "localalias",
+        ]
+        .contains(&tag)
     {
         Some(stem)
     } else {
@@ -188,7 +193,7 @@ fn demangle_legacy_with_terminator(symbol: &str, allow_suffix_terminator: bool) 
         pos = next;
     }
     let terminator_ok = if allow_suffix_terminator {
-        pos + 1 < bytes.len() && matches!(bytes.get(pos + 1), Some(b'.' | b'$'))
+        pos + 1 < bytes.len() && bytes.get(pos + 1).is_some_and(|&b| b == b'.' || b == b'$')
     } else {
         pos + 1 == bytes.len()
     };
@@ -736,7 +741,9 @@ fn crate_path_tails<'a>(demangled: &'a str, prefix: &str) -> Vec<&'a str> {
     while let Some(rel) = demangled[start..].find(prefix) {
         let pos = start + rel;
         if pos == 0
-            || (!bytes[pos - 1].is_ascii_alphanumeric() && !matches!(bytes[pos - 1], b'_' | b':'))
+            || (!bytes[pos - 1].is_ascii_alphanumeric()
+                && bytes[pos - 1] != b'_'
+                && bytes[pos - 1] != b':')
         {
             tails.push(&demangled[pos + prefix.len()..]);
         }
@@ -761,22 +768,23 @@ pub(super) fn is_forbidden_demangled(demangled: &str) -> bool {
             .next()
             .unwrap_or(tail);
         if head.split("::").any(|segment| {
-            matches!(
-                segment,
-                "sqrt"
-                    | "sqrtf"
-                    | "pow"
-                    | "powf"
-                    | "fmod"
-                    | "fmodf"
-                    | "sinf"
-                    | "cosf"
-                    | "tanf"
-                    | "k_sinf"
-                    | "k_cosf"
-                    | "k_tanf"
-                    | "RSQRT_TAB"
-            ) || segment.starts_with("rem_pio2")
+            [
+                "sqrt",
+                "sqrtf",
+                "pow",
+                "powf",
+                "fmod",
+                "fmodf",
+                "sinf",
+                "cosf",
+                "tanf",
+                "k_sinf",
+                "k_cosf",
+                "k_tanf",
+                "RSQRT_TAB",
+            ]
+            .contains(&segment)
+                || segment.starts_with("rem_pio2")
         }) {
             return true;
         }
@@ -785,7 +793,7 @@ pub(super) fn is_forbidden_demangled(demangled: &str) -> bool {
     for tail in crate_path_tails(demangled, "vescpkg_rs::math::") {
         let matched = tail
             .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            .any(|token| matches!(token, "pow" | "sin" | "cos" | "tan"));
+            .any(|token| ["pow", "sin", "cos", "tan"].contains(&token));
         if matched {
             return true;
         }
@@ -802,10 +810,7 @@ fn is_forbidden_leaf(name: &str) -> bool {
             || rest.starts_with("cd")
             || rest.starts_with("memmove")
             || rest.starts_with("unwind")
-            || matches!(
-                rest,
-                "f2d" | "i2d" | "ui2d" | "l2d" | "ul2d" | "ldivmod" | "uldivmod"
-            ))
+            || ["f2d", "i2d", "ui2d", "l2d", "ul2d", "ldivmod", "uldivmod"].contains(&rest))
     {
         return true;
     }
@@ -813,22 +818,10 @@ fn is_forbidden_leaf(name: &str) -> bool {
     let bare = name.trim_start_matches('_');
     if let Some((op, tail)) = bare.split_once("df")
         && (tail.starts_with('2') || tail.starts_with('3'))
-        && matches!(
-            op,
-            "add"
-                | "sub"
-                | "mul"
-                | "div"
-                | "neg"
-                | "cmp"
-                | "eq"
-                | "ne"
-                | "lt"
-                | "le"
-                | "gt"
-                | "ge"
-                | "unord"
-        )
+        && [
+            "add", "sub", "mul", "div", "neg", "cmp", "eq", "ne", "lt", "le", "gt", "ge", "unord",
+        ]
+        .contains(&op)
     {
         return true;
     }
@@ -843,10 +836,15 @@ fn is_forbidden_leaf(name: &str) -> bool {
     }
 
     if bare.starts_with("powidf2")
-        || matches!(
-            bare,
-            "udivmoddi4" | "divmoddi4" | "divdi3" | "udivdi3" | "moddi3" | "umoddi3"
-        )
+        || [
+            "udivmoddi4",
+            "divmoddi4",
+            "divdi3",
+            "udivdi3",
+            "moddi3",
+            "umoddi3",
+        ]
+        .contains(&bare)
     {
         return true;
     }
@@ -861,19 +859,19 @@ fn is_forbidden_leaf(name: &str) -> bool {
         return true;
     }
 
-    matches!(
-        name,
-        "u64_div_rem"
-            | "sqrtf"
-            | "powf"
-            | "fmodf"
-            | "sinf"
-            | "cosf"
-            | "tanf"
-            | "k_sinf"
-            | "k_cosf"
-            | "k_tanf"
-            | "RSQRT_TAB"
-            | "rust_begin_unwind"
-    )
+    [
+        "u64_div_rem",
+        "sqrtf",
+        "powf",
+        "fmodf",
+        "sinf",
+        "cosf",
+        "tanf",
+        "k_sinf",
+        "k_cosf",
+        "k_tanf",
+        "RSQRT_TAB",
+        "rust_begin_unwind",
+    ]
+    .contains(&name)
 }

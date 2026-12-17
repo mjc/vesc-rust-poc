@@ -98,7 +98,6 @@ impl AdvancedFoc {
     ) -> Result<(), AdvancedFocError> {
         let ratio = duty.ratio().as_ratio();
         let erpm = speed.rpm().as_revolutions_per_minute();
-        ensure_finite(ratio)?;
         ensure_finite(erpm)?;
         // SAFETY: `ratio` and `erpm` are finite scalars and the caller accepts
         // the physical-safety contract of open-loop duty control.
@@ -120,7 +119,6 @@ impl AdvancedFoc {
     ) -> Result<(), AdvancedFocError> {
         let ratio = duty.ratio().as_ratio();
         let degrees = phase.angle().as_degrees();
-        ensure_finite(ratio)?;
         ensure_finite(degrees)?;
         // SAFETY: `ratio` and `degrees` are finite scalars and the caller accepts
         // the physical-safety contract of open-loop duty-phase control.

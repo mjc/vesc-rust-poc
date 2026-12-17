@@ -24,24 +24,26 @@ fn fixture(delay: usize, correction: bool, pitch: f64) -> Vec<Sample> {
                 phase,
                 reference_x_m: t,
                 reference_y_m: 0.,
-                cue_edge: (i == 0 && (p == 0 || p == 2)).then_some(desired),
-                measured_edge: Some(
-                    if (p == 2 && i < delay) || (p == 2 && correction && i >= 3) {
-                        1.
+                observed: Some(ObservedTelemetry {
+                    cue_edge: (i == 0 && (p == 0 || p == 2)).then_some(desired),
+                    measured_edge: Some(
+                        if (p == 2 && i < delay) || (p == 2 && correction && i >= 3) {
+                            1.
+                        } else {
+                            edge
+                        },
+                    ),
+                    x_m: Some(t),
+                    y_m: Some(if correction && (p == 2 || p == 3) && i == 4 {
+                        0.3
                     } else {
-                        edge
-                    },
-                ),
-                x_m: Some(t),
-                y_m: Some(if correction && (p == 2 || p == 3) && i == 4 {
-                    0.3
-                } else {
-                    0.
+                        0.
+                    }),
+                    roll_rad: Some(desired * 0.2),
+                    yaw_rate_rad_s: Some(desired * 0.3),
+                    pitch_rad: Some(pitch),
+                    speed_m_s: Some(3. - t * 0.01),
                 }),
-                roll_rad: Some(desired * 0.2),
-                yaw_rate_rad_s: Some(desired * 0.3),
-                pitch_rad: Some(pitch),
-                speed_m_s: Some(3. - t * 0.01),
             });
         }
     }
@@ -52,10 +54,12 @@ fn fixture(delay: usize, correction: bool, pitch: f64) -> Vec<Sample> {
 fn prescribed_path_alone_cannot_claim_response_or_line_holding() {
     let mut rows = fixture(0, false, 0.1);
     for row in &mut rows {
-        row.cue_edge = None;
-        row.measured_edge = None;
-        row.x_m = None;
-        row.y_m = None;
+        if let Some(obs) = &mut row.observed {
+            obs.cue_edge = None;
+            obs.measured_edge = None;
+            obs.x_m = None;
+            obs.y_m = None;
+        }
     }
     let result = analyze(&rows);
     assert_eq!(result.initiation_delay_s, None);
@@ -135,10 +139,12 @@ fn report_generates_each_path_direction_travel_load_and_phase_row() {
 fn flat_plateaus_do_not_create_sign_changes_and_phase_reversal_is_not_a_correction() {
     let mut samples = fixture(0, false, 0.1);
     for sample in &mut samples {
-        sample.measured_edge = Some(match sample.phase {
-            Phase::Entry | Phase::SteadyArc => 1.,
-            Phase::EdgeReversal | Phase::Exit => -1.,
-        });
+        if let Some(obs) = &mut sample.observed {
+            obs.measured_edge = Some(match sample.phase {
+                Phase::Entry | Phase::SteadyArc => 1.,
+                Phase::EdgeReversal | Phase::Exit => -1.,
+            });
+        }
     }
     assert_eq!(corrections(&samples), Some(0));
 }

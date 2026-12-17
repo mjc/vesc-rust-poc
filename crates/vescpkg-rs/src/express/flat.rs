@@ -14,6 +14,28 @@ pub enum ExpressFlatValueError {
     Rejected,
 }
 
+impl core::fmt::Display for ExpressFlatValueError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unavailable(error) => {
+                write!(formatter, "Express flat-value slot unavailable: {error}")
+            }
+            Self::Rejected => {
+                formatter.write_str("Express firmware rejected the flat-value operation")
+            }
+        }
+    }
+}
+
+impl core::error::Error for ExpressFlatValueError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Unavailable(error) => Some(error),
+            Self::Rejected => None,
+        }
+    }
+}
+
 /// A flat-value message error returned when unblocking a `LispBM` context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpressLispMessageError {
@@ -21,6 +43,29 @@ pub enum ExpressLispMessageError {
     Unavailable(ExpressCallError),
     /// Firmware rejected the message or flattening failed.
     Rejected,
+}
+
+impl core::fmt::Display for ExpressLispMessageError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unavailable(error) => {
+                write!(
+                    formatter,
+                    "Express LispBM unblock slot unavailable: {error}"
+                )
+            }
+            Self::Rejected => formatter.write_str("Express firmware rejected the LispBM message"),
+        }
+    }
+}
+
+impl core::error::Error for ExpressLispMessageError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Unavailable(error) => Some(error),
+            Self::Rejected => None,
+        }
+    }
 }
 
 /// Open flattened `LispBM` builder backed by a firmware-allocated buffer.

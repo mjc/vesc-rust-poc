@@ -162,21 +162,27 @@ pub(crate) fn write_serial_packet(
     timeout: Duration,
 ) -> Result<(), VescClientError> {
     let mut written = 0;
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now().checked_add(timeout);
     while written < packet.len() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(VescClientError::new(
-                VescClientFailure::Write,
-                "timed out waiting for serial write",
-            ));
-        }
+        let remaining = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(VescClientError::new(
+                        VescClientFailure::Write,
+                        "timed out waiting for serial write",
+                    ));
+                }
+                remaining
+            }
+            None => timeout,
+        };
         let Some(slice) = packet.get(written..) else {
             break;
         };
         match writer.write_chunk(slice, remaining) {
             Ok(0) => {
-                if Instant::now() >= deadline {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     return Err(VescClientError::new(
                         VescClientFailure::Write,
                         "timed out waiting for serial write",
@@ -189,7 +195,7 @@ pub(crate) fn write_serial_packet(
             }
             Ok(count) => written += count,
             Err(error) if is_transient_io_error(error.kind()) => {
-                if Instant::now() >= deadline {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     return Err(VescClientError::new(
                         VescClientFailure::Write,
                         "timed out waiting for serial write",
@@ -213,6 +219,8 @@ pub(crate) fn write_serial_packet(
 #[cfg(unix)]
 pub(crate) fn enable_nonblocking_serial(fd: std::os::fd::RawFd) -> Result<(), VescClientError> {
     // Enable O_NONBLOCK so Linux n_tty cannot sleep inside write(2) on partial room after poll.
+    // SAFETY: `fd` is a valid open file descriptor borrowed from the serial port for this call,
+    // and `F_GETFL` takes no extra varargs.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 {
         let error = std::io::Error::last_os_error();
@@ -221,6 +229,8 @@ pub(crate) fn enable_nonblocking_serial(fd: std::os::fd::RawFd) -> Result<(), Ve
             format!("failed to query serial descriptor flags: {error}"),
         ));
     }
+    // SAFETY: `fd` is a valid open file descriptor and `flags | libc::O_NONBLOCK` is a valid
+    // `c_int` status-flag bitmask for `F_SETFL`.
     if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         let error = std::io::Error::last_os_error();
         return Err(VescClientError::new(
@@ -412,6 +422,9 @@ pub(crate) fn open_serial_stream_session(
                     if responses_tx.send(chunk.to_vec()).is_err() {
                         break;
                     }
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
                 }
                 Err(error) if is_transient_io_error(error.kind()) => {}
                 Err(_) => break,

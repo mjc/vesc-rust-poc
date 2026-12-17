@@ -501,9 +501,6 @@ fn config_xml_describes_the_schema_and_is_well_formed() {
             "missing parameter {name}"
         );
     }
-    let (): () = {
-        let _: Option<KeelConfigSchema> = None;
-    };
     assert!(xml.contains("KeelBalanceConfig"));
     assert!(xml.contains("Keel Balance"));
 }

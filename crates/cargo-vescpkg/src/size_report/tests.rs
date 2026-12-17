@@ -351,26 +351,15 @@ fn generate_size_report_errors_on_missing_required_vescpkg_and_compare_without_p
     let upstream_path = dir.path().join("upstream.vescpkg");
     fs::write(&upstream_path, &upstream_bytes).expect("write upstream vescpkg");
 
-    // `--compare` with `--elf` only (no current `.vescpkg`) must return Err.
-    let compare_err = generate_size_report(&SizeReportRequest {
-        label: "elf-only-compare".to_owned(),
-        elf_path: Some(elf_path.clone()),
-        flat_bin_path: None,
-        vescpkg: VescpkgInput::None,
-        compare_vescpkg_path: Some(upstream_path.clone()),
-        top_symbols_limit: 10,
-        compression: PackageCompression::Fast,
-    })
-    .expect_err("compare without current package must fail");
-    assert!(compare_err.contains("--compare"), "{compare_err}");
-
     // Explicit missing `--vescpkg` must error even when a valid `elf_path` is provided.
     let missing_pkg_err = generate_size_report(&SizeReportRequest {
         label: "missing-pkg".to_owned(),
         elf_path: Some(elf_path.clone()),
         flat_bin_path: None,
-        vescpkg: VescpkgInput::Required(dir.path().join("missing.vescpkg")),
-        compare_vescpkg_path: None,
+        vescpkg: VescpkgInput::Required {
+            path: dir.path().join("missing.vescpkg"),
+            compare_path: Some(upstream_path),
+        },
         top_symbols_limit: 10,
         compression: PackageCompression::Fast,
     })
@@ -386,7 +375,6 @@ fn generate_size_report_errors_on_missing_required_vescpkg_and_compare_without_p
         elf_path: Some(elf_path),
         flat_bin_path: None,
         vescpkg: VescpkgInput::Optional(dir.path().join("missing.vescpkg")),
-        compare_vescpkg_path: None,
         top_symbols_limit: 10,
         compression: PackageCompression::Fast,
     })

@@ -20,6 +20,28 @@ pub enum ExpressAllocationError {
     NullPointer,
 }
 
+impl core::fmt::Display for ExpressAllocationError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unavailable(error) => {
+                write!(formatter, "Express allocator slot unavailable: {error}")
+            }
+            Self::ZeroSize => formatter.write_str("Express allocation size must be non-zero"),
+            Self::SizeOverflow => formatter.write_str("Express allocation size exceeds isize::MAX"),
+            Self::NullPointer => formatter.write_str("Express allocator returned a null pointer"),
+        }
+    }
+}
+
+impl core::error::Error for ExpressAllocationError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Unavailable(error) => Some(error),
+            Self::ZeroSize | Self::SizeOverflow | Self::NullPointer => None,
+        }
+    }
+}
+
 /// An owned byte allocation obtained from Express firmware.
 ///
 /// The allocation is never copied into a host allocator and is released with
@@ -157,6 +179,63 @@ impl Drop for ExpressAllocation<'_> {
     }
 }
 
+/// An owned, fully zero-initialized byte allocation from Express firmware.
+///
+/// Unlike [`ExpressAllocation`], every byte is guaranteed initialized so
+/// [`Self::as_slice`] and [`Self::as_mut_slice`] are safe without `unsafe`.
+#[must_use = "dropping a ZeroedExpressAllocation immediately releases its firmware memory"]
+#[derive(Debug)]
+pub struct ZeroedExpressAllocation<'a>(ExpressAllocation<'a>);
+
+impl<'a> ZeroedExpressAllocation<'a> {
+    /// Allocate and zero-initialize `len` bytes from the Express firmware allocator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressAllocationError`] for the same failure modes as
+    /// [`ExpressAllocation::new`].
+    pub fn new(runtime: ExpressRuntime<'a>, len: usize) -> Result<Self, ExpressAllocationError> {
+        ExpressAllocation::zeroed(runtime, len).map(Self)
+    }
+
+    /// Return the allocation length.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Return whether the allocation length is zero.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Borrow the initialized allocation bytes safely.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: every byte was zero-initialized by `ExpressAllocation::zeroed` on construction.
+        unsafe { self.0.as_slice() }
+    }
+
+    /// Borrow the initialized allocation bytes for mutation safely.
+    #[must_use]
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: every byte was zero-initialized by `ExpressAllocation::zeroed` on construction.
+        unsafe { self.0.as_mut_slice() }
+    }
+
+    /// Unwrap the underlying [`ExpressAllocation`].
+    pub fn into_inner(self) -> ExpressAllocation<'a> {
+        self.0
+    }
+}
+
+impl<'a> From<ZeroedExpressAllocation<'a>> for ExpressAllocation<'a> {
+    fn from(value: ZeroedExpressAllocation<'a>) -> Self {
+        value.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ExpressAllocation, ExpressAllocationError};
@@ -235,5 +314,18 @@ mod tests {
             core::mem::size_of::<Option<ExpressAllocation<'_>>>(),
             core::mem::size_of::<ExpressAllocation<'_>>()
         );
+
+        let mut backing2 = [MaybeUninit::<u8>::new(0); 4];
+        let pointer2 = NonNull::new(backing2.as_mut_ptr().cast::<u8>()).expect("stack pointer");
+        let mut zeroed = super::ZeroedExpressAllocation(ExpressAllocation {
+            runtime,
+            pointer: pointer2,
+            len: NonZeroUsize::new(backing2.len()).expect("non-zero"),
+        });
+        assert_eq!(zeroed.len(), 4);
+        assert!(!zeroed.is_empty());
+        assert_eq!(zeroed.as_slice(), &[0, 0, 0, 0]);
+        zeroed.as_mut_slice()[2] = 7;
+        assert_eq!(zeroed.as_slice(), &[0, 0, 7, 0]);
     }
 }

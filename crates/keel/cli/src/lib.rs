@@ -27,6 +27,11 @@ pub use cli::{
     Cli, CliEquilibriumMode, Command, ConfigArgs, DeviceArgs, StatusArgs, TimingArgs, TraceArgs,
     TraceRundownArgs, parse_args,
 };
-pub use commands::execute_command;
-pub use protocol::KeelExchange;
+pub use commands::{KeelCliError, execute_command};
+pub use protocol::{
+    ConfigOpcode, EmptyRequest, KeelExchange, ProtocolDecodeError, ReplyKind, TransportError,
+};
+pub use rundown::RundownError;
+pub use rundown::motion::MotionLogError;
+pub use trace::TraceDownloadError;
 pub use transport::{DEFAULT_EXCHANGE_TIMEOUT, SessionTransport, execute_on_session};

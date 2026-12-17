@@ -354,7 +354,15 @@ impl core::error::Error for TrailConfigError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Frame(error) => Some(error),
-            _ => None,
+            Self::InvalidLength { .. }
+            | Self::InvalidMagic(_)
+            | Self::UnsupportedVersion(_)
+            | Self::InvalidMode(_)
+            | Self::InvalidFlags(_)
+            | Self::InvalidAckStatus(_)
+            | Self::InvalidWriteMode(_)
+            | Self::OutOfRangeParameter(_)
+            | Self::CrcMismatch { .. } => None,
         }
     }
 }
@@ -750,13 +758,13 @@ impl TrailConfigV1 {
         if let Some((_, rest)) = floats.split_first_chunk::<3>()
             && let Some((pre_ff, post_ff)) = rest.split_first_chunk::<12>()
         {
-            check_bound_slice(pre_ff, &PRE_FF_FIELDS, &PRE_FF_RANGES)?;
+            check_bound_slice(pre_ff, &PRE_FF_FIELDS_AND_RANGES)?;
             if floats[13] + floats[14] >= 0.6 {
                 return Err(TrailConfigError::OutOfRangeParameter(
                     F::CombinedFeedforwardGain,
                 ));
             }
-            check_bound_slice(post_ff, &POST_FF_FIELDS, &POST_FF_RANGES)?;
+            check_bound_slice(post_ff, &POST_FF_FIELDS_AND_RANGES)?;
         }
         Ok(())
     }
@@ -1073,94 +1081,49 @@ impl Default for TrailConfigV1 {
 
 const _: () = assert!(TrailConfigV1::BYTES <= TRAIL_CONFIG_MAX_BYTES);
 
-const PRE_FF_FIELDS: [TrailConfigField; 12] = [
-    TrailConfigField::RollingResistanceAccelMS2,
-    TrailConfigField::AeroDragCoeffNPerMps2,
-    TrailConfigField::ObserverTauS,
-    TrailConfigField::LoadGainUpDegPerMS2,
-    TrailConfigField::LoadVelocityDampingDegPerMS,
-    TrailConfigField::LoadDeadbandMS2,
-    TrailConfigField::ThetaLoadMaxUpDeg,
-    TrailConfigField::ThetaLoadRateDegPerS,
-    TrailConfigField::ThetaLoadReleaseRateDegPerS,
-    TrailConfigField::MinSpeedMS,
-    TrailConfigField::FfLoadGain,
-    TrailConfigField::FfHitGain,
+const PRE_FF_FIELDS_AND_RANGES: [(TrailConfigField, (f32, f32)); 12] = [
+    (TrailConfigField::RollingResistanceAccelMS2, (0.0, 2.0)),
+    (TrailConfigField::AeroDragCoeffNPerMps2, (0.0, 5.0)),
+    (TrailConfigField::ObserverTauS, (0.01, 2.0)),
+    (TrailConfigField::LoadGainUpDegPerMS2, (0.0, 10.0)),
+    (TrailConfigField::LoadVelocityDampingDegPerMS, (0.0, 5.0)),
+    (TrailConfigField::LoadDeadbandMS2, (0.0, 5.0)),
+    (TrailConfigField::ThetaLoadMaxUpDeg, (0.0, 15.0)),
+    (TrailConfigField::ThetaLoadRateDegPerS, (0.1, 100.0)),
+    (TrailConfigField::ThetaLoadReleaseRateDegPerS, (0.1, 100.0)),
+    (TrailConfigField::MinSpeedMS, (0.0, 5.0)),
+    (TrailConfigField::FfLoadGain, (0.0, 0.55)),
+    (TrailConfigField::FfHitGain, (0.0, 0.55)),
 ];
 
-const PRE_FF_RANGES: [(f32, f32); 12] = [
-    (0.0, 2.0),
-    (0.0, 5.0),
-    (0.01, 2.0),
-    (0.0, 10.0),
-    (0.0, 5.0),
-    (0.0, 5.0),
-    (0.0, 15.0),
-    (0.1, 100.0),
-    (0.1, 100.0),
-    (0.0, 5.0),
-    (0.0, 0.55),
-    (0.0, 0.55),
-];
-
-const POST_FF_FIELDS: [TrailConfigField; 27] = [
-    TrailConfigField::FfSlewAPerS,
-    TrailConfigField::RPackDefaultOhm,
-    TrailConfigField::HvMarginV,
-    TrailConfigField::ThetaBrakeMaxDeg,
-    TrailConfigField::BrakeIDeadbandA,
-    TrailConfigField::BrakeIRefA,
-    TrailConfigField::BrakeKDescent,
-    TrailConfigField::BrakeDescentFloor,
-    TrailConfigField::TurnKDegPerG,
-    TrailConfigField::TurnCMaxG,
-    TrailConfigField::TurnAttenUp,
-    TrailConfigField::TurnAttenDown,
-    TrailConfigField::TurnFfDerateGain,
-    TrailConfigField::GainSchedDeltaP,
-    TrailConfigField::GainSchedDeltaR,
-    TrailConfigField::GainSchedDeltaI,
-    TrailConfigField::GainSchedTauS,
-    TrailConfigField::AntiWindupGain,
-    TrailConfigField::AidedAhrsStrength,
-    TrailConfigField::SlipTcThresholdMS2,
-    TrailConfigField::SlipTcDerateMax,
-    TrailConfigField::LoadGainDownDegPerMS2,
-    TrailConfigField::LoadBumpGainDegPerMS2,
-    TrailConfigField::ThetaLoadMaxDownDeg,
-    TrailConfigField::ThetaLoadReversalBoost,
-    TrailConfigField::LoadSpeedBoost,
-    TrailConfigField::LoadSteepRamp,
-];
-
-const POST_FF_RANGES: [(f32, f32); 27] = [
-    (10.0, 2000.0),
-    (0.01, 2.0),
-    (0.0, 10.0),
-    (0.0, 5.0),
-    (0.0, 20.0),
-    (5.0, 150.0),
-    (0.0, 5.0),
-    (0.0, 1.0),
-    (0.0, 15.0),
-    (0.1, 2.0),
-    (0.0, 1.0),
-    (0.0, 1.0),
-    (0.0, 1.5),
-    (0.0, 0.5),
-    (0.0, 0.5),
-    (0.0, 0.5),
-    (0.02, 2.0),
-    (0.0, 30.0),
-    (0.0, 1.0),
-    (0.3, 4.0),
-    (0.0, 0.8),
-    (0.0, 10.0),
-    (0.0, 6.0),
-    (0.0, 15.0),
-    (1.0, 4.0),
-    (-0.5, 1.0),
-    (0.0, 1.0),
+const POST_FF_FIELDS_AND_RANGES: [(TrailConfigField, (f32, f32)); 27] = [
+    (TrailConfigField::FfSlewAPerS, (10.0, 2000.0)),
+    (TrailConfigField::RPackDefaultOhm, (0.01, 2.0)),
+    (TrailConfigField::HvMarginV, (0.0, 10.0)),
+    (TrailConfigField::ThetaBrakeMaxDeg, (0.0, 5.0)),
+    (TrailConfigField::BrakeIDeadbandA, (0.0, 20.0)),
+    (TrailConfigField::BrakeIRefA, (5.0, 150.0)),
+    (TrailConfigField::BrakeKDescent, (0.0, 5.0)),
+    (TrailConfigField::BrakeDescentFloor, (0.0, 1.0)),
+    (TrailConfigField::TurnKDegPerG, (0.0, 15.0)),
+    (TrailConfigField::TurnCMaxG, (0.1, 2.0)),
+    (TrailConfigField::TurnAttenUp, (0.0, 1.0)),
+    (TrailConfigField::TurnAttenDown, (0.0, 1.0)),
+    (TrailConfigField::TurnFfDerateGain, (0.0, 1.5)),
+    (TrailConfigField::GainSchedDeltaP, (0.0, 0.5)),
+    (TrailConfigField::GainSchedDeltaR, (0.0, 0.5)),
+    (TrailConfigField::GainSchedDeltaI, (0.0, 0.5)),
+    (TrailConfigField::GainSchedTauS, (0.02, 2.0)),
+    (TrailConfigField::AntiWindupGain, (0.0, 30.0)),
+    (TrailConfigField::AidedAhrsStrength, (0.0, 1.0)),
+    (TrailConfigField::SlipTcThresholdMS2, (0.3, 4.0)),
+    (TrailConfigField::SlipTcDerateMax, (0.0, 0.8)),
+    (TrailConfigField::LoadGainDownDegPerMS2, (0.0, 10.0)),
+    (TrailConfigField::LoadBumpGainDegPerMS2, (0.0, 6.0)),
+    (TrailConfigField::ThetaLoadMaxDownDeg, (0.0, 15.0)),
+    (TrailConfigField::ThetaLoadReversalBoost, (1.0, 4.0)),
+    (TrailConfigField::LoadSpeedBoost, (-0.5, 1.0)),
+    (TrailConfigField::LoadSteepRamp, (0.0, 1.0)),
 ];
 
 fn check_range(
@@ -1178,10 +1141,9 @@ fn check_range(
 
 fn check_bound_slice(
     values: &[f32],
-    fields: &[TrailConfigField],
-    ranges: &[(f32, f32)],
+    fields_and_ranges: &[(TrailConfigField, (f32, f32))],
 ) -> Result<(), TrailConfigError> {
-    for ((&value, &field), &(min, max)) in values.iter().zip(fields.iter()).zip(ranges.iter()) {
+    for (&value, &(field, (min, max))) in values.iter().zip(fields_and_ranges.iter()) {
         check_range(field, value, min, max)?;
     }
     Ok(())
@@ -1213,6 +1175,9 @@ pub fn encode_set_trail_config_request_into(
     config: &TrailConfigV1,
     out: &mut [u8],
 ) -> Option<usize> {
+    if out.len() < TrailConfigV1::SET_REQUEST_BYTES {
+        return None;
+    }
     let (header, body) = out.split_at_mut_checked(2)?;
     let mut writer = LeWriter::new(header);
     writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
@@ -1239,6 +1204,9 @@ pub fn encode_set_trail_config_with_mode_request_into(
     write_mode: TrailConfigWriteMode,
     out: &mut [u8],
 ) -> Option<usize> {
+    if out.len() < TrailConfigV1::SET_WITH_MODE_REQUEST_BYTES {
+        return None;
+    }
     let written = encode_set_trail_config_request_into(config, out)?;
     let slot = out.get_mut(written)?;
     *slot = write_mode.id();
@@ -1262,6 +1230,9 @@ pub fn encode_get_trail_config_response_into(
     config: &TrailConfigV1,
     out: &mut [u8],
 ) -> Option<usize> {
+    if out.len() < TrailConfigV1::GET_RESPONSE_BYTES {
+        return None;
+    }
     let (header, body) = out.split_at_mut_checked(2)?;
     let mut writer = LeWriter::new(header);
     writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
@@ -1305,6 +1276,9 @@ pub fn encode_set_trail_config_response_into(
     config: &TrailConfigV1,
     out: &mut [u8],
 ) -> Option<usize> {
+    if out.len() < TrailConfigV1::SET_RESPONSE_BYTES {
+        return None;
+    }
     let (header, body) = out.split_at_mut_checked(3)?;
     let mut writer = LeWriter::new(header);
     writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;

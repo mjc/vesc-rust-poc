@@ -6,6 +6,7 @@
 )]
 
 use super::{Bounds, Observation};
+use crate::ride::{KT, RADIUS};
 
 type Vector = [f32; 4];
 type Matrix = [Vector; 4];
@@ -46,10 +47,10 @@ impl Model {
         // Exact interval mean for a 2 ms first-order motor on this grid.
         let mean = self.iq + 0.367_879_45 * (amps - self.iq);
         self.iq += 0.632_120_55 * (amps - self.iq);
-        let alpha = 2. * (self.torque - 0.62775 * mean - 120. * self.pitch - 6. * self.rate);
+        let alpha = 2. * (self.torque - KT * mean - 120. * self.pitch - 6. * self.rate);
         self.pitch += 0.002 * self.rate + 0.000_002 * alpha;
         self.rate += 0.002 * alpha;
-        self.surge = 0.996_008 * self.surge + 0.002 * 0.62775 * mean / (0.1325 * 88.4);
+        self.surge = 0.996_008 * self.surge + 0.002 * KT * mean / (RADIUS * 88.4);
         self.torque *= 0.975_309_9;
     }
     const fn endpoints(mut self, moves: Vector) -> [Endpoint; 4] {

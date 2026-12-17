@@ -12,12 +12,45 @@ pub enum ExpressLoadError {
     UnsupportedPointerWidth,
 }
 
+impl core::fmt::Display for ExpressLoadError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Table(error) => write!(formatter, "Express interface table error: {error}"),
+            Self::UnsupportedPointerWidth => {
+                formatter.write_str("Express interface tables require a 32-bit target")
+            }
+        }
+    }
+}
+
+impl core::error::Error for ExpressLoadError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Table(error) => Some(error),
+            Self::UnsupportedPointerWidth => None,
+        }
+    }
+}
+
 /// Error returned when a callable Express slot is absent or null.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpressCallError {
     /// The named function slot that was unavailable.
     pub slot: ExpressSlot,
 }
+
+impl core::fmt::Display for ExpressCallError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            formatter,
+            "Express slot `{}` (index {}) is unavailable",
+            self.slot.name(),
+            self.slot.index()
+        )
+    }
+}
+
+impl core::error::Error for ExpressCallError {}
 
 /// A validated Express v1 interface table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

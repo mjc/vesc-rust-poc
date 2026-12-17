@@ -14,8 +14,10 @@ mod sync;
 pub use flat::{
     ExpressFlatValue, ExpressFlatValueBuilder, ExpressFlatValueError, ExpressLispMessageError,
 };
-pub use lisp::{ExpressLisp, ExpressLispOperationError, ExpressLispSymbol, ExpressLispValue};
-pub use memory::{ExpressAllocation, ExpressAllocationError};
+pub use lisp::{
+    EvalPauseGuard, ExpressLisp, ExpressLispOperationError, ExpressLispSymbol, ExpressLispValue,
+};
+pub use memory::{ExpressAllocation, ExpressAllocationError, ZeroedExpressAllocation};
 pub use runtime::ExpressRuntime;
 pub use sync::{ExpressMutex, ExpressSemaphore, ExpressSyncError};
 pub use vescpkg_rs_sys::express::*;

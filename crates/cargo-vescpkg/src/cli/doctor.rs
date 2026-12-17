@@ -113,7 +113,7 @@ fn collect_report(path_env: Option<&OsStr>) -> DoctorReport {
         probe_arm_target(),
         probe_command("arm-none-eabi-gcc", &["--version"], true),
         probe_command("arm-none-eabi-objdump", &["--version"], true),
-        probe_command("arm-none-eabi-objcopy", &["--version"], true),
+        probe_command("rust-objcopy", &["--version"], true),
         probe_command("arm-none-eabi-size", &["--version"], false),
     ];
     let discovery = extensions::discover(path_env);

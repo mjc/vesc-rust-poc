@@ -568,7 +568,7 @@ fn validate_package_name(name: &str) -> Result<(), String> {
         || !name.as_bytes()[0].is_ascii_alphanumeric()
         || !name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
     {
         return Err(format!(
             "invalid Cargo package name `{name}`; use ASCII letters, digits, `-`, or `_`"
@@ -624,8 +624,8 @@ fn relative_path(from: &Path, to: &Path) -> Result<String, String> {
         .take_while(|(left, right)| left == right)
         .count();
     if common == 0
-        || matches!(from_components.first(), Some(Component::Prefix(_)))
-            != matches!(to_components.first(), Some(Component::Prefix(_)))
+        || is_prefix_component(from_components.first())
+            != is_prefix_component(to_components.first())
     {
         return Err(
             "SDK checkout and package directory must be on a compatible filesystem root".to_owned(),
@@ -643,6 +643,16 @@ fn relative_path(from: &Path, to: &Path) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+const fn is_prefix_component(component: Option<&Component<'_>>) -> bool {
+    match component {
+        Some(Component::Prefix(_)) => true,
+        Some(
+            Component::RootDir | Component::CurDir | Component::ParentDir | Component::Normal(_),
+        )
+        | None => false,
+    }
+}
+
 fn display_name(name: &str) -> String {
     name.split(['-', '_'])
         .map(|part| {
@@ -656,7 +666,29 @@ fn display_name(name: &str) -> String {
 }
 
 fn toml_escape(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            ch if ch.is_control() => {
+                use std::fmt::Write as _;
+                let code = u32::from(ch);
+                if code <= 0xFFFF {
+                    let _ = write!(out, "\\u{code:04X}");
+                } else {
+                    let _ = write!(out, "\\U{code:08X}");
+                }
+            }
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

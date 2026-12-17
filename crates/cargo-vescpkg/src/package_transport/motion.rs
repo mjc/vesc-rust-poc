@@ -146,8 +146,9 @@ fn record(
 
 const MONITOR_CSV_HEADER: &str = "sample,firmware,elapsed_ms,bus_v,motor_total_a,input_total_a,duty,erpm,speed_m_s,fault,controller_id,controllers,odometer_m,uptime_ms";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum MonitorFormat {
+    #[default]
     Table,
     Jsonl,
     Csv,
@@ -296,19 +297,26 @@ pub(crate) fn monitor(
     target: LoopbackTarget,
     options: &MonitorOptions,
 ) -> Result<u64, Box<dyn Error>> {
+    let file = options
+        .output
+        .as_deref()
+        .map(File::create_new)
+        .transpose()?;
     let link = BtlePackageInstallTransport::new()?;
-    link.open(target)?;
-    let result = if let Some(path) = &options.output {
-        (|| {
-            let file = File::create_new(path)?;
-            record_monitor(
-                &link,
-                std::io::BufWriter::new(file),
-                options.format,
-                options.interval,
-                options.samples,
-            )
-        })()
+    if let Err(error) = link.open(target) {
+        if let Some(path) = options.output.as_deref() {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(error.into());
+    }
+    let result = if let Some(file) = file {
+        record_monitor(
+            &link,
+            std::io::BufWriter::new(file),
+            options.format,
+            options.interval,
+            options.samples,
+        )
     } else {
         let stdout = std::io::stdout();
         record_monitor(
@@ -328,12 +336,13 @@ pub(crate) fn log(
     path: &Path,
     samples: NonZeroU16,
 ) -> Result<(), Box<dyn Error>> {
+    let file = File::create_new(path)?;
     let link = BtlePackageInstallTransport::new()?;
-    link.open(target)?;
-    let result = (|| {
-        let file = File::create_new(path)?;
-        record(&link, std::io::BufWriter::new(file), samples)
-    })();
+    if let Err(error) = link.open(target) {
+        let _ = std::fs::remove_file(path);
+        return Err(error.into());
+    }
+    let result = record(&link, std::io::BufWriter::new(file), samples);
     link.close();
     result
 }

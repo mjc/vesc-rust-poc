@@ -325,6 +325,48 @@ fn parse_args_supports_elf_audit_options() {
     assert!(args.no_builtins);
     assert!(args.deny_panic);
     assert!(args.elf.is_none());
+
+    for conflicting in [
+        [
+            "cargo-vescpkg",
+            "elf-audit",
+            "--elf",
+            "a.elf",
+            "--manifest-path",
+            "Cargo.toml",
+        ],
+        [
+            "cargo-vescpkg",
+            "elf-audit",
+            "--elf",
+            "a.elf",
+            "--features",
+            "foo",
+        ],
+        [
+            "cargo-vescpkg",
+            "elf-audit",
+            "--elf",
+            "a.elf",
+            "--target",
+            "thumbv7em-none-eabihf",
+        ],
+        [
+            "cargo-vescpkg",
+            "elf-audit",
+            "--elf",
+            "a.elf",
+            "--profile",
+            "dev",
+        ],
+    ] {
+        assert_eq!(
+            parse_args(conflicting)
+                .expect_err("--elf must conflict with Cargo build selection flags")
+                .kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+    }
 }
 
 #[test]
@@ -1612,7 +1654,7 @@ fn parse_args_supports_device_monitor_formats_and_bounds() {
     let super::DeviceCommand::Monitor(monitor) = device_cmd.command else {
         panic!("expected DeviceCommand::Monitor");
     };
-    assert_eq!(monitor.format, super::DeviceMonitorFormat::Jsonl);
+    assert_eq!(monitor.format, super::MonitorFormat::Jsonl);
     assert_eq!(monitor.interval_ms, 100);
     assert_eq!(monitor.samples, Some(std::num::NonZeroU16::new(5).unwrap()));
     assert_eq!(monitor.output, Some(PathBuf::from("telemetry.jsonl")));

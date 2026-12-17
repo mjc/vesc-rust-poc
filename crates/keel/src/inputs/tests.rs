@@ -211,11 +211,10 @@ fn caps_non_finite_measurements_and_respects_ceilings() {
 #[test]
 fn ride_duty_limit_respects_the_configured_ceiling() {
     for (configured, expected) in [
-        (0.85_f32, 0.85_f32),
-        (1.0_f32, 0.95_f32),
-        (0.3_f32, 0.3_f32),
-        (f32::NAN, 0.95_f32),
-        (0.0_f32, 0.95_f32),
+        (Ratio::from_ratio_const(0.85), 0.85_f32),
+        (Ratio::FULL, 0.95_f32),
+        (Ratio::from_ratio_const(0.3), 0.3_f32),
+        (Ratio::ZERO, 0.95_f32),
     ] {
         assert_eq!(ride_duty_limit(configured).to_bits(), expected.to_bits());
     }
@@ -235,7 +234,7 @@ fn representative_pintv_duty_curve_preserves_opposing_authority() {
         brake_current: settings.brake_current(),
         motor_temp: MAX_MOTOR_TEMP,
         fet_temp: MAX_FET_TEMP,
-        duty: 1.0,
+        duty: Ratio::FULL,
     };
     assert_eq!(
         ride_duty_limit(motor.duty).to_bits(),
@@ -324,7 +323,7 @@ fn brake_margin_reports_voltage_and_each_thermal_cause_independently_of_duty() {
         brake_current: settings.brake_current(),
         motor_temp: MAX_MOTOR_TEMP,
         fet_temp: MAX_FET_TEMP,
-        duty: 1.0,
+        duty: Ratio::FULL,
     };
     for (volts, motor_temp, fet_temp, reason) in [
         (

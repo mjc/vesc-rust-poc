@@ -5,7 +5,9 @@ use super::board_params::{BoardParams, EquilibriumMode};
 use super::thresholds::{
     attitude, bank, integral, observer, rolling_gate, sample_envelope, slip, vertical_bias,
 };
+use super::transient::{Feedback, TransientSupport};
 use crate::balance::{Bounds, Observation, relax};
+use vescpkg_rs_units::Ratio;
 use vescpkg_rs_units::{Acceleration, Angle, AngularVelocity, Current, Speed, VescSeconds};
 
 /// Rider-assistance authority for one active-contact ride tick.
@@ -14,14 +16,14 @@ pub(crate) enum Assistance {
     /// Terrain and posture assistance disabled for this tick.
     Off,
     /// Terrain and posture assistance active with the supplied factor.
-    Active(f32),
+    Active(Ratio),
 }
 
 impl Assistance {
     #[must_use]
     pub(crate) fn from_factor(factor: f32) -> Self {
-        if factor > 0.0 {
-            Self::Active(factor)
+        if factor.is_finite() && factor > 0.0 {
+            Self::Active(Ratio::clamped(factor))
         } else {
             Self::Off
         }
@@ -50,6 +52,7 @@ pub(super) enum SampleError {
     CurrentOutOfRange,
     SpeedOutOfRange,
     VerticalOutOfRange,
+    ContextOutOfRange,
 }
 
 fn parse_imu_period(dt: VescSeconds) -> Result<VescSeconds, SampleError> {
@@ -125,10 +128,18 @@ impl ValidatedSample {
             iq: parse_iq(s.iq)?,
             speed: parse_speed(s.speed)?,
             vertical: parse_vertical(context.vertical)?,
-            roll: context.roll,
+            roll: if context.roll.is_finite() {
+                context.roll
+            } else {
+                return Err(SampleError::ContextOutOfRange);
+            },
             bounds: context.bounds,
             contact: context.contact,
-            pushback: context.pushback,
+            pushback: if context.pushback.is_finite() {
+                context.pushback
+            } else {
+                return Err(SampleError::ContextOutOfRange);
+            },
         })
     }
 }
@@ -407,7 +418,7 @@ impl PhysicalObserver {
         let vertical_conf = vertical_confidence(sample.roll);
         let bank_stable = bank_stability(roll_rate_rad_s);
         let opt = match assistance {
-            Assistance::Active(factor) => crate::clamp_f32(factor, 0.0, 1.0),
+            Assistance::Active(factor) => factor.as_ratio(),
             Assistance::Off => 0.0,
         };
 
@@ -514,7 +525,7 @@ impl IntegralTracker {
                     low_i,
                     high_i,
                 );
-                Current::from_amps(factor * self.integral_a)
+                Current::from_amps(factor.as_ratio() * self.integral_a)
             }
             Assistance::Off => {
                 self.integral_a = crate::clamp_f32(
@@ -539,7 +550,10 @@ impl IntegralTracker {
 /// Strategy-dispatched equilibrium estimator.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum EquilibriumTracker {
-    Physical(PhysicalObserver),
+    Physical {
+        observer: PhysicalObserver,
+        transient: Option<TransientSupport>,
+    },
     Integral(IntegralTracker),
 }
 
@@ -547,13 +561,55 @@ impl EquilibriumTracker {
     #[must_use]
     pub(super) const fn for_mode(mode: EquilibriumMode) -> Self {
         match mode {
-            EquilibriumMode::Physical => Self::Physical(PhysicalObserver::new()),
+            EquilibriumMode::Physical => Self::Physical {
+                observer: PhysicalObserver::new(),
+                transient: None,
+            },
             EquilibriumMode::Integral => Self::Integral(IntegralTracker::new()),
         }
     }
 
+    #[must_use]
+    pub(super) const fn with_transient_support(self) -> Self {
+        match self {
+            Self::Physical { observer, .. } => Self::Physical {
+                observer,
+                transient: Some(TransientSupport::new()),
+            },
+            Self::Integral(tracker) => Self::Integral(tracker),
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn has_transient_support(&self) -> bool {
+        match self {
+            Self::Physical { transient, .. } => transient.is_some(),
+            Self::Integral(_) => false,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(super) const fn transient_support(&self) -> Option<TransientSupport> {
+        match self {
+            Self::Physical { transient, .. } => *transient,
+            Self::Integral(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn reset_transient_support(&mut self) {
+        if let Self::Physical {
+            transient: Some(state),
+            ..
+        } = self
+        {
+            *state = TransientSupport::new();
+        }
+    }
+
     pub(super) fn on_initial_sample(&mut self, speed: Speed) {
-        if let Self::Physical(observer) = self {
+        if let Self::Physical { observer, .. } = self {
             observer.seed_speed(speed);
         }
     }
@@ -565,10 +621,10 @@ impl EquilibriumTracker {
         center: Angle,
     ) -> EquilibriumOutput {
         match (self, sample.contact) {
-            (Self::Physical(observer), ContactInput::Active(assistance)) => {
+            (Self::Physical { observer, .. }, ContactInput::Active(assistance)) => {
                 observer.update(params, sample, assistance)
             }
-            (Self::Physical(observer), ContactInput::Released) => {
+            (Self::Physical { observer, .. }, ContactInput::Released) => {
                 observer.reset_load(sample.speed);
                 EquilibriumOutput {
                     amps: Current::ZERO,
@@ -588,10 +644,54 @@ impl EquilibriumTracker {
         }
     }
 
+    pub(super) fn apply_transient(
+        &mut self,
+        sample: ValidatedSample,
+        attitude: Current,
+        equilibrium: EquilibriumOutput,
+        center: Angle,
+        rate_current: Current,
+        torque_scale: f32,
+    ) -> (Current, Current, bool) {
+        match self {
+            Self::Physical {
+                observer,
+                transient: Some(state),
+            } => match sample.contact {
+                ContactInput::Released => {
+                    *state = TransientSupport::new();
+                    (attitude, equilibrium.amps, false)
+                }
+                ContactInput::Active(_) => {
+                    let corrections = state.update(
+                        sample,
+                        Feedback {
+                            equilibrium: equilibrium.amps,
+                            slip_active: observer.slip_active(),
+                            recovery_weight: observer.recovery_weight(),
+                            pitch_error: sample.pitch - center + equilibrium.posture,
+                            rate_current,
+                            torque_scale,
+                        },
+                    );
+                    (
+                        attitude + corrections.attitude,
+                        equilibrium.amps + corrections.equilibrium,
+                        corrections.anti_windup,
+                    )
+                }
+            },
+            Self::Physical {
+                transient: None, ..
+            }
+            | Self::Integral(_) => (attitude, equilibrium.amps, false),
+        }
+    }
+
     #[must_use]
     pub(super) const fn load_n(&self) -> f32 {
         match self {
-            Self::Physical(observer) => observer.load_n(),
+            Self::Physical { observer, .. } => observer.load_n(),
             Self::Integral(_) => 0.0,
         }
     }
@@ -599,7 +699,7 @@ impl EquilibriumTracker {
     #[must_use]
     pub(super) const fn slip_active(&self) -> bool {
         match self {
-            Self::Physical(observer) => observer.slip_active(),
+            Self::Physical { observer, .. } => observer.slip_active(),
             Self::Integral(_) => false,
         }
     }
@@ -607,7 +707,7 @@ impl EquilibriumTracker {
     #[must_use]
     pub(super) const fn recovery_weight(&self) -> f32 {
         match self {
-            Self::Physical(observer) => observer.recovery_weight(),
+            Self::Physical { observer, .. } => observer.recovery_weight(),
             Self::Integral(_) => 1.0,
         }
     }
@@ -616,7 +716,7 @@ impl EquilibriumTracker {
     #[must_use]
     pub(super) const fn vertical_bias_mps2(&self) -> f32 {
         match self {
-            Self::Physical(observer) => observer.vertical_bias_mps2(),
+            Self::Physical { observer, .. } => observer.vertical_bias_mps2(),
             Self::Integral(_) => 0.0,
         }
     }

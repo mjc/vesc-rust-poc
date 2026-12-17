@@ -793,14 +793,21 @@ impl<const MAX_PULSES: usize> Drop for Ws2812Strip<MAX_PULSES> {
     }
 }
 
+#[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DmaBufferState {
+    Uninit,
+    Stopped,
+    Running,
+}
+
 /// DMA-backed WS2812 pulse buffer with explicit quiesce and teardown ownership.
 #[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_arch = "arm"), derive(Clone, Copy))]
 pub struct Ws2812DmaBuffer<const N: usize> {
     storage: super::DmaHalfWordStorage<N>,
-    initialized: bool,
-    operational: bool,
+    state: DmaBufferState,
 }
 
 #[cfg(any(not(target_arch = "arm"), feature = "alloc"))]
@@ -810,8 +817,7 @@ impl<const N: usize> Ws2812DmaBuffer<N> {
     pub const fn new() -> Self {
         Self {
             storage: super::DmaHalfWordStorage::new(),
-            initialized: false,
-            operational: false,
+            state: DmaBufferState::Uninit,
         }
     }
 
@@ -823,6 +829,10 @@ impl<const N: usize> Ws2812DmaBuffer<N> {
         setup: impl FnOnce(&mut [u16]) -> bool,
         rollback: impl FnOnce(),
     ) -> bool {
+        match self.state {
+            DmaBufferState::Uninit => {}
+            DmaBufferState::Stopped | DmaBufferState::Running => return false,
+        }
         if !self.storage.prepare(pulse_count) {
             return false;
         }
@@ -833,13 +843,14 @@ impl<const N: usize> Ws2812DmaBuffer<N> {
         };
         data.fill(ZERO_PULSE);
         *reset = RESET_PULSE;
-        self.operational = setup(self.storage.as_mut_slice().unwrap_or_default());
-        self.initialized = self.operational;
-        if !self.operational {
+        if setup(self.storage.as_mut_slice().unwrap_or_default()) {
+            self.state = DmaBufferState::Running;
+            true
+        } else {
             rollback();
             self.storage.release();
+            false
         }
-        self.operational
     }
 
     /// Quiesce DMA, replace pixel pulses, and restart the stable source buffer.
@@ -850,8 +861,12 @@ impl<const N: usize> Ws2812DmaBuffer<N> {
         quiesce: impl FnOnce() -> bool,
         restart: impl FnOnce(&[u16]) -> bool,
     ) -> bool {
-        if !self.operational || !quiesce() {
-            self.operational = false;
+        match self.state {
+            DmaBufferState::Uninit | DmaBufferState::Stopped => return false,
+            DmaBufferState::Running => {}
+        }
+        if !quiesce() {
+            self.state = DmaBufferState::Stopped;
             return false;
         }
         let encoded = self
@@ -860,24 +875,30 @@ impl<const N: usize> Ws2812DmaBuffer<N> {
             .and_then(<[_]>::split_last_mut)
             .is_some_and(|(_, data)| encode(data));
         if !encoded {
-            self.operational = false;
+            self.state = DmaBufferState::Stopped;
             return false;
         }
-        self.operational = self.storage.as_slice().is_some_and(restart);
-        self.operational
+        if self.storage.as_slice().is_some_and(restart) {
+            self.state = DmaBufferState::Running;
+            true
+        } else {
+            self.state = DmaBufferState::Stopped;
+            false
+        }
     }
 
     /// Stop DMA and release storage only after teardown succeeds.
     #[must_use]
     pub fn teardown(&mut self, teardown: impl FnOnce() -> bool) -> bool {
-        if !self.initialized {
-            return true;
+        match self.state {
+            DmaBufferState::Uninit => return true,
+            DmaBufferState::Stopped | DmaBufferState::Running => {}
         }
-        self.operational = false;
+        self.state = DmaBufferState::Stopped;
         if !teardown() {
             return false;
         }
-        self.initialized = false;
+        self.state = DmaBufferState::Uninit;
         self.storage.release();
         true
     }
@@ -885,7 +906,10 @@ impl<const N: usize> Ws2812DmaBuffer<N> {
     /// Return whether the stream can currently accept an update.
     #[must_use]
     pub const fn is_operational(&self) -> bool {
-        self.operational
+        match self.state {
+            DmaBufferState::Running => true,
+            DmaBufferState::Uninit | DmaBufferState::Stopped => false,
+        }
     }
 
     /// Borrow host fixture pulses for package-driver characterization.

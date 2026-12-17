@@ -79,15 +79,15 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
 
     let mut pixels = [[0; 3]; leds::LED_COUNT];
     leds::encode_status_bar(
-        leds::StatusLedSnapshot {
-            activity: leds::LedActivity::Driving {
+        leds::StatusLedSnapshot::from_activity(
+            leds::LedActivity::Driving {
                 ride_mode: true,
                 warning: warning.is_some(),
                 footpads: leds::FootpadState::None,
             },
-            fault: false,
-            battery_fraction: Ratio::from_ratio_const(0.5),
-        },
+            false,
+            Ratio::from_ratio_const(0.5),
+        ),
         &mut pixels,
     );
     assert_eq!(pixels[0], [255, 72, 0]);
@@ -259,7 +259,10 @@ fn callback_overrun_hands_the_latest_complete_reading_to_the_worker() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the callback snapshot regression covers the complete observation contract"
+)]
 fn callback_observation_keeps_control_warning_and_fault_inputs_together() {
     use vescpkg_rs::{
         Current, DutyCycle, ElectricalSpeed, FirmwareFault, InputCurrent, InputVoltage,

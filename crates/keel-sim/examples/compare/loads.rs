@@ -180,7 +180,7 @@ impl Window {
 pub(super) fn report(
     key: &str,
     case: Case,
-    mode: Mode,
+    mode: Mode<'_>,
     score: &Score,
     imu_delay: usize,
     rows: &[Row],

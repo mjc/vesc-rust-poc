@@ -1,7 +1,7 @@
 //! Shared `no_std` wire codecs for the unified 3-channel contact observer (`Profile 2` + cmd `48`).
 
 use crate::trail::{ConfigCrc32, FLOAT_OUT_BOY_PACKAGE_ID, TrailMode};
-use crate::trail_telemetry::{DATA_RECORDER_HEADER_COMMAND, TRAIL_TELEMETRY_SCHEMA_VERSION};
+use crate::trail_telemetry::DATA_RECORDER_HEADER_COMMAND;
 use vesc_protocol::app_data::{FixedAppDataRequestError, parse_fixed_app_data_request};
 use vesc_protocol::buffer::{
     BeReader, BeWriter, CursorError, LeReader, LeWriter, ReadBoolError,
@@ -116,6 +116,10 @@ pub enum TrailContactError {
     },
     /// Reported decimation divider was zero.
     InvalidDecimation,
+    /// Effective wheel radius was not finite and positive.
+    InvalidWheelRadius,
+    /// An IMU lever arm coordinate was not finite.
+    InvalidLeverArm,
     /// Unknown [`TrailMode`] discriminant byte.
     InvalidMode(u8),
     /// Unknown [`ContactRegime`] discriminant byte.
@@ -147,6 +151,8 @@ impl core::fmt::Display for TrailContactError {
             Self::InvalidDecimation => {
                 f.write_str("invalid trail contact decimation: must be >= 1")
             }
+            Self::InvalidWheelRadius => f.write_str("invalid trail contact wheel radius"),
+            Self::InvalidLeverArm => f.write_str("invalid trail contact lever arm"),
             Self::InvalidMode(mode) => write!(f, "invalid trail mode: {mode}"),
             Self::InvalidRegime(regime) => write!(f, "invalid contact regime: {regime}"),
             Self::InvalidBool(value) => write!(f, "invalid trail contact wire boolean: {value}"),
@@ -165,7 +171,17 @@ impl core::error::Error for TrailContactError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Frame(error) => Some(error),
-            _ => None,
+            Self::InvalidLength { .. }
+            | Self::UnexpectedHeader
+            | Self::UnsupportedVersion(_)
+            | Self::InvalidSampleSize { .. }
+            | Self::InvalidDecimation
+            | Self::InvalidWheelRadius
+            | Self::InvalidLeverArm
+            | Self::InvalidMode(_)
+            | Self::InvalidRegime(_)
+            | Self::InvalidBool(_)
+            | Self::InvalidMeta(_) => None,
         }
     }
 }
@@ -219,6 +235,9 @@ impl TrailContactHeaderV1 {
     /// Encode `[101, 42, ...]` into `out`, returning `Some(33)`.
     #[must_use]
     pub fn encode_response_into(&self, out: &mut [u8]) -> Option<usize> {
+        if self.decimation == 0 {
+            return None;
+        }
         let out = out.get_mut(..Self::RESPONSE_BYTES)?;
         let mut writer = BeWriter::new(out);
         writer.write_u8(FLOAT_OUT_BOY_PACKAGE_ID).ok()?;
@@ -266,7 +285,7 @@ impl TrailContactHeaderV1 {
             return Err(TrailContactError::UnexpectedHeader);
         }
         let schema_version = reader.read_u8().map_err(err)?;
-        if u16::from(schema_version) != TRAIL_TELEMETRY_SCHEMA_VERSION {
+        if u16::from(schema_version) != CONTACT_TELEMETRY_SCHEMA_VERSION {
             return Err(TrailContactError::UnsupportedVersion(u16::from(
                 schema_version,
             )));
@@ -286,11 +305,17 @@ impl TrailContactHeaderV1 {
         }
         let config_crc32 = ConfigCrc32::from_raw(reader.read_u32().map_err(err)?);
         let wheel_radius_m = reader.read_f32().map_err(err)?;
+        if !wheel_radius_m.is_finite() || wheel_radius_m <= 0.0 {
+            return Err(TrailContactError::InvalidWheelRadius);
+        }
         let rho_body_m = [
             reader.read_f32().map_err(err)?,
             reader.read_f32().map_err(err)?,
             reader.read_f32().map_err(err)?,
         ];
+        if !rho_body_m.iter().all(|value| value.is_finite()) {
+            return Err(TrailContactError::InvalidLeverArm);
+        }
         let mode_byte = reader.read_u8().map_err(err)?;
         let trail_mode =
             TrailMode::from_wire_id(mode_byte).ok_or(TrailContactError::InvalidMode(mode_byte))?;
@@ -828,7 +853,10 @@ fn read_latched_or_fallback(
     let max_us = decode_opt_dwell_u16(reader.read_u16().map_err(err)?);
 
     let has_latched = (meta & META_HAS_LATCHED) != 0;
-    let has_fallback = !has_latched && (meta & META_HAS_FALLBACK) != 0;
+    let has_fallback = (meta & META_HAS_FALLBACK) != 0;
+    if (has_latched && has_fallback) || (!has_latched && (meta & META_HAD_NON_LOW_G) != 0) {
+        return Err(TrailContactError::InvalidMeta(meta));
+    }
     let latched = has_latched.then_some(TrailContactLatchedSample {
         accel_norm_min_g: norm_min_g,
         f_z_world_max_mps2: fz_max_mps2,

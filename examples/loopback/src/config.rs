@@ -16,7 +16,7 @@ const LOOPBACK_CONFIG_EEPROM_WORD: usize = 0;
 /// A fixed-size, signature-checked loopback configuration image.
 ///
 /// The first four bytes identify the package-owned image. The remaining bytes
-/// hold the probe value in native-endian form, matching the firmware EEPROM
+/// hold the probe value in little-endian form, matching the firmware EEPROM
 /// word ABI without exposing raw EEPROM words to callers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoopbackConfig(CustomConfigImage<LOOPBACK_CONFIG_LEN>);

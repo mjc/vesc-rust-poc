@@ -113,7 +113,7 @@ pub use electrical::{
     Current, DeciampCurrent, FluxLinkage, Inductance, MagneticFluxDensity, Power, Resistance,
     Voltage,
 };
-pub use gnss::{Height, Latitude, Longitude};
+pub use gnss::{GnssCoordinateError, Height, Latitude, Longitude};
 pub use motion::{
     Acceleration, AccelerationG, Angle, AngularVelocity, Distance, PropulsionGain,
     PropulsionGainError, Rpm, RpmPerSecond, STANDARD_GRAVITY_MPS2, Speed, TachometerSteps, Torque,

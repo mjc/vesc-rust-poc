@@ -12,6 +12,7 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -151,10 +152,16 @@ impl ProfileName {
                 reason: "must start with an ASCII letter or digit".to_owned(),
             });
         }
-        if !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+        if !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.') {
             return Err(ProfileError::InvalidName {
                 value: input.to_owned(),
                 reason: "may contain only ASCII letters, digits, '-', '_', or '.'".to_owned(),
+            });
+        }
+        if ProfileId::parse(input).is_ok() {
+            return Err(ProfileError::InvalidName {
+                value: input.to_owned(),
+                reason: "must not be a UUID".to_owned(),
             });
         }
         Ok(Self(input.to_owned()))
@@ -181,18 +188,82 @@ impl fmt::Display for ProfileName {
 
 /// Validated explicit connection route persisted inside a [`DeviceProfile`].
 ///
-/// Unlike [`DeviceTarget`], a saved profile never stores wildcard [`DeviceTarget::Auto`].
+/// Unlike [`DeviceTarget`], a saved profile never stores wildcard [`DeviceTarget::Auto`],
+/// and constructors reject empty or whitespace-only selectors.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProfileRoute {
-    /// Auto-detect an attached USB VESC serial port.
+pub struct ProfileRoute(ProfileRouteKind);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProfileRouteKind {
     Usb,
-    /// Open a specific serial port path.
     SerialPort(String),
-    /// Match a BLE peripheral using an explicit [`BleSelector`].
     Ble(BleSelector),
 }
 
 impl ProfileRoute {
+    /// Creates a route that auto-detects an attached USB VESC serial port.
+    #[must_use]
+    pub const fn usb() -> Self {
+        Self(ProfileRouteKind::Usb)
+    }
+
+    /// Creates a validated serial port route.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileError::InvalidRoute`] if `path` is empty or whitespace-only.
+    pub fn serial_port(path: impl AsRef<str>) -> Result<Self, ProfileError> {
+        let trimmed = path.as_ref().trim();
+        if trimmed.is_empty() {
+            return Err(ProfileError::InvalidRoute(
+                "serial port path must not be empty".to_owned(),
+            ));
+        }
+        Ok(Self(ProfileRouteKind::SerialPort(trimmed.to_owned())))
+    }
+
+    /// Creates a validated BLE peripheral route.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileError::InvalidRoute`] if any BLE name or address field is empty or whitespace-only.
+    pub fn ble(selector: BleSelector) -> Result<Self, ProfileError> {
+        let validated = match selector {
+            BleSelector::Name(name) => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return Err(ProfileError::InvalidRoute(
+                        "BLE device name must not be empty".to_owned(),
+                    ));
+                }
+                BleSelector::Name(trimmed.to_owned())
+            }
+            BleSelector::Address(address) => {
+                let trimmed = address.trim();
+                if trimmed.is_empty() {
+                    return Err(ProfileError::InvalidRoute(
+                        "BLE address must not be empty".to_owned(),
+                    ));
+                }
+                BleSelector::Address(trimmed.to_owned())
+            }
+            BleSelector::NameAndAddress { name, address } => {
+                let trimmed_name = name.trim();
+                let trimmed_addr = address.trim();
+                if trimmed_name.is_empty() || trimmed_addr.is_empty() {
+                    return Err(ProfileError::InvalidRoute(
+                        "BLE device name and address must not be empty".to_owned(),
+                    ));
+                }
+                BleSelector::NameAndAddress {
+                    name: trimmed_name.to_owned(),
+                    address: trimmed_addr.to_owned(),
+                }
+            }
+        };
+        Ok(Self(ProfileRouteKind::Ble(validated)))
+    }
+
     /// Converts a [`DeviceTarget`] into a validated [`ProfileRoute`].
     ///
     /// # Errors
@@ -205,99 +276,60 @@ impl ProfileRoute {
                 "saved profile requires an explicit route (--device, --address, --port, or --usb)"
                     .to_owned(),
             )),
-            DeviceTarget::Usb => Ok(Self::Usb),
-            DeviceTarget::SerialPort(path) => {
-                let trimmed = path.trim();
-                if trimmed.is_empty() {
-                    return Err(ProfileError::InvalidRoute(
-                        "serial port path must not be empty".to_owned(),
-                    ));
-                }
-                Ok(Self::SerialPort(trimmed.to_owned()))
-            }
-            DeviceTarget::Ble(selector) => {
-                let validated = match selector {
-                    BleSelector::Name(name) => {
-                        let trimmed = name.trim();
-                        if trimmed.is_empty() {
-                            return Err(ProfileError::InvalidRoute(
-                                "BLE device name must not be empty".to_owned(),
-                            ));
-                        }
-                        BleSelector::Name(trimmed.to_owned())
-                    }
-                    BleSelector::Address(address) => {
-                        let trimmed = address.trim();
-                        if trimmed.is_empty() {
-                            return Err(ProfileError::InvalidRoute(
-                                "BLE address must not be empty".to_owned(),
-                            ));
-                        }
-                        BleSelector::Address(trimmed.to_owned())
-                    }
-                    BleSelector::NameAndAddress { name, address } => {
-                        let trimmed_name = name.trim();
-                        let trimmed_addr = address.trim();
-                        if trimmed_name.is_empty() || trimmed_addr.is_empty() {
-                            return Err(ProfileError::InvalidRoute(
-                                "BLE device name and address must not be empty".to_owned(),
-                            ));
-                        }
-                        BleSelector::NameAndAddress {
-                            name: trimmed_name.to_owned(),
-                            address: trimmed_addr.to_owned(),
-                        }
-                    }
-                };
-                Ok(Self::Ble(validated))
-            }
+            DeviceTarget::Usb => Ok(Self::usb()),
+            DeviceTarget::SerialPort(path) => Self::serial_port(path),
+            DeviceTarget::Ble(selector) => Self::ble(selector),
         }
     }
 
     /// Converts this persisted route into the shared [`DeviceTarget`].
     #[must_use]
     pub fn to_device_target(&self) -> DeviceTarget {
-        match self {
-            Self::Usb => DeviceTarget::Usb,
-            Self::SerialPort(path) => DeviceTarget::SerialPort(path.clone()),
-            Self::Ble(selector) => DeviceTarget::Ble(selector.clone()),
+        match &self.0 {
+            ProfileRouteKind::Usb => DeviceTarget::Usb,
+            ProfileRouteKind::SerialPort(path) => DeviceTarget::SerialPort(path.clone()),
+            ProfileRouteKind::Ble(selector) => DeviceTarget::Ble(selector.clone()),
         }
     }
 
     /// Returns a human-readable summary of this route.
     #[must_use]
     pub fn summary(&self) -> String {
-        match self {
-            Self::Usb => "usb".to_owned(),
-            Self::SerialPort(path) => format!("serial:{path}"),
-            Self::Ble(BleSelector::Name(name)) => format!("ble:name={name}"),
-            Self::Ble(BleSelector::Address(address)) => format!("ble:address={address}"),
-            Self::Ble(BleSelector::NameAndAddress { name, address }) => {
+        match &self.0 {
+            ProfileRouteKind::Usb => "usb".to_owned(),
+            ProfileRouteKind::SerialPort(path) => format!("serial:{path}"),
+            ProfileRouteKind::Ble(BleSelector::Name(name)) => format!("ble:name={name}"),
+            ProfileRouteKind::Ble(BleSelector::Address(address)) => {
+                format!("ble:address={address}")
+            }
+            ProfileRouteKind::Ble(BleSelector::NameAndAddress { name, address }) => {
                 format!("ble:name={name},address={address}")
             }
         }
     }
 
     fn to_json(&self) -> Value {
-        match self {
-            Self::Usb => serde_json::json!({ "kind": "usb" }),
-            Self::SerialPort(path) => serde_json::json!({
+        match &self.0 {
+            ProfileRouteKind::Usb => serde_json::json!({ "kind": "usb" }),
+            ProfileRouteKind::SerialPort(path) => serde_json::json!({
                 "kind": "serial_port",
                 "path": path,
             }),
-            Self::Ble(BleSelector::Name(name)) => serde_json::json!({
+            ProfileRouteKind::Ble(BleSelector::Name(name)) => serde_json::json!({
                 "kind": "ble_name",
                 "name": name,
             }),
-            Self::Ble(BleSelector::Address(address)) => serde_json::json!({
+            ProfileRouteKind::Ble(BleSelector::Address(address)) => serde_json::json!({
                 "kind": "ble_address",
                 "address": address,
             }),
-            Self::Ble(BleSelector::NameAndAddress { name, address }) => serde_json::json!({
-                "kind": "ble_name_and_address",
-                "name": name,
-                "address": address,
-            }),
+            ProfileRouteKind::Ble(BleSelector::NameAndAddress { name, address }) => {
+                serde_json::json!({
+                    "kind": "ble_name_and_address",
+                    "name": name,
+                    "address": address,
+                })
+            }
         }
     }
 
@@ -309,31 +341,31 @@ impl ProfileRoute {
         match kind {
             "usb" => {
                 reject_unknown_keys(obj, &["kind"])?;
-                Ok(Self::Usb)
+                Ok(Self::usb())
             }
             "serial_port" => {
                 reject_unknown_keys(obj, &["kind", "path"])?;
                 let path = required_str(obj, "path")?;
-                Self::try_from_target(DeviceTarget::SerialPort(path.to_owned()))
+                Self::serial_port(path)
             }
             "ble_name" => {
                 reject_unknown_keys(obj, &["kind", "name"])?;
                 let name = required_str(obj, "name")?;
-                Self::try_from_target(DeviceTarget::Ble(BleSelector::Name(name.to_owned())))
+                Self::ble(BleSelector::Name(name.to_owned()))
             }
             "ble_address" => {
                 reject_unknown_keys(obj, &["kind", "address"])?;
                 let address = required_str(obj, "address")?;
-                Self::try_from_target(DeviceTarget::Ble(BleSelector::Address(address.to_owned())))
+                Self::ble(BleSelector::Address(address.to_owned()))
             }
             "ble_name_and_address" => {
                 reject_unknown_keys(obj, &["kind", "name", "address"])?;
                 let name = required_str(obj, "name")?;
                 let address = required_str(obj, "address")?;
-                Self::try_from_target(DeviceTarget::Ble(BleSelector::NameAndAddress {
+                Self::ble(BleSelector::NameAndAddress {
                     name: name.to_owned(),
                     address: address.to_owned(),
-                }))
+                })
             }
             other => Err(ProfileError::InvalidSchema(format!(
                 "unknown profile route kind `{other}`"
@@ -451,7 +483,7 @@ impl DeviceProfile {
 }
 
 /// Errors produced when loading, mutating, or resolving saved VESC device profiles.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum ProfileError {
     /// Profile name violates length or character rules.
     InvalidName {
@@ -501,8 +533,72 @@ pub enum ProfileError {
         path: PathBuf,
         /// System error description.
         detail: String,
+        /// Underlying OS I/O error when triggered by a filesystem operation.
+        source: Option<Arc<std::io::Error>>,
     },
 }
+
+impl PartialEq for ProfileError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::InvalidName {
+                    value: v1,
+                    reason: r1,
+                },
+                Self::InvalidName {
+                    value: v2,
+                    reason: r2,
+                },
+            ) => v1 == v2 && r1 == r2,
+            (Self::InvalidId { value: v1 }, Self::InvalidId { value: v2 }) => v1 == v2,
+            (Self::InvalidRoute(a), Self::InvalidRoute(b))
+            | (Self::InvalidSchema(a), Self::InvalidSchema(b))
+            | (Self::NotFound { selector: a }, Self::NotFound { selector: b })
+            | (Self::DuplicateName { name: a }, Self::DuplicateName { name: b }) => a == b,
+            (Self::UnsupportedSchemaVersion(a), Self::UnsupportedSchemaVersion(b)) => a == b,
+            (
+                Self::AmbiguousProfile {
+                    selector: s1,
+                    candidates: c1,
+                },
+                Self::AmbiguousProfile {
+                    selector: s2,
+                    candidates: c2,
+                },
+            ) => s1 == s2 && c1 == c2,
+            (
+                Self::StaleProfile {
+                    name: n1,
+                    reason: r1,
+                },
+                Self::StaleProfile {
+                    name: n2,
+                    reason: r2,
+                },
+            ) => n1 == n2 && r1 == r2,
+            (
+                Self::Io {
+                    path: p1,
+                    detail: d1,
+                    source: s1,
+                },
+                Self::Io {
+                    path: p2,
+                    detail: d2,
+                    source: s2,
+                },
+            ) => {
+                p1 == p2
+                    && d1 == d2
+                    && s1.as_ref().map(|e| e.kind()) == s2.as_ref().map(|e| e.kind())
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ProfileError {}
 
 impl fmt::Display for ProfileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -533,14 +629,24 @@ impl fmt::Display for ProfileError {
             Self::StaleProfile { name, reason } => {
                 write!(f, "device profile `{name}` is stale: {reason}")
             }
-            Self::Io { path, detail } => {
+            Self::Io { path, detail, .. } => {
                 write!(f, "profile store I/O error at {}: {detail}", path.display())
             }
         }
     }
 }
 
-impl std::error::Error for ProfileError {}
+impl std::error::Error for ProfileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io {
+                source: Some(error),
+                ..
+            } => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 /// User-owned persistent store of saved VESC device profiles.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -583,6 +689,7 @@ impl ProfileStore {
             detail: format!(
                 "could not locate config directory; set {PROFILES_PATH_ENV}, XDG_CONFIG_HOME, or HOME"
             ),
+            source: None,
         })
     }
 
@@ -628,6 +735,7 @@ impl ProfileStore {
                 return Err(ProfileError::Io {
                     path,
                     detail: error.to_string(),
+                    source: Some(Arc::new(error)),
                 });
             }
         };
@@ -876,7 +984,7 @@ impl ProfileStore {
     /// if the profile points to a serial port path that does not exist.
     pub fn resolve_target_checked(&self, selector: &str) -> Result<DeviceTarget, ProfileError> {
         let profile = self.get(selector)?;
-        if let ProfileRoute::SerialPort(path) = &profile.route
+        if let ProfileRouteKind::SerialPort(path) = &profile.route.0
             && !Path::new(path).exists()
         {
             return Err(ProfileError::StaleProfile {
@@ -971,6 +1079,7 @@ impl ProfileStore {
         fs::create_dir_all(parent).map_err(|error| ProfileError::Io {
             path: parent.to_path_buf(),
             detail: error.to_string(),
+            source: Some(Arc::new(error)),
         })?;
 
         let mut encoded = serde_json::to_string_pretty(&self.to_json())
@@ -985,7 +1094,10 @@ impl ProfileStore {
             .unwrap_or("profiles.json");
         let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
         let write_result = (|| -> std::io::Result<()> {
-            let mut file = fs::File::create(&tmp_path)?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
             file.write_all(encoded.as_bytes())?;
             file.sync_all()?;
             Ok(())
@@ -995,6 +1107,7 @@ impl ProfileStore {
             return Err(ProfileError::Io {
                 path: tmp_path,
                 detail: error.to_string(),
+                source: Some(Arc::new(error)),
             });
         }
         fs::rename(&tmp_path, &self.path).map_err(|error| {
@@ -1002,6 +1115,7 @@ impl ProfileStore {
             ProfileError::Io {
                 path: self.path.clone(),
                 detail: error.to_string(),
+                source: Some(Arc::new(error)),
             }
         })
     }
@@ -1028,20 +1142,20 @@ impl ProfileStore {
 }
 
 fn device_matches_route(device: &DiscoveredDevice, route: &ProfileRoute) -> bool {
-    match (device.transport(), route) {
-        (DiscoveryTransport::UsbSerial, ProfileRoute::Usb) => device.matched_vesc_identifier(),
-        (DiscoveryTransport::UsbSerial, ProfileRoute::SerialPort(path)) => {
+    match (device.transport(), &route.0) {
+        (DiscoveryTransport::UsbSerial, ProfileRouteKind::Usb) => device.matched_vesc_identifier(),
+        (DiscoveryTransport::UsbSerial, ProfileRouteKind::SerialPort(path)) => {
             device.address_or_path() == path
         }
-        (DiscoveryTransport::Ble, ProfileRoute::Ble(BleSelector::Name(name))) => {
+        (DiscoveryTransport::Ble, ProfileRouteKind::Ble(BleSelector::Name(name))) => {
             device.name().is_some_and(|n| n.eq_ignore_ascii_case(name))
         }
-        (DiscoveryTransport::Ble, ProfileRoute::Ble(BleSelector::Address(address))) => {
+        (DiscoveryTransport::Ble, ProfileRouteKind::Ble(BleSelector::Address(address))) => {
             device.address_or_path().eq_ignore_ascii_case(address)
         }
         (
             DiscoveryTransport::Ble,
-            ProfileRoute::Ble(BleSelector::NameAndAddress { name, address }),
+            ProfileRouteKind::Ble(BleSelector::NameAndAddress { name, address }),
         ) => {
             device.name().is_some_and(|n| n.eq_ignore_ascii_case(name))
                 && device.address_or_path().eq_ignore_ascii_case(address)
@@ -1051,11 +1165,11 @@ fn device_matches_route(device: &DiscoveredDevice, route: &ProfileRoute) -> bool
 }
 
 fn pinned_target_from_match(route: &ProfileRoute, device: &DiscoveredDevice) -> DeviceTarget {
-    match route {
-        ProfileRoute::Usb | ProfileRoute::SerialPort(_) => {
+    match &route.0 {
+        ProfileRouteKind::Usb | ProfileRouteKind::SerialPort(_) => {
             DeviceTarget::SerialPort(device.address_or_path().to_owned())
         }
-        ProfileRoute::Ble(selector) => match (device.name(), selector) {
+        ProfileRouteKind::Ble(selector) => match (device.name(), selector) {
             (Some(name), BleSelector::Name(_) | BleSelector::NameAndAddress { .. }) => {
                 DeviceTarget::Ble(BleSelector::NameAndAddress {
                     name: name.to_owned(),
@@ -1107,7 +1221,7 @@ pub fn format_controller_uuid(uuid: [u8; 12]) -> String {
 pub fn parse_controller_uuid(input: &str) -> Result<[u8; 12], ProfileError> {
     let hex: String = input
         .chars()
-        .filter(|c| !matches!(c, ':' | '-' | ' '))
+        .filter(|&c| c != ':' && c != '-' && c != ' ')
         .collect();
     if hex.len() != 24 || !hex.is_ascii() {
         return Err(ProfileError::InvalidSchema(format!(

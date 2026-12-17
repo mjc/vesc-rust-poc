@@ -76,13 +76,7 @@ fn run_cargo_vescpkg(root: &Path, cwd: &Path, args: &[&str], target_dir: &Path) 
         .expect("run cargo-vescpkg")
 }
 
-fn assert_keel_excludes_cli_dependency(root: &Path, keel_dir: &Path) {
-    let keel_manifest =
-        fs::read_to_string(keel_dir.join("Cargo.toml")).expect("read crates/keel/Cargo.toml");
-    assert!(
-        !keel_manifest.contains("vescpkg-keel"),
-        "firmware crate crates/keel must not depend on vescpkg-keel"
-    );
+fn assert_keel_excludes_cli_dependency(root: &Path) {
     let tree = Command::new(env!("CARGO"))
         .current_dir(root)
         .args([
@@ -178,7 +172,7 @@ fn plain_cargo_build_release_generates_and_regenerates_deployable_keel_vescpkg()
         !root.join("examples/keel").exists(),
         "examples/keel should be moved to crates/keel"
     );
-    assert_keel_excludes_cli_dependency(&root, &keel_dir);
+    assert_keel_excludes_cli_dependency(&root);
 
     let target_dir = tempfile::tempdir().expect("isolated target dir");
     let expected_pkg = target_dir

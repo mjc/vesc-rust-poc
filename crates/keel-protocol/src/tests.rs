@@ -295,7 +295,7 @@ fn trace_targets_request_and_reply_keep_golden_layouts() {
 
 #[test]
 fn parser_accepts_each_existing_v2_request_and_rejects_unknown_shapes() {
-    let cases: &[(&[u8], Request<'_>)] = &[
+    let cases: &[(&[u8], Request)] = &[
         (b"KEEL\x02\x00", Request::Status),
         (b"KEEL\x02\x03", Request::Stop),
         (b"KEEL\x02\x05", Request::Timing),
@@ -392,6 +392,7 @@ fn every_wire_boolean_rejects_noncanonical_values() {
         (PersistenceReply::default().to_wire_bytes(), 12),
         (TimingReply::default().to_wire_bytes(), 6),
         (TraceSummaryReply::default().to_wire_bytes(), 6),
+        (TraceTargetsReply::default().to_wire_bytes(), 6),
     ];
     for (bytes, index) in &mut cases {
         bytes[*index] = 2;
@@ -402,6 +403,7 @@ fn every_wire_boolean_rejects_noncanonical_values() {
     assert!(PersistenceReply::decode(&cases[3].0).is_none());
     assert!(TimingReply::decode(&cases[4].0).is_none());
     assert!(TraceSummaryReply::decode(&cases[5].0).is_none());
+    assert!(TraceTargetsReply::decode(&cases[6].0).is_none());
 }
 
 impl Default for StatusReply {
@@ -465,6 +467,19 @@ impl Default for PersistenceReply {
 }
 
 impl Default for TraceSummaryReply {
+    fn default() -> Self {
+        Self {
+            stopped: false,
+            stop: 0,
+            id: 0,
+            row_count: 0,
+            offset: 0,
+            rows: [0; 48],
+        }
+    }
+}
+
+impl Default for TraceTargetsReply {
     fn default() -> Self {
         Self {
             stopped: false,

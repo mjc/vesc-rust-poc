@@ -13,6 +13,19 @@ pub(crate) enum SlotKind {
     Scalar,
 }
 
+impl SlotKind {
+    #[allow(
+        dead_code,
+        reason = "build.rs consumes is_function while lib tests exercise SlotKind"
+    )]
+    pub(crate) const fn is_function(self) -> bool {
+        match self {
+            Self::Function => true,
+            Self::Scalar => false,
+        }
+    }
+}
+
 #[allow(
     dead_code,
     reason = "build.rs consumes every field while lib tests only inspect SlotKind"
@@ -107,7 +120,7 @@ fn is_function_type(ty: &Type, function_aliases: &HashSet<String>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{SlotKind, slots_from_bindings};
+    use super::slots_from_bindings;
 
     #[test]
     fn verify_function_classifier() {
@@ -123,8 +136,8 @@ mod tests {
         "#;
         let slots = slots_from_bindings(fixture);
         assert_eq!(slots.len(), 3, "classifier fixture must cover every field");
-        assert!(matches!(slots[0].kind, SlotKind::Scalar));
-        assert!(matches!(slots[1].kind, SlotKind::Function));
-        assert!(matches!(slots[2].kind, SlotKind::Function));
+        assert!(!slots[0].kind.is_function());
+        assert!(slots[1].kind.is_function());
+        assert!(slots[2].kind.is_function());
     }
 }

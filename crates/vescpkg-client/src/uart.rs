@@ -1,5 +1,6 @@
 //! Incremental VESC UART packet framing, encoding, and CRC-16 helpers.
 
+use std::collections::VecDeque;
 use std::fmt;
 
 const START_8B: u8 = 2;
@@ -91,6 +92,8 @@ enum DecoderState {
 #[derive(Debug)]
 struct PendingFrame {
     length: FrameLength,
+    header: [u8; 3],
+    header_len: usize,
     bytes: Vec<u8>,
 }
 
@@ -106,9 +109,11 @@ impl FrameLength {
 }
 
 impl PendingFrame {
-    fn new(length: FrameLength) -> Self {
+    fn new(length: FrameLength, header: [u8; 3], header_len: usize) -> Self {
         Self {
             length,
+            header,
+            header_len,
             bytes: Vec::with_capacity(length.0 + 3),
         }
     }
@@ -134,6 +139,20 @@ impl PacketDecoder {
     }
 
     fn accept_byte(&mut self, byte: u8, packets: &mut Vec<Vec<u8>>) {
+        let Some(replay) = self.step_byte(byte, packets) else {
+            return;
+        };
+        let mut pending = VecDeque::from(replay);
+        while let Some(next) = pending.pop_front() {
+            if let Some(more_replay) = self.step_byte(next, packets) {
+                for replay_byte in more_replay.into_iter().rev() {
+                    pending.push_front(replay_byte);
+                }
+            }
+        }
+    }
+
+    fn step_byte(&mut self, byte: u8, packets: &mut Vec<Vec<u8>>) -> Option<Vec<u8>> {
         match std::mem::take(&mut self.state) {
             DecoderState::Idle => {
                 let kind = match byte {
@@ -149,6 +168,7 @@ impl PacketDecoder {
                         len: 0,
                     };
                 }
+                None
             }
             DecoderState::Header {
                 kind,
@@ -161,16 +181,15 @@ impl PacketDecoder {
                 }
                 if len < kind.byte_count() {
                     self.state = DecoderState::Header { kind, bytes, len };
-                    return;
+                    return None;
                 }
 
                 let raw_length = kind.decode_length(bytes);
                 if let Some(length) = FrameLength::new(raw_length, kind.minimum_frame_len()) {
-                    self.state = DecoderState::Body(PendingFrame::new(length));
-                } else if let Some(replay) = bytes.get(..len) {
-                    for replay_byte in replay {
-                        self.accept_byte(*replay_byte, packets);
-                    }
+                    self.state = DecoderState::Body(PendingFrame::new(length, bytes, len));
+                    None
+                } else {
+                    bytes.get(..len).map(<[u8]>::to_vec)
                 }
             }
             DecoderState::Body(mut frame) => {
@@ -178,7 +197,7 @@ impl PacketDecoder {
                 let total_len = frame.length.0 + 3;
                 if frame.bytes.len() < total_len {
                     self.state = DecoderState::Body(frame);
-                    return;
+                    return None;
                 }
 
                 if let (Some(payload), Some([crc_hi, crc_lo, stop])) = (
@@ -188,8 +207,16 @@ impl PacketDecoder {
                     let crc_rx = u16::from_be_bytes([*crc_hi, *crc_lo]);
                     if *stop == STOP_BYTE && crc16(payload) == crc_rx {
                         packets.push(payload.to_vec());
+                        return None;
                     }
                 }
+
+                let mut replay = Vec::with_capacity(frame.header_len + frame.bytes.len());
+                if let Some(header_slice) = frame.header.get(..frame.header_len) {
+                    replay.extend_from_slice(header_slice);
+                }
+                replay.extend_from_slice(&frame.bytes);
+                Some(replay)
             }
         }
     }
@@ -427,5 +454,47 @@ mod tests {
                 .expect("valid packet"),
             vec![payload.to_vec()]
         );
+    }
+
+    #[test]
+    fn resyncs_embedded_start_bytes_inside_corrupted_frame() {
+        let valid_payload = [131_u8, 1];
+        let valid_packet = encode_packet(&valid_payload).expect("encode valid packet");
+
+        // Embedded start byte inside corrupted frame body (CRC/stop byte fails).
+        let mut body_corrupted = vec![START_8B, 5, 0xaa];
+        body_corrupted.extend_from_slice(&valid_packet);
+        let mut decoder = PacketDecoder::default();
+        assert_eq!(
+            decoder.push(&body_corrupted).expect("resync from body"),
+            vec![valid_payload.to_vec()]
+        );
+        assert!(matches!(decoder.state, DecoderState::Idle));
+
+        // Embedded start byte consumed as the length byte of a corrupted frame.
+        let mut header_corrupted = vec![START_8B];
+        header_corrupted.extend_from_slice(&valid_packet);
+        let mut decoder = PacketDecoder::default();
+        assert_eq!(
+            decoder.push(&header_corrupted).expect("resync from header"),
+            vec![valid_payload.to_vec()]
+        );
+        assert!(matches!(decoder.state, DecoderState::Idle));
+
+        // Embedded 16-bit start byte inside corrupted frame followed by a 16-bit frame.
+        // Use length 5 (not 4 == START_24B, which together with [0x01, START_16B, 1]
+        // would form a syntactically valid 66,305-byte 24-bit packet header on resync).
+        let long_payload = vec![0x5a_u8; 256];
+        let long_packet = encode_packet(&long_payload).expect("encode 16-bit packet");
+        let mut long_corrupted = vec![START_8B, 5, 0x01];
+        long_corrupted.extend_from_slice(&long_packet);
+        let mut decoder = PacketDecoder::default();
+        assert_eq!(
+            decoder
+                .push(&long_corrupted)
+                .expect("resync 16-bit start byte"),
+            vec![long_payload]
+        );
+        assert!(matches!(decoder.state, DecoderState::Idle));
     }
 }

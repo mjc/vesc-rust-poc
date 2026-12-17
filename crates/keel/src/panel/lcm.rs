@@ -81,7 +81,12 @@ pub(super) fn handle_request(session: &mut Session, request: &Request<'_>) -> Re
                 }
             }
             Response::Poll(session.reading().map(|reading| {
-                let driving = matches!(session.control, ControlState::Driving { .. });
+                let driving = match session.control {
+                    ControlState::Driving { .. } => true,
+                    ControlState::Disarmed { .. }
+                    | ControlState::ArmedIdle { .. }
+                    | ControlState::Braking { .. } => false,
+                };
                 let footpad = crate::leds::FootpadState::from_adc(reading.adc);
                 let mut state = compatibility_state(session.control, reading, footpad) & 0x0f;
                 state |= footpad.bits() << 4;
@@ -214,7 +219,13 @@ fn idle_compatibility_state(
                 7
             }
         }
-        IdleStage::Ready | IdleStage::Stopped(_) => 11,
+        IdleStage::Ready
+        | IdleStage::Stopped(
+            keel_core::lifecycle::Stop::Timing
+            | keel_core::lifecycle::Stop::Sensor
+            | keel_core::lifecycle::Stop::Limit(_)
+            | keel_core::lifecycle::Stop::Speed,
+        ) => 11,
         IdleStage::Waiting | IdleStage::Settling | IdleStage::OutputFailed => {
             if footpad == crate::leds::FootpadState::None {
                 0

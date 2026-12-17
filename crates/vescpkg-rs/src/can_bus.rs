@@ -107,6 +107,8 @@ pub enum CanError {
     ReceiverBusy,
     /// A floating-point command value is NaN or infinite.
     NonFinite,
+    /// A delay duration is negative.
+    NegativeDelay,
 }
 
 impl core::fmt::Display for CanError {
@@ -117,6 +119,7 @@ impl core::fmt::Display for CanError {
             Self::PingFailed => "remote CAN controller did not answer",
             Self::ReceiverBusy => "a CAN receiver callback is already registered",
             Self::NonFinite => "CAN command must be finite",
+            Self::NegativeDelay => "CAN off-delay must not be negative",
         })
     }
 }
@@ -481,10 +484,16 @@ pub struct CanRemoteMotor<'a> {
     controller: CanControllerId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CanReceiverSlot {
+    Standard,
+    Extended,
+}
+
 /// Owns one CAN receiver registration and unregisters it on drop.
 #[must_use = "dropping CanReceiverGuard immediately unregisters the CAN receive callback"]
 pub struct CanReceiverGuard {
-    extended: bool,
+    slot: CanReceiverSlot,
     #[cfg(target_arch = "arm")]
     flags: &'static crate::runtime::CallbackFlags,
 }
@@ -492,25 +501,30 @@ pub struct CanReceiverGuard {
 impl Drop for CanReceiverGuard {
     fn drop(&mut self) {
         #[cfg(target_arch = "arm")]
-        let (registered, active) = if self.extended {
-            (&self.flags.can_eid_registered, &self.flags.can_eid_active)
-        } else {
-            (&self.flags.can_sid_registered, &self.flags.can_sid_active)
+        let (registered, active) = match self.slot {
+            CanReceiverSlot::Extended => {
+                (&self.flags.can_eid_registered, &self.flags.can_eid_active)
+            }
+            CanReceiverSlot::Standard => {
+                (&self.flags.can_sid_registered, &self.flags.can_sid_active)
+            }
         };
         #[cfg(not(target_arch = "arm"))]
-        let (registered, active) = if self.extended {
-            (&EID_RECEIVER_REGISTERED, &EID_RECEIVER_ACTIVE)
-        } else {
-            (&SID_RECEIVER_REGISTERED, &SID_RECEIVER_ACTIVE)
+        let (registered, active) = match self.slot {
+            CanReceiverSlot::Extended => (&EID_RECEIVER_REGISTERED, &EID_RECEIVER_ACTIVE),
+            CanReceiverSlot::Standard => (&SID_RECEIVER_REGISTERED, &SID_RECEIVER_ACTIVE),
         };
 
         active.store(false, Ordering::Release);
-        let cleared = if self.extended {
-            // SAFETY: passing `None` clears the firmware's extended-ID CAN receive callback slot.
-            unsafe { crate::ffi::can_set_eid_cb(None) }
-        } else {
-            // SAFETY: passing `None` clears the firmware's standard-ID CAN receive callback slot.
-            unsafe { crate::ffi::can_set_sid_cb(None) }
+        let cleared = match self.slot {
+            CanReceiverSlot::Extended => {
+                // SAFETY: passing `None` clears the firmware's extended-ID CAN receive callback slot.
+                unsafe { crate::ffi::can_set_eid_cb(None) }
+            }
+            CanReceiverSlot::Standard => {
+                // SAFETY: passing `None` clears the firmware's standard-ID CAN receive callback slot.
+                unsafe { crate::ffi::can_set_sid_cb(None) }
+            }
         };
         if cleared.is_some() {
             registered.store(false, Ordering::Release);
@@ -574,7 +588,7 @@ impl CanBus {
             return Err(CanError::Unsupported);
         }
         Ok(CanReceiverGuard {
-            extended: false,
+            slot: CanReceiverSlot::Standard,
             #[cfg(target_arch = "arm")]
             flags,
         })
@@ -622,7 +636,7 @@ impl CanBus {
             return Err(CanError::Unsupported);
         }
         Ok(CanReceiverGuard {
-            extended: true,
+            slot: CanReceiverSlot::Extended,
             #[cfg(target_arch = "arm")]
             flags,
         })
@@ -680,7 +694,6 @@ impl CanBus {
         current: CurrentRelative,
     ) -> Result<(), CanError> {
         let ratio = current.ratio().as_ratio();
-        ensure_finite(ratio)?;
         // SAFETY: `controller` and `ratio` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_current_rel(controller.as_u8(), ratio) }
             .ok_or(CanError::Unsupported)
@@ -689,7 +702,6 @@ impl CanBus {
     /// Send a remote motor duty command.
     pub fn set_duty(&self, controller: CanControllerId, duty: DutyCycle) -> Result<(), CanError> {
         let ratio = duty.ratio().as_ratio();
-        ensure_finite(ratio)?;
         // SAFETY: `controller` and `ratio` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_duty(controller.as_u8(), ratio) }.ok_or(CanError::Unsupported)
     }
@@ -715,8 +727,10 @@ impl CanBus {
     ) -> Result<(), CanError> {
         let ratio = current.ratio().as_ratio();
         let delay_seconds = delay.as_seconds();
-        ensure_finite(ratio)?;
         ensure_finite(delay_seconds)?;
+        if delay_seconds < 0.0 {
+            return Err(CanError::NegativeDelay);
+        }
         // SAFETY: `controller`, `ratio`, and `delay_seconds` are validated scalars.
         unsafe {
             crate::ffi::can_set_current_rel_off_delay(controller.as_u8(), ratio, delay_seconds)
@@ -744,7 +758,6 @@ impl CanBus {
         current: BrakeCurrentRelative,
     ) -> Result<(), CanError> {
         let ratio = current.ratio().as_ratio();
-        ensure_finite(ratio)?;
         // SAFETY: `controller` and `ratio` are validated scalars with no pointer args.
         unsafe { crate::ffi::can_set_current_brake_rel(controller.as_u8(), ratio) }
             .ok_or(CanError::Unsupported)
@@ -761,6 +774,9 @@ impl CanBus {
         let delay_seconds = delay.as_seconds();
         ensure_finite(amps)?;
         ensure_finite(delay_seconds)?;
+        if delay_seconds < 0.0 {
+            return Err(CanError::NegativeDelay);
+        }
         // SAFETY: `controller`, `amps`, and `delay_seconds` are validated scalars.
         unsafe { crate::ffi::can_set_current_off_delay(controller.as_u8(), amps, delay_seconds) }
             .ok_or(CanError::Unsupported)

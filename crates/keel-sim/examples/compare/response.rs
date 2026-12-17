@@ -170,11 +170,17 @@ impl Phase {
     }
 
     const fn has_bump(self) -> bool {
-        matches!(self, Self::Disturbance | Self::Combined)
+        match self {
+            Self::Disturbance | Self::Combined => true,
+            Self::Quiet | Self::Input | Self::Brake => false,
+        }
     }
 
     const fn has_input(self) -> bool {
-        matches!(self, Self::Input | Self::Combined | Self::Brake)
+        match self {
+            Self::Input | Self::Combined | Self::Brake => true,
+            Self::Quiet | Self::Disturbance => false,
+        }
     }
 }
 
@@ -183,7 +189,7 @@ struct Run {
     samples: Vec<PhaseSample>,
 }
 
-fn measured(case: Case, mode: Mode, conditions: Conditions) -> Run {
+fn measured(case: Case, mode: Mode<'_>, conditions: Conditions) -> Run {
     let mut samples = Vec::new();
     let score = trial_with::<2, 0>(
         case,

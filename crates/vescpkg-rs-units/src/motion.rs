@@ -307,8 +307,6 @@ impl TryFrom<f32> for PropulsionGain {
 impl Acceleration {
     /// Standard `1 g` acceleration (`9.80665 m/s^2`).
     pub const STANDARD_GRAVITY: Self = Self::from_meters_per_second_squared(STANDARD_GRAVITY_MPS2);
-    /// Negative-infinity sentinel for peak-tracking accumulators.
-    pub const NEG_INFINITY: Self = Self::from_meters_per_second_squared(f32::NEG_INFINITY);
 
     /// Convert a standard-gravity acceleration (`g`) into SI `m/s^2`.
     #[must_use]
@@ -390,11 +388,5 @@ impl Div<PropulsionGain> for Acceleration {
 
     fn div(self, rhs: PropulsionGain) -> Self::Output {
         Current::from_amps(self.as_meters_per_second_squared() / rhs.as_m_s2_per_a())
-    }
-}
-
-impl From<PropulsionGain> for f32 {
-    fn from(gain: PropulsionGain) -> Self {
-        gain.0
     }
 }

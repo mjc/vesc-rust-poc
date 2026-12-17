@@ -1,15 +1,29 @@
 //! Typed VESC BLE and USB serial target selection and optional CLI flags.
 
+use uuid::Uuid;
+
+use crate::discovery::VESC_BLE_UART_SERVICE_UUID;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LoopbackRoute {
+    BleHints {
+        device_name_hint: String,
+        service_name_hint: String,
+    },
+    BleName(String),
+    BleAddress(String),
+    BleNameAndAddress {
+        name: String,
+        address: String,
+    },
+    SerialPort(String),
+    UsbAuto,
+}
+
 /// Target selection for VESC BLE and USB serial transports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopbackTarget {
-    device_name_hint: String,
-    service_name_hint: String,
-    address: Option<String>,
-    require_name_and_address: bool,
-    require_explicit_match: bool,
-    serial_port: Option<String>,
-    usb_auto: bool,
+    route: LoopbackRoute,
 }
 
 impl LoopbackTarget {
@@ -17,13 +31,10 @@ impl LoopbackTarget {
     #[must_use]
     pub fn new(device_name_hint: impl Into<String>, service_name_hint: impl Into<String>) -> Self {
         Self {
-            device_name_hint: device_name_hint.into(),
-            service_name_hint: service_name_hint.into(),
-            address: None,
-            require_name_and_address: false,
-            require_explicit_match: false,
-            serial_port: None,
-            usb_auto: false,
+            route: LoopbackRoute::BleHints {
+                device_name_hint: device_name_hint.into(),
+                service_name_hint: service_name_hint.into(),
+            },
         }
     }
 
@@ -31,13 +42,7 @@ impl LoopbackTarget {
     #[must_use]
     pub fn named(device_name: impl Into<String>) -> Self {
         Self {
-            device_name_hint: device_name.into(),
-            service_name_hint: "vesc-loopback-service".to_owned(),
-            address: None,
-            require_name_and_address: false,
-            require_explicit_match: true,
-            serial_port: None,
-            usb_auto: false,
+            route: LoopbackRoute::BleName(device_name.into()),
         }
     }
 
@@ -45,13 +50,7 @@ impl LoopbackTarget {
     #[must_use]
     pub fn addressed(address: impl Into<String>) -> Self {
         Self {
-            device_name_hint: "vesc-loopback-test".to_owned(),
-            service_name_hint: "vesc-loopback-service".to_owned(),
-            address: Some(address.into()),
-            require_name_and_address: false,
-            require_explicit_match: true,
-            serial_port: None,
-            usb_auto: false,
+            route: LoopbackRoute::BleAddress(address.into()),
         }
     }
 
@@ -59,13 +58,10 @@ impl LoopbackTarget {
     #[must_use]
     pub fn named_and_addressed(name: impl Into<String>, address: impl Into<String>) -> Self {
         Self {
-            device_name_hint: name.into(),
-            service_name_hint: "vesc-loopback-service".to_owned(),
-            address: Some(address.into()),
-            require_explicit_match: true,
-            require_name_and_address: true,
-            serial_port: None,
-            usb_auto: false,
+            route: LoopbackRoute::BleNameAndAddress {
+                name: name.into(),
+                address: address.into(),
+            },
         }
     }
 
@@ -73,91 +69,184 @@ impl LoopbackTarget {
     #[must_use]
     pub fn serial_port(port: impl Into<String>) -> Self {
         Self {
-            device_name_hint: "vesc-loopback-test".to_owned(),
-            service_name_hint: "vesc-loopback-service".to_owned(),
-            address: None,
-            require_name_and_address: false,
-            require_explicit_match: false,
-            serial_port: Some(port.into()),
-            usb_auto: false,
+            route: LoopbackRoute::SerialPort(port.into()),
         }
     }
 
     /// Creates a target that auto-detects an attached USB VESC serial port.
     #[must_use]
-    pub fn usb() -> Self {
+    pub const fn usb() -> Self {
         Self {
-            device_name_hint: "vesc-loopback-test".to_owned(),
-            service_name_hint: "vesc-loopback-service".to_owned(),
-            address: None,
-            require_name_and_address: false,
-            require_explicit_match: false,
-            serial_port: None,
-            usb_auto: true,
+            route: LoopbackRoute::UsbAuto,
         }
     }
 
-    /// Returns the preferred BLE device-name match hint.
+    /// Returns the preferred BLE device-name match hint, if one applies to this route.
     #[must_use]
     pub fn device_name_hint(&self) -> &str {
-        &self.device_name_hint
+        match &self.route {
+            LoopbackRoute::BleHints {
+                device_name_hint, ..
+            } => device_name_hint,
+            LoopbackRoute::BleName(name) | LoopbackRoute::BleNameAndAddress { name, .. } => name,
+            LoopbackRoute::BleAddress(_)
+            | LoopbackRoute::SerialPort(_)
+            | LoopbackRoute::UsbAuto => "",
+        }
     }
 
-    /// Returns the preferred BLE service-name match hint.
+    /// Returns the preferred BLE service-name match hint, if one applies to this route.
     #[must_use]
     pub fn service_name_hint(&self) -> &str {
-        &self.service_name_hint
+        match &self.route {
+            LoopbackRoute::BleHints {
+                service_name_hint, ..
+            } => service_name_hint,
+            LoopbackRoute::BleName(_)
+            | LoopbackRoute::BleAddress(_)
+            | LoopbackRoute::BleNameAndAddress { .. }
+            | LoopbackRoute::SerialPort(_)
+            | LoopbackRoute::UsbAuto => "",
+        }
+    }
+
+    /// Returns the explicit BLE device name filter, if one was provided.
+    #[must_use]
+    pub fn ble_name(&self) -> Option<&str> {
+        match &self.route {
+            LoopbackRoute::BleName(name) | LoopbackRoute::BleNameAndAddress { name, .. } => {
+                Some(name)
+            }
+            LoopbackRoute::BleHints { .. }
+            | LoopbackRoute::BleAddress(_)
+            | LoopbackRoute::SerialPort(_)
+            | LoopbackRoute::UsbAuto => None,
+        }
     }
 
     /// Returns the explicit BLE address filter, if one was provided.
     #[must_use]
     pub fn address(&self) -> Option<&str> {
-        self.address.as_deref()
+        match &self.route {
+            LoopbackRoute::BleAddress(address)
+            | LoopbackRoute::BleNameAndAddress { address, .. } => Some(address),
+            LoopbackRoute::BleHints { .. }
+            | LoopbackRoute::BleName(_)
+            | LoopbackRoute::SerialPort(_)
+            | LoopbackRoute::UsbAuto => None,
+        }
     }
 
     /// Returns whether the selected BLE device must match both name and address.
     #[must_use]
     pub const fn requires_name_and_address(&self) -> bool {
-        self.require_name_and_address
+        match self.route {
+            LoopbackRoute::BleNameAndAddress { .. } => true,
+            LoopbackRoute::BleHints { .. }
+            | LoopbackRoute::BleName(_)
+            | LoopbackRoute::BleAddress(_)
+            | LoopbackRoute::SerialPort(_)
+            | LoopbackRoute::UsbAuto => false,
+        }
     }
 
     /// Returns whether discovery must match the provided name or address exactly.
     #[must_use]
     pub const fn requires_explicit_match(&self) -> bool {
-        self.require_explicit_match
+        match self.route {
+            LoopbackRoute::BleName(_)
+            | LoopbackRoute::BleAddress(_)
+            | LoopbackRoute::BleNameAndAddress { .. } => true,
+            LoopbackRoute::BleHints { .. }
+            | LoopbackRoute::SerialPort(_)
+            | LoopbackRoute::UsbAuto => false,
+        }
     }
 
     /// Returns the explicit serial device path, if one was provided.
     #[must_use]
     pub fn serial_port_path(&self) -> Option<&str> {
-        self.serial_port.as_deref()
+        match &self.route {
+            LoopbackRoute::SerialPort(port) => Some(port),
+            LoopbackRoute::BleHints { .. }
+            | LoopbackRoute::BleName(_)
+            | LoopbackRoute::BleAddress(_)
+            | LoopbackRoute::BleNameAndAddress { .. }
+            | LoopbackRoute::UsbAuto => None,
+        }
     }
 
     /// Returns whether USB serial auto-detection was requested.
     #[must_use]
     pub const fn is_usb_auto(&self) -> bool {
-        self.usb_auto
+        match self.route {
+            LoopbackRoute::UsbAuto => true,
+            LoopbackRoute::BleHints { .. }
+            | LoopbackRoute::BleName(_)
+            | LoopbackRoute::BleAddress(_)
+            | LoopbackRoute::BleNameAndAddress { .. }
+            | LoopbackRoute::SerialPort(_) => false,
+        }
     }
 
     /// Returns whether this target uses USB/serial instead of BLE.
     #[must_use]
     pub const fn is_serial(&self) -> bool {
-        self.serial_port.is_some() || self.usb_auto
+        match self.route {
+            LoopbackRoute::SerialPort(_) | LoopbackRoute::UsbAuto => true,
+            LoopbackRoute::BleHints { .. }
+            | LoopbackRoute::BleName(_)
+            | LoopbackRoute::BleAddress(_)
+            | LoopbackRoute::BleNameAndAddress { .. } => false,
+        }
     }
 
     /// Returns a human-readable label describing the target route.
     #[must_use]
     pub fn progress_label(&self) -> String {
-        if let Some(port) = self.serial_port_path() {
-            port.to_owned()
-        } else if self.is_usb_auto() {
-            "USB VESC".to_owned()
-        } else if let Some(address) = self.address() {
-            address.to_owned()
-        } else if self.requires_explicit_match() {
-            self.device_name_hint().to_owned()
-        } else {
-            "VESC BLE UART".to_owned()
+        match &self.route {
+            LoopbackRoute::SerialPort(port) => port.clone(),
+            LoopbackRoute::UsbAuto => "USB VESC".to_owned(),
+            LoopbackRoute::BleAddress(address)
+            | LoopbackRoute::BleNameAndAddress { address, .. } => address.clone(),
+            LoopbackRoute::BleName(name) => name.clone(),
+            LoopbackRoute::BleHints { .. } => "VESC BLE UART".to_owned(),
+        }
+    }
+
+    pub(crate) fn matches_ble_properties(
+        &self,
+        address: Option<&str>,
+        local_name: Option<&str>,
+        services: &[Uuid],
+    ) -> bool {
+        match &self.route {
+            LoopbackRoute::BleHints {
+                device_name_hint,
+                service_name_hint,
+            } => {
+                let name_matches = local_name.is_some_and(|name| {
+                    (!device_name_hint.is_empty() && name.eq_ignore_ascii_case(device_name_hint))
+                        || (!service_name_hint.is_empty()
+                            && name.eq_ignore_ascii_case(service_name_hint))
+                });
+                let service_matches = services.contains(&VESC_BLE_UART_SERVICE_UUID);
+                name_matches || service_matches
+            }
+            LoopbackRoute::BleName(expected_name) => {
+                local_name.is_some_and(|name| name.eq_ignore_ascii_case(expected_name))
+            }
+            LoopbackRoute::BleAddress(expected_address) => {
+                address.is_some_and(|actual| actual.eq_ignore_ascii_case(expected_address))
+            }
+            LoopbackRoute::BleNameAndAddress {
+                name: expected_name,
+                address: expected_address,
+            } => {
+                local_name.is_some_and(|name| name.eq_ignore_ascii_case(expected_name))
+                    && address.is_some_and(|actual| actual.eq_ignore_ascii_case(expected_address))
+            }
+            LoopbackRoute::SerialPort(_) | LoopbackRoute::UsbAuto => false,
         }
     }
 }

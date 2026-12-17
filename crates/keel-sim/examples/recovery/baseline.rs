@@ -317,6 +317,269 @@ impl Ablation {
             Self::CleanSustainedTransient => "clean_sustained_transient",
         }
     }
+
+    pub(crate) const fn uses_continuous_downhill_bound(self) -> bool {
+        match self {
+            Self::ContinuousDownhill => true,
+            Self::Full
+            | Self::NoOptional
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => false,
+        }
+    }
+
+    pub(crate) const fn has_launch_guard(self) -> bool {
+        match self {
+            Self::NoLaunchGuard | Self::ContinuousDownhill => false,
+            Self::Full
+            | Self::NoOptional
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => true,
+        }
+    }
+
+    pub(crate) const fn allows_downhill_angle(self) -> bool {
+        match self {
+            Self::NoDownhillAngle => false,
+            Self::Full
+            | Self::NoOptional
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => true,
+        }
+    }
+
+    pub(crate) const fn allows_bump_lead(self, r_transient: f64) -> bool {
+        match self {
+            Self::NoBumpLead | Self::SustainedAngleOnly | Self::CleanSustainedTransient => false,
+            Self::ContinuousDownhill => r_transient >= 0.0,
+            Self::Full
+            | Self::NoOptional
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::DiscardStaleBrake
+            | Self::NoSteadyFf
+            | Self::NoHitFf => true,
+        }
+    }
+
+    pub(crate) const fn discards_stale_brake(self) -> bool {
+        match self {
+            Self::DiscardStaleBrake => true,
+            Self::Full
+            | Self::NoOptional
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => false,
+        }
+    }
+
+    pub(crate) const fn has_optional(self) -> bool {
+        match self {
+            Self::NoOptional => false,
+            Self::Full
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => true,
+        }
+    }
+
+    pub(crate) const fn has_setpoint(self) -> bool {
+        match self {
+            Self::NoOptional | Self::NoSetpoint => false,
+            Self::Full
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => true,
+        }
+    }
+
+    pub(crate) const fn has_brake_tilt(self) -> bool {
+        match self {
+            Self::NoOptional | Self::NoBrakeTilt => false,
+            Self::Full
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => true,
+        }
+    }
+
+    pub(crate) const fn has_turn_tilt(self) -> bool {
+        match self {
+            Self::NoOptional | Self::NoTurnTilt => false,
+            Self::Full
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => true,
+        }
+    }
+
+    pub(crate) const fn has_feedforward(self) -> bool {
+        match self {
+            Self::NoOptional | Self::NoFeedforward | Self::SustainedAngleOnly => false,
+            Self::Full
+            | Self::NoSetpoint
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::CleanSustainedTransient => true,
+        }
+    }
+
+    pub(crate) const fn has_gain_schedule(self) -> bool {
+        match self {
+            Self::NoOptional | Self::NoGainSchedule => false,
+            Self::Full
+            | Self::NoSetpoint
+            | Self::NoFeedforward
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::NoHitFf
+            | Self::SustainedAngleOnly
+            | Self::CleanSustainedTransient => true,
+        }
+    }
+
+    pub(crate) const fn has_steady_ff(self) -> bool {
+        match self {
+            Self::NoOptional
+            | Self::NoFeedforward
+            | Self::SustainedAngleOnly
+            | Self::NoSteadyFf
+            | Self::CleanSustainedTransient => false,
+            Self::Full
+            | Self::NoSetpoint
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoHitFf => true,
+        }
+    }
+
+    pub(crate) const fn has_hit_ff(self) -> bool {
+        match self {
+            Self::NoOptional | Self::NoFeedforward | Self::SustainedAngleOnly | Self::NoHitFf => {
+                false
+            }
+            Self::Full
+            | Self::NoSetpoint
+            | Self::NoGainSchedule
+            | Self::NoBrakeTilt
+            | Self::NoTurnTilt
+            | Self::NoDownhillAngle
+            | Self::NoLaunchGuard
+            | Self::ContinuousDownhill
+            | Self::DiscardStaleBrake
+            | Self::NoBumpLead
+            | Self::NoSteadyFf
+            | Self::CleanSustainedTransient => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -530,7 +793,7 @@ impl TrailBaselineAdapter {
         speed_abs: f64,
     ) -> (f64, bool) {
         let effective_slow_input =
-            if matches!(ablation, Ablation::ContinuousDownhill) && sample.r_slow < 0.0 {
+            if ablation.uses_continuous_downhill_bound() && sample.r_slow < 0.0 {
                 // Candidate continuous bound in travel coordinates:
                 // bound negative residual by min(|r_inst|, |r_slow|, |pred_flat_decel|),
                 // returning 0 if any supporting term has the wrong sign.
@@ -551,29 +814,22 @@ impl TrailBaselineAdapter {
         };
         let speed_factor = 1.0 + t.speed_boost * (speed_abs / 7.0).clamp(0.0, 1.5);
         let steep_factor = 1.0 + t.steep_ramp * (eff_slow.abs() / 1.5).clamp(0.0, 2.0);
-        let launch_guard = !matches!(
-            ablation,
-            Ablation::NoLaunchGuard | Ablation::ContinuousDownhill
-        ) && eff_slow < 0.0
+        let launch_guard = ablation.has_launch_guard()
+            && eff_slow < 0.0
             && sample.travel_meas_accel > LAUNCH_OVERSHOOT_ACCEL_THRESHOLD_MPS2;
         let base_deg = if eff_slow >= 0.0 {
             eff_slow * t.load_gain_up * speed_factor * steep_factor
-        } else if launch_guard || matches!(ablation, Ablation::NoDownhillAngle) {
+        } else if launch_guard || !ablation.allows_downhill_angle() {
             0.0
         } else {
             eff_slow * t.load_gain_down
         };
-        let bump_deg = if matches!(
-            ablation,
-            Ablation::NoBumpLead | Ablation::SustainedAngleOnly | Ablation::CleanSustainedTransient
-        ) || (matches!(ablation, Ablation::ContinuousDownhill)
-            && sample.r_transient < 0.0)
-        {
-            0.0
-        } else {
+        let bump_deg = if ablation.allows_bump_lead(sample.r_transient) {
             sample.r_transient * t.load_bump_gain
+        } else {
+            0.0
         };
-        let min_deg = if launch_guard || matches!(ablation, Ablation::NoDownhillAngle) {
+        let min_deg = if launch_guard || !ablation.allows_downhill_angle() {
             0.0
         } else {
             -t.theta_max_down
@@ -650,7 +906,7 @@ impl TrailBaselineAdapter {
         // Positive nose-UP target in plant coordinates during braking (tail-clearance lift);
         // opposes negative braking feedback and decays after release unless explicitly discarded.
         let raw_target = (brake_a / t.brake_i_ref).clamp(0.0, 1.0) * t.theta_brake_max;
-        let discard_stale = matches!(self.ablation, Ablation::DiscardStaleBrake)
+        let discard_stale = self.ablation.discards_stale_brake()
             && (brake_a <= 0.0 || self.feedback_filtered_a * self.held_dir >= 0.0);
         if masked || discard_stale {
             self.theta_brake = 0.0;
@@ -730,10 +986,9 @@ impl TrailBaselineAdapter {
         sample: ObserverSample,
         hard_mask: bool,
     ) -> OptionalAngles {
-        let enable_optional = !matches!(self.ablation, Ablation::NoOptional);
-        let enable_setpoint = enable_optional && !matches!(self.ablation, Ablation::NoSetpoint);
-        let enable_brake = enable_optional && !matches!(self.ablation, Ablation::NoBrakeTilt);
-        let enable_turn = enable_optional && !matches!(self.ablation, Ablation::NoTurnTilt);
+        let enable_setpoint = self.ablation.has_setpoint();
+        let enable_brake = self.ablation.has_brake_tilt();
+        let enable_turn = self.ablation.has_turn_tilt();
 
         let (requested_load_deg, theta_load, launch_guard) = if enable_setpoint {
             let (raw, slewed, guard) =
@@ -800,9 +1055,9 @@ impl RecoveryController for TrailBaselineAdapter {
         let speed_scale = sample.speed_scale;
         let hard_mask = obs.protection_active || !obs.sample_valid || obs.stalled;
 
-        let enable_optional = !matches!(self.ablation, Ablation::NoOptional);
-        let enable_ff = enable_optional && !matches!(self.ablation, Ablation::NoFeedforward);
-        let enable_gains = enable_optional && !matches!(self.ablation, Ablation::NoGainSchedule);
+        let enable_optional = self.ablation.has_optional();
+        let enable_ff = self.ablation.has_feedforward();
+        let enable_gains = self.ablation.has_gain_schedule();
 
         let load_ratio = ((r_slow.abs() - self.tuning.load_deadband) / 1.5).clamp(0.0, 1.0);
         let sched_alpha = obs.dt_s / (self.tuning.gain_tau_s + obs.dt_s);
@@ -817,27 +1072,23 @@ impl RecoveryController for TrailBaselineAdapter {
             (BASE_KP, BASE_RATE, BASE_KI)
         };
 
-        let ff_target =
-            if enable_ff && !matches!(self.ablation, Ablation::SustainedAngleOnly) && !hard_mask {
-                let amps_per_mps2 = self.mass_kg * RADIUS_M / KT_NM_PER_A;
-                let steady_term = if matches!(
-                    self.ablation,
-                    Ablation::NoSteadyFf | Ablation::CleanSustainedTransient
-                ) {
-                    0.0
-                } else {
-                    self.tuning.ff_load_gain * r_slow
-                };
-                let hit_term = if matches!(self.ablation, Ablation::NoHitFf) {
-                    0.0
-                } else {
-                    self.tuning.ff_hit_gain * r_transient
-                };
-                let raw = self.held_dir * amps_per_mps2 * (steady_term + hit_term) * speed_scale;
-                raw.clamp(-25.0, 25.0)
+        let ff_target = if enable_ff && !hard_mask {
+            let amps_per_mps2 = self.mass_kg * RADIUS_M / KT_NM_PER_A;
+            let steady_term = if self.ablation.has_steady_ff() {
+                self.tuning.ff_load_gain * r_slow
             } else {
                 0.0
             };
+            let hit_term = if self.ablation.has_hit_ff() {
+                self.tuning.ff_hit_gain * r_transient
+            } else {
+                0.0
+            };
+            let raw = self.held_dir * amps_per_mps2 * (steady_term + hit_term) * speed_scale;
+            raw.clamp(-25.0, 25.0)
+        } else {
+            0.0
+        };
         let max_ff_step = 250.0 * obs.dt_s;
         self.ff_current += (ff_target - self.ff_current).clamp(-max_ff_step, max_ff_step);
 
@@ -1005,10 +1256,7 @@ impl KeelRollingAdapter {
                 },
                 protection: Protection::Available(bounds),
             };
-            if matches!(
-                self.rolling.tick(frame, self.now, Ratio::FULL),
-                Decision::Request(_)
-            ) {
+            if let Decision::Request(_) = self.rolling.tick(frame, self.now, Ratio::FULL) {
                 self.engaged = true;
                 break;
             }

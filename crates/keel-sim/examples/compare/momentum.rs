@@ -87,7 +87,7 @@ impl Stress {
         match self {
             Self::SmallWheel => 0.95,
             Self::LargeWheel => 1.05,
-            _ => 1.,
+            Self::Clean | Self::Drag | Self::Bias | Self::Noise | Self::Stale | Self::Spin => 1.,
         }
     }
 }
@@ -126,7 +126,13 @@ impl<const N: usize> Bench<N> {
             // Unannounced loss of rolling kinematics in the encoder only.
             // The mechanical model has no airborne dynamics.
             Stress::Spin if burst => wheel += 50.,
-            _ => {}
+            Stress::Clean
+            | Stress::Drag
+            | Stress::Bias
+            | Stress::SmallWheel
+            | Stress::LargeWheel
+            | Stress::Stale
+            | Stress::Spin => {}
         }
         let fresh = !(if let Stress::Stale = stress {
             burst
@@ -143,7 +149,9 @@ impl<const N: usize> Bench<N> {
                 512. * angle + 27.2 * gyro
             }
             Policy::Support => 120. * angle + 27.2 * gyro,
-            _ => 120. * angle + 18. * gyro,
+            Policy::Soft | Policy::Linear | Policy::Angular | Policy::KnownForce => {
+                120. * angle + 18. * gyro
+            }
         };
         let correction = if let Some(sample) = motor.filter(|m| m.tick == imu.tick) {
             let (rotor, iq) = sample.value;
@@ -193,7 +201,7 @@ pub(super) fn report<const N: usize, const R: usize>(key: &str, case: Case) {
             Stress::Stale,
             Stress::Spin,
         ],
-        _ => &[Stress::Clean],
+        Maneuver::Probe | Maneuver::Accelerate | Maneuver::Brake => &[Stress::Clean],
     };
     for &stress in stresses {
         for policy in [

@@ -115,10 +115,9 @@ pub fn discover_devices(timeout: Duration) -> Result<Vec<DiscoveredDevice>, Vesc
         return Ok(devices);
     }
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| VescClientError::new(VescClientFailure::Discovery, error.to_string()))?;
+    let runtime = crate::session::shared_ble_runtime().map_err(|error| {
+        VescClientError::new(VescClientFailure::Discovery, error.detail().to_owned())
+    })?;
 
     let ble = runtime.block_on(async {
         let manager = time::timeout(timeout, Manager::new())
@@ -229,22 +228,7 @@ pub(crate) fn target_matches_properties(
     local_name: Option<&str>,
     services: &[Uuid],
 ) -> bool {
-    let address_matches = target
-        .address()
-        .zip(address)
-        .is_some_and(|(expected, actual)| expected.eq_ignore_ascii_case(actual));
-    let name_matches = local_name.is_some_and(|name| {
-        name.eq_ignore_ascii_case(target.device_name_hint())
-            || name.eq_ignore_ascii_case(target.service_name_hint())
-    });
-    let service_matches =
-        !target.requires_explicit_match() && services.contains(&VESC_BLE_UART_SERVICE_UUID);
-
-    if target.requires_name_and_address() {
-        address_matches && name_matches
-    } else {
-        address_matches || name_matches || service_matches
-    }
+    target.matches_ble_properties(address, local_name, services)
 }
 
 pub(crate) fn is_vesc_service(services: &[Uuid]) -> bool {
@@ -296,6 +280,24 @@ mod tests {
             Some("aa:bb:cc:dd:ee:ff"),
             Some("something-else"),
             &[]
+        ));
+        assert!(!target_matches_properties(
+            &LoopbackTarget::addressed("AA:BB"),
+            Some("CC:DD:EE:FF:00:11"),
+            Some("vesc-loopback-test"),
+            &[service_uuid]
+        ));
+        assert!(!target_matches_properties(
+            &LoopbackTarget::addressed("AA:BB"),
+            Some("CC:DD:EE:FF:00:11"),
+            Some("vesc-loopback-service"),
+            &[service_uuid]
+        ));
+        assert!(!target_matches_properties(
+            &LoopbackTarget::named("PintV"),
+            Some("AA:BB:CC:DD:EE:FF"),
+            Some("vesc-loopback-service"),
+            &[service_uuid]
         ));
 
         let named_and_addressed =

@@ -25,6 +25,20 @@ pub enum ContactMode {
     Airborne,
 }
 
+/// Current wheel/track contact condition with mode-specific coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ContactModeState {
+    Rolling,
+    Slipping {
+        wheel_speed: Speed,
+    },
+    Airborne {
+        wheel_speed: Speed,
+        gap: Distance,
+        gap_rate: Speed,
+    },
+}
+
 /// Plant state with an opt-in wheel-contact model.
 ///
 /// The legacy [`Plant::evaluate`](crate::Plant::evaluate) and
@@ -35,31 +49,37 @@ pub enum ContactMode {
 pub struct ContactState {
     plant: Plant,
     state: PlantState,
-    wheel_speed: Speed,
-    gap: Distance,
-    gap_rate: Speed,
     limit: FrictionLimit,
-    mode: ContactMode,
+    contact: ContactModeState,
 }
 
 impl ContactState {
     /// Start a contact simulation with the wheel rolling at the axle speed.
-    #[must_use]
-    pub fn new(plant: Plant, state: PlantState, limit: FrictionLimit) -> Self {
-        let response = plant.evaluate(state, AppliedLoads::zero());
-        let mode = match response {
-            Ok(response) if response.normal().as_newtons() <= 0.0 => ContactMode::Airborne,
-            _ => ContactMode::Rolling,
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PhysicsError`] if initial plant dynamics evaluation fails.
+    pub fn try_new(
+        plant: Plant,
+        state: PlantState,
+        limit: FrictionLimit,
+    ) -> Result<Self, PhysicsError> {
+        let response = plant.evaluate(state, AppliedLoads::zero())?;
+        let contact = if response.normal().as_newtons() <= 0.0 {
+            ContactModeState::Airborne {
+                wheel_speed: state.speed(),
+                gap: Distance::ZERO,
+                gap_rate: Speed::ZERO,
+            }
+        } else {
+            ContactModeState::Rolling
         };
-        Self {
+        Ok(Self {
             plant,
             state,
-            wheel_speed: state.speed(),
-            gap: Distance::ZERO,
-            gap_rate: Speed::ZERO,
             limit,
-            mode,
-        }
+            contact,
+        })
     }
 
     /// Return the axle-path state used by rider and motion scoring.
@@ -74,19 +94,30 @@ impl ContactState {
     /// airborne. It is signed in the positive axle-travel direction.
     #[must_use]
     pub const fn wheel_speed(self) -> Speed {
-        self.wheel_speed
+        match self.contact {
+            ContactModeState::Rolling => self.state.speed(),
+            ContactModeState::Slipping { wheel_speed }
+            | ContactModeState::Airborne { wheel_speed, .. } => wheel_speed,
+        }
     }
 
     /// Return separation from the nominal track path along its outward normal.
     #[must_use]
     pub const fn gap(self) -> Distance {
-        self.gap
+        match self.contact {
+            ContactModeState::Rolling | ContactModeState::Slipping { .. } => Distance::ZERO,
+            ContactModeState::Airborne { gap, .. } => gap,
+        }
     }
 
     /// Return the current contact mode.
     #[must_use]
     pub const fn mode(self) -> ContactMode {
-        self.mode
+        match self.contact {
+            ContactModeState::Rolling => ContactMode::Rolling,
+            ContactModeState::Slipping { .. } => ContactMode::Slipping,
+            ContactModeState::Airborne { .. } => ContactMode::Airborne,
+        }
     }
 
     /// Evaluate coupled axle, deck, rider and contact forces.
@@ -116,7 +147,7 @@ impl ContactState {
             self.state.deck(),
         );
         let radius = self.plant.board().radius().as_meters();
-        let rotor_rate = self.wheel_speed.as_meters_per_second() / radius
+        let rotor_rate = self.wheel_speed().as_meters_per_second() / radius
             - self.state.deck_rate().as_radians_per_second();
         AxleObservation::try_new(
             forward,
@@ -139,29 +170,40 @@ impl ContactState {
     /// Returns [`PhysicsError`] if contact or free-flight dynamics become
     /// singular or any integrated state becomes non-finite.
     pub fn step(mut self, loads: AppliedLoads, dt: TimeStep) -> Result<Self, PhysicsError> {
-        match self.mode {
-            ContactMode::Rolling => {
+        match self.contact {
+            ContactModeState::Rolling => {
                 let response = self.plant.evaluate(self.state, loads)?;
                 if response.normal().as_newtons() <= 0.0 {
-                    self.mode = ContactMode::Airborne;
+                    self.contact = ContactModeState::Airborne {
+                        wheel_speed: self.state.speed(),
+                        gap: Distance::ZERO,
+                        gap_rate: Speed::ZERO,
+                    };
                     return self.step_airborne(loads, dt);
                 }
                 if exceeds_limit(response, self.limit) {
-                    self.mode = ContactMode::Slipping;
+                    self.contact = ContactModeState::Slipping {
+                        wheel_speed: self.state.speed(),
+                    };
                     return self.step_slipping(loads, dt);
                 }
                 self.state = self.plant.step(self.state, loads, dt)?;
-                self.wheel_speed = self.state.speed();
                 let endpoint = self.plant.evaluate(self.state, loads)?;
                 if endpoint.normal().as_newtons() <= 0.0 {
-                    self.mode = ContactMode::Airborne;
+                    self.contact = ContactModeState::Airborne {
+                        wheel_speed: self.state.speed(),
+                        gap: Distance::ZERO,
+                        gap_rate: Speed::ZERO,
+                    };
                 } else if exceeds_limit(endpoint, self.limit) {
-                    self.mode = ContactMode::Slipping;
+                    self.contact = ContactModeState::Slipping {
+                        wheel_speed: self.state.speed(),
+                    };
                 }
                 Ok(self)
             }
-            ContactMode::Slipping => self.step_slipping(loads, dt),
-            ContactMode::Airborne => self.step_airborne(loads, dt),
+            ContactModeState::Slipping { .. } => self.step_slipping(loads, dt),
+            ContactModeState::Airborne { .. } => self.step_airborne(loads, dt),
         }
     }
 
@@ -169,8 +211,8 @@ impl ContactState {
         self,
         loads: AppliedLoads,
     ) -> Result<(Response, Acceleration), PhysicsError> {
-        match self.mode {
-            ContactMode::Rolling => {
+        match self.contact {
+            ContactModeState::Rolling => {
                 let response = self.plant.evaluate(self.state, loads)?;
                 if response.normal().as_newtons() <= 0.0 {
                     return self.airborne_response(loads);
@@ -184,9 +226,9 @@ impl ContactState {
                     centripetal_normal_accel(track.curvature(), self.state.speed()),
                 ))
             }
-            ContactMode::Slipping => {
-                let relative_speed = self.wheel_speed.as_meters_per_second()
-                    - self.state.speed().as_meters_per_second();
+            ContactModeState::Slipping { wheel_speed } => {
+                let relative_speed =
+                    wheel_speed.as_meters_per_second() - self.state.speed().as_meters_per_second();
                 if relative_speed.abs() <= RESTICK_SPEED_M_S
                     && let Ok(rolling) = self.plant.evaluate(self.state, loads)
                     && rolling.normal().as_newtons() > 0.0
@@ -200,7 +242,7 @@ impl ContactState {
                 }
                 self.slipping_response(loads)
             }
-            ContactMode::Airborne => self.airborne_response(loads),
+            ContactModeState::Airborne { .. } => self.airborne_response(loads),
         }
     }
 
@@ -213,7 +255,7 @@ impl ContactState {
         let required = self.plant.evaluate(self.state, loads)?;
         let base_mass = self.plant.total_mass().as_kilograms();
         let relative_speed =
-            self.wheel_speed.as_meters_per_second() - self.state.speed().as_meters_per_second();
+            self.wheel_speed().as_meters_per_second() - self.state.speed().as_meters_per_second();
         let force_direction = if relative_speed.abs() > 1e-9 {
             relative_speed.signum()
         } else {
@@ -366,13 +408,15 @@ impl ContactState {
     fn step_slipping(mut self, loads: AppliedLoads, dt: TimeStep) -> Result<Self, PhysicsError> {
         let initial_contact = self.slipping_response(loads)?.0;
         if initial_contact.normal().as_newtons() <= 0.0 {
-            self.mode = ContactMode::Airborne;
-            self.gap = Distance::ZERO;
-            self.gap_rate = Speed::ZERO;
+            self.contact = ContactModeState::Airborne {
+                wheel_speed: self.wheel_speed(),
+                gap: Distance::ZERO,
+                gap_rate: Speed::ZERO,
+            };
             return self.step_airborne(loads, dt);
         }
         let relative =
-            self.wheel_speed.as_meters_per_second() - self.state.speed().as_meters_per_second();
+            self.wheel_speed().as_meters_per_second() - self.state.speed().as_meters_per_second();
         if relative.abs() <= RESTICK_SPEED_M_S
             && let Ok(no_slip) = self.plant.evaluate(self.state, loads)
             && no_slip.normal().as_newtons() > 0.0
@@ -380,9 +424,7 @@ impl ContactState {
             && self.can_restick(relative, no_slip.normal().as_newtons(), dt)
         {
             self.equalize_tangential_speed()?;
-            self.mode = ContactMode::Rolling;
             self.state = self.plant.step(self.state, loads, dt)?;
-            self.wheel_speed = self.state.speed();
             return Ok(self);
         }
 
@@ -395,9 +437,11 @@ impl ContactState {
             }
             let response = self.slipping_response(loads)?.0;
             if response.normal().as_newtons() <= 0.0 {
-                self.mode = ContactMode::Airborne;
-                self.gap = Distance::ZERO;
-                self.gap_rate = Speed::ZERO;
+                self.contact = ContactModeState::Airborne {
+                    wheel_speed: self.wheel_speed(),
+                    gap: Distance::ZERO,
+                    gap_rate: Speed::ZERO,
+                };
                 return self.step_airborne(
                     loads,
                     TimeStep::try_new(Seconds::from_seconds(remaining))
@@ -414,8 +458,8 @@ impl ContactState {
             let wheel_accel = (loads.motor().as_newton_meters() / radius
                 - response.friction().as_newtons())
                 / wheel_mass;
-            let relative =
-                self.wheel_speed.as_meters_per_second() - self.state.speed().as_meters_per_second();
+            let current_wheel_speed = self.wheel_speed().as_meters_per_second();
+            let relative = current_wheel_speed - self.state.speed().as_meters_per_second();
             let relative_accel = wheel_accel - response.axle().as_meters_per_second_squared();
             let mut segment = substep.min(remaining);
             let mut hit_zero = false;
@@ -428,21 +472,24 @@ impl ContactState {
                 }
             }
             self.advance_tangent(response, segment)?;
-            let next_wheel = self.wheel_speed.as_meters_per_second() + wheel_accel * segment;
+            let next_wheel = current_wheel_speed + wheel_accel * segment;
             if !next_wheel.is_finite() {
                 return Err(PhysicsError::NonFiniteOutput);
             }
-            self.wheel_speed = Speed::from_meters_per_second(next_wheel);
+            self.contact = ContactModeState::Slipping {
+                wheel_speed: Speed::from_meters_per_second(next_wheel),
+            };
             remaining -= segment;
             if hit_zero {
-                self.wheel_speed = self.state.speed();
+                self.contact = ContactModeState::Slipping {
+                    wheel_speed: self.state.speed(),
+                };
                 let required = self.plant.evaluate(self.state, loads)?;
                 if required.normal().as_newtons() > 0.0
                     && !exceeds_limit(required, self.limit)
                     && self.can_restick(0.0, required.normal().as_newtons(), dt)
                 {
                     self.equalize_tangential_speed()?;
-                    self.mode = ContactMode::Rolling;
                     if remaining > 1e-12 {
                         self.state = self.plant.step(
                             self.state,
@@ -450,7 +497,6 @@ impl ContactState {
                             TimeStep::try_new(Seconds::from_seconds(remaining))
                                 .map_err(|_| PhysicsError::NonFiniteOutput)?,
                         )?;
-                        self.wheel_speed = self.state.speed();
                     }
                     return Ok(self);
                 }
@@ -465,15 +511,20 @@ impl ContactState {
     fn step_airborne(mut self, loads: AppliedLoads, dt: TimeStep) -> Result<Self, PhysicsError> {
         let h = dt.duration().as_seconds() / f64::from(FREE_FLIGHT_SUBSTEPS);
         for _ in 0..FREE_FLIGHT_SUBSTEPS {
-            if self.mode != ContactMode::Airborne {
+            let ContactModeState::Airborne {
+                wheel_speed,
+                gap,
+                gap_rate,
+            } = self.contact
+            else {
                 self = self.step_contact_substep(loads, h)?;
                 continue;
-            }
+            };
             let (response, normal_accel) = self.airborne_response(loads)?;
             let track = self.plant.terrain().sample(self.state.position());
             let curvature = track.curvature().as_per_meter();
             let speed = self.state.speed().as_meters_per_second();
-            let offset_scale = 1.0 - curvature * self.gap.as_meters();
+            let offset_scale = 1.0 - curvature * gap.as_meters();
             if !offset_scale.is_finite() || offset_scale <= 0.0 {
                 return Err(PhysicsError::CurvatureCusp);
             }
@@ -483,8 +534,8 @@ impl ContactState {
             if !gap_accel.is_finite() {
                 return Err(PhysicsError::NonFiniteOutput);
             }
-            let old_gap = self.gap.as_meters();
-            let old_gap_rate = self.gap_rate.as_meters_per_second();
+            let old_gap = gap.as_meters();
+            let old_gap_rate = gap_rate.as_meters_per_second();
             let next_gap_rate = old_gap_rate + gap_accel * h;
             let next_gap = old_gap + 0.5 * (old_gap_rate + next_gap_rate) * h;
             if !next_gap_rate.is_finite() || !next_gap.is_finite() {
@@ -503,17 +554,17 @@ impl ContactState {
                     .wheel_inertia()
                     .as_kilogram_meters_squared();
                 let impact_dt = h * fraction;
-                self.advance_airborne_tangent(response, track, impact_dt)?;
-                let impact_wheel = self.wheel_speed.as_meters_per_second()
+                self.advance_airborne_tangent(response, track, gap, gap_rate, impact_dt)?;
+                let impact_wheel = wheel_speed.as_meters_per_second()
                     + loads.motor().as_newton_meters() * radius / wheel_inertia * impact_dt;
                 if !impact_wheel.is_finite() {
                     return Err(PhysicsError::NonFiniteOutput);
                 }
-                self.wheel_speed = Speed::from_meters_per_second(impact_wheel);
-                self.gap = Distance::ZERO;
                 let impact_gap_rate = old_gap_rate + gap_accel * impact_dt;
                 self.apply_impact_impulse(impact_gap_rate)?;
-                self.mode = ContactMode::Slipping;
+                self.contact = ContactModeState::Slipping {
+                    wheel_speed: Speed::from_meters_per_second(impact_wheel),
+                };
                 let landing = self.slipping_response(loads)?.0;
                 if landing.normal().as_newtons() <= 0.0 {
                     return Err(PhysicsError::NonFiniteOutput);
@@ -526,59 +577,59 @@ impl ContactState {
                     self = self.step_contact_substep(loads, remaining)?;
                 }
             } else {
-                self.advance_airborne_tangent(response, track, h)?;
+                self.advance_airborne_tangent(response, track, gap, gap_rate, h)?;
                 let radius = self.plant.board().radius().as_meters();
                 let wheel_inertia = self
                     .plant
                     .board()
                     .wheel_inertia()
                     .as_kilogram_meters_squared();
-                let next_wheel = self.wheel_speed.as_meters_per_second()
+                let next_wheel = wheel_speed.as_meters_per_second()
                     + loads.motor().as_newton_meters() * radius / wheel_inertia * h;
                 if !next_wheel.is_finite() {
                     return Err(PhysicsError::NonFiniteOutput);
                 }
-                self.wheel_speed = Speed::from_meters_per_second(next_wheel);
-                self.gap = Distance::from_meters(next_gap.max(0.0));
-                self.gap_rate = Speed::from_meters_per_second(next_gap_rate);
+                self.contact = ContactModeState::Airborne {
+                    wheel_speed: Speed::from_meters_per_second(next_wheel),
+                    gap: Distance::from_meters(next_gap.max(0.0)),
+                    gap_rate: Speed::from_meters_per_second(next_gap_rate),
+                };
             }
         }
         Ok(self)
     }
 
-    fn step_contact_substep(self, loads: AppliedLoads, h: f64) -> Result<Self, PhysicsError> {
+    fn step_contact_substep(mut self, loads: AppliedLoads, h: f64) -> Result<Self, PhysicsError> {
         let dt = TimeStep::try_new(Seconds::from_seconds(h))
             .map_err(|_| PhysicsError::NonFiniteOutput)?;
-        match self.mode {
-            ContactMode::Rolling => {
+        match self.contact {
+            ContactModeState::Rolling => {
                 let response = self.plant.evaluate(self.state, loads)?;
                 if response.normal().as_newtons() <= 0.0 {
-                    let mut airborne = self;
-                    airborne.mode = ContactMode::Airborne;
-                    return airborne.step_airborne(loads, dt);
+                    self.contact = ContactModeState::Airborne {
+                        wheel_speed: self.state.speed(),
+                        gap: Distance::ZERO,
+                        gap_rate: Speed::ZERO,
+                    };
+                    return self.step_airborne(loads, dt);
                 }
                 if exceeds_limit(response, self.limit) {
-                    let mut slipping = self;
-                    slipping.mode = ContactMode::Slipping;
-                    return slipping.step_slipping(loads, dt);
+                    self.contact = ContactModeState::Slipping {
+                        wheel_speed: self.state.speed(),
+                    };
+                    return self.step_slipping(loads, dt);
                 }
-                let state = self.plant.step(self.state, loads, dt)?;
-                Ok(Self {
-                    state,
-                    wheel_speed: state.speed(),
-                    gap: Distance::ZERO,
-                    gap_rate: Speed::ZERO,
-                    ..self
-                })
+                self.state = self.plant.step(self.state, loads, dt)?;
+                Ok(self)
             }
-            ContactMode::Slipping => self.step_slipping(loads, dt),
-            ContactMode::Airborne => self.step_airborne(loads, dt),
+            ContactModeState::Slipping { .. } => self.step_slipping(loads, dt),
+            ContactModeState::Airborne { .. } => self.step_airborne(loads, dt),
         }
     }
 
     fn try_restick(mut self, loads: AppliedLoads, dt: TimeStep) -> Result<Self, PhysicsError> {
         let relative =
-            self.wheel_speed.as_meters_per_second() - self.state.speed().as_meters_per_second();
+            self.wheel_speed().as_meters_per_second() - self.state.speed().as_meters_per_second();
         let Ok(response) = self.plant.evaluate(self.state, loads) else {
             return Ok(self);
         };
@@ -588,9 +639,6 @@ impl ContactState {
             && self.can_restick(relative, response.normal().as_newtons(), dt)
         {
             self.equalize_tangential_speed()?;
-            self.mode = ContactMode::Rolling;
-            self.gap = Distance::ZERO;
-            self.gap_rate = Speed::ZERO;
         }
         Ok(self)
     }
@@ -647,7 +695,7 @@ impl ContactState {
         }
         let old_speed = self.state.speed().as_meters_per_second();
         let common = (effective_mass * old_speed
-            + wheel_mass * self.wheel_speed.as_meters_per_second())
+            + wheel_mass * self.wheel_speed().as_meters_per_second())
             / (effective_mass + wheel_mass);
         let delta_speed = common - old_speed;
         let delta_rider_rate = -coupling / rider_inertia * delta_speed;
@@ -662,7 +710,7 @@ impl ContactState {
                 )
             })
             .map_err(|_| PhysicsError::NonFiniteOutput)?;
-        self.wheel_speed = Speed::from_meters_per_second(common);
+        self.contact = ContactModeState::Rolling;
         Ok(())
     }
 
@@ -704,7 +752,6 @@ impl ContactState {
                 )
             })
             .map_err(|_| PhysicsError::NonFiniteOutput)?;
-        self.gap_rate = Speed::ZERO;
         Ok(())
     }
 
@@ -743,18 +790,20 @@ impl ContactState {
         &mut self,
         response: Response,
         track: TrackSample,
+        gap: Distance,
+        gap_rate: Speed,
         dt: f64,
     ) -> Result<(), PhysicsError> {
         let state = self.state;
         let curvature = track.curvature().as_per_meter();
-        let offset_scale = 1.0 - curvature * self.gap.as_meters();
+        let offset_scale = 1.0 - curvature * gap.as_meters();
         if !offset_scale.is_finite() || offset_scale <= 0.0 {
             return Err(PhysicsError::CurvatureCusp);
         }
         let speed = state.speed().as_meters_per_second();
         let path_speed = speed / offset_scale;
         let tangent_accel = response.axle().as_meters_per_second_squared()
-            + curvature * path_speed * self.gap_rate.as_meters_per_second();
+            + curvature * path_speed * gap_rate.as_meters_per_second();
         let deck_rate = state.deck_rate().as_radians_per_second();
         let deck_accel = response.deck().as_radians_per_second_squared();
         let rider_rate = state.rider_rate().as_radians_per_second();
@@ -857,7 +906,8 @@ mod tests {
             Force::ZERO,
         )
         .unwrap();
-        let contact = ContactState::new(plant, state, FrictionLimit::try_new(2.0).unwrap());
+        let contact =
+            ContactState::try_new(plant, state, FrictionLimit::try_new(2.0).unwrap()).unwrap();
         let expected = plant.step(state, loads, dt(0.002)).unwrap();
         let actual = contact.step(loads, dt(0.002)).unwrap();
         assert_eq!(actual.mode(), ContactMode::Rolling);
@@ -871,10 +921,11 @@ mod tests {
         let state = PlantState::at_rest()
             .try_with_speed(Speed::from_meters_per_second(2.0))
             .unwrap();
-        let mut contact = ContactState::new(plant, state, FrictionLimit::try_new(0.0).unwrap());
-        contact.mode = ContactMode::Slipping;
-        contact.wheel_speed =
-            Speed::from_meters_per_second(state.speed().as_meters_per_second() + 5e-9);
+        let mut contact =
+            ContactState::try_new(plant, state, FrictionLimit::try_new(0.0).unwrap()).unwrap();
+        contact.contact = ContactModeState::Slipping {
+            wheel_speed: Speed::from_meters_per_second(state.speed().as_meters_per_second() + 5e-9),
+        };
 
         let next = contact.step(AppliedLoads::zero(), dt(0.002)).unwrap();
 
@@ -897,9 +948,13 @@ mod tests {
                 crate::terrain::GradeAngle::try_new(Angle::from_radians(0.05_f64.atan())).unwrap(),
             ));
         let plant = plant.with_terrain(profile);
-        let mut contact = ContactState::new(plant, state, FrictionLimit::try_new(0.8).unwrap());
-        contact.mode = ContactMode::Airborne;
-        contact.gap = Distance::from_meters(0.02);
+        let mut contact =
+            ContactState::try_new(plant, state, FrictionLimit::try_new(0.8).unwrap()).unwrap();
+        contact.contact = ContactModeState::Airborne {
+            wheel_speed: state.speed(),
+            gap: Distance::from_meters(0.02),
+            gap_rate: Speed::ZERO,
+        };
         let response = contact.evaluate(AppliedLoads::zero()).unwrap();
         let observation = contact.observe(AppliedLoads::zero()).unwrap();
         assert_eq!(response.friction(), Force::ZERO);
@@ -918,9 +973,11 @@ mod tests {
         let state = PlantState::at_rest()
             .try_with_speed(Speed::from_meters_per_second(2.0))
             .unwrap();
-        let mut contact = ContactState::new(plant, state, FrictionLimit::try_new(0.8).unwrap());
-        contact.mode = ContactMode::Slipping;
-        contact.wheel_speed = Speed::from_meters_per_second(2.01);
+        let mut contact =
+            ContactState::try_new(plant, state, FrictionLimit::try_new(0.8).unwrap()).unwrap();
+        contact.contact = ContactModeState::Slipping {
+            wheel_speed: Speed::from_meters_per_second(2.01),
+        };
         let before = plant.energy(state).as_joules()
             + 0.5
                 * plant.board().reflected_wheel_mass().as_kilograms()

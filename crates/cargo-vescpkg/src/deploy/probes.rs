@@ -11,7 +11,7 @@ use crate::package_transport::{
     BtlePackageInstallTransport, FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion,
     FirmwareVersionInfo, LispStats, VescClientError, VescSession, open_vesc_session,
 };
-use crate::vesc_uart::encode_packet;
+use crate::vesc_uart::try_encode_packet;
 use vescpkg_client::DeviceTarget;
 
 const COMM_CUSTOM_APP_DATA: u8 = 36;
@@ -70,7 +70,17 @@ impl std::fmt::Display for FirmwareImuProbeError {
     }
 }
 
-impl std::error::Error for FirmwareImuProbeError {}
+impl std::error::Error for FirmwareImuProbeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Connect(error)
+            | Self::Read(error)
+            | Self::Update(error)
+            | Self::PostUpdateReadback(error) => Some(error),
+            Self::ReadbackMismatch { .. } => None,
+        }
+    }
+}
 
 /// Opens BLE and runs the standard package app-data loopback sequence.
 ///
@@ -244,40 +254,53 @@ pub fn run_lisp_stats_probe(target: LoopbackTarget) -> Result<LispStats, DeployE
     result
 }
 
-/// Opens BLE and reads the live firmware IMU AHRS settings.
+/// Operation performed by [`run_firmware_imu_probe`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ImuAction {
+    /// Read the live firmware IMU AHRS settings without changing controller state.
+    Read,
+    /// Update the live firmware IMU AHRS settings in RAM without storing to flash.
+    SetLive(FirmwareImuSettings),
+    /// Update and store the firmware IMU AHRS settings in flash.
+    Store(FirmwareImuSettings),
+}
+
+/// Opens BLE and reads or updates the live firmware IMU AHRS settings.
 ///
 /// # Errors
 ///
 /// Returns an error when connection, app-config read/update, or post-update verification fails.
 pub fn run_firmware_imu_probe(
     target: LoopbackTarget,
-    set_live: Option<FirmwareImuSettings>,
-    store: bool,
+    action: ImuAction,
 ) -> Result<FirmwareImuSettings, FirmwareImuProbeError> {
     let transport = BtlePackageInstallTransport::new().map_err(FirmwareImuProbeError::Connect)?;
     transport
         .open(target)
         .map_err(FirmwareImuProbeError::Connect)?;
-    let result = (|| {
-        if let Some(requested) = set_live {
-            if store {
-                transport
-                    .store_firmware_imu_settings(requested, FIRMWARE_IMU_RESPONSE_TIMEOUT)
-                    .map_err(FirmwareImuProbeError::Update)?;
-            } else {
-                transport
-                    .set_firmware_imu_settings_live(requested, FIRMWARE_IMU_RESPONSE_TIMEOUT)
-                    .map_err(FirmwareImuProbeError::Update)?;
-            }
+    let result = (|| match action {
+        ImuAction::Read => transport
+            .firmware_imu_settings(FIRMWARE_IMU_RESPONSE_TIMEOUT)
+            .map_err(FirmwareImuProbeError::Read),
+        ImuAction::SetLive(requested) => {
+            transport
+                .set_firmware_imu_settings_live(requested, FIRMWARE_IMU_RESPONSE_TIMEOUT)
+                .map_err(FirmwareImuProbeError::Update)?;
             let actual = transport
                 .firmware_imu_settings(FIRMWARE_IMU_RESPONSE_TIMEOUT)
                 .map_err(FirmwareImuProbeError::PostUpdateReadback)?;
             verify_firmware_imu_readback(requested, actual)?;
             Ok(actual)
-        } else {
+        }
+        ImuAction::Store(requested) => {
             transport
+                .store_firmware_imu_settings(requested, FIRMWARE_IMU_RESPONSE_TIMEOUT)
+                .map_err(FirmwareImuProbeError::Update)?;
+            let actual = transport
                 .firmware_imu_settings(FIRMWARE_IMU_RESPONSE_TIMEOUT)
-                .map_err(FirmwareImuProbeError::Read)
+                .map_err(FirmwareImuProbeError::PostUpdateReadback)?;
+            verify_firmware_imu_readback(requested, actual)?;
+            Ok(actual)
         }
     })();
     transport.close();
@@ -333,19 +356,23 @@ fn run_loopback_on_session(
     let steps: [(&'static str, LoopbackPacket); 4] = [
         (
             "ping",
-            LoopbackPacket::new(WireCommand::Ping, &[]).expect("ping"),
+            LoopbackPacket::new(WireCommand::Ping, &[])
+                .map_err(LoopbackTransportError::Protocol)?,
         ),
         (
             "echo",
-            LoopbackPacket::new(WireCommand::Echo, &[9, 8]).expect("echo"),
+            LoopbackPacket::new(WireCommand::Echo, &[9, 8])
+                .map_err(LoopbackTransportError::Protocol)?,
         ),
         (
             "status",
-            LoopbackPacket::new(WireCommand::Status, &[]).expect("status"),
+            LoopbackPacket::new(WireCommand::Status, &[])
+                .map_err(LoopbackTransportError::Protocol)?,
         ),
         (
             "teardown",
-            LoopbackPacket::new(WireCommand::Teardown, &[]).expect("teardown"),
+            LoopbackPacket::new(WireCommand::Teardown, &[])
+                .map_err(LoopbackTransportError::Protocol)?,
         ),
     ];
 
@@ -354,7 +381,7 @@ fn run_loopback_on_session(
         session.clear_packet_state();
         progress(format!("step {step}: starting"));
         let (payload, len) = packet.encode();
-        let wire = build_custom_app_data_packet(&payload[..len]);
+        let wire = build_custom_app_data_packet(&payload[..len])?;
         progress(format!(
             "step {step}: sending {} byte(s) wire={}",
             wire.len(),
@@ -389,19 +416,19 @@ fn run_loopback_on_session(
     Ok(LoopbackReport::new(target, commands))
 }
 
-fn build_custom_app_data_packet(payload: &[u8]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(payload.len() + 1);
+fn build_custom_app_data_packet(payload: &[u8]) -> Result<Vec<u8>, LoopbackTransportError> {
+    let mut data = Vec::with_capacity(payload.len().saturating_add(1));
     data.push(COMM_CUSTOM_APP_DATA);
     data.extend_from_slice(payload);
-    encode_packet(&data)
+    try_encode_packet(&data).map_err(|error| LoopbackTransportError::Device(error.to_string()))
 }
 
 fn hex_snippet(bytes: &[u8], max_bytes: usize) -> String {
     let shown = bytes.len().min(max_bytes);
     let mut hex = String::with_capacity(shown * 2 + usize::from(bytes.len() > max_bytes));
-    bytes[..shown].iter().for_each(|byte| {
-        write!(&mut hex, "{byte:02x}").expect("writing to a String cannot fail");
-    });
+    for byte in &bytes[..shown] {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
     if bytes.len() > max_bytes {
         hex.push('…');
     }

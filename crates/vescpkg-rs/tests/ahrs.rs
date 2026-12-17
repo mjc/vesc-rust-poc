@@ -279,3 +279,37 @@ fn axis_mahony_recovers_to_identity_from_zero_or_non_finite_quaternion() {
     assert_eq!(q.y(), ImuQuaternionY::new(0.0));
     assert_eq!(q.z(), ImuQuaternionZ::new(0.0));
 }
+
+#[test]
+fn ahrs_madgwick_and_axis_mahony_preserve_state_on_non_finite_gyro_and_bad_falloff() {
+    let valid = sample(0.1, [0.0, 0.0, 1.0], 1.0);
+    let non_finite_gyro = sample(0.1, [0.0, 0.0, 1.0], f32::NAN);
+
+    let mut mahony = vescpkg_rs::Ahrs::new();
+    let expected = mahony.update(valid);
+    assert_eq!(mahony.update(non_finite_gyro), expected);
+
+    let mut madgwick = vescpkg_rs::Madgwick::new();
+    let expected = madgwick.update(valid);
+    assert_eq!(madgwick.update(non_finite_gyro), expected);
+
+    let mut axis = AxisMahony::default();
+    axis.update(valid, Ratio::from_ratio_const(0.1), 0.02);
+    let expected = axis.orientation();
+    axis.update(non_finite_gyro, Ratio::from_ratio_const(0.1), 0.02);
+    assert_eq!(axis.orientation(), expected);
+
+    // Negative or non-finite confidence falloff drops accel confidence to 0 instead of NaN.
+    axis.update(
+        axis_sample(0.01, [0.2, 0.3, 0.9], [0.1, 0.0, 0.0]),
+        Ratio::from_ratio_const(0.1),
+        f32::NAN,
+    );
+    assert!(axis.orientation().quaternion().w().as_f32().is_finite());
+    axis.update(
+        axis_sample(0.01, [0.2, 0.3, 0.9], [0.1, 0.0, 0.0]),
+        Ratio::from_ratio_const(0.1),
+        -1.0,
+    );
+    assert!(axis.orientation().quaternion().w().as_f32().is_finite());
+}

@@ -117,7 +117,7 @@ impl Trace {
         tail.iter().map(|r| r.accel).sum::<f64>() / 250.
     }
 
-    fn run<const R: usize>(case: Case, mode: Mode, profile: Profile, plant: Plant) -> Self {
+    fn run<const R: usize>(case: Case, mode: Mode<'_>, profile: Profile, plant: Plant) -> Self {
         let end = case.end().max(TICKS);
         let mut rows = Vec::with_capacity(end as usize);
         let score = trial_on::<2, R>(case, mode, profile, plant, end, |r| rows.push(r));

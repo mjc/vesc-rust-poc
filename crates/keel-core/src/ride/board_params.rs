@@ -1,5 +1,6 @@
 //! Board and rider physical parameters and equilibrium mode configuration.
 
+pub use keel_protocol::EquilibriumMode;
 use vescpkg_rs_units::{Current, Distance, Speed};
 
 /// Assumed loaded radius in metres for the Pint fixture.
@@ -49,6 +50,13 @@ pub enum BoardParamsError {
     PostureGainOutOfRange,
 }
 
+impl core::fmt::Display for BoardParamsError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl core::error::Error for BoardParamsError {}
+
 /// Proven-valid posture response in degrees per unit grade.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostureGain(f32);
@@ -59,8 +67,8 @@ impl PostureGain {
     /// # Errors
     ///
     /// Returns [`BoardParamsError::PostureGainOutOfRange`] for non-finite or out-of-range values.
-    pub fn parse(deg_per_grade: f32) -> Result<Self, BoardParamsError> {
-        if !(deg_per_grade.is_finite() && (0.0..=30.0).contains(&deg_per_grade)) {
+    pub const fn parse(deg_per_grade: f32) -> Result<Self, BoardParamsError> {
+        if !(deg_per_grade >= 0.0 && deg_per_grade <= 30.0) {
             return Err(BoardParamsError::PostureGainOutOfRange);
         }
         Ok(Self(deg_per_grade))
@@ -81,7 +89,7 @@ pub struct BoardParams {
     mass_kg: f32,
     wheel_inertia_kg_m2: f32,
     pole_pairs: u16,
-    posture_gain_deg_per_grade: f32,
+    posture_gain: PostureGain,
     mode: EquilibriumMode,
 }
 
@@ -109,7 +117,7 @@ impl BoardParams {
             mass_kg: 177. * 0.453_592_37,
             wheel_inertia_kg_m2: 0.06,
             pole_pairs: 15,
-            posture_gain_deg_per_grade: 0.,
+            posture_gain: PostureGain(0.),
             mode: EquilibriumMode::Physical,
         }
     }
@@ -135,16 +143,17 @@ impl BoardParams {
         if raw.pole_pairs < 1 || raw.pole_pairs > 128 {
             return Err(BoardParamsError::PolePairsOutOfRange);
         }
-        if !(raw.posture_gain_deg_per_grade >= -30.0 && raw.posture_gain_deg_per_grade <= 30.0) {
-            return Err(BoardParamsError::PostureGainOutOfRange);
-        }
+        let posture_gain = match PostureGain::parse(raw.posture_gain_deg_per_grade) {
+            Ok(gain) => gain,
+            Err(error) => return Err(error),
+        };
         Ok(Self {
             radius_m: raw.radius_m,
             kt_nm_per_a: raw.kt_nm_per_a,
             mass_kg: raw.mass_kg,
             wheel_inertia_kg_m2: raw.wheel_inertia_kg_m2,
             pole_pairs: raw.pole_pairs,
-            posture_gain_deg_per_grade: raw.posture_gain_deg_per_grade,
+            posture_gain,
             mode: raw.mode,
         })
     }
@@ -158,7 +167,7 @@ impl BoardParams {
             mass_kg: self.mass_kg,
             wheel_inertia_kg_m2: self.wheel_inertia_kg_m2,
             pole_pairs: self.pole_pairs,
-            posture_gain_deg_per_grade: self.posture_gain_deg_per_grade,
+            posture_gain_deg_per_grade: self.posture_gain.deg_per_grade(),
             mode: self.mode,
         }
     }
@@ -202,7 +211,7 @@ impl BoardParams {
     /// Nose-up posture offset in degrees per unit grade.
     #[must_use]
     pub const fn posture_gain_deg_per_grade(self) -> f32 {
-        self.posture_gain_deg_per_grade
+        self.posture_gain.deg_per_grade()
     }
 
     /// Equilibrium controller strategy.
@@ -220,7 +229,7 @@ impl BoardParams {
 
     #[must_use]
     pub(super) const fn with_posture_gain_value(mut self, gain: PostureGain) -> Self {
-        self.posture_gain_deg_per_grade = gain.deg_per_grade();
+        self.posture_gain = gain;
         self
     }
 
@@ -261,27 +270,5 @@ impl BoardParams {
     #[must_use]
     pub(super) const fn wheel_force_n_to_current(self, force_n: f32) -> Current {
         Current::from_amps(force_n * self.radius_m / self.kt_nm_per_a)
-    }
-}
-
-/// Strategy used to sustain equilibrium torque on grades and steady loads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum EquilibriumMode {
-    /// Physical disturbance observer combining wheel momentum and vertical IMU
-    /// slope-rate prediction, decoupled from deck attitude control.
-    #[default]
-    Physical,
-    /// Conventional pitch-error integral baseline (Refloat `ki=0.005`, `ki_limit=30`).
-    Integral,
-}
-
-impl EquilibriumMode {
-    /// Wire discriminant for this equilibrium mode (`0 = Physical`, `1 = Integral`).
-    #[must_use]
-    pub const fn wire_code(self) -> u8 {
-        match self {
-            Self::Physical => 0,
-            Self::Integral => 1,
-        }
     }
 }

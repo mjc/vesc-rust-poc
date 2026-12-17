@@ -33,7 +33,7 @@ struct Context {
     surface: &'static str,
     stance: &'static str,
     tire: &'static str,
-    pressure_kpa: f64,
+    pressure_kpa: Option<f64>,
     speed_m_s: f64,
     direction: &'static str,
     travel: Travel,
@@ -41,11 +41,7 @@ struct Context {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Sample {
-    time_s: f64,
-    phase: Phase,
-    reference_x_m: f64,
-    reference_y_m: f64,
+struct ObservedTelemetry {
     cue_edge: Option<f64>,
     measured_edge: Option<f64>,
     x_m: Option<f64>,
@@ -54,6 +50,15 @@ struct Sample {
     yaw_rate_rad_s: Option<f64>,
     pitch_rad: Option<f64>,
     speed_m_s: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    time_s: f64,
+    phase: Phase,
+    reference_x_m: f64,
+    reference_y_m: f64,
+    observed: Option<ObservedTelemetry>,
 }
 
 #[derive(Debug)]
@@ -85,13 +90,14 @@ fn edge_delay(samples: &[Sample]) -> Option<f64> {
     samples
         .iter()
         .filter_map(|cue| {
-            let target = cue.cue_edge?;
+            let target = cue.observed?.cue_edge?;
             if !target.is_finite() || target == 0. {
                 return None;
             }
             let response = samples.iter().find(|s| {
                 s.time_s >= cue.time_s
-                    && s.measured_edge
+                    && s.observed
+                        .and_then(|o| o.measured_edge)
                         .is_some_and(|v| v.is_finite() && v != 0. && v.signum() == target.signum())
             })?;
             Some(response.time_s - cue.time_s)
@@ -109,7 +115,7 @@ fn corrections(samples: &[Sample]) -> Option<usize> {
         Phase::Exit,
     ] {
         let values: Vec<_> = phase_samples(samples, phase)
-            .filter_map(|s| s.measured_edge)
+            .filter_map(|s| s.observed?.measured_edge)
             .collect();
         observed |= values.len() >= 3;
         // Only count changes in corrective motion inside a phase. The planned
@@ -130,37 +136,44 @@ fn corrections(samples: &[Sample]) -> Option<usize> {
 }
 
 fn analyze(samples: &[Sample]) -> Metrics {
-    let errors = samples
-        .iter()
-        .filter_map(|s| Some((s.x_m? - s.reference_x_m).hypot(s.y_m? - s.reference_y_m)));
+    let errors = samples.iter().filter_map(|s| {
+        let obs = s.observed?;
+        Some((obs.x_m? - s.reference_x_m).hypot(obs.y_m? - s.reference_y_m))
+    });
     let errors: Vec<_> = errors.collect();
     let line_rms_m = (!errors.is_empty()).then(|| {
         (errors.iter().map(|e| e * e).sum::<f64>()
             / f64::from(u32::try_from(errors.len()).expect("bounded trace")))
         .sqrt()
     });
-    let speed: Vec<_> = samples.iter().filter_map(|s| s.speed_m_s).collect();
+    let speed: Vec<_> = samples
+        .iter()
+        .filter_map(|s| s.observed?.speed_m_s)
+        .collect();
     let speed_drift_m_s = (speed.len() >= 2).then(|| speed.last().unwrap() - speed[0]);
     let exit_overshoot_m = phase_samples(samples, Phase::Exit)
-        .filter_map(|s| Some((s.x_m? - s.reference_x_m).hypot(s.y_m? - s.reference_y_m)))
+        .filter_map(|s| {
+            let obs = s.observed?;
+            Some((obs.x_m? - s.reference_x_m).hypot(obs.y_m? - s.reference_y_m))
+        })
         .reduce(f64::max);
     Metrics {
         initiation_delay_s: edge_delay(samples),
         line_rms_m,
         extra_corrections: corrections(samples),
-        roll_peak_rad: peak(samples.iter().filter_map(|s| s.roll_rad)),
-        yaw_peak_rad_s: peak(samples.iter().filter_map(|s| s.yaw_rate_rad_s)),
+        roll_peak_rad: peak(samples.iter().filter_map(|s| s.observed?.roll_rad)),
+        yaw_peak_rad_s: peak(samples.iter().filter_map(|s| s.observed?.yaw_rate_rad_s)),
         roll_peak_time_s: samples
             .iter()
-            .filter_map(|s| s.roll_rad.map(|v| (v.abs(), s.time_s)))
+            .filter_map(|s| s.observed?.roll_rad.map(|v| (v.abs(), s.time_s)))
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, t)| t),
         yaw_peak_time_s: samples
             .iter()
-            .filter_map(|s| s.yaw_rate_rad_s.map(|v| (v.abs(), s.time_s)))
+            .filter_map(|s| s.observed?.yaw_rate_rad_s.map(|v| (v.abs(), s.time_s)))
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, t)| t),
-        pitch_peak_rad: peak(samples.iter().filter_map(|s| s.pitch_rad)),
+        pitch_peak_rad: peak(samples.iter().filter_map(|s| s.observed?.pitch_rad)),
         speed_drift_m_s,
         exit_overshoot_m,
     }
@@ -185,17 +198,17 @@ fn synthetic_trace(
                 Phase::Entry
             } else if i >= count - 8 {
                 Phase::Exit
-            } else if matches!(path, Path::Carve) && (39..=43).contains(&i) {
+            } else if path == Path::Carve && (39..=43).contains(&i) {
                 Phase::EdgeReversal
             } else {
                 Phase::SteadyArc
             };
-            let sign = if matches!(path, Path::Carve) && i >= 39 {
+            let sign = if path == Path::Carve && i >= 39 {
                 -direction.sign()
             } else {
                 direction.sign()
             };
-            let edge = if matches!(path, Path::Carve) && (i == 39 || i == 40) {
+            let edge = if path == Path::Carve && (i == 39 || i == 40) {
                 direction.sign()
             } else {
                 sign
@@ -211,25 +224,27 @@ fn synthetic_trace(
                 phase,
                 reference_x_m: x,
                 reference_y_m: row.y.as_meters(),
-                cue_edge: (i == 0 || (matches!(path, Path::Carve) && i == 39)).then_some(sign),
-                measured_edge: Some(edge),
-                x_m: Some(x),
-                y_m: Some(row.y.as_meters() + offset),
-                roll_rad: Some(0.12 * edge),
-                yaw_rate_rad_s: Some(travel_sign * row.yaw.as_radians_per_second()),
-                pitch_rad: Some(match load {
-                    Load::Drive => 0.02,
-                    Load::Brake => -0.03,
-                    Load::Coast => 0.,
+                observed: Some(ObservedTelemetry {
+                    cue_edge: (i == 0 || (path == Path::Carve && i == 39)).then_some(sign),
+                    measured_edge: Some(edge),
+                    x_m: Some(x),
+                    y_m: Some(row.y.as_meters() + offset),
+                    roll_rad: Some(0.12 * edge),
+                    yaw_rate_rad_s: Some(travel_sign * row.yaw.as_radians_per_second()),
+                    pitch_rad: Some(match load {
+                        Load::Drive => 0.02,
+                        Load::Brake => -0.03,
+                        Load::Coast => 0.,
+                    }),
+                    speed_m_s: Some(
+                        context.speed_m_s
+                            - match load {
+                                Load::Drive => -0.02,
+                                Load::Coast => 0.,
+                                Load::Brake => 0.04,
+                            } * row.time.as_seconds(),
+                    ),
                 }),
-                speed_m_s: Some(
-                    context.speed_m_s
-                        - match load {
-                            Load::Drive => -0.02,
-                            Load::Coast => 0.,
-                            Load::Brake => 0.04,
-                        } * row.time.as_seconds(),
-                ),
             }
         })
         .collect()
@@ -245,10 +260,10 @@ fn rows() -> Vec<String> {
         Phase::Exit,
     ];
     for path in [Path::Circle, Path::Carve] {
-        let path_name = if matches!(path, Path::Circle) {
-            "circle"
-        } else {
-            "s_turn"
+        let path_name = match path {
+            Path::Circle => "circle",
+            Path::Carve => "s_turn",
+            Path::Eight => "eight",
         };
         for direction in TurnDirection::ALL {
             for travel in [Travel::Forward, Travel::Reverse] {
@@ -258,7 +273,7 @@ fn rows() -> Vec<String> {
                         surface: "unknown",
                         stance: "unknown",
                         tire: "unknown",
-                        pressure_kpa: f64::NAN,
+                        pressure_kpa: None,
                         speed_m_s: 3.,
                         direction: direction.label(),
                         travel,
@@ -283,20 +298,13 @@ fn rows() -> Vec<String> {
                             .copied()
                             .map(|mut s| {
                                 if !observed {
-                                    s.cue_edge = None;
-                                    s.measured_edge = None;
-                                    s.x_m = None;
-                                    s.y_m = None;
-                                    s.yaw_rate_rad_s = None;
-                                    s.roll_rad = None;
-                                    s.pitch_rad = None;
-                                    s.speed_m_s = None;
+                                    s.observed = None;
                                 }
                                 s
                             })
                             .collect();
                         for phase in phases {
-                            if matches!(path, Path::Circle) && phase == Phase::EdgeReversal {
+                            if path == Path::Circle && phase == Phase::EdgeReversal {
                                 continue;
                             }
                             let phase_rows: Vec<_> = evidence
@@ -314,12 +322,7 @@ fn rows() -> Vec<String> {
                                 Phase::EdgeReversal => "edge_reversal",
                                 Phase::Exit => "exit",
                             };
-                            let pressure = show(
-                                context
-                                    .pressure_kpa
-                                    .is_finite()
-                                    .then_some(context.pressure_kpa),
-                            );
+                            let pressure = show(context.pressure_kpa);
                             rows.push(format!("{case},{},{},{},{},{pressure},{:.3},{},{travel},{load},{phase_name},{},{},{correction},{},{},{},{},{},{},{},unknown",
                                 context.path, context.surface, context.stance, context.tire, context.speed_m_s, context.direction,
                                 show(metric.initiation_delay_s), show(metric.line_rms_m), show(metric.roll_peak_rad), show(metric.yaw_peak_rad_s),

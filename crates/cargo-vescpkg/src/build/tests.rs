@@ -555,18 +555,24 @@ fn selects_staticlib_archive_from_build_artifacts() {
 #[test]
 fn bundled_build_support_linker_script_matches_canonical_scripts() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut checked = 0usize;
     for relative in [
         "../vescpkg-build-support/vescpkg-link.ld",
         "../../examples/vescpkg-link.ld",
     ] {
         let candidate = manifest_dir.join(relative);
-        if candidate.is_file() {
-            assert_eq!(
-                vescpkg_build_support::LINKER_SCRIPT,
-                std::fs::read(&candidate).expect("read canonical linker script")
-            );
-        }
+        assert!(
+            candidate.is_file(),
+            "canonical linker script must exist at {}",
+            candidate.display()
+        );
+        assert_eq!(
+            vescpkg_build_support::LINKER_SCRIPT,
+            std::fs::read(&candidate).expect("read canonical linker script")
+        );
+        checked += 1;
     }
+    assert_eq!(checked, 2);
 }
 
 #[test]

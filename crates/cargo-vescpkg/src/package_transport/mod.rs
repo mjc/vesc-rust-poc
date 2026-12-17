@@ -1,5 +1,5 @@
 use std::io::{IsTerminal, Write};
-use std::thread;
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use indicatif::{ProgressBar, ProgressStyle};
@@ -13,11 +13,23 @@ pub(crate) mod motion;
 mod tests;
 
 pub use ble::BtlePackageInstallTransport;
+#[cfg(test)]
+pub use vescpkg_client::COMM_LISP_GET_STATS;
 pub use vescpkg_client::{
-    DiscoveredDevice, DiscoveryTransport, FirmwareVersion, FirmwareVersionInfo, HardwareType,
-    LispStatsReport, VescClientError, VescClientFailure, VescSession, discover_devices,
-    open_vesc_session,
+    COMM_GET_APPCONF, COMM_GET_CUSTOM_CONFIG, COMM_GET_QML_UI_APP, COMM_GET_VALUES_SETUP_SELECTIVE,
+    COMM_LISP_ERASE_CODE, COMM_LISP_SET_RUNNING, COMM_LISP_WRITE_CODE, COMM_QMLUI_ERASE,
+    COMM_QMLUI_WRITE, COMM_SET_APPCONF, COMM_SET_APPCONF_NO_STORE, DiscoveredDevice,
+    DiscoveryTransport, FirmwareVersion, FirmwareVersionInfo, HardwareType, LispStatsReport,
+    RetryOutcome, VescClientError, VescClientFailure, VescSession, discover_devices,
+    open_vesc_session, retry_unless_fatal,
 };
+
+const fn nonzero(n: usize) -> NonZeroUsize {
+    match NonZeroUsize::new(n) {
+        Some(value) => value,
+        None => NonZeroUsize::MIN,
+    }
+}
 
 const RECOVERY_SET_RUNNING_TIMEOUT: Duration = Duration::from_secs(15);
 // Source: third_party/vesc_tool/codeloader.cpp:1023-1024 installVescPackage()
@@ -26,7 +38,7 @@ const POST_PACKAGE_INSTALL_SETTLE: Duration = Duration::from_millis(500);
 // VESC Tool waits 6 seconds for QML and 8 seconds for Lisp, but the firmware
 // acknowledges only after synchronous native shutdown and flash erasure.
 const ERASE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
-const ERASE_ATTEMPTS: usize = 2;
+const ERASE_ATTEMPTS: NonZeroUsize = nonzero(2);
 // Source: third_party/vesc_tool/codeloader.cpp:402-408 and 759-765
 // lispUpload()/qmlUpload() wait 1000 ms per chunk write acknowledgement.
 const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -38,7 +50,7 @@ const CHUNK_SIZE: usize = 507;
 const BLE_WRITE_CHUNK_SIZE: usize = 20;
 // Source: third_party/vesc_tool/codeloader.cpp:423-432 and 780-789
 // writeChunk() retries chunk writes with int tries = 5.
-const WRITE_RETRIES: usize = 5;
+const WRITE_RETRIES: NonZeroUsize = nonzero(5);
 const QML_UPLOAD_LIMIT: usize = 1024 * 120;
 // Source: bldc/flash_helper.c:50 (`#define QMLUI_MAX_SIZE (1024 * 128 - 8)`).
 const QML_READ_MAX_SIZE: usize = 1024 * 128 - 8;
@@ -48,22 +60,10 @@ const LISP_UPLOAD_LIMIT_VESC: usize = 1024 * 128 - 6;
 // in 400-byte chunks (5 retries, 1500 ms). Probe `(len=0, offset=0)` first to
 // obtain the exact flash slot length before requesting payload bytes.
 const QML_READ_CHUNK_SIZE: usize = 400;
-const QML_READ_ATTEMPTS: usize = 5;
+const QML_READ_ATTEMPTS: NonZeroUsize = nonzero(5);
 const QML_READ_TIMEOUT: Duration = Duration::from_millis(1500);
 
-const COMM_GET_QML_UI_APP: u8 = 118;
-const COMM_QMLUI_ERASE: u8 = 120;
-const COMM_QMLUI_WRITE: u8 = 121;
-const COMM_LISP_WRITE_CODE: u8 = 131;
-const COMM_LISP_ERASE_CODE: u8 = 132;
-const COMM_LISP_SET_RUNNING: u8 = 133;
-const COMM_LISP_GET_STATS: u8 = 134;
-const COMM_SET_APPCONF: u8 = 16;
-const COMM_GET_APPCONF: u8 = 17;
 // VESC Tool `commands.cpp` requests and decodes setup values 20/21 as odometer metres and uptime ms.
-const COMM_GET_VALUES_SETUP_SELECTIVE: u8 = 51;
-const COMM_GET_CUSTOM_CONFIG: u8 = 93;
-const COMM_SET_APPCONF_NO_STORE: u8 = 149;
 const FIRMWARE_SETUP_ODOMETER_UPTIME_MASK: u32 = (1 << 20) | (1 << 21);
 // Source: bldc/confgenerator.c at release_6_06@94b305ec and firmware 7.0.
 const APP_CONFIG_IMU_AHRS_OFFSET_6_06: usize = 226;
@@ -225,35 +225,6 @@ fn bar_style() -> ProgressStyle {
     )
     .expect("valid progress template")
     .progress_chars("=>-")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RetryOutcome<E> {
-    Retryable(E),
-    Fatal(E),
-}
-
-fn retry_unless_fatal<T, E>(
-    attempts: usize,
-    retry_delay: Duration,
-    mut operation: impl FnMut() -> Result<T, RetryOutcome<E>>,
-) -> Result<T, E> {
-    debug_assert!(attempts > 0);
-    for attempt in 0..attempts {
-        match operation() {
-            Ok(value) => return Ok(value),
-            Err(RetryOutcome::Fatal(error)) => return Err(error),
-            Err(RetryOutcome::Retryable(error)) => {
-                if attempt + 1 == attempts {
-                    return Err(error);
-                }
-                if !retry_delay.is_zero() {
-                    thread::sleep(retry_delay);
-                }
-            }
-        }
-    }
-    unreachable!("attempts > 0 guaranteed by debug_assert")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,19 +417,16 @@ fn build_lisp_upload_payload(
     } else {
         LISP_UPLOAD_LIMIT_ESP32
     };
-
-    let mut payload = Vec::with_capacity(4 + 2 + lisp.len());
-    payload.extend_from_slice(
-        &u32::try_from(lisp.len().saturating_sub(2))
-            .expect("Lisp payload length fits VESC wire field")
-            .to_be_bytes(),
-    );
-    payload.extend_from_slice(&crate::vesc_uart::crc16(lisp).to_be_bytes());
-    payload.extend_from_slice(lisp);
-
-    if payload.len() > limit {
+    if lisp.len().saturating_add(6) > limit {
         return Err(PackageInstallError::Device("not enough space".to_owned()));
     }
+    let encoded_len = u32::try_from(lisp.len().saturating_sub(2))
+        .map_err(|_| PackageInstallError::Device("not enough space".to_owned()))?;
+
+    let mut payload = Vec::with_capacity(4 + 2 + lisp.len());
+    payload.extend_from_slice(&encoded_len.to_be_bytes());
+    payload.extend_from_slice(&crate::vesc_uart::crc16(lisp).to_be_bytes());
+    payload.extend_from_slice(lisp);
 
     Ok(payload)
 }
@@ -483,6 +451,7 @@ fn parse_qml_app_chunk(
     Ok((total_len, cursor.to_vec()))
 }
 
+#[cfg(test)]
 fn parse_lisp_stats(response: &[u8]) -> Result<LispStats, PackageInstallError> {
     let mut cursor = response;
     if read_u8(&mut cursor)? != COMM_LISP_GET_STATS {
@@ -520,12 +489,7 @@ fn parse_firmware_setup_values(
 }
 
 fn parse_simple_ack(response: &[u8], expected_command: u8) -> Result<bool, PackageInstallError> {
-    let mut cursor = response;
-    if read_u8(&mut cursor)? != expected_command {
-        return Err(malformed_reply("unexpected VESC reply"));
-    }
-
-    Ok(read_u8(&mut cursor)? > 0)
+    vescpkg_client::parse_simple_ack(response, expected_command).map_err(map_client_error)
 }
 
 fn parse_write_ack(response: &[u8], expected_command: u8) -> Result<bool, PackageInstallError> {
@@ -624,23 +588,20 @@ fn patch_firmware_imu_settings(
 }
 
 fn build_qml_upload_payload(qml: &[u8], fullscreen: bool) -> Result<Vec<u8>, PackageInstallError> {
+    if qml.len().saturating_add(8) > QML_UPLOAD_LIMIT {
+        return Err(PackageInstallError::Device("not enough space".to_owned()));
+    }
+    let qml_len = u32::try_from(qml.len())
+        .map_err(|_| PackageInstallError::Device("not enough space".to_owned()))?;
     let fullscreen_flag = if fullscreen { 2_u16 } else { 1_u16 };
     let mut crc_input = Vec::with_capacity(2 + qml.len());
     crc_input.extend_from_slice(&fullscreen_flag.to_be_bytes());
     crc_input.extend_from_slice(qml);
 
     let mut payload = Vec::with_capacity(4 + 2 + crc_input.len());
-    payload.extend_from_slice(
-        &u32::try_from(qml.len())
-            .expect("QML payload length fits VESC wire field")
-            .to_be_bytes(),
-    );
+    payload.extend_from_slice(&qml_len.to_be_bytes());
     payload.extend_from_slice(&crate::vesc_uart::crc16(&crc_input).to_be_bytes());
     payload.extend_from_slice(&crc_input);
-
-    if payload.len() > QML_UPLOAD_LIMIT {
-        return Err(PackageInstallError::Device("not enough space".to_owned()));
-    }
 
     Ok(payload)
 }

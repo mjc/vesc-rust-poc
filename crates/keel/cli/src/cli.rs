@@ -91,21 +91,21 @@ pub enum CliEquilibriumMode {
 }
 
 impl CliEquilibriumMode {
-    /// Wire byte identifier matching `keel_protocol::EquilibriumMode`.
-    #[must_use]
-    pub const fn wire_id(self) -> u8 {
-        match self {
-            Self::Physical => 0,
-            Self::Integral => 1,
-        }
-    }
-
     /// Canonical lowercase CLI/JSON name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Physical => "physical",
             Self::Integral => "integral",
+        }
+    }
+}
+
+impl From<CliEquilibriumMode> for keel_protocol::EquilibriumMode {
+    fn from(mode: CliEquilibriumMode) -> Self {
+        match mode {
+            CliEquilibriumMode::Physical => Self::Physical,
+            CliEquilibriumMode::Integral => Self::Integral,
         }
     }
 }

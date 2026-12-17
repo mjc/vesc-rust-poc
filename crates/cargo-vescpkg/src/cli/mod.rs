@@ -8,6 +8,7 @@ use vescpkg_client::DeviceArgs;
 use vescpkg_client::{BleSelector, DeviceTarget};
 
 use crate::package_format::PackageCompression;
+use crate::package_transport::motion::{MonitorFormat, MonitorOptions, monitor};
 
 mod discovery;
 mod doctor;
@@ -123,21 +124,13 @@ enum DeviceCommand {
     Qml(DeviceQmlArgs),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-enum DeviceMonitorFormat {
-    #[default]
-    Table,
-    Jsonl,
-    Csv,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct DeviceMonitorArgs {
     #[command(flatten)]
     device: DeviceArgs,
     /// Output format (`table`, `jsonl`, or `csv`).
-    #[arg(long, value_enum, default_value_t = DeviceMonitorFormat::Table)]
-    format: DeviceMonitorFormat,
+    #[arg(long, value_enum, default_value_t = MonitorFormat::Table)]
+    format: MonitorFormat,
     /// Polling interval in milliseconds (50–60000).
     #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u16).range(50..=60000))]
     interval_ms: u16,
@@ -312,7 +305,7 @@ struct ElfAuditArgs {
     package: String,
     #[arg(long)]
     manifest_path: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["manifest_path", "features", "target", "profile"])]
     elf: Option<PathBuf>,
     #[arg(long, default_value = "thumbv7em-none-eabihf")]
     target: String,
@@ -342,7 +335,7 @@ struct SizeReportArgs {
     #[arg(long, conflicts_with_all = ["elf", "vescpkg"])]
     build: bool,
     /// Inspect an explicit ARM ELF32 file directly instead of resolving via Cargo metadata.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["manifest_path", "features", "target", "profile"])]
     elf: Option<PathBuf>,
     /// Inspect an explicit `.vescpkg` file directly instead of resolving via Cargo metadata.
     #[arg(long)]
@@ -603,24 +596,13 @@ fn run_command(command: Command) -> ExitCode {
                     ExitCode::FAILURE
                 }
                 Ok(target) => {
-                    let format = match args.format {
-                        DeviceMonitorFormat::Table => {
-                            crate::package_transport::motion::MonitorFormat::Table
-                        }
-                        DeviceMonitorFormat::Jsonl => {
-                            crate::package_transport::motion::MonitorFormat::Jsonl
-                        }
-                        DeviceMonitorFormat::Csv => {
-                            crate::package_transport::motion::MonitorFormat::Csv
-                        }
-                    };
-                    let options = crate::package_transport::motion::MonitorOptions {
-                        format,
+                    let options = MonitorOptions {
+                        format: args.format,
                         interval: std::time::Duration::from_millis(u64::from(args.interval_ms)),
                         samples: args.samples,
                         output: args.output.clone(),
                     };
-                    match crate::package_transport::motion::monitor(target, &options) {
+                    match monitor(target, &options) {
                         Ok(count) => {
                             if let Some(path) = &args.output {
                                 eprintln!("Recorded {count} monitor samples in {}", path.display());

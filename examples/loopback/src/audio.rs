@@ -42,7 +42,13 @@ pub fn handle_audio_smoke_command(
     ) {
         Ok(()) => BeepStatus::Played,
         Err(FocAudioError::Unavailable) => BeepStatus::Unavailable,
-        Err(_) => BeepStatus::Rejected,
+        Err(
+            FocAudioError::Rejected
+            | FocAudioError::InvalidParameter
+            | FocAudioError::BufferTooLong
+            | FocAudioError::Busy
+            | _,
+        ) => BeepStatus::Rejected,
     };
     output.copy_from_slice(&encode_beep_response(status));
     Ok(Some(BEEP_RESPONSE_BYTES))

@@ -46,6 +46,15 @@ pub(crate) enum AdmissionDisposition {
     Unobserved,
 }
 
+impl AdmissionDisposition {
+    pub(crate) const fn is_cancelled_or_clipped(self) -> bool {
+        match self {
+            Self::HardCancellation(_) | Self::HeadroomClipped => true,
+            Self::FullGrant | Self::NormalShedding | Self::Unobserved => false,
+        }
+    }
+}
+
 impl fmt::Display for AdmissionDisposition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -202,10 +211,7 @@ pub(crate) fn reconstruct_disposition(row: &CommonClockRow) -> AdmissionDisposit
     if row.protection_active {
         return AdmissionDisposition::HardCancellation(CancellationCause::ProtectionEntry);
     }
-    if matches!(
-        row.disposition,
-        AdmissionDisposition::HardCancellation(CancellationCause::MotorStall)
-    ) {
+    if row.disposition == AdmissionDisposition::HardCancellation(CancellationCause::MotorStall) {
         return AdmissionDisposition::HardCancellation(CancellationCause::MotorStall);
     }
     // Opposing-torque sign change: demand opposes nonzero feedback while granted is zeroed.

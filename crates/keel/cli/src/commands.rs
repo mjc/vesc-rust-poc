@@ -1,33 +1,162 @@
 //! Subcommand execution handlers for `vescpkg-keel`.
 
+use std::fmt;
 use std::io::Write;
+use std::path::PathBuf;
 
+use keel_trace::TraceError;
 use serde_json::json;
 
 use crate::cli::{
     Command, ConfigArgs, StatusArgs, TimingArgs, TraceAlignArgs, TraceArgs, TraceRundownArgs,
 };
 use crate::protocol::{
-    Config, PersistenceDurability, PersistenceReadback, config_persistence_readback, decode_config,
+    Config, ConfigOpcode, EmptyRequest, PersistenceDurability, PersistenceReadback,
+    ProtocolDecodeError, TransportError, config_persistence_readback, decode_config,
     decode_diagnostics, decode_status, decode_timing, empty_request, encode_config_write,
     format_status, format_timing,
 };
-use crate::trace::{download_and_save_aligned_trace, download_and_save_trace};
+use crate::rundown::RundownError;
+use crate::trace::{TraceDownloadError, download_and_save_aligned_trace, download_and_save_trace};
 
 pub use crate::protocol::KeelExchange;
+
+/// Typed error returned by `vescpkg-keel` command execution.
+#[derive(Debug)]
+pub enum KeelCliError {
+    /// Transport or device session failure.
+    Transport(TransportError),
+    /// Protocol packet decoding or boundary validation failure.
+    Protocol(ProtocolDecodeError),
+    /// Live trace download, alignment, or export failure.
+    Trace(TraceDownloadError),
+    /// Offline trace CSV parsing, alignment, or encoding failure.
+    TraceCodec(TraceError),
+    /// Offline trace rundown analysis or reporting failure.
+    Rundown(RundownError),
+    /// File or stream I/O failure.
+    Io {
+        /// Associated file path, when applicable.
+        path: Option<PathBuf>,
+        /// Underlying I/O error.
+        source: std::io::Error,
+    },
+    /// JSON serialization failure.
+    Json(serde_json::Error),
+    /// Firmware rejected a configuration read request.
+    ConfigReadRejected,
+    /// Firmware configuration write was rejected or echoed mismatched values.
+    ConfigWriteMismatch,
+    /// Configuration RAM readback after write failed or mismatched.
+    ConfigReadbackMismatch,
+    /// Disconnecting the live transport failed after the command itself failed.
+    DisconnectAfterFailure {
+        /// Primary command failure.
+        command: Box<Self>,
+        /// Disconnect failure returned while closing the session.
+        disconnect: TransportError,
+    },
+}
+
+impl fmt::Display for KeelCliError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(error) => error.fmt(formatter),
+            Self::Protocol(error) => error.fmt(formatter),
+            Self::Trace(error) => error.fmt(formatter),
+            Self::TraceCodec(error) => error.fmt(formatter),
+            Self::Rundown(error) => error.fmt(formatter),
+            Self::Io {
+                path: Some(path),
+                source,
+            } => write!(formatter, "{}: {source}", path.display()),
+            Self::Io { path: None, source } => source.fmt(formatter),
+            Self::Json(error) => error.fmt(formatter),
+            Self::ConfigReadRejected => formatter.write_str("Keel rejected config read"),
+            Self::ConfigWriteMismatch => formatter.write_str("Keel config write/readback mismatch"),
+            Self::ConfigReadbackMismatch => {
+                formatter.write_str("Keel config RAM readback mismatch")
+            }
+            Self::DisconnectAfterFailure {
+                command,
+                disconnect,
+            } => write!(formatter, "{command} (disconnect failed: {disconnect})"),
+        }
+    }
+}
+
+impl std::error::Error for KeelCliError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Transport(error) => Some(error),
+            Self::Protocol(error) => Some(error),
+            Self::Trace(error) => Some(error),
+            Self::TraceCodec(error) => Some(error),
+            Self::Rundown(error) => Some(error),
+            Self::Io { source, .. } => Some(source),
+            Self::Json(error) => Some(error),
+            Self::DisconnectAfterFailure { command, .. } => Some(&**command),
+            Self::ConfigReadRejected | Self::ConfigWriteMismatch | Self::ConfigReadbackMismatch => {
+                None
+            }
+        }
+    }
+}
+
+impl From<TransportError> for KeelCliError {
+    fn from(error: TransportError) -> Self {
+        Self::Transport(error)
+    }
+}
+
+impl From<ProtocolDecodeError> for KeelCliError {
+    fn from(error: ProtocolDecodeError) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+impl From<TraceDownloadError> for KeelCliError {
+    fn from(error: TraceDownloadError) -> Self {
+        Self::Trace(error)
+    }
+}
+
+impl From<TraceError> for KeelCliError {
+    fn from(error: TraceError) -> Self {
+        Self::TraceCodec(error)
+    }
+}
+
+impl From<RundownError> for KeelCliError {
+    fn from(error: RundownError) -> Self {
+        Self::Rundown(error)
+    }
+}
+
+impl From<std::io::Error> for KeelCliError {
+    fn from(source: std::io::Error) -> Self {
+        Self::Io { path: None, source }
+    }
+}
+
+impl From<serde_json::Error> for KeelCliError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error)
+    }
+}
 
 /// Execute a parsed [`Command`] against any [`KeelExchange`] implementation.
 ///
 /// # Errors
 ///
-/// Returns a human-readable error if the transport exchange, protocol decoding,
+/// Returns [`KeelCliError`] if the transport exchange, protocol decoding,
 /// validation, or file export fails.
 pub fn execute_command(
     command: &Command,
     exchange: &mut impl KeelExchange,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> Result<(), String> {
+) -> Result<(), KeelCliError> {
     match command {
         Command::Status(args) => run_status(args, exchange, stdout),
         Command::Config(args) => run_config(args, exchange, stdout),
@@ -42,15 +171,15 @@ pub fn execute_command(
 ///
 /// # Errors
 ///
-/// Returns an error if the status/diagnostics exchange or decoding fails.
+/// Returns [`KeelCliError`] if the status/diagnostics exchange, decoding, or output write fails.
 pub fn run_status(
     args: &StatusArgs,
     exchange: &mut impl KeelExchange,
     stdout: &mut impl Write,
-) -> Result<(), String> {
-    let status_bytes = exchange.exchange(&empty_request(0))?;
+) -> Result<(), KeelCliError> {
+    let status_bytes = exchange.exchange(&empty_request(EmptyRequest::Status))?;
     let status = decode_status(&status_bytes)?;
-    let diagnostics_bytes = exchange.exchange(&empty_request(12))?;
+    let diagnostics_bytes = exchange.exchange(&empty_request(EmptyRequest::Diagnostics))?;
     let diagnostics = decode_diagnostics(&diagnostics_bytes)?;
 
     if args.json {
@@ -85,7 +214,8 @@ pub fn run_status(
         });
         write_json_line(stdout, &payload)
     } else {
-        writeln!(stdout, "{}", format_status(&status, &diagnostics)).map_err(|e| e.to_string())
+        writeln!(stdout, "{}", format_status(&status, &diagnostics))?;
+        Ok(())
     }
 }
 
@@ -93,13 +223,13 @@ pub fn run_status(
 ///
 /// # Errors
 ///
-/// Returns an error if reading, validating, writing, verifying RAM readback,
+/// Returns [`KeelCliError`] if reading, validating, writing, verifying RAM readback,
 /// or decoding persistence fails.
 pub fn run_config(
     args: &ConfigArgs,
     exchange: &mut impl KeelExchange,
     stdout: &mut impl Write,
-) -> Result<(), String> {
+) -> Result<(), KeelCliError> {
     let mut config = read_config(exchange)?;
     let changed = config.apply_overrides(args)?;
     if changed {
@@ -121,7 +251,7 @@ pub fn run_config(
             }),
         };
         let payload = json!({
-            "eq_mode": config.eq_mode,
+            "eq_mode": config.eq_mode.wire_code(),
             "eq_mode_name": config.eq_mode_name(),
             "radius_m": config.radius_m,
             "kt_nm_per_a": config.kt,
@@ -143,14 +273,14 @@ pub fn run_config(
         writeln!(
             stdout,
             "Keel config: eq_mode={} values={:?} pole_pairs={} persistence={} generation={} saved_generation={}",
-            config.eq_mode,
+            config.eq_mode.wire_code(),
             config.values(),
             config.pole_pairs,
             persistence_name,
             generation,
             saved_generation
-        )
-        .map_err(|e| e.to_string())
+        )?;
+        Ok(())
     }
 }
 
@@ -158,13 +288,13 @@ pub fn run_config(
 ///
 /// # Errors
 ///
-/// Returns an error if snapshot download, validation, CSV writing, or resume fails.
+/// Returns [`KeelCliError`] if snapshot download, validation, CSV writing, or resume fails.
 pub fn run_trace(
     args: &TraceArgs,
     exchange: &mut impl KeelExchange,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> Result<(), String> {
+) -> Result<(), KeelCliError> {
     let snapshot = if args.aligned {
         download_and_save_aligned_trace(exchange, &args.output, args.resume)?
     } else {
@@ -173,9 +303,9 @@ pub fn run_trace(
     if args.json {
         let payload = json!({
             "snapshot_id": snapshot.id,
-            "count": snapshot.count,
-            "stop_stage": snapshot.stopped,
-            "stop_reason": snapshot.stop_reason,
+            "count": snapshot.count(),
+            "stop_stage": snapshot.stop.is_stopped(),
+            "stop_reason": snapshot.stop.wire_code(),
             "stop_name": snapshot.stop_name(),
             "resumed": args.resume,
             "output": args.output.display().to_string(),
@@ -186,13 +316,13 @@ pub fn run_trace(
             stderr,
             "Keel trace snapshot_id={} count={} stop_stage={} stop_reason={} stop_name={}",
             snapshot.id,
-            snapshot.count,
-            snapshot.stopped,
-            snapshot.stop_reason,
+            snapshot.count(),
+            snapshot.stop.is_stopped(),
+            snapshot.stop.wire_code(),
             snapshot.stop_name()
-        )
-        .map_err(|e| e.to_string())?;
-        writeln!(stdout, "Keel trace saved to {}", args.output.display()).map_err(|e| e.to_string())
+        )?;
+        writeln!(stdout, "Keel trace saved to {}", args.output.display())?;
+        Ok(())
     }
 }
 
@@ -200,37 +330,44 @@ pub fn run_trace(
 ///
 /// # Errors
 ///
-/// Returns an error if the input cannot be read or decoded, its clock is ambiguous,
+/// Returns [`KeelCliError`] if the input cannot be read or decoded, its clock is ambiguous,
 /// or writing the aligned output fails.
-pub fn run_trace_align(args: &TraceAlignArgs, stdout: &mut impl Write) -> Result<(), String> {
-    let input = std::fs::read_to_string(&args.input)
-        .map_err(|error| format!("{}: {error}", args.input.display()))?;
-    let mut snapshot = keel_trace::read_trace_csv(&input).map_err(|error| error.to_string())?;
-    keel_trace::align_trace_clock(&mut snapshot).map_err(|error| error.to_string())?;
-    keel_trace::write_aligned_trace_csv(stdout, &snapshot).map_err(|error| error.to_string())
+pub fn run_trace_align(args: &TraceAlignArgs, stdout: &mut impl Write) -> Result<(), KeelCliError> {
+    let input = std::fs::read_to_string(&args.input).map_err(|source| KeelCliError::Io {
+        path: Some(args.input.clone()),
+        source,
+    })?;
+    let mut snapshot = keel_trace::read_trace_csv(&input)?;
+    keel_trace::align_trace_clock(&mut snapshot)?;
+    keel_trace::write_aligned_trace_csv(stdout, &snapshot)?;
+    Ok(())
 }
 
 /// Summarize an archived trace and optional matching motion capture offline.
 ///
 /// # Errors
 ///
-/// Returns an error if either CSV cannot be read or decoded, clock alignment
+/// Returns [`KeelCliError`] if either CSV cannot be read or decoded, clock alignment
 /// fails, or the report cannot be written.
-pub fn run_trace_rundown(args: &TraceRundownArgs, stdout: &mut impl Write) -> Result<(), String> {
-    crate::rundown::write_report(args, stdout)
+pub fn run_trace_rundown(
+    args: &TraceRundownArgs,
+    stdout: &mut impl Write,
+) -> Result<(), KeelCliError> {
+    crate::rundown::write_report(args, stdout)?;
+    Ok(())
 }
 
 /// Execute `vescpkg-keel timing` (`KEEL\x02\x05`) and write human-readable or JSON output.
 ///
 /// # Errors
 ///
-/// Returns an error if the timing exchange or decoding fails.
+/// Returns [`KeelCliError`] if the timing exchange, decoding, or output write fails.
 pub fn run_timing(
     args: &TimingArgs,
     exchange: &mut impl KeelExchange,
     stdout: &mut impl Write,
-) -> Result<(), String> {
-    let reply = exchange.exchange(&empty_request(5))?;
+) -> Result<(), KeelCliError> {
+    let reply = exchange.exchange(&empty_request(EmptyRequest::Timing))?;
     let timing = decode_timing(&reply)?;
     if args.json {
         let payload = json!({
@@ -254,46 +391,53 @@ pub fn run_timing(
         });
         write_json_line(stdout, &payload)
     } else {
-        writeln!(stdout, "{}", format_timing(&timing)).map_err(|e| e.to_string())
+        writeln!(stdout, "{}", format_timing(&timing))?;
+        Ok(())
     }
 }
 
-fn read_config(exchange: &mut impl KeelExchange) -> Result<Config, String> {
-    let read = exchange.exchange(&empty_request(10))?;
-    let (accepted, config) = decode_config(&read, 10)?;
+fn read_config(exchange: &mut impl KeelExchange) -> Result<Config, KeelCliError> {
+    let read = exchange.exchange(&empty_request(EmptyRequest::ConfigRead))?;
+    let (accepted, config) = decode_config(&read, ConfigOpcode::Read)?;
     if !accepted {
-        return Err("Keel rejected config read".to_owned());
+        return Err(KeelCliError::ConfigReadRejected);
     }
     Ok(config)
 }
 
-fn write_and_verify_config(exchange: &mut impl KeelExchange, config: Config) -> Result<(), String> {
+fn write_and_verify_config(
+    exchange: &mut impl KeelExchange,
+    config: Config,
+) -> Result<(), KeelCliError> {
     let request = encode_config_write(config)?;
     let reply = exchange.exchange(&request)?;
-    let (accepted, written) = decode_config(&reply, 11)?;
+    let (accepted, written) = decode_config(&reply, ConfigOpcode::Write)?;
     if !accepted || written != config {
-        return Err("Keel config write/readback mismatch".to_owned());
+        return Err(KeelCliError::ConfigWriteMismatch);
     }
-    let readback = exchange.exchange(&empty_request(10))?;
-    let (accepted, verified) = decode_config(&readback, 10)?;
+    let readback = exchange.exchange(&empty_request(EmptyRequest::ConfigRead))?;
+    let (accepted, verified) = decode_config(&readback, ConfigOpcode::Read)?;
     if !accepted || verified != config {
-        return Err("Keel config RAM readback mismatch".to_owned());
+        return Err(KeelCliError::ConfigReadbackMismatch);
     }
     Ok(())
 }
 
-fn read_persistence(exchange: &mut impl KeelExchange) -> Result<PersistenceDurability, String> {
-    match exchange.exchange_optional(&empty_request(13))? {
-        Some(reply) => match config_persistence_readback(Ok(reply)) {
+fn read_persistence(
+    exchange: &mut impl KeelExchange,
+) -> Result<PersistenceDurability, KeelCliError> {
+    match exchange.exchange_optional(&empty_request(EmptyRequest::Persistence))? {
+        Some(reply) => match config_persistence_readback::<TransportError>(Ok(reply)) {
             PersistenceReadback::Known(status) => Ok(PersistenceDurability::Known(status)),
-            PersistenceReadback::Invalid(error) => Err(error.to_string()),
+            PersistenceReadback::Invalid(error) => Err(error.into()),
             PersistenceReadback::Unavailable => Ok(PersistenceDurability::Unknown),
         },
         None => Ok(PersistenceDurability::Unknown),
     }
 }
 
-fn write_json_line(stdout: &mut impl Write, value: &serde_json::Value) -> Result<(), String> {
-    let rendered = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    writeln!(stdout, "{rendered}").map_err(|e| e.to_string())
+fn write_json_line(stdout: &mut impl Write, value: &serde_json::Value) -> Result<(), KeelCliError> {
+    let rendered = serde_json::to_string_pretty(value)?;
+    writeln!(stdout, "{rendered}")?;
+    Ok(())
 }

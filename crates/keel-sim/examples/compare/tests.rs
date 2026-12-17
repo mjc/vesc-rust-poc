@@ -213,7 +213,7 @@ fn predictive_replays_only_aligned_delayed_measurements() {
     }
 }
 
-fn check_replay(mode: Mode) {
+fn check_replay(mode: Mode<'_>) {
     let case = Case {
         maneuver: Maneuver::Accelerate,
         rider_rate_gain: 0.05,
@@ -270,7 +270,7 @@ fn predictor_preserves_uniform_motion_and_mirrors_slope_and_rider_inputs() {
     }
 }
 
-fn check_mirrors(mode: Mode) {
+fn check_mirrors(mode: Mode<'_>) {
     use terrain::Terrain;
     for (surface, maneuver) in [
         (Terrain::Level, Maneuver::Coast),

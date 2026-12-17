@@ -1,5 +1,8 @@
 //! Typed access to the package custom-EEPROM range.
 
+#[cfg(not(target_arch = "arm"))]
+use core::num::NonZeroU32;
+
 /// Zero-based word offset within the package custom-EEPROM range.
 ///
 /// Keeping the offset in `usize` lets callers describe an image layout without
@@ -339,7 +342,7 @@ pub enum BlockReason {
 #[derive(Debug, PartialEq, Eq)]
 pub struct WriteToken {
     revision: u32,
-    persistence_addr: usize,
+    instance_id: u32,
     generation: u32,
 }
 
@@ -372,7 +375,7 @@ impl core::error::Error for StaleWriteToken {}
 /// A linear handle for one active EEPROM read.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReadToken {
-    persistence_addr: usize,
+    instance_id: u32,
     generation: u32,
 }
 
@@ -419,20 +422,73 @@ pub struct DeferredPersistence<T> {
     requested_revision: u32,
     stored_revision: Option<u32>,
     next_generation: u32,
+    #[cfg(not(target_arch = "arm"))]
+    instance_id: u32,
 }
 
 impl<T> Default for DeferredPersistence<T> {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> DeferredPersistence<T> {
+    /// Construct an empty persistence state with no active or pending writes.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             operation: OperationState::Idle(IdleWriteState::Clean),
             requested_revision: 0,
             stored_revision: None,
             next_generation: 0,
+            #[cfg(not(target_arch = "arm"))]
+            instance_id: 0,
         }
     }
-}
 
-impl<T> DeferredPersistence<T> {
+    /// Construct an empty persistence state with an explicit move-safe instance identifier.
+    #[cfg(not(target_arch = "arm"))]
+    #[must_use]
+    pub const fn with_instance_id(id: NonZeroU32) -> Self {
+        Self {
+            operation: OperationState::Idle(IdleWriteState::Clean),
+            requested_revision: 0,
+            stored_revision: None,
+            next_generation: 0,
+            instance_id: id.get(),
+        }
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    fn ensure_instance_id(&mut self) -> u32 {
+        static NEXT_INSTANCE_ID: core::sync::atomic::AtomicU32 =
+            core::sync::atomic::AtomicU32::new(1);
+        if self.instance_id != 0 {
+            return self.instance_id;
+        }
+        let next = NEXT_INSTANCE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let id = if next == 0 { 1 } else { next };
+        self.instance_id = id;
+        id
+    }
+
+    #[cfg(target_arch = "arm")]
+    fn ensure_instance_id(&mut self) -> u32 {
+        self.current_instance_id()
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    const fn current_instance_id(&self) -> u32 {
+        self.instance_id
+    }
+
+    #[cfg(target_arch = "arm")]
+    fn current_instance_id(&self) -> u32 {
+        u32::try_from(core::ptr::from_ref(self).addr())
+            .ok()
+            .filter(|id| *id != 0)
+            .unwrap_or(1)
+    }
     /// Describe whether the latest requested value has reached storage.
     #[must_use]
     pub const fn status(&self) -> DeferredPersistenceStatus {
@@ -511,16 +567,15 @@ impl<T> DeferredPersistence<T> {
     where
         T: Clone,
     {
-        match &self.operation {
-            OperationState::Idle(IdleWriteState::Pending { .. }) => {}
-            OperationState::Idle(_) => return BeginWrite::Blocked(BlockReason::NothingPending),
-            OperationState::Reading { .. } | OperationState::Writing { .. } => {
-                return BeginWrite::Blocked(BlockReason::Busy);
-            }
-        }
         let OperationState::Idle(idle) = &mut self.operation else {
             return BeginWrite::Blocked(BlockReason::Busy);
         };
+        match idle {
+            IdleWriteState::Pending { .. } => {}
+            IdleWriteState::Clean | IdleWriteState::Failed { .. } => {
+                return BeginWrite::Blocked(BlockReason::NothingPending);
+            }
+        }
         let IdleWriteState::Pending { value, revision } =
             core::mem::replace(idle, IdleWriteState::Clean)
         else {
@@ -529,6 +584,7 @@ impl<T> DeferredPersistence<T> {
         let snapshot = value.clone();
         self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
+        let instance_id = self.ensure_instance_id();
         self.operation = OperationState::Writing {
             active_value: value,
             active_revision: revision,
@@ -539,7 +595,7 @@ impl<T> DeferredPersistence<T> {
             value: snapshot,
             token: WriteToken {
                 revision,
-                persistence_addr: core::ptr::from_ref(self).addr(),
+                instance_id,
                 generation,
             },
         }
@@ -561,15 +617,16 @@ impl<T> DeferredPersistence<T> {
         token: WriteToken,
         outcome: WriteOutcome,
     ) -> Result<(), StaleWriteToken> {
-        let expected_addr = core::ptr::from_ref(self).addr();
+        let expected_id = self.current_instance_id();
         let matches_active = match &self.operation {
             OperationState::Writing {
                 active_revision,
                 generation,
                 ..
             } => {
-                token.revision == *active_revision
-                    && token.persistence_addr == expected_addr
+                expected_id != 0
+                    && expected_id == token.instance_id
+                    && token.revision == *active_revision
                     && token.generation == *generation
             }
             OperationState::Idle(_) | OperationState::Reading { .. } => false,
@@ -693,25 +750,18 @@ impl<T> DeferredPersistence<T> {
     /// Begin an EEPROM read when neither a read nor write is active.
     #[must_use]
     pub fn begin_read(&mut self) -> BeginRead {
-        let operation = core::mem::replace(
-            &mut self.operation,
-            OperationState::Idle(IdleWriteState::Clean),
-        );
-        match operation {
-            OperationState::Idle(resume) => {
-                self.next_generation = self.next_generation.wrapping_add(1);
-                let generation = self.next_generation;
-                self.operation = OperationState::Reading { resume, generation };
-                BeginRead::Started(ReadToken {
-                    persistence_addr: core::ptr::from_ref(self).addr(),
-                    generation,
-                })
-            }
-            state @ (OperationState::Reading { .. } | OperationState::Writing { .. }) => {
-                self.operation = state;
-                BeginRead::Blocked(BlockReason::Busy)
-            }
-        }
+        let OperationState::Idle(idle) = &mut self.operation else {
+            return BeginRead::Blocked(BlockReason::Busy);
+        };
+        let resume = core::mem::replace(idle, IdleWriteState::Clean);
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
+        let instance_id = self.ensure_instance_id();
+        self.operation = OperationState::Reading { resume, generation };
+        BeginRead::Started(ReadToken {
+            instance_id,
+            generation,
+        })
     }
 
     /// Release the EEPROM read lock when the token identifies the active read.
@@ -720,32 +770,22 @@ impl<T> DeferredPersistence<T> {
     ///
     /// Returns [`StaleReadToken`] when the token does not identify this
     /// persistence state's active read. The active state remains unchanged.
+    #[cfg_attr(target_arch = "arm", inline(never))]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "ReadToken is intentionally linear and consumed on read completion"
     )]
     pub fn finish_read(&mut self, token: ReadToken) -> Result<(), StaleReadToken> {
-        let operation = core::mem::replace(
-            &mut self.operation,
-            OperationState::Idle(IdleWriteState::Clean),
-        );
-        match operation {
-            OperationState::Reading { resume, generation }
-                if token.persistence_addr == core::ptr::from_ref(self).addr()
-                    && token.generation == generation =>
-            {
-                self.operation = OperationState::Idle(resume);
-                Ok(())
-            }
-            OperationState::Reading { resume, generation } => {
-                self.operation = OperationState::Reading { resume, generation };
-                Err(StaleReadToken)
-            }
-            state => {
-                self.operation = state;
-                Err(StaleReadToken)
-            }
+        let expected_id = self.current_instance_id();
+        let OperationState::Reading { resume, generation } = &mut self.operation else {
+            return Err(StaleReadToken);
+        };
+        if expected_id == 0 || expected_id != token.instance_id || token.generation != *generation {
+            return Err(StaleReadToken);
         }
+        let resume = core::mem::replace(resume, IdleWriteState::Clean);
+        self.operation = OperationState::Idle(resume);
+        Ok(())
     }
 }
 
@@ -780,7 +820,7 @@ mod deferred_persistence_revision_tests {
         };
         let outdated_token = WriteToken {
             revision: token.revision,
-            persistence_addr: token.persistence_addr,
+            instance_id: token.instance_id,
             generation: token.generation.wrapping_add(1),
         };
 
@@ -829,7 +869,7 @@ mod deferred_persistence_revision_tests {
             panic!("idle read should start")
         };
         let stale_token = ReadToken {
-            persistence_addr: token.persistence_addr,
+            instance_id: token.instance_id,
             generation: token.generation.wrapping_add(1),
         };
 

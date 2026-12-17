@@ -271,12 +271,24 @@ mod strict_messages {
         #[vesc_message(id = 30)]
         Fault(NestedPayload),
     }
+
+    /// Tagged tuple payload whose field codec must be applied through its helper.
+    #[derive(Debug, Clone, Copy, PartialEq, VescMessage)]
+    #[vesc_message(prefix = [102])]
+    pub enum ScaledTuple {
+        /// Angle encoded as a scaled signed integer.
+        #[vesc_message(id = 4)]
+        Angle(
+            #[vesc_message(scale = 10.0, wire = i16, encode = Angle::as_degrees, decode = Angle::from_degrees)]
+             Angle,
+        ),
+    }
 }
 
 use strict_messages::{
     AllPrimitivesMessage, AutoFloatMessage, BoundedChannel, CMD_ID, ConstScaleAndNegativeOffset,
     CustomCodecAndSaturation, EmptyNamedCommand, LightInfoCommand, LittleEndianHeader, Mode,
-    NestedPayload, PKG_ID, PingCommand, SelfScaleOffset, TelemetryFrame, encode_small,
+    NestedPayload, PKG_ID, PingCommand, ScaledTuple, SelfScaleOffset, TelemetryFrame, encode_small,
 };
 use vescpkg_rs::{Angle, Ratio, Voltage};
 
@@ -570,4 +582,13 @@ fn tagged_enum_variants_round_trip_and_validate_lengths() {
     assert_eq!(LightInfoCommand::decode(&[100, 25, 0]), None);
     assert_eq!(LightInfoCommand::decode(&[101, 99, 0]), None);
     assert_eq!(LightInfoCommand::decode(&[101, 25, 0, 0]), None);
+}
+
+#[test]
+fn single_tuple_variant_applies_field_codec_attributes() {
+    let value = ScaledTuple::Angle(Angle::from_degrees(12.3));
+    let mut bytes = [0_u8; 4];
+    assert_eq!(value.encode(&mut bytes), Some(4));
+    assert_eq!(bytes, [102, 4, 0, 123]);
+    assert_eq!(ScaledTuple::decode(&bytes), Some(value));
 }

@@ -95,12 +95,7 @@ impl Worker {
             state.lifecycle_stop(Stop::Timing, motor);
             return None;
         }
-        if reading.frame.pads == crate::Pads::Released
-            && matches!(
-                state.control,
-                ControlState::Driving { .. } | ControlState::Braking { .. }
-            )
-        {
+        if reading.frame.pads == crate::Pads::Released && state.control.has_live_output() {
             if let Some(sample) = state.bms_sample.take() {
                 self.bms.record_sample(sample, time);
             }
@@ -179,7 +174,7 @@ impl Worker {
             feedback::RuntimeMonitors::new(stamp, fw.settings().imu_sample_rate())
         });
         monitors.observe_fault(sample.fault, stamp);
-        monitors.observe_sample(stamp, sample.dt.as_seconds());
+        monitors.observe_sample(stamp, sample.dt);
         let observed_hz =
             vesc_protocol::buffer::saturating_trunc_f32_to_u32(monitors.observed_hz());
         let active_fault = monitors.active_fault_code();
@@ -198,11 +193,7 @@ impl Worker {
                 );
             }
             session.record_worker_metrics(observed_hz, active_fault, events);
-            matches!(
-                session.control,
-                ControlState::Driving { .. } | ControlState::Braking { .. }
-            )
-            .then(|| fw.motor())
+            session.control.has_live_output().then(|| fw.motor())
         })?;
         Some(())
     }

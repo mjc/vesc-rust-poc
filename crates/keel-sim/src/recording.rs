@@ -1,6 +1,6 @@
 //! Typed host import for Keel trace recordings.
 
-use keel_trace::{TraceCsvError, TraceSnapshot, read_trace_csv};
+use keel_trace::{TraceActionMarker, TraceError, TraceSnapshot, TraceStopState, read_trace_csv};
 use vescpkg_rs_units::mechanics::{Angle, AngularVelocity, Current, Seconds, Speed};
 use vescpkg_rs_units::{Rpm, Voltage};
 
@@ -20,12 +20,8 @@ pub struct TraceSample {
     pub command_time: Option<Seconds>,
     /// Recorded deck pitch angle.
     pub pitch: Angle,
-    /// Ride target pitch associated with the most recently issued command, when recorded.
-    pub target_pitch: Option<Angle>,
-    /// Braking authority marker, distinct from measured and commanded current.
-    pub brake_current: Option<Current>,
-    /// Whether firmware recorded parked zero duty.
-    pub park_zero_duty: Option<bool>,
+    /// Mutually exclusive aligned action marker, when recorded.
+    pub action: Option<TraceActionMarker>,
     /// Recorded deck pitch angular rate.
     pub pitch_rate: AngularVelocity,
     /// Recorded wheel linear speed.
@@ -46,8 +42,7 @@ pub struct TraceSample {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceRecording {
     snapshot_id: u32,
-    stopped: bool,
-    stop_reason: u8,
+    stop: TraceStopState,
     samples: Vec<TraceSample>,
 }
 
@@ -55,7 +50,7 @@ pub struct TraceRecording {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TraceImportError {
     /// The shared Keel CSV decoder rejected the recording.
-    Csv(TraceCsvError),
+    Csv(TraceError),
     /// A row moved backward by an ambiguous amount in the wrapping u32 clock.
     AmbiguousClockOrder {
         /// Zero-based row whose timestamp could not be ordered.
@@ -82,8 +77,8 @@ impl core::fmt::Display for TraceImportError {
 
 impl core::error::Error for TraceImportError {}
 
-impl From<TraceCsvError> for TraceImportError {
-    fn from(error: TraceCsvError) -> Self {
+impl From<TraceError> for TraceImportError {
+    fn from(error: TraceError) -> Self {
         Self::Csv(error)
     }
 }
@@ -102,7 +97,7 @@ impl TraceRecording {
     }
 
     fn from_snapshot(snapshot: TraceSnapshot) -> Result<Self, TraceImportError> {
-        let mut samples = Vec::with_capacity(snapshot.count);
+        let mut samples = Vec::with_capacity(snapshot.count());
         let mut elapsed_seconds = 0.0_f64;
         let mut previous_tick = None;
 
@@ -131,13 +126,7 @@ impl TraceRecording {
                     .filter(|age| *age != u16::MAX - 1)
                     .map(|age| Seconds::from_seconds(elapsed_seconds - f64::from(age) / 10_000.0)),
                 pitch: Angle::from_radians(f64::from(row.pitch_rad)),
-                target_pitch: row
-                    .target_pitch_rad
-                    .map(|value| Angle::from_radians(f64::from(value))),
-                brake_current: row
-                    .brake_a
-                    .map(|value| Current::from_amps(f64::from(value))),
-                park_zero_duty: row.park_zero_duty,
+                action: row.action,
                 pitch_rate: AngularVelocity::from_radians_per_second(f64::from(row.rate_rad_s)),
                 speed: Speed::from_meters_per_second(f64::from(row.speed_mps)),
                 erpm: Rpm::from_revolutions_per_minute(row.erpm),
@@ -150,8 +139,7 @@ impl TraceRecording {
 
         Ok(Self {
             snapshot_id: snapshot.id,
-            stopped: snapshot.stopped,
-            stop_reason: snapshot.stop_reason,
+            stop: snapshot.stop,
             samples,
         })
     }
@@ -162,16 +150,10 @@ impl TraceRecording {
         self.snapshot_id
     }
 
-    /// Whether firmware froze the snapshot due to a stop condition.
+    /// Stop state recorded for this snapshot.
     #[must_use]
-    pub const fn stopped(&self) -> bool {
-        self.stopped
-    }
-
-    /// Firmware stop code, or zero when absent.
-    #[must_use]
-    pub const fn stop_reason(&self) -> u8 {
-        self.stop_reason
+    pub const fn stop(&self) -> TraceStopState {
+        self.stop
     }
 
     /// Rows in original oldest-first order.

@@ -106,6 +106,8 @@ pub enum TrailTelemetryError {
     InvalidBool(u8),
     /// Sample flags byte had reserved bits set or disagreed with `gate_mask`.
     InvalidFlags(u8),
+    /// Reserved trailing sample bytes were non-zero.
+    InvalidReserved(u16),
 }
 
 #[cfg(any(test, feature = "fmt"))]
@@ -140,6 +142,9 @@ impl core::fmt::Display for TrailTelemetryError {
             }
             Self::InvalidBool(value) => write!(f, "invalid trail wire boolean: {value}"),
             Self::InvalidFlags(flags) => write!(f, "invalid trail sample flags: 0x{flags:02x}"),
+            Self::InvalidReserved(value) => {
+                write!(f, "invalid reserved trail sample bytes: 0x{value:04x}")
+            }
         }
     }
 }
@@ -149,7 +154,16 @@ impl core::error::Error for TrailTelemetryError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Frame(error) => Some(error),
-            _ => None,
+            Self::InvalidLength { .. }
+            | Self::UnsupportedVersion(_)
+            | Self::InvalidMode(_)
+            | Self::InvalidObserverStatus(_)
+            | Self::InvalidConfigPersistStatus(_)
+            | Self::InvalidConfigSaveReadiness(_)
+            | Self::StatusMismatch { .. }
+            | Self::InvalidBool(_)
+            | Self::InvalidFlags(_)
+            | Self::InvalidReserved(_) => None,
         }
     }
 }
@@ -1433,7 +1447,6 @@ impl TrailTuningSampleV1 {
                 (self.setpoint_active_deg, SCALE_ANGLE_CENTI_DEG),
                 (0.0, SCALE_ANGLE_CENTI_DEG),
                 (self.i_cmd_active_a, SCALE_CURRENT_TWENTIETH_A),
-                (0.0, SCALE_CURRENT_TWENTIETH_A),
             ],
         )
     }
@@ -1467,6 +1480,14 @@ impl TrailTuningSampleV1 {
             return Err(TrailTelemetryError::InvalidFlags(flags));
         }
         let limit_mask = TrailLimitMask::from_bits(reader.read_u32().map_err(err)?);
+        let mut scaled = [0_i16; 8];
+        for value in &mut scaled {
+            *value = reader.read_i16().map_err(err)?;
+        }
+        let reserved = reader.read_u16().map_err(err)?;
+        if reserved != 0 {
+            return Err(TrailTelemetryError::InvalidReserved(reserved));
+        }
 
         Ok(Self {
             timestamp_ticks,
@@ -1474,31 +1495,14 @@ impl TrailTuningSampleV1 {
             observer_valid,
             gate_mask,
             limit_mask,
-            v_board_m_s: dequantize_scaled_i16(
-                reader.read_i16().map_err(err)?,
-                SCALE_VEL_CENTI_MPS,
-            ),
-            i_q_meas_a: dequantize_scaled_i16(
-                reader.read_i16().map_err(err)?,
-                SCALE_CURRENT_TWENTIETH_A,
-            ),
-            a_load_m_s2: dequantize_scaled_i16(
-                reader.read_i16().map_err(err)?,
-                SCALE_ACCEL_HALF_THOUSANDTH_MPS2,
-            ),
-            s_v: dequantize_scaled_i16(reader.read_i16().map_err(err)?, SCALE_UNIT_MILLI),
-            theta_load_active_deg: dequantize_scaled_i16(
-                reader.read_i16().map_err(err)?,
-                SCALE_ANGLE_CENTI_DEG,
-            ),
-            setpoint_active_deg: dequantize_scaled_i16(
-                reader.read_i16().map_err(err)?,
-                SCALE_ANGLE_CENTI_DEG,
-            ),
-            i_cmd_active_a: {
-                let _reserved_setpoint_shadow = reader.read_i16().map_err(err)?;
-                dequantize_scaled_i16(reader.read_i16().map_err(err)?, SCALE_CURRENT_TWENTIETH_A)
-            },
+            v_board_m_s: dequantize_scaled_i16(scaled[0], SCALE_VEL_CENTI_MPS),
+            i_q_meas_a: dequantize_scaled_i16(scaled[1], SCALE_CURRENT_TWENTIETH_A),
+            a_load_m_s2: dequantize_scaled_i16(scaled[2], SCALE_ACCEL_HALF_THOUSANDTH_MPS2),
+            s_v: dequantize_scaled_i16(scaled[3], SCALE_UNIT_MILLI),
+            theta_load_active_deg: dequantize_scaled_i16(scaled[4], SCALE_ANGLE_CENTI_DEG),
+            setpoint_active_deg: dequantize_scaled_i16(scaled[5], SCALE_ANGLE_CENTI_DEG),
+            // Slot 6 is the legacy setpoint shadow slot; slot 7 carries active current command.
+            i_cmd_active_a: dequantize_scaled_i16(scaled[7], SCALE_CURRENT_TWENTIETH_A),
         })
     }
 }
@@ -1509,7 +1513,7 @@ fn encode_trail_tuning_record_bytes(
     observer_valid: bool,
     gate_mask: TrailGateMask,
     limit_mask: TrailLimitMask,
-    scaled_fields: [(f32, f32); 9],
+    scaled_fields: [(f32, f32); 8],
 ) -> [u8; TRAIL_TUNING_SAMPLE_BYTES] {
     let mut out = [0_u8; TRAIL_TUNING_SAMPLE_BYTES];
     let mut writer = BeWriter::new(&mut out);
@@ -1529,6 +1533,7 @@ fn encode_trail_tuning_record_bytes(
     for &(value, scale) in &scaled_fields {
         let _ = writer.write_i16(quantize_scaled_i16(value, scale));
     }
+    let _ = writer.write_u16(0);
     out
 }
 
@@ -1574,7 +1579,6 @@ pub fn encode_trail_tuning_sample_with_fast_fields(
             (fast.setpoint_active_deg, SCALE_ANGLE_CENTI_DEG),
             (0.0, SCALE_ANGLE_CENTI_DEG),
             (fast.i_cmd_active_a, SCALE_CURRENT_TWENTIETH_A),
-            (0.0, SCALE_CURRENT_TWENTIETH_A),
         ],
     )
 }

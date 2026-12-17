@@ -108,10 +108,17 @@ fn custom_config_export_replaces_a_hardlink_without_changing_its_sibling() {
 
 #[test]
 fn firmware_imu_outcome_distinguishes_ram_acceptance_from_store_ack() {
-    assert_eq!(super::firmware_imu_outcome(false, false), "read only");
-    assert_eq!(super::firmware_imu_outcome(true, false), "accepted in RAM");
+    use crate::deploy::ImuAction;
+    use crate::package_transport::FirmwareImuSettings;
+
+    let settings = FirmwareImuSettings::new(0.2, 0.0, 0.1);
+    assert_eq!(super::firmware_imu_outcome(ImuAction::Read), "read only");
     assert_eq!(
-        super::firmware_imu_outcome(true, true),
+        super::firmware_imu_outcome(ImuAction::SetLive(settings)),
+        "accepted in RAM"
+    );
+    assert_eq!(
+        super::firmware_imu_outcome(ImuAction::Store(settings)),
         "store request acknowledged; live readback matches"
     );
 }
@@ -219,6 +226,19 @@ fn parse_args_maps_serial_port_and_usb_flags_and_rejects_ble_conflicts() {
     );
     assert_eq!(
         super::format_target_summary(&super::loopback::LoopbackTarget::named("Floatwheel PintV")),
-        "device=Floatwheel PintV service=vesc-loopback-service"
+        "device=Floatwheel PintV"
+    );
+    assert_eq!(
+        super::format_target_summary(&super::loopback::LoopbackTarget::addressed(
+            "AA:BB:CC:DD:EE:FF"
+        )),
+        "address=AA:BB:CC:DD:EE:FF"
+    );
+    assert_eq!(
+        super::format_target_summary(&super::loopback::LoopbackTarget::named_and_addressed(
+            "Floatwheel PintV",
+            "AA:BB:CC:DD:EE:FF"
+        )),
+        "device=Floatwheel PintV address=AA:BB:CC:DD:EE:FF"
     );
 }

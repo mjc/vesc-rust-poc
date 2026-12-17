@@ -135,7 +135,10 @@ impl LimitFixture {
     }
 
     pub(super) const fn is_symmetric_35(self) -> bool {
-        matches!(self, Self::Symmetric35)
+        match self {
+            Self::Symmetric35 => true,
+            Self::Original | Self::Matched55_35 => false,
+        }
     }
 }
 
@@ -170,13 +173,7 @@ impl Scenario {
         }
     }
 
-    fn run(
-        self,
-        mode: Mode,
-        binary: Option<&str>,
-        contact_model: bool,
-        fixture: LimitFixture,
-    ) -> Run {
+    fn run(self, mode: Mode<'_>, contact_model: bool, fixture: LimitFixture) -> Run {
         let mut rows = Vec::new();
         let conditions = self.conditions(contact_model, fixture);
         let score = trial_with_oracle::<2, 0>(
@@ -185,7 +182,7 @@ impl Scenario {
             self.terrain.model(self.case),
             2500,
             conditions,
-            (mode, binary),
+            mode,
             |row| rows.push(row),
         );
         Run { score, rows }
@@ -216,7 +213,7 @@ impl Run {
         let sign = match case.maneuver {
             Maneuver::Accelerate => 1.,
             Maneuver::Brake => -1.,
-            _ => 0.,
+            Maneuver::Coast | Maneuver::Bump | Maneuver::Probe => 0.,
         };
         let onset_ms = input
             .iter()
@@ -256,7 +253,7 @@ impl Run {
             if a.jerk > b.jerk * 1.05 {
                 violations.push("jerk");
             }
-            if matches!(case.maneuver, Maneuver::Accelerate | Maneuver::Brake)
+            if (case.maneuver == Maneuver::Accelerate || case.maneuver == Maneuver::Brake)
                 && (a.onset_ms.is_none()
                     || b.onset_ms.is_none()
                     || (a.response - b.response).abs() > 0.05 * b.response.abs())
@@ -267,11 +264,12 @@ impl Run {
                 if self.score.peak_deg > 8. {
                     violations.push("bump_pitch");
                 }
-                if !matches!(
-                    self.score.outcome,
-                    RunOutcome::Completed(Settlement::Settled { ms: 0..=750 })
-                ) {
-                    violations.push("bump_recovery");
+                match self.score.outcome {
+                    RunOutcome::Completed(Settlement::Settled { ms: 0..=750 }) => {}
+                    RunOutcome::Completed(Settlement::Settled { .. } | Settlement::Unsettled)
+                    | RunOutcome::Exited { .. } => {
+                        violations.push("bump_recovery");
+                    }
                 }
                 if self.score.impulse > reference.score.impulse * 0.85 {
                     violations.push("bump_impulse");
@@ -301,7 +299,9 @@ impl Run {
         let onset = m.onset_ms.map_or_else(String::new, |x| x.to_string());
         let settlement = match self.score.outcome {
             RunOutcome::Completed(Settlement::Settled { ms }) => ms.to_string(),
-            _ => "unsettled".to_string(),
+            RunOutcome::Completed(Settlement::Unsettled) | RunOutcome::Exited { .. } => {
+                "unsettled".to_string()
+            }
         };
         format!(
             "{result},{:.8},{:.8},{onset},{:.6},{:.6},{:.6},{:.6},{settlement}",
@@ -431,9 +431,9 @@ fn compare(
             )
         },
     );
-    let baseline = s.run(Mode::Ride, None, contact_model, fixture);
-    let reference = s.run(Mode::Refloat, None, contact_model, fixture);
-    let trail = s.run(Mode::Trail, None, contact_model, fixture);
+    let baseline = s.run(Mode::Ride, contact_model, fixture);
+    let reference = s.run(Mode::Refloat, contact_model, fixture);
+    let trail = s.run(Mode::Trail, contact_model, fixture);
     for (name, run) in [
         ("Keel", &baseline),
         ("RefloatLevel", &reference),
@@ -450,7 +450,7 @@ fn compare(
         }
     }
     if load.is_some() {
-        let transient = s.run(Mode::RideTransient, None, contact_model, fixture);
+        let transient = s.run(Mode::RideTransient, contact_model, fixture);
         if contact_model {
             println!(
                 "{key},KeelTransient,{},,,{}",
@@ -462,7 +462,7 @@ fn compare(
         }
     }
     let rolling_reference =
-        binary.map(|binary| s.run(Mode::RefloatRolling, Some(binary), contact_model, fixture));
+        binary.map(|binary| s.run(Mode::RefloatRolling(binary), contact_model, fixture));
     if let Some(run) = &rolling_reference {
         if contact_model {
             println!(
@@ -476,7 +476,7 @@ fn compare(
     }
     let refloat_guard = rolling_reference.as_ref().unwrap_or(&reference);
     for variant in Variant::ALL {
-        let run = s.run(Mode::Support(variant), None, contact_model, fixture);
+        let run = s.run(Mode::Support(variant), contact_model, fixture);
         if contact_model {
             println!(
                 "{key},{variant:?},{},{},{},{}",

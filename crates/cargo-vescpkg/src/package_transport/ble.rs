@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 #[cfg(test)]
 use std::io::{Read, Write};
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
@@ -14,16 +15,15 @@ use vescpkg_client::{
 use super::{
     BLE_RECONNECT_SETTLE_DELAY, BLE_WRITE_CHUNK_SIZE, CHUNK_SIZE, COMM_GET_APPCONF,
     COMM_GET_CUSTOM_CONFIG, COMM_GET_QML_UI_APP, COMM_GET_VALUES_SETUP_SELECTIVE,
-    COMM_LISP_ERASE_CODE, COMM_LISP_GET_STATS, COMM_LISP_SET_RUNNING, COMM_LISP_WRITE_CODE,
-    COMM_QMLUI_ERASE, COMM_QMLUI_WRITE, COMM_SET_APPCONF, COMM_SET_APPCONF_NO_STORE,
-    ERASE_ATTEMPTS, ERASE_RESPONSE_TIMEOUT, FIRMWARE_SETUP_ODOMETER_UPTIME_MASK,
-    FirmwareImuSettings, FirmwareSetupValues, FirmwareVersion, LispStats,
-    POST_PACKAGE_INSTALL_SETTLE, PlainUploadProgress, ProgressMode, QML_READ_ATTEMPTS,
-    QML_READ_CHUNK_SIZE, QML_READ_MAX_SIZE, QML_READ_TIMEOUT, QmlAppMetadata,
-    RECOVERY_SET_RUNNING_TIMEOUT, RetryOutcome, StageReporter, UPLOAD_RECONNECT_ATTEMPTS,
-    WRITE_RESPONSE_TIMEOUT, WRITE_RETRIES, app_config_imu_ahrs_offset, bar_style,
-    build_lisp_upload_payload, build_qml_upload_payload, malformed_reply, map_client_error,
-    parse_firmware_imu_settings, parse_firmware_setup_values, parse_lisp_stats,
+    COMM_LISP_ERASE_CODE, COMM_LISP_SET_RUNNING, COMM_LISP_WRITE_CODE, COMM_QMLUI_ERASE,
+    COMM_QMLUI_WRITE, COMM_SET_APPCONF, COMM_SET_APPCONF_NO_STORE, ERASE_ATTEMPTS,
+    ERASE_RESPONSE_TIMEOUT, FIRMWARE_SETUP_ODOMETER_UPTIME_MASK, FirmwareImuSettings,
+    FirmwareSetupValues, FirmwareVersion, LispStats, POST_PACKAGE_INSTALL_SETTLE,
+    PlainUploadProgress, ProgressMode, QML_READ_ATTEMPTS, QML_READ_CHUNK_SIZE, QML_READ_MAX_SIZE,
+    QML_READ_TIMEOUT, QmlAppMetadata, RECOVERY_SET_RUNNING_TIMEOUT, RetryOutcome, StageReporter,
+    UPLOAD_RECONNECT_ATTEMPTS, WRITE_RESPONSE_TIMEOUT, WRITE_RETRIES, app_config_imu_ahrs_offset,
+    bar_style, build_lisp_upload_payload, build_qml_upload_payload, malformed_reply,
+    map_client_error, parse_firmware_imu_settings, parse_firmware_setup_values,
     parse_qml_app_chunk, parse_simple_ack, parse_write_ack, patch_firmware_imu_settings,
     retry_unless_fatal, spinner_style,
 };
@@ -160,6 +160,7 @@ impl BtlePackageInstallTransport {
     ///
     /// Returns an error when BLE discovery, connection, or firmware preflight fails.
     pub fn open(&self, target: LoopbackTarget) -> Result<(), PackageInstallError> {
+        self.close();
         self.with_spinner_stages("Connecting to VESC", |reporter| {
             self.open_session_with_reporter(target, None, reporter)
         })
@@ -174,6 +175,7 @@ impl BtlePackageInstallTransport {
         &self,
         target: LoopbackTarget,
     ) -> Result<(), PackageInstallError> {
+        self.close();
         self.with_spinner_stages("Connecting to VESC", |reporter| {
             let session = self.open_raw_session(&target, None, reporter)?;
             *self.session.borrow_mut() = Some(session);
@@ -193,7 +195,7 @@ impl BtlePackageInstallTransport {
             COMM_LISP_SET_RUNNING,
             &[0],
             RECOVERY_SET_RUNNING_TIMEOUT,
-            1,
+            NonZeroUsize::MIN,
             |response| parse_simple_ack(response, COMM_LISP_SET_RUNNING),
         )
     }
@@ -356,8 +358,18 @@ impl BtlePackageInstallTransport {
     ///
     /// Returns an error when the BLE write, firmware response, or stats payload fails.
     pub fn lisp_stats(&self, timeout: Duration) -> Result<LispStats, PackageInstallError> {
-        let response = self.write_command(COMM_LISP_GET_STATS, &[0], timeout)?;
-        parse_lisp_stats(&response)
+        self.with_session(|session| {
+            let report = session
+                .lisp_stats_with_timeout(timeout)
+                .map_err(map_client_error)?;
+            Ok(LispStats {
+                cpu_usage: report.cpu_usage(),
+                heap_usage: report.heap_usage(),
+                memory_usage: report.memory_usage(),
+                stack_usage: report.stack_usage(),
+                result: report.result(),
+            })
+        })
     }
 
     /// Return the firmware version captured during preflight.
@@ -614,7 +626,7 @@ impl BtlePackageInstallTransport {
         command: u8,
         payload: &[u8],
         timeout: Duration,
-        attempts: usize,
+        attempts: NonZeroUsize,
         mut response_is_ok: impl FnMut(&[u8]) -> Result<bool, PackageInstallError>,
     ) -> Result<(), PackageInstallError> {
         retry_unless_fatal(attempts, Duration::ZERO, || {
@@ -842,7 +854,9 @@ fn is_device_rejection_error(error: &PackageInstallError) -> bool {
         }
         PackageInstallError::Io(_)
         | PackageInstallError::Client { .. }
-        | PackageInstallError::InvalidPackage(_) => false,
+        | PackageInstallError::InvalidPackage(_)
+        | PackageInstallError::Wire(_)
+        | PackageInstallError::InvalidField(_) => false,
     }
 }
 
@@ -890,6 +904,8 @@ fn format_upload_failure(
             detail: format!("{context}: {detail}"),
         },
         PackageInstallError::InvalidPackage(reason) => PackageInstallError::InvalidPackage(reason),
+        PackageInstallError::Wire(error) => PackageInstallError::Wire(error),
+        PackageInstallError::InvalidField(reason) => PackageInstallError::InvalidField(reason),
     }
 }
 
@@ -904,16 +920,20 @@ pub(super) fn run_resumable_upload<Ops: ResumableUploadOps>(
     max_reconnect_attempts: usize,
 ) -> Result<(), PackageInstallError> {
     let total_bytes = payload.len();
+    if total_bytes > u32::MAX as usize {
+        return Err(PackageInstallError::Device(
+            "upload payload exceeds 32-bit VESC wire offset".to_owned(),
+        ));
+    }
     let mut reconnect_attempts = 0_usize;
 
     for (chunk_idx, chunk) in payload.chunks(CHUNK_SIZE).enumerate() {
         let byte_offset = chunk_idx * CHUNK_SIZE;
+        let wire_offset = u32::try_from(byte_offset).map_err(|_| {
+            PackageInstallError::Device("upload offset exceeds 32-bit VESC wire field".to_owned())
+        })?;
         let mut command_payload = Vec::with_capacity(4 + chunk.len());
-        command_payload.extend_from_slice(
-            &u32::try_from(byte_offset)
-                .expect("upload offset fits VESC wire field")
-                .to_be_bytes(),
-        );
+        command_payload.extend_from_slice(&wire_offset.to_be_bytes());
         command_payload.extend_from_slice(chunk);
 
         loop {

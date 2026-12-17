@@ -8,6 +8,7 @@ use super::{
     retry_unless_fatal,
 };
 use crate::vesc_uart::{PacketDecoder, encode_packet};
+use std::num::NonZeroUsize;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -233,7 +234,7 @@ fn patches_only_the_three_firmware_imu_fields() {
 #[test]
 fn firmware_preflight_retries_a_transient_failure_and_stops_on_fatal() {
     let mut attempts = 0;
-    let result = retry_unless_fatal(3, Duration::ZERO, || {
+    let result = retry_unless_fatal(NonZeroUsize::new(3).expect("3"), Duration::ZERO, || {
         attempts += 1;
         if attempts == 2 {
             Ok(())
@@ -245,10 +246,11 @@ fn firmware_preflight_retries_a_transient_failure_and_stops_on_fatal() {
     assert_eq!(attempts, 2);
 
     let mut fatal_attempts = 0;
-    let fatal: Result<(), &str> = retry_unless_fatal(5, Duration::ZERO, || {
-        fatal_attempts += 1;
-        Err(RetryOutcome::Fatal("poisoned session"))
-    });
+    let fatal: Result<(), &str> =
+        retry_unless_fatal(NonZeroUsize::new(5).expect("5"), Duration::ZERO, || {
+            fatal_attempts += 1;
+            Err(RetryOutcome::Fatal("poisoned session"))
+        });
     assert_eq!(fatal, Err("poisoned session"));
     assert_eq!(fatal_attempts, 1);
 }
@@ -598,14 +600,14 @@ fn erase_wait_covers_native_shutdown_and_retries_uncertain_acks() {
         super::ERASE_RESPONSE_TIMEOUT,
         std::time::Duration::from_secs(15)
     );
-    assert_eq!(super::ERASE_ATTEMPTS, 2);
+    assert_eq!(super::ERASE_ATTEMPTS.get(), 2);
 }
 
 #[test]
 fn write_retry_count_matches_vesc_tool_chunk_uploads() {
     // Source: third_party/vesc_tool/codeloader.cpp:423-432 and 780-789
     // both writeChunk lambdas use int tries = 5.
-    assert_eq!(super::WRITE_RETRIES, 5);
+    assert_eq!(super::WRITE_RETRIES.get(), 5);
 }
 
 #[test]

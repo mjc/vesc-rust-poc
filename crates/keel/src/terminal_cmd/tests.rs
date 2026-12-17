@@ -8,13 +8,13 @@ fn formats_status_fields() {
     format_status_line(
         &mut log,
         Status {
-            mode: 2,
-            stage: 3,
-            armed: true,
-            driving: false,
+            control: super::super::ControlState::ArmedIdle {
+                mode: super::super::ArmedMode::Ride,
+                stage: super::super::control::IdleStage::Settling,
+            },
             count: 42,
             observed_hz: 500,
-            active_fault_code: 7,
+            active_fault_code: FirmwareFaultWireCode::from_wire_code(7),
             fault_events: 9,
             persistence: ConfigPersistenceStatus::Saved,
             config_revision: 0,
@@ -39,13 +39,10 @@ fn formats_named_fault_and_abi_revision() {
     format_status_line(
         &mut log,
         Status {
-            mode: 0,
-            stage: 0,
-            armed: false,
-            driving: false,
+            control: super::super::ControlState::default(),
             count: 0,
             observed_hz: 0,
-            active_fault_code: 3,
+            active_fault_code: FirmwareFaultWireCode::from_wire_code(3),
             fault_events: 0,
             persistence: ConfigPersistenceStatus::Pending,
             config_revision: 0,
@@ -101,7 +98,7 @@ fn usage_for_help_or_unknown_argument() {
     );
     assert_eq!(
         parse_command(Some(c"keel"), Some(c"plot"), Some(c"on")),
-        Command::Plot(Some(true))
+        Command::Plot(PlotAction::Enable)
     );
     assert_eq!(
         parse_command(Some(c"plot"), Some(c"unknown"), None),
@@ -113,15 +110,15 @@ fn usage_for_help_or_unknown_argument() {
 fn parses_plot_toggle_and_query() {
     assert_eq!(
         parse_command(Some(c"plot"), None, None),
-        Command::Plot(None)
+        Command::Plot(PlotAction::Query)
     );
     assert_eq!(
         parse_command(Some(c"plot"), Some(c"on"), None),
-        Command::Plot(Some(true))
+        Command::Plot(PlotAction::Enable)
     );
     assert_eq!(
         parse_command(Some(c"plot"), Some(c"off"), None),
-        Command::Plot(Some(false))
+        Command::Plot(PlotAction::Disable)
     );
 }
 
@@ -185,13 +182,10 @@ fn formats_all_persistence_states_including_failed_and_unknown_saved_revision() 
         format_status_line(
             &mut log,
             Status {
-                mode: 0,
-                stage: 0,
-                armed: false,
-                driving: false,
+                control: super::super::ControlState::default(),
                 count: 0,
                 observed_hz: 0,
-                active_fault_code: 0,
+                active_fault_code: FirmwareFaultWireCode::from_wire_code(0),
                 fault_events: 0,
                 persistence,
                 config_revision: revision,

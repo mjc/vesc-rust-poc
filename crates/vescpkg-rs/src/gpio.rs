@@ -15,13 +15,62 @@ use crate::types::AdcVoltage;
 use crate::units::Voltage;
 
 fn adc_voltage_from_firmware(raw: f32) -> Option<AdcVoltage> {
-    (raw >= 0.0).then(|| AdcVoltage::new(Voltage::from_volts(raw)))
+    (raw.is_finite() && raw >= 0.0).then(|| AdcVoltage::new(Voltage::from_volts(raw)))
 }
 
 #[cfg(not(target_arch = "arm"))]
 static GPIO_LEASES: AtomicU32 = AtomicU32::new(0);
 #[cfg(all(not(target_arch = "arm"), test))]
 static GPIO_LEASE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Digital input pin modes accepted by [`DigitalGpioLease::into_digital_input`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigitalInputMode {
+    /// Digital input without an internal pull resistor.
+    Input,
+    /// Digital input with an internal pull-up.
+    InputPullUp,
+    /// Digital input with an internal pull-down.
+    InputPullDown,
+}
+
+impl DigitalInputMode {
+    /// Convert this input-only mode into the general [`GpioMode`].
+    #[must_use]
+    pub const fn gpio_mode(self) -> GpioMode {
+        match self {
+            Self::Input => GpioMode::Input,
+            Self::InputPullUp => GpioMode::InputPullUp,
+            Self::InputPullDown => GpioMode::InputPullDown,
+        }
+    }
+}
+
+/// Digital output pin modes accepted by [`DigitalGpioLease::into_digital_output`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigitalOutputMode {
+    /// Push-pull digital output.
+    Output,
+    /// Open-drain output without a pull resistor.
+    OpenDrain,
+    /// Open-drain output with an internal pull-up.
+    OpenDrainPullUp,
+    /// Open-drain output with an internal pull-down.
+    OpenDrainPullDown,
+}
+
+impl DigitalOutputMode {
+    /// Convert this output-only mode into the general [`GpioMode`].
+    #[must_use]
+    pub const fn gpio_mode(self) -> GpioMode {
+        match self {
+            Self::Output => GpioMode::Output,
+            Self::OpenDrain => GpioMode::OpenDrain,
+            Self::OpenDrainPullUp => GpioMode::OpenDrainPullUp,
+            Self::OpenDrainPullDown => GpioMode::OpenDrainPullDown,
+        }
+    }
+}
 
 /// Firmware GPIO configuration modes from `VESC_PIN_MODE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,7 +340,9 @@ impl Gpio {
         pin: DigitalPin,
         level: DigitalOutputLevel,
     ) -> Result<(), GpioError> {
-        let mut pin = self.acquire_digital(pin)?.into_output(GpioMode::Output)?;
+        let mut pin = self
+            .acquire_digital(pin)?
+            .into_digital_output(DigitalOutputMode::Output)?;
         pin.write(level)
     }
 
@@ -376,13 +427,10 @@ pub struct DigitalGpioLease<'a, Mode = Unconfigured> {
 }
 
 impl<'a, Mode> DigitalGpioLease<'a, Mode> {
-    /// Configure the pin as a digital input and transition to [`Input`] mode.
-    ///
-    /// Dropping on error immediately releases exclusive pin ownership.
-    pub fn into_input(mut self, mode: GpioMode) -> Result<DigitalGpioLease<'a, Input>, GpioError> {
-        if !mode.accepts_digital_read() {
-            return Err(GpioError::WrongMode);
-        }
+    fn transition_mode<NextMode>(
+        mut self,
+        mode: GpioMode,
+    ) -> Result<DigitalGpioLease<'a, NextMode>, GpioError> {
         if !set_mode(self.gpio, self.pin.0, mode) {
             return Err(GpioError::FirmwareRejected);
         }
@@ -396,27 +444,44 @@ impl<'a, Mode> DigitalGpioLease<'a, Mode> {
         })
     }
 
+    /// Configure the pin as a digital input using a checked input-only mode.
+    ///
+    /// Dropping on error immediately releases exclusive pin ownership.
+    pub fn into_digital_input(
+        self,
+        mode: DigitalInputMode,
+    ) -> Result<DigitalGpioLease<'a, Input>, GpioError> {
+        self.transition_mode(mode.gpio_mode())
+    }
+
+    /// Configure the pin as a digital output using a checked output-only mode.
+    ///
+    /// Dropping on error immediately releases exclusive pin ownership.
+    pub fn into_digital_output(
+        self,
+        mode: DigitalOutputMode,
+    ) -> Result<DigitalGpioLease<'a, Output>, GpioError> {
+        self.transition_mode(mode.gpio_mode())
+    }
+
+    /// Configure the pin as a digital input and transition to [`Input`] mode.
+    ///
+    /// Dropping on error immediately releases exclusive pin ownership.
+    pub fn into_input(self, mode: GpioMode) -> Result<DigitalGpioLease<'a, Input>, GpioError> {
+        if !mode.accepts_digital_read() {
+            return Err(GpioError::WrongMode);
+        }
+        self.transition_mode(mode)
+    }
+
     /// Configure the pin as a digital output and transition to [`Output`] mode.
     ///
     /// Dropping on error immediately releases exclusive pin ownership.
-    pub fn into_output(
-        mut self,
-        mode: GpioMode,
-    ) -> Result<DigitalGpioLease<'a, Output>, GpioError> {
+    pub fn into_output(self, mode: GpioMode) -> Result<DigitalGpioLease<'a, Output>, GpioError> {
         if !mode.accepts_write() {
             return Err(GpioError::WrongMode);
         }
-        if !set_mode(self.gpio, self.pin.0, mode) {
-            return Err(GpioError::FirmwareRejected);
-        }
-        let token = core::mem::replace(&mut self.token, 0);
-        Ok(DigitalGpioLease {
-            gpio: self.gpio,
-            pin: self.pin,
-            token,
-            leases: self.leases,
-            _mode: PhantomData,
-        })
+        self.transition_mode(mode)
     }
 }
 
@@ -666,10 +731,34 @@ mod tests {
     }
 
     #[test]
-    fn negative_firmware_voltage_means_adc_is_unavailable() {
-        let gpio = Gpio::test((1.2, -1.0));
+    fn negative_and_non_finite_firmware_voltage_mean_adc_is_unavailable() {
+        for invalid in [-1.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let gpio = Gpio::test((1.2, invalid));
+            assert_eq!(gpio.read_analog(AnalogPin::ADC2), None);
+        }
+    }
 
-        assert_eq!(gpio.read_analog(AnalogPin::ADC2), None);
+    #[test]
+    fn checked_digital_input_and_output_modes_drive_pins() {
+        let _lock = GPIO_LEASE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gpio = Gpio::test((0.0, 0.0));
+
+        let mut out = gpio
+            .acquire_digital(DigitalPin::HW_1)
+            .unwrap()
+            .into_digital_output(super::DigitalOutputMode::OpenDrainPullUp)
+            .unwrap();
+        out.write(DigitalOutputLevel::High).unwrap();
+        drop(out);
+
+        let input = gpio
+            .acquire_digital(DigitalPin::HW_1)
+            .unwrap()
+            .into_digital_input(super::DigitalInputMode::InputPullDown)
+            .unwrap();
+        assert!(!input.read());
     }
 
     #[test]

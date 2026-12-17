@@ -86,6 +86,13 @@ impl ControlState {
         }
     }
 
+    pub(super) const fn has_live_output(self) -> bool {
+        match self {
+            Self::Driving { .. } | Self::Braking { .. } => true,
+            Self::Disarmed { .. } | Self::ArmedIdle { .. } => false,
+        }
+    }
+
     pub(super) fn issued(self) -> Current {
         self.command()
             .map_or(Current::ZERO, |command| command.issued)
@@ -169,7 +176,9 @@ impl super::Session {
                     motion: Motion::Driving,
                 })
             }
-            _ => JobAccess::Obsolete,
+            (ControlState::Disarmed { .. }, Some(_))
+            | (ControlState::ArmedIdle { .. } | ControlState::Driving { .. }, None | Some(_))
+            | (ControlState::Braking { .. }, _) => JobAccess::Obsolete,
         }
     }
 }

@@ -275,3 +275,17 @@ pub enum ExpressTableError {
         found: u32,
     },
 }
+
+impl core::fmt::Display for ExpressTableError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("Express interface table is empty"),
+            Self::VersionMismatch { expected, found } => write!(
+                formatter,
+                "Express interface table version mismatch: expected {expected}, found {found}"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for ExpressTableError {}

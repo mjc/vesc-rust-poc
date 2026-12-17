@@ -13,8 +13,15 @@ const USAGE: &[u8] = b"keel [status|config|plot on|plot off]";
 enum Command {
     Status,
     Config,
-    Plot(Option<bool>),
+    Plot(PlotAction),
     Usage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlotAction {
+    Query,
+    Enable,
+    Disable,
 }
 
 fn parse_command(arg: Option<&CStr>, subarg: Option<&CStr>, third: Option<&CStr>) -> Command {
@@ -25,9 +32,9 @@ fn parse_command(arg: Option<&CStr>, subarg: Option<&CStr>, third: Option<&CStr>
     match (arg, subarg, third) {
         (None, _, _) | (Some(b"status"), None, None) => Command::Status,
         (Some(b"config"), None, None) => Command::Config,
-        (Some(b"plot"), None, None) => Command::Plot(None),
-        (Some(b"plot"), Some(b"on"), None) => Command::Plot(Some(true)),
-        (Some(b"plot"), Some(b"off"), None) => Command::Plot(Some(false)),
+        (Some(b"plot"), None, None) => Command::Plot(PlotAction::Query),
+        (Some(b"plot"), Some(b"on"), None) => Command::Plot(PlotAction::Enable),
+        (Some(b"plot"), Some(b"off"), None) => Command::Plot(PlotAction::Disable),
         _ => Command::Usage,
     }
 }
@@ -36,13 +43,10 @@ pub(crate) struct KeelTerminal;
 
 #[derive(Clone, Copy)]
 struct Status {
-    mode: u8,
-    stage: u8,
-    armed: bool,
-    driving: bool,
+    control: super::ControlState,
     count: u32,
     observed_hz: u32,
-    active_fault_code: u8,
+    active_fault_code: FirmwareFaultWireCode,
     fault_events: u32,
     persistence: super::ConfigPersistenceStatus,
     config_revision: u32,
@@ -76,10 +80,7 @@ impl StatefulTerminalHandler for KeelTerminal {
         match parse_command(arg, subarg, third) {
             Command::Status => {
                 let snapshot = ctx.with_state(|s| Status {
-                    mode: s.mode_code(),
-                    stage: s.control.stage(),
-                    armed: s.is_armed(),
-                    driving: s.is_driving(),
+                    control: s.control,
                     count: s.sample_count(),
                     observed_hz: s.observed_hz,
                     active_fault_code: s.active_fault_code,
@@ -94,9 +95,8 @@ impl StatefulTerminalHandler for KeelTerminal {
                 });
                 let fw = ctx.firmware();
                 let telemetry = fw.telemetry();
-                let fault_desc = telemetry.firmware_fault_description_for(
-                    FirmwareFaultWireCode::from_wire_code(snapshot.active_fault_code),
-                );
+                let fault_desc =
+                    telemetry.firmware_fault_description_for(snapshot.active_fault_code);
                 let abi_rev = fw
                     .capabilities()
                     .revision()
@@ -117,12 +117,19 @@ impl StatefulTerminalHandler for KeelTerminal {
                 });
                 format_config_line(&mut log, snapshot);
             }
-            Command::Plot(setting) => {
-                let enabled = if let Some(enabled) = setting {
-                    ctx.with_state_mut(|s| s.plot_enabled = enabled);
-                    enabled
-                } else {
-                    ctx.with_state(|s| s.plot_enabled)
+            Command::Plot(action) => {
+                let enabled = match action {
+                    PlotAction::Enable => {
+                        let enabled = true;
+                        ctx.with_state_mut(|s| s.plot_enabled = enabled);
+                        enabled
+                    }
+                    PlotAction::Disable => {
+                        let enabled = false;
+                        ctx.with_state_mut(|s| s.plot_enabled = enabled);
+                        enabled
+                    }
+                    PlotAction::Query => ctx.with_state(|s| s.plot_enabled),
                 };
                 format_plot_line(&mut log, enabled);
             }
@@ -171,23 +178,23 @@ fn format_status_line<const N: usize>(
     abi_rev: Option<u32>,
 ) {
     log.write_bytes(b"mode=");
-    log.write_bytes(match s.mode {
-        0 => b"disarmed",
-        1 => b"handtest",
-        _ => b"ride",
+    log.write_bytes(match s.control.mode() {
+        None => b"disarmed",
+        Some(super::ArmedMode::Handtest) => b"handtest",
+        Some(super::ArmedMode::Ride) => b"ride",
     });
     log.write_bytes(b" stage=");
-    log.write_u8_decimal(s.stage);
+    log.write_u8_decimal(s.control.stage());
     log.write_bytes(b" armed=");
-    log.write_u8_decimal(bool_byte(s.armed));
+    log.write_u8_decimal(bool_byte(s.control.mode().is_some()));
     log.write_bytes(b" driving=");
-    log.write_u8_decimal(bool_byte(s.driving));
+    log.write_u8_decimal(bool_byte(s.control.command().is_some()));
     log.write_bytes(b" count=");
     log.write_u32(s.count);
     log.write_bytes(b" observed_hz=");
     log.write_u32(s.observed_hz);
     log.write_bytes(b" active_fault_code=");
-    log.write_u8_decimal(s.active_fault_code);
+    log.write_u8_decimal(s.active_fault_code.wire_code());
     // Reserve space for the counters even with a long firmware fault name.
     if let Some(description) = fault_desc.filter(|name| name.len() <= 14) {
         log.write_bytes(b"(");

@@ -101,6 +101,10 @@ pub enum PackageInstallError {
     },
     /// The package bytes failed structural validation before install.
     InvalidPackage(&'static str),
+    /// The `.vescpkg` archive wire framing was malformed.
+    Wire(crate::package_wire::WireError),
+    /// A `.vescpkg` archive field was malformed or duplicated.
+    InvalidField(String),
 }
 
 impl fmt::Display for PackageInstallError {
@@ -125,19 +129,32 @@ impl fmt::Display for PackageInstallError {
                 }
             ),
             Self::InvalidPackage(reason) => write!(f, "invalid VESC package: {reason}"),
+            Self::Wire(error) => error.fmt(f),
+            Self::InvalidField(reason) => write!(f, "invalid VESC package field: {reason}"),
         }
     }
 }
 
-impl std::error::Error for PackageInstallError {}
+impl std::error::Error for PackageInstallError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Wire(error) => Some(error),
+            Self::Io(_)
+            | Self::Device(_)
+            | Self::Client { .. }
+            | Self::InvalidPackage(_)
+            | Self::InvalidField(_) => None,
+        }
+    }
+}
 
 impl From<crate::package::PackageError> for PackageInstallError {
     fn from(error: crate::package::PackageError) -> Self {
         match error {
             crate::package::PackageError::Io(error) => Self::Io(error.to_string()),
             crate::package::PackageError::InvalidPackage(reason) => Self::InvalidPackage(reason),
-            other @ (crate::package::PackageError::Wire(_)
-            | crate::package::PackageError::InvalidField(_)) => Self::Io(other.to_string()),
+            crate::package::PackageError::Wire(error) => Self::Wire(error),
+            crate::package::PackageError::InvalidField(reason) => Self::InvalidField(reason),
         }
     }
 }
@@ -634,6 +651,10 @@ fn step_error(step: impl AsRef<str>, error: PackageInstallError) -> PackageInsta
             detail: format!("{}: {detail}", step.as_ref()),
         },
         PackageInstallError::InvalidPackage(reason) => PackageInstallError::InvalidPackage(reason),
+        PackageInstallError::Wire(error) => PackageInstallError::Wire(error),
+        PackageInstallError::InvalidField(reason) => {
+            PackageInstallError::InvalidField(format!("{}: {reason}", step.as_ref()))
+        }
     }
 }
 

@@ -452,10 +452,7 @@ fn compare_carve_runs(
                 peak_pitch_delta_deg = p_delta;
             }
             peak_cmd_delta_a = peak_cmd_delta_a.max((full.emitted_a[i] - base.emitted_a[i]).abs());
-            if matches!(
-                full.disposition[i],
-                AdmissionDisposition::HardCancellation(_) | AdmissionDisposition::HeadroomClipped
-            ) {
+            if full.disposition[i].is_cancelled_or_clipped() {
                 cancel_ticks = cancel_ticks.saturating_add(1);
             }
             carve_ticks = carve_ticks.saturating_add(1);

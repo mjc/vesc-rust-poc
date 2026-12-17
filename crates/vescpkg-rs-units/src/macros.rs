@@ -107,6 +107,9 @@ macro_rules! scalar_unit {
             /// Clamp this value into the inclusive range `min..=max` without panicking.
             #[must_use]
             pub const fn clamp(self, min: Self, max: Self) -> Self {
+                if self.0.is_nan() || min.0.is_nan() || max.0.is_nan() {
+                    return Self(f32::NAN);
+                }
                 let (lo, hi) = if min.0 <= max.0 {
                     (min, max)
                 } else {
@@ -344,6 +347,15 @@ macro_rules! scalar_unit_f64_ops {
                 self.0.is_finite()
             }
 
+            /// Return a finite-value witness for this measurement.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`crate::NonFiniteValueError`] when this value is `NaN` or infinite.
+            pub fn checked_finite(self) -> Result<crate::Finite<Self>, crate::NonFiniteValueError> {
+                crate::Finite::try_new(self)
+            }
+
             /// Return the smaller same-unit value.
             #[must_use]
             pub fn min(self, rhs: Self) -> Self {
@@ -359,6 +371,9 @@ macro_rules! scalar_unit_f64_ops {
             /// Clamp this value into the inclusive range `min..=max` without panicking.
             #[must_use]
             pub const fn clamp(self, min: Self, max: Self) -> Self {
+                if self.0.is_nan() || min.0.is_nan() || max.0.is_nan() {
+                    return Self(f64::NAN);
+                }
                 let (lo, hi) = if min.0 <= max.0 {
                     (min, max)
                 } else {
@@ -451,6 +466,12 @@ macro_rules! scalar_unit_f64_ops {
 
             fn neg(self) -> Self::Output {
                 Self(-self.0)
+            }
+        }
+
+        impl crate::FiniteScalarValue for $name {
+            fn is_finite_value(self) -> bool {
+                self.is_finite()
             }
         }
     };
@@ -547,6 +568,15 @@ macro_rules! bounded_unit {
                 self.0.is_finite()
             }
 
+            /// Return a finite-value witness for this measurement.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`crate::NonFiniteValueError`] when this value is `NaN` or infinite.
+            pub fn checked_finite(self) -> Result<crate::Finite<Self>, crate::NonFiniteValueError> {
+                crate::Finite::try_new(self)
+            }
+
             /// Clamp this bounded value into the inclusive range `min..=max` without panicking.
             #[must_use]
             pub const fn clamp(self, min: Self, max: Self) -> Self {
@@ -568,6 +598,12 @@ macro_rules! bounded_unit {
             #[must_use]
             pub const fn $as(self) -> f32 {
                 self.0
+            }
+        }
+
+        impl crate::FiniteScalarValue for $name {
+            fn is_finite_value(self) -> bool {
+                self.0.is_finite()
             }
         }
 

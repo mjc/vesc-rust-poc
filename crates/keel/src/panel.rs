@@ -5,8 +5,23 @@ use super::{
     StatefulCallbackContext, SystemInstant, TickDuration,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PanelRequest<'a> {
+#[derive(Clone, Copy)]
+enum ConfigOperation {
+    Read,
+    Write,
+}
+
+impl ConfigOperation {
+    const fn wire_code(self) -> u8 {
+        match self {
+            Self::Read => 10,
+            Self::Write => 11,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PanelRequest {
     Status,
     Stop,
     Timing,
@@ -14,8 +29,8 @@ pub(super) enum PanelRequest<'a> {
     ConfigRead,
     Persistence,
     ConfigWrite {
-        eq: u8,
-        payload: &'a [u8],
+        mode: keel_protocol::EquilibriumMode,
+        payload: keel_protocol::ConfigWritePayload,
     },
     Diagnostics,
     Arm {
@@ -24,8 +39,8 @@ pub(super) enum PanelRequest<'a> {
     },
 }
 
-impl<'a> PanelRequest<'a> {
-    pub(super) fn parse(data: &'a [u8]) -> Option<Self> {
+impl PanelRequest {
+    pub(super) fn parse(data: &[u8]) -> Option<Self> {
         match keel_protocol::Request::parse(data).ok()? {
             keel_protocol::Request::Status => Some(Self::Status),
             keel_protocol::Request::Stop => Some(Self::Stop),
@@ -48,10 +63,9 @@ impl<'a> PanelRequest<'a> {
             })),
             keel_protocol::Request::ConfigRead => Some(Self::ConfigRead),
             keel_protocol::Request::Persistence => Some(Self::Persistence),
-            keel_protocol::Request::ConfigWrite { mode, payload } => Some(Self::ConfigWrite {
-                eq: mode.id(),
-                payload,
-            }),
+            keel_protocol::Request::ConfigWrite { mode, payload } => {
+                Some(Self::ConfigWrite { mode, payload })
+            }
             keel_protocol::Request::Diagnostics => Some(Self::Diagnostics),
             keel_protocol::Request::Arm { mode, token } => Some(Self::Arm {
                 mode: match mode {
@@ -135,16 +149,18 @@ impl Session {
                     super::PanelAccess::Busy => None,
                 };
             }
-            PanelRequest::ConfigRead => return Some(self.encode_config(10, true)),
+            PanelRequest::ConfigRead => {
+                return Some(self.encode_config(ConfigOperation::Read, true));
+            }
             PanelRequest::Persistence => return Some(self.encode_persistence(true)),
-            PanelRequest::ConfigWrite { eq, payload } => {
+            PanelRequest::ConfigWrite { mode, payload } => {
                 let accepted = match self.control.panel_access() {
                     super::PanelAccess::Available => {
-                        self.apply_app_data_config(eq, payload).is_ok()
+                        self.apply_app_data_config(mode, payload).is_ok()
                     }
                     super::PanelAccess::Busy => false,
                 };
-                return Some(self.encode_config(11, accepted));
+                return Some(self.encode_config(ConfigOperation::Write, accepted));
             }
             PanelRequest::Diagnostics => return Some(self.encode_diagnostics(now)),
             PanelRequest::Arm { mode, token } => {
@@ -207,11 +223,11 @@ impl Session {
         .to_wire_bytes()
     }
 
-    fn encode_config(&self, op: u8, accepted: bool) -> [u8; 64] {
+    fn encode_config(&self, op: ConfigOperation, accepted: bool) -> [u8; 64] {
         let settings = self.settings;
         let board = settings.board();
         ConfigReply {
-            operation: op,
+            operation: op.wire_code(),
             accepted,
             mode: board.mode().wire_code(),
             radius_m: board.radius_m(),
@@ -245,11 +261,12 @@ impl Session {
 
     pub(crate) fn apply_app_data_config(
         &mut self,
-        eq: u8,
-        payload: &[u8],
+        mode: keel_protocol::EquilibriumMode,
+        payload: keel_protocol::ConfigWritePayload,
     ) -> Result<(), super::settings::ConfigApplyError> {
-        let parsed = super::settings::KeelSettings::parse_app_data_edit(eq, payload, self.settings)
-            .map_err(super::settings::ConfigApplyError::Parse)?;
+        let parsed =
+            super::settings::KeelSettings::parse_app_data_edit(mode, payload, self.settings)
+                .map_err(super::settings::ConfigApplyError::Parse)?;
         self.apply_settings(parsed)
     }
 
@@ -342,8 +359,27 @@ mod request_tests {
         assert_eq!(PanelRequest::parse(b"KEEL\x02\x07\0\0\0\0\0"), None);
         let mut config = [0; 56];
         config[..7].copy_from_slice(b"KEEL\x02\x0b\x00");
-        assert!(
-            matches!(PanelRequest::parse(&config), Some(PanelRequest::ConfigWrite { eq: 0, payload }) if payload.len() == 49)
+        assert_eq!(
+            PanelRequest::parse(&config),
+            Some(PanelRequest::ConfigWrite {
+                mode: keel_protocol::EquilibriumMode::Physical,
+                payload: keel_protocol::ConfigWritePayload {
+                    reserved_mode: 0,
+                    radius_m: 0.0,
+                    kt_nm_per_a: 0.0,
+                    mass_kg: 0.0,
+                    wheel_inertia_kg_m2: 0.0,
+                    posture_gain_deg_per_grade: 0.0,
+                    drive_a: 0.0,
+                    brake_a: 0.0,
+                    discharge_a: 0.0,
+                    charge_a: 0.0,
+                    min_v: 0.0,
+                    max_v: 0.0,
+                    pole_pairs: 0,
+                    reserved: [0; 2],
+                }
+            })
         );
         assert_eq!(PanelRequest::parse(&config[..55]), None);
         config[6] = 3;

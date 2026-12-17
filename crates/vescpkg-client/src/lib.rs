@@ -30,8 +30,12 @@ pub use profile::{
     parse_controller_uuid,
 };
 pub use session::{
-    FirmwareVersion, FirmwareVersionInfo, HardwareType, LispStatsReport, VescSession,
-    open_vesc_session, open_vesc_session_with_status,
+    COMM_CUSTOM_APP_DATA, COMM_FW_VERSION, COMM_GET_APPCONF, COMM_GET_CUSTOM_CONFIG,
+    COMM_GET_QML_UI_APP, COMM_GET_VALUES_SETUP_SELECTIVE, COMM_LISP_ERASE_CODE,
+    COMM_LISP_GET_STATS, COMM_LISP_SET_RUNNING, COMM_LISP_WRITE_CODE, COMM_QMLUI_ERASE,
+    COMM_QMLUI_WRITE, COMM_SET_APPCONF, COMM_SET_APPCONF_NO_STORE, FirmwareVersion,
+    FirmwareVersionInfo, HardwareType, LispStatsReport, RetryOutcome, VescSession,
+    open_vesc_session, open_vesc_session_with_status, parse_simple_ack, retry_unless_fatal,
 };
 #[cfg(feature = "cli")]
 pub use target::DeviceArgs;

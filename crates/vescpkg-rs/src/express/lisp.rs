@@ -24,6 +24,76 @@ pub enum ExpressLispOperationError {
     Rejected,
 }
 
+impl core::fmt::Display for ExpressLispOperationError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unavailable(error) => {
+                write!(formatter, "Express LispBM slot unavailable: {error}")
+            }
+            Self::Rejected => formatter.write_str("Express firmware rejected the LispBM operation"),
+        }
+    }
+}
+
+impl core::error::Error for ExpressLispOperationError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Unavailable(error) => Some(error),
+            Self::Rejected => None,
+        }
+    }
+}
+
+/// RAII guard that pauses `LispBM` evaluation with GC and resumes it on drop.
+#[must_use = "dropping EvalPauseGuard immediately calls continue_eval"]
+#[derive(Debug)]
+pub struct EvalPauseGuard<'a> {
+    lisp: ExpressLisp<'a>,
+    continue_eval: LbmContinueEval,
+}
+
+impl<'a> EvalPauseGuard<'a> {
+    /// Pause `LispBM` evaluation while retaining at least `num_free` words, and
+    /// return a guard that calls `continue_eval` on drop.
+    ///
+    /// Resolves `lbm_continue_eval` before pausing so a missing resume slot
+    /// cannot leave `LispBM` paused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressCallError`] when `lbm_continue_eval` or
+    /// `lbm_pause_eval_with_gc` is absent.
+    pub fn new(lisp: ExpressLisp<'a>, num_free: u32) -> Result<Self, ExpressCallError> {
+        // SAFETY: `lisp` was constructed from a valid v1 Express table where `LbmContinueEval` matches its C ABI.
+        let continue_eval: LbmContinueEval =
+            unsafe { lisp.interface.function(ExpressSlot::LbmContinueEval) }?;
+        lisp.pause_eval_with_gc(num_free)?;
+        Ok(Self {
+            lisp,
+            continue_eval,
+        })
+    }
+
+    /// Resume evaluation explicitly by dropping this guard.
+    pub fn resume(self) {
+        drop(self);
+    }
+
+    /// Return the underlying [`ExpressLisp`] handle.
+    #[must_use]
+    pub const fn lisp(&self) -> ExpressLisp<'a> {
+        self.lisp
+    }
+}
+
+impl Drop for EvalPauseGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `self.continue_eval` was resolved from a validated v1 Express
+        // table before pausing evaluation and takes no arguments.
+        unsafe { (self.continue_eval)() };
+    }
+}
+
 /// A typed Express `LispBM` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -569,6 +639,16 @@ impl<'a> ExpressLisp<'a> {
         Ok(())
     }
 
+    /// Pause `LispBM` evaluation with GC and return an RAII guard that resumes on drop.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExpressCallError`] when `lbm_continue_eval` or
+    /// `lbm_pause_eval_with_gc` is absent.
+    pub fn pause_eval_guard(self, num_free: u32) -> Result<EvalPauseGuard<'a>, ExpressCallError> {
+        EvalPauseGuard::new(self, num_free)
+    }
+
     /// Return whether `LispBM` evaluation is currently paused.
     ///
     /// # Errors
@@ -697,5 +777,31 @@ impl<'a> ExpressLisp<'a> {
         } else {
             Err(ExpressLispOperationError::Rejected)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExpressLisp;
+    use vescpkg_rs_sys::express::{
+        EXPRESS_C_IF_VERSION, EXPRESS_IF_SLOT_COUNT, ExpressCallError, ExpressInterface,
+        ExpressSlot,
+    };
+
+    #[test]
+    fn eval_pause_guard_checks_continue_eval_before_pausing() {
+        let mut words = [0_u32; EXPRESS_IF_SLOT_COUNT];
+        words[0] = EXPRESS_C_IF_VERSION;
+        words[ExpressSlot::LbmPauseEvalWithGc.index()] = 0x1000;
+
+        let interface = ExpressInterface::from_words(&words).expect("valid version");
+        // SAFETY: `interface` has a validated v1 header word and `LbmContinueEval` is absent.
+        let lisp = unsafe { ExpressLisp::from_interface(interface) };
+        assert_eq!(
+            lisp.pause_eval_guard(64).unwrap_err(),
+            ExpressCallError {
+                slot: ExpressSlot::LbmContinueEval
+            }
+        );
     }
 }

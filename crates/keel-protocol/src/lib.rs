@@ -1,5 +1,16 @@
 #![no_std]
+#![deny(warnings, clippy::pedantic)]
 #![forbid(unsafe_code)]
+#![forbid(unused_extern_crates)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing
+    )
+)]
 
 //! Shared, transport-independent Keel v2 wire contract.
 //!
@@ -126,6 +137,17 @@ vesc_protocol::wire_enum! {
     }
 }
 
+impl EquilibriumMode {
+    /// Stable wire identifier.
+    #[must_use]
+    pub const fn wire_code(self) -> u8 {
+        match self {
+            Self::Physical => 0,
+            Self::Integral => 1,
+        }
+    }
+}
+
 vesc_protocol::wire_enum! {
     /// Persistence lifecycle state reported by `KEEL\x02\x0d` and terminal status.
     pub enum PersistenceState {
@@ -198,7 +220,7 @@ pub enum TraceRequest {
 
 /// A fully parsed Keel v2 app-data request.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Request<'a> {
+pub enum Request {
     /// Read status and issue a challenge while disarmed.
     Status,
     /// Stop the active session.
@@ -215,8 +237,8 @@ pub enum Request<'a> {
     ConfigWrite {
         /// Requested equilibrium policy.
         mode: EquilibriumMode,
-        /// Little-endian configuration payload.
-        payload: &'a [u8],
+        /// Validated little-endian configuration payload.
+        payload: ConfigWritePayload,
     },
     /// Read extended diagnostics.
     Diagnostics,
@@ -242,14 +264,27 @@ pub enum DecodeError {
     Reserved,
 }
 
-impl<'a> Request<'a> {
+impl core::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Prefix => "invalid Keel protocol prefix",
+            Self::Shape => "invalid Keel request shape",
+            Self::EquilibriumMode => "unknown equilibrium mode",
+            Self::Reserved => "reserved config bytes must be zero",
+        })
+    }
+}
+
+impl core::error::Error for DecodeError {}
+
+impl Request {
     /// Parse and validate one complete `KEEL\x02` packet.
     ///
     /// # Errors
     ///
     /// Returns [`DecodeError`] when the prefix, opcode shape, equilibrium mode,
     /// or reserved config bytes do not match the Keel v2 protocol.
-    pub fn parse(packet: &'a [u8]) -> Result<Self, DecodeError> {
+    pub fn parse(packet: &[u8]) -> Result<Self, DecodeError> {
         let action = packet
             .strip_prefix(b"KEEL\x02")
             .ok_or(DecodeError::Prefix)?;
@@ -281,9 +316,7 @@ impl<'a> Request<'a> {
             [11, mode, payload @ ..] if payload.len() == ConfigWritePayload::WIRE_LEN => {
                 let mode =
                     EquilibriumMode::from_wire_id(*mode).ok_or(DecodeError::EquilibriumMode)?;
-                if payload[0] != 0 || payload[47..49] != [0; 2] {
-                    return Err(DecodeError::Reserved);
-                }
+                let payload = ConfigWritePayload::decode_validated(payload)?;
                 Ok(Self::ConfigWrite { mode, payload })
             }
             [12] => Ok(Self::Diagnostics),

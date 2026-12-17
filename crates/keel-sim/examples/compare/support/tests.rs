@@ -72,7 +72,7 @@ fn measured_effort_and_onset_are_observable_for_a_completed_acceleration() {
     };
     let metrics = Variant::ALL.map(|variant| {
         scenario
-            .run(Mode::Support(variant), None, false, LimitFixture::Original)
+            .run(Mode::Support(variant), false, LimitFixture::Original)
             .measure(case)
             .unwrap()
     });
@@ -234,7 +234,7 @@ fn transient_keel_completes_97kg_holdouts_with_settled_contact_at_all_limits() {
             assert_eq!(conditions.limit_a, 35.);
             assert_eq!(conditions.speed_m_s, 5.);
             assert!(conditions.jitter);
-            let run = load.scenario.run(Mode::RideTransient, None, true, fixture);
+            let run = load.scenario.run(Mode::RideTransient, true, fixture);
             assert!(
                 run.score.is_completed(),
                 "{fixture:?} {:?} {:?} direction={} failed: {:?}",
@@ -332,9 +332,9 @@ fn contact_scenario_samples_contact_while_legacy_support_keeps_empty_contact_dat
         terrain: Terrain::Level,
         holdout: false,
     };
-    let legacy = scenario.run(Mode::Ride, None, false, LimitFixture::Original);
+    let legacy = scenario.run(Mode::Ride, false, LimitFixture::Original);
     assert!(legacy.rows.iter().all(|row| row.contact.is_none()));
-    let contact = scenario.run(Mode::Ride, None, true, LimitFixture::Original);
+    let contact = scenario.run(Mode::Ride, true, LimitFixture::Original);
     assert!(!contact.rows.is_empty());
     assert!(contact.rows.iter().all(|row| row.contact.is_some()));
     assert!(contact.score.final_contact.is_some());
@@ -355,7 +355,7 @@ fn crest_contact_restarts_and_continues_past_the_legacy_exit() {
         terrain: Terrain::Crest,
         holdout: false,
     };
-    let legacy = scenario.run(Mode::Ride, None, false, LimitFixture::Original);
+    let legacy = scenario.run(Mode::Ride, false, LimitFixture::Original);
     let (legacy_exit_tick, legacy_exit) = legacy
         .score
         .exit()
@@ -368,7 +368,7 @@ fn crest_contact_restarts_and_continues_past_the_legacy_exit() {
         "unexpected early crest exit: {legacy_exit:?}"
     );
 
-    let contact = scenario.run(Mode::Ride, None, true, LimitFixture::Original);
+    let contact = scenario.run(Mode::Ride, true, LimitFixture::Original);
     let last_tick = contact.rows.last().expect("contact crest trace").tick;
     assert!(last_tick > legacy_exit_tick);
     assert!(
@@ -408,7 +408,7 @@ fn original_85kg_crest_recovery_settles_in_both_directions_at_limited_current() 
                     terrain: Terrain::Crest,
                     holdout: false,
                 };
-                let run = scenario.run(Mode::Ride, None, true, fixture);
+                let run = scenario.run(Mode::Ride, true, fixture);
                 let label = format!("{fixture:?} {maneuver:?} direction={direction}");
 
                 assert!(
@@ -457,7 +457,7 @@ fn qualified_run<const N: usize>(
     profile: Profile,
     terrain: Terrain,
     conditions: Conditions,
-    mode: Mode,
+    mode: Mode<'_>,
 ) -> Run {
     let mut rows = Vec::new();
     let score = trial_with_oracle::<N, 0>(
@@ -466,7 +466,7 @@ fn qualified_run<const N: usize>(
         terrain.model(case),
         2500,
         conditions,
-        (mode, None),
+        mode,
         |row| rows.push(row),
     );
     Run { score, rows }
@@ -489,7 +489,7 @@ fn assert_qualified_mode<const N: usize>(
     profile: Profile,
     terrain: Terrain,
     conditions: Conditions,
-    mode: Mode,
+    mode: Mode<'_>,
     imu_ms: usize,
 ) {
     let run = qualified_run::<N>(case, profile, terrain, conditions, mode);

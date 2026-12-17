@@ -29,17 +29,17 @@ impl fmt::Display for WireError {
 impl std::error::Error for WireError {}
 
 fn decompress(data: &[u8]) -> Result<Vec<u8>, WireError> {
-    if data.len() < 4 {
+    let Some((len_bytes, rest)) = data.split_first_chunk::<4>() else {
         return Err(WireError("vescpkg payload is too short".to_owned()));
-    }
+    };
 
-    let expected_len = u32::from_be_bytes(data[..4].try_into().expect("slice length")) as usize;
+    let expected_len = u32::from_be_bytes(*len_bytes) as usize;
     if expected_len > MAX_DECOMPRESSED_PACKAGE_BYTES {
         return Err(WireError(format!(
             "vescpkg decompressed payload exceeds {MAX_DECOMPRESSED_PACKAGE_BYTES} bytes"
         )));
     }
-    let mut decoder = ZlibDecoder::new(&data[4..]).take(expected_len as u64 + 1);
+    let mut decoder = ZlibDecoder::new(rest).take(expected_len as u64 + 1);
     let mut bytes = Vec::new();
     decoder
         .read_to_end(&mut bytes)
@@ -92,8 +92,11 @@ fn read_string(cursor: &mut &[u8]) -> Result<String, WireError> {
 }
 
 fn read_i32_be(cursor: &mut &[u8]) -> Result<i32, WireError> {
-    let bytes = take(cursor, 4)?;
-    Ok(i32::from_be_bytes(bytes.try_into().expect("slice length")))
+    let Some((bytes, rest)) = cursor.split_first_chunk::<4>() else {
+        return Err(WireError("unexpected end of vescpkg wire data".to_owned()));
+    };
+    *cursor = rest;
+    Ok(i32::from_be_bytes(*bytes))
 }
 
 fn take(cursor: &mut &[u8], len: usize) -> Result<Vec<u8>, WireError> {

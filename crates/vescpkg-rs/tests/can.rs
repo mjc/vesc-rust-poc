@@ -443,4 +443,21 @@ fn can_bus_rejects_non_finite_commands_before_ffi() {
             Err(CanError::NonFinite)
         );
     }
+
+    assert_eq!(
+        bus.set_current_off_delay(
+            controller,
+            MotorCurrent::new(Current::from_amps(2.0)),
+            vescpkg_rs::VescSeconds::from_seconds(-0.1),
+        ),
+        Err(CanError::NegativeDelay)
+    );
+    assert_eq!(
+        bus.set_current_relative_off_delay(
+            controller,
+            CurrentRelative::new(SignedRatio::from_ratio_const(0.25)),
+            vescpkg_rs::VescSeconds::from_seconds(-0.1),
+        ),
+        Err(CanError::NegativeDelay)
+    );
 }

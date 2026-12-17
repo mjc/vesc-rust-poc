@@ -163,7 +163,15 @@ impl fmt::Display for PackageError {
     }
 }
 
-impl std::error::Error for PackageError {}
+impl std::error::Error for PackageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Wire(error) => Some(error),
+            Self::InvalidPackage(_) | Self::InvalidField(_) => None,
+        }
+    }
+}
 
 impl From<io::Error> for PackageError {
     fn from(error: io::Error) -> Self {

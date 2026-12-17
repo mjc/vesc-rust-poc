@@ -16,10 +16,50 @@ const PARKING_TIMEOUT: TickDuration = TickDuration::from_ticks(10_000);
 const MAX_HANDTEST_RUNDOWN: TickDuration = TickDuration::from_ticks(10_000);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RundownMode {
-    Handtest,
-    RideMoving,
-    RideParking,
+enum TravelDirection {
+    Forward,
+    Reverse,
+}
+
+impl TravelDirection {
+    const fn wrong_for(self, speed: Speed) -> bool {
+        match self {
+            Self::Forward => speed.as_meters_per_second() < 0.0,
+            Self::Reverse => speed.as_meters_per_second() > 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MovingOutput {
+    None,
+    Brake,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ParkingOutput {
+    None,
+    Brake,
+    Park,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RundownState {
+    Handtest {
+        started: SystemInstant,
+        direction: TravelDirection,
+        output: MovingOutput,
+    },
+    RideMoving {
+        direction: TravelDirection,
+        last_motion: SystemInstant,
+        output: MovingOutput,
+    },
+    RideParking {
+        direction: TravelDirection,
+        last_motion: SystemInstant,
+        output: ParkingOutput,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,15 +91,27 @@ impl AuthorizedBrake {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rundown {
-    started: SystemInstant,
     pub(super) refreshed: SystemInstant,
-    forward: bool,
-    last_motion: SystemInstant,
-    mode: RundownMode,
-    pub(super) output: RundownOutput,
+    state: RundownState,
 }
 
 impl Rundown {
+    pub(super) const fn output(self) -> RundownOutput {
+        match self.state {
+            RundownState::Handtest { output, .. } | RundownState::RideMoving { output, .. } => {
+                match output {
+                    MovingOutput::None => RundownOutput::None,
+                    MovingOutput::Brake => RundownOutput::Brake,
+                }
+            }
+            RundownState::RideParking { output, .. } => match output {
+                ParkingOutput::None => RundownOutput::None,
+                ParkingOutput::Brake => RundownOutput::Brake,
+                ParkingOutput::Park => RundownOutput::Park,
+            },
+        }
+    }
+
     pub(super) fn authorize(
         self,
         reading: &Reading,
@@ -70,8 +122,8 @@ impl Rundown {
         if time.wrapping_duration_since(frame.acquired) > TickDuration::from_ticks(15) {
             return Err(Stop::Timing);
         }
-        if self.mode == RundownMode::Handtest
-            && frame.acquired.wrapping_duration_since(self.started) >= MAX_HANDTEST_RUNDOWN
+        if let RundownState::Handtest { started, .. } = self.state
+            && frame.acquired.wrapping_duration_since(started) >= MAX_HANDTEST_RUNDOWN
         {
             return Err(Stop::Contact);
         }
@@ -85,12 +137,17 @@ impl Rundown {
         if frame.pads != Pads::Released || !speed.as_meters_per_second().is_finite() {
             return Err(Stop::Contact);
         }
-        let wrong_direction =
-            (speed > Speed::ZERO && !self.forward) || (speed < Speed::ZERO && self.forward);
+        let (direction, wrong_direction) = match self.state {
+            RundownState::Handtest { direction, .. }
+            | RundownState::RideMoving { direction, .. }
+            | RundownState::RideParking { direction, .. } => {
+                (direction, direction.wrong_for(speed))
+            }
+        };
         let heel_speed = settings.board().heel_lift_speed();
-        let invalid_speed = match self.mode {
-            RundownMode::Handtest => speed.abs() < heel_speed || wrong_direction,
-            RundownMode::RideMoving | RundownMode::RideParking => {
+        let invalid_speed = match self.state {
+            RundownState::Handtest { .. } => speed.abs() < heel_speed || wrong_direction,
+            RundownState::RideMoving { .. } | RundownState::RideParking { .. } => {
                 speed.abs() >= heel_speed && wrong_direction
             }
         };
@@ -105,7 +162,7 @@ impl Rundown {
             Protection::Blocked(reason) => return Err(Stop::Limit(reason)),
             Protection::Unloaded => return Err(Stop::Limit(RollingLimit::Unloaded)),
         };
-        let available = if self.forward {
+        let available = if direction == TravelDirection::Forward {
             -bounds.low_current()
         } else {
             bounds.high_current()
@@ -143,29 +200,41 @@ impl Session {
             self.timing.stop = timing::Cause::Late;
             return self.lifecycle_stop(Stop::Timing, motor);
         }
-        let brake = Rundown {
-            started: reading.frame.acquired,
-            refreshed: time,
-            forward: reading.wheel_speed() > Speed::ZERO,
-            last_motion: self.last_motion.unwrap_or(reading.frame.acquired),
-            mode: match mode {
-                ArmedMode::Handtest => RundownMode::Handtest,
-                ArmedMode::Ride if reading.erpm.abs() < PARKING_ERPM => RundownMode::RideParking,
-                ArmedMode::Ride => RundownMode::RideMoving,
-            },
-            output: RundownOutput::None,
-        };
-        let brake = if mode == ArmedMode::Ride && reading.erpm.abs() > MOVING_ERPM {
-            Rundown {
-                last_motion: reading.frame.acquired,
-                ..brake
-            }
+        let direction = if reading.wheel_speed() > Speed::ZERO {
+            TravelDirection::Forward
         } else {
-            brake
+            TravelDirection::Reverse
         };
-        self.last_motion = Some(brake.last_motion);
-        self.trace
-            .begin_rundown(IdleStage::Stopped(Stop::Contact).code());
+        let last_motion = if reading.erpm.abs() > MOVING_ERPM {
+            reading.frame.acquired
+        } else {
+            self.last_motion.unwrap_or(reading.frame.acquired)
+        };
+        let state = match mode {
+            ArmedMode::Handtest => RundownState::Handtest {
+                started: reading.frame.acquired,
+                direction,
+                output: MovingOutput::None,
+            },
+            ArmedMode::Ride if reading.erpm.abs() < PARKING_ERPM => RundownState::RideParking {
+                direction,
+                last_motion,
+                output: ParkingOutput::None,
+            },
+            ArmedMode::Ride => RundownState::RideMoving {
+                direction,
+                last_motion,
+                output: MovingOutput::None,
+            },
+        };
+        let brake = Rundown {
+            refreshed: time,
+            state,
+        };
+        if mode == ArmedMode::Ride {
+            self.last_motion = Some(last_motion);
+        }
+        self.trace.begin_rundown(keel_protocol::StopReason::Contact);
         // A BMS update that raced the solve has not been evaluated yet.
         if self.bms_brake_inhibited || self.bms_sample.is_some() {
             return self.brake_limit_veto(RollingLimit::Bms, mode, motor);
@@ -211,27 +280,57 @@ impl Session {
         motor: &impl Output,
     ) {
         let erpm = reading.erpm.abs();
+        let direction = match brake.state {
+            RundownState::Handtest { direction, .. }
+            | RundownState::RideMoving { direction, .. }
+            | RundownState::RideParking { direction, .. } => direction,
+        };
+        let last_motion = match brake.state {
+            RundownState::Handtest { .. } => None,
+            RundownState::RideMoving { last_motion, .. }
+            | RundownState::RideParking { last_motion, .. } => Some(if erpm > MOVING_ERPM {
+                reading.frame.acquired
+            } else {
+                last_motion
+            }),
+        };
+        let state = match brake.state {
+            RundownState::Handtest { started, .. } => RundownState::Handtest {
+                started,
+                direction,
+                output: MovingOutput::Brake,
+            },
+            RundownState::RideMoving { .. } if erpm < PARKING_ERPM => RundownState::RideParking {
+                direction,
+                last_motion: last_motion.unwrap_or(reading.frame.acquired),
+                output: ParkingOutput::Brake,
+            },
+            RundownState::RideMoving { .. } => RundownState::RideMoving {
+                direction,
+                last_motion: last_motion.unwrap_or(reading.frame.acquired),
+                output: MovingOutput::Brake,
+            },
+            RundownState::RideParking { .. } => RundownState::RideParking {
+                direction,
+                last_motion: last_motion.unwrap_or(reading.frame.acquired),
+                output: ParkingOutput::Brake,
+            },
+        };
+        if let Some(last_motion) = last_motion {
+            self.last_motion = Some(last_motion);
+        }
         let mut refreshed = Rundown {
             refreshed: time,
-            ..brake
+            state,
         };
-        if refreshed.mode != RundownMode::Handtest && erpm > MOVING_ERPM {
-            refreshed.last_motion = reading.frame.acquired;
-        }
-        self.last_motion = Some(refreshed.last_motion);
-        if refreshed.mode == RundownMode::RideMoving && erpm < PARKING_ERPM {
-            refreshed.mode = RundownMode::RideParking;
-        }
-        if refreshed.mode != RundownMode::Handtest
-            && reading
-                .frame
-                .acquired
-                .wrapping_duration_since(refreshed.last_motion)
-                > PARKING_TIMEOUT
+        if let Some(last_motion) = last_motion
+            && reading.frame.acquired.wrapping_duration_since(last_motion) > PARKING_TIMEOUT
         {
             return self.finish_rundown(mode, motor);
         }
-        if refreshed.mode == RundownMode::RideParking && erpm < PARKING_RELEASE_ERPM {
+        if let RundownState::RideParking { .. } = refreshed.state
+            && erpm < PARKING_RELEASE_ERPM
+        {
             if motor.park_zero_duty(AuthorizedParkingDuty).is_err() {
                 motor.release();
                 return self.reset_active_state(ControlState::ArmedIdle {
@@ -239,7 +338,18 @@ impl Session {
                     stage: IdleStage::OutputFailed,
                 });
             }
-            refreshed.output = RundownOutput::Park;
+            if let RundownState::RideParking {
+                direction,
+                last_motion,
+                ..
+            } = refreshed.state
+            {
+                refreshed.state = RundownState::RideParking {
+                    direction,
+                    last_motion,
+                    output: ParkingOutput::Park,
+                };
+            }
             self.control = ControlState::Braking {
                 mode,
                 brake: refreshed,
@@ -269,14 +379,10 @@ impl Session {
 
     fn brake_limit_veto(&mut self, limit: RollingLimit, mode: ArmedMode, motor: &impl Output) {
         self.last_limit = Some(limit);
-        if matches!(
-            self.control,
-            ControlState::Driving { .. } | ControlState::Braking { .. }
-        ) {
+        if self.control.has_live_output() {
             motor.release();
         }
-        self.trace
-            .freeze(Some(IdleStage::Stopped(Stop::Contact).code()));
+        self.trace.freeze(Some(keel_protocol::StopReason::Contact));
         self.reset_active_state(ControlState::ArmedIdle {
             mode,
             stage: IdleStage::Stopped(Stop::Contact),
@@ -291,10 +397,34 @@ impl Session {
         motor: &impl Output,
     ) {
         if motor.brake(authorized).is_ok() {
-            let brake = Rundown {
-                output: RundownOutput::Brake,
-                ..brake
+            let state = match brake.state {
+                RundownState::Handtest {
+                    started, direction, ..
+                } => RundownState::Handtest {
+                    started,
+                    direction,
+                    output: MovingOutput::Brake,
+                },
+                RundownState::RideMoving {
+                    direction,
+                    last_motion,
+                    ..
+                } => RundownState::RideMoving {
+                    direction,
+                    last_motion,
+                    output: MovingOutput::Brake,
+                },
+                RundownState::RideParking {
+                    direction,
+                    last_motion,
+                    ..
+                } => RundownState::RideParking {
+                    direction,
+                    last_motion,
+                    output: ParkingOutput::Brake,
+                },
             };
+            let brake = Rundown { state, ..brake };
             self.control = ControlState::Braking { mode, brake };
         } else {
             motor.release();

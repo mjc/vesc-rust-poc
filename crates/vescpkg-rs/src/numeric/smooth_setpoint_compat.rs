@@ -79,7 +79,18 @@ struct FilterAlpha(f32);
 impl FilterAlpha {
     #[cfg_attr(target_arch = "arm", inline(never))]
     fn from_time_constant(time_constant: VescSeconds, frequency: SampleRate) -> Self {
-        let omega = (1.0 / (time_constant.as_seconds() * frequency.as_hertz())).min(0.5);
+        if !time_constant.is_finite()
+            || !time_constant.is_positive()
+            || !frequency.is_finite()
+            || !frequency.is_positive()
+        {
+            return Self(0.0);
+        }
+        let product = time_constant * frequency;
+        if !product.is_finite() || product <= 0.0 {
+            return Self(0.0);
+        }
+        let omega = (1.0 / product).min(0.5);
         Self(omega - 0.5 * omega * omega)
     }
 
@@ -168,6 +179,21 @@ impl SetpointPhase {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SetpointMotion {
+    Tracking { filtered_target: Angle, step: Angle },
+    WindDown,
+}
+
+impl Default for SetpointMotion {
+    fn default() -> Self {
+        Self::Tracking {
+            filtered_target: Angle::ZERO,
+            step: Angle::ZERO,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 /// Fixed-state, second-order filtered and directionally rate-limited angle setpoint.
 pub struct SmoothSetpoint {
@@ -179,9 +205,7 @@ pub struct SmoothSetpoint {
     on_speed_alpha: FilterAlpha,
     off_speed_alpha: FilterAlpha,
     winddown_alpha: FilterAlpha,
-    is_winddown: bool,
-    filtered_target: Angle,
-    step: Angle,
+    motion: SetpointMotion,
     value: Angle,
 }
 
@@ -208,9 +232,7 @@ impl SmoothSetpoint {
 
     /// Clear live filter motion while retaining the current configuration.
     pub fn reset(&mut self) {
-        self.is_winddown = false;
-        self.filtered_target = Angle::ZERO;
-        self.step = Angle::ZERO;
+        self.motion = SetpointMotion::default();
         self.value = Angle::ZERO;
     }
 
@@ -222,33 +244,35 @@ impl SmoothSetpoint {
         multiplier: SmoothSetpointMultiplier,
         elapsed: VescSeconds,
     ) {
-        if self.is_winddown {
-            self.is_winddown = false;
-            self.filtered_target = self.value;
-            self.step = Angle::ZERO;
-        }
+        let (mut filtered_target, mut step) = match self.motion {
+            SetpointMotion::Tracking {
+                filtered_target,
+                step,
+            } => (filtered_target, step),
+            SetpointMotion::WindDown => (self.value, Angle::ZERO),
+        };
 
         let target_factor = self.target_alpha.factor(multiplier);
-        self.filtered_target =
-            self.filtered_target + (target - self.filtered_target) * target_factor;
-        let delta = (self.filtered_target - self.value) * target_factor;
-        if delta.abs() > self.step.abs() || !same_source_sign(delta, self.step) {
+        filtered_target = filtered_target + (target - filtered_target) * target_factor;
+        let delta = (filtered_target - self.value) * target_factor;
+        if delta.abs() > step.abs() || !same_source_sign(delta, step) {
             let alpha = if same_source_sign(self.value, delta) {
                 self.on_speed_alpha
             } else {
                 self.off_speed_alpha
             };
-            self.step = self.step + (delta - self.step) * alpha.factor(multiplier);
+            step = step + (delta - step) * alpha.factor(multiplier);
         } else {
-            self.step = delta;
+            step = delta;
         }
+        self.motion = SetpointMotion::Tracking {
+            filtered_target,
+            step,
+        };
 
         let speed_limit = self.speed_limit(direction, target);
-        let limited_step = self
-            .step
-            .abs()
-            .min(speed_limit * elapsed * multiplier.factor());
-        self.value += limited_step * self.step.signum();
+        let limited_step = step.abs().min(speed_limit * elapsed * multiplier.factor());
+        self.value += limited_step * step.signum();
     }
 
     fn speed_limit(&self, direction: SmoothSetpointDirection, target: Angle) -> AngularVelocity {
@@ -267,7 +291,7 @@ impl SmoothSetpoint {
 
     /// Exponentially decay the current value toward zero.
     pub fn wind_down(&mut self) {
-        self.is_winddown = true;
+        self.motion = SetpointMotion::WindDown;
         self.value *= self.winddown_alpha.retained();
     }
 
@@ -357,11 +381,17 @@ mod tests {
         );
 
         assert_angle_close(setpoint.value(), 0.000_112_55);
-        assert_angle_close(setpoint.filtered_target, 0.213_527);
+        let SetpointMotion::Tracking {
+            filtered_target, ..
+        } = setpoint.motion
+        else {
+            panic!("expected tracking");
+        };
+        assert_angle_close(filtered_target, 0.213_527);
     }
 
     #[test]
-    fn time_constant_alpha_uses_refloat_half_omega_cap() {
+    fn time_constant_alpha_uses_refloat_half_omega_cap_and_rejects_invalid() {
         let alpha = FilterAlpha::from_time_constant(
             VescSeconds::from_seconds(0.000_1),
             SampleRate::from_hertz(500.0),
@@ -369,6 +399,25 @@ mod tests {
 
         assert!((alpha.0 - 0.375).abs() < f32::EPSILON);
         assert!((alpha.scaled(2.146).0 - 0.804_75).abs() < f32::EPSILON);
+
+        for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                FilterAlpha::from_time_constant(
+                    VescSeconds::from_seconds(invalid),
+                    SampleRate::from_hertz(500.0),
+                )
+                .0,
+                0.0
+            );
+            assert_eq!(
+                FilterAlpha::from_time_constant(
+                    VescSeconds::from_seconds(0.1),
+                    SampleRate::from_hertz(invalid),
+                )
+                .0,
+                0.0
+            );
+        }
     }
 
     #[test]
@@ -412,8 +461,10 @@ mod tests {
     #[test]
     fn speed_limit_caps_a_large_internal_step() {
         let mut setpoint = configured();
-        setpoint.filtered_target = Angle::from_degrees(100.0);
-        setpoint.step = Angle::from_degrees(100.0);
+        setpoint.motion = SetpointMotion::Tracking {
+            filtered_target: Angle::from_degrees(100.0),
+            step: Angle::from_degrees(100.0),
+        };
 
         setpoint.update(
             Angle::from_degrees(100.0),
@@ -444,11 +495,26 @@ mod tests {
             elapsed,
         );
 
-        assert!(boosted_filter.filtered_target > normal_filter.filtered_target);
+        let (
+            SetpointMotion::Tracking {
+                filtered_target: boosted_target,
+                ..
+            },
+            SetpointMotion::Tracking {
+                filtered_target: normal_target,
+                ..
+            },
+        ) = (boosted_filter.motion, normal_filter.motion)
+        else {
+            panic!("expected tracking");
+        };
+        assert!(boosted_target > normal_target);
 
         let mut normal_limit = configured();
-        normal_limit.filtered_target = Angle::from_degrees(100.0);
-        normal_limit.step = Angle::from_degrees(100.0);
+        normal_limit.motion = SetpointMotion::Tracking {
+            filtered_target: Angle::from_degrees(100.0),
+            step: Angle::from_degrees(100.0),
+        };
         let mut boosted_limit = normal_limit;
         normal_limit.update(
             Angle::from_degrees(100.0),
@@ -478,7 +544,7 @@ mod tests {
         setpoint.wind_down();
 
         assert_angle_close(setpoint.value(), 10.0 * 0.990_05 * 0.990_05);
-        assert!(setpoint.is_winddown);
+        assert_eq!(setpoint.motion, SetpointMotion::WindDown);
     }
 
     #[test]
@@ -496,8 +562,10 @@ mod tests {
     fn first_update_after_winddown_restarts_from_the_decayed_value() {
         let mut setpoint = configured();
         setpoint.value = Angle::from_degrees(10.0);
-        setpoint.filtered_target = Angle::from_degrees(-20.0);
-        setpoint.step = Angle::from_degrees(-5.0);
+        setpoint.motion = SetpointMotion::Tracking {
+            filtered_target: Angle::from_degrees(-20.0),
+            step: Angle::from_degrees(-5.0),
+        };
         setpoint.wind_down();
         let decayed = setpoint.value;
 
@@ -509,9 +577,13 @@ mod tests {
         );
 
         assert_eq!(setpoint.value, decayed);
-        assert_eq!(setpoint.filtered_target, decayed);
-        assert_eq!(setpoint.step, Angle::ZERO);
-        assert!(!setpoint.is_winddown);
+        assert_eq!(
+            setpoint.motion,
+            SetpointMotion::Tracking {
+                filtered_target: decayed,
+                step: Angle::ZERO,
+            }
+        );
     }
 
     #[test]
@@ -524,16 +596,12 @@ mod tests {
             setpoint.off_speed_down,
         );
         setpoint.value = Angle::from_degrees(3.0);
-        setpoint.filtered_target = Angle::from_degrees(4.0);
-        setpoint.step = Angle::from_degrees(0.5);
-        setpoint.is_winddown = true;
+        setpoint.motion = SetpointMotion::WindDown;
 
         setpoint.reset();
 
         assert_eq!(setpoint.value, Angle::ZERO);
-        assert_eq!(setpoint.filtered_target, Angle::ZERO);
-        assert_eq!(setpoint.step, Angle::ZERO);
-        assert!(!setpoint.is_winddown);
+        assert_eq!(setpoint.motion, SetpointMotion::default());
         assert_eq!(
             configured_speeds,
             (
@@ -549,14 +617,16 @@ mod tests {
     fn configure_does_not_reset_live_motion() {
         let mut setpoint = configured();
         setpoint.value = Angle::from_degrees(3.0);
-        setpoint.filtered_target = Angle::from_degrees(4.0);
-        setpoint.step = Angle::from_degrees(0.5);
+        let motion = SetpointMotion::Tracking {
+            filtered_target: Angle::from_degrees(4.0),
+            step: Angle::from_degrees(0.5),
+        };
+        setpoint.motion = motion;
 
         setpoint.configure(cutoff_config(), SampleRate::from_hertz(250.0));
 
         assert_eq!(setpoint.value, Angle::from_degrees(3.0));
-        assert_eq!(setpoint.filtered_target, Angle::from_degrees(4.0));
-        assert_eq!(setpoint.step, Angle::from_degrees(0.5));
+        assert_eq!(setpoint.motion, motion);
     }
 
     #[test]

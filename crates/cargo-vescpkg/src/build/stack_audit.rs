@@ -183,8 +183,11 @@ fn saved_register_bytes(registers: &str) -> usize {
                 .and_then(|(first, last)| {
                     let (first_class, first) = numbered_register(first)?;
                     let (last_class, last) = numbered_register(last)?;
-                    (first_class == last_class && first <= last)
-                        .then(|| (last - first + 1) * register_width(first_class))
+                    (first_class == last_class && first <= last).then(|| {
+                        last.saturating_sub(first)
+                            .saturating_add(1)
+                            .saturating_mul(register_width(first_class))
+                    })
                 })
                 .or_else(|| numbered_register(register).map(|(class, _)| register_width(class)))
                 .unwrap_or(std::mem::size_of::<u32>())
@@ -851,7 +854,7 @@ fn solve_function_stack_cfg_from(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut depth_in = vec![None; count];
+    let mut depth_in: Vec<Option<usize>> = vec![None; count];
     let mut it_active_depth: Vec<Option<usize>> = vec![None; count];
     let mut it_interior = vec![false; count];
     let mut relax_counts = vec![0usize; count];
@@ -882,13 +885,14 @@ fn solve_function_stack_cfg_from(
                         &mut else_depth
                     };
                     if let Some(cur_depth) = *active {
-                        let after_push = cur_depth + instructions[cur].push_bytes;
+                        let after_push = cur_depth.saturating_add(instructions[cur].push_bytes);
                         max_stack = max_stack.max(after_push);
                         it_active_depth[cur] = Some(
                             it_active_depth[cur].map_or(cur_depth, |prev| prev.max(cur_depth)),
                         );
-                        let pop =
-                            instructions[cur].pop_bytes + instructions[cur].predicated_pop_bytes;
+                        let pop = instructions[cur]
+                            .pop_bytes
+                            .saturating_add(instructions[cur].predicated_pop_bytes);
                         let after_pop = after_push.saturating_sub(pop);
                         if let Some(BranchEdge::Intra(Some(target_idx))) = &edges[cur] {
                             relax_cfg_depth(
@@ -948,7 +952,7 @@ fn solve_function_stack_cfg_from(
                 continue;
             }
 
-            let after_push = entry_depth + instructions[idx].push_bytes;
+            let after_push = entry_depth.saturating_add(instructions[idx].push_bytes);
             max_stack = max_stack.max(after_push);
             let depth_out = after_push.saturating_sub(instructions[idx].pop_bytes);
 
@@ -1009,7 +1013,7 @@ fn solve_function_stack_cfg_from(
         let Some(entry_depth) = effective_in else {
             continue;
         };
-        let live_stack_bytes = entry_depth + instructions[idx].push_bytes;
+        let live_stack_bytes = entry_depth.saturating_add(instructions[idx].push_bytes);
         stack_bytes = stack_bytes.max(live_stack_bytes);
         if let Some(BranchEdge::External {
             entry_address,
@@ -1247,19 +1251,24 @@ impl StackAuditCache {
                 }
                 if !state.indices.contains_key(&target) {
                     strongconnect(target, functions, cache, state)?;
-                    let target_low = state.lowlink[&target];
-                    let v_low = state.lowlink.get_mut(&v).expect("visited node lowlink");
-                    *v_low = (*v_low).min(target_low);
-                } else if state.on_stack.contains(&target) {
-                    let target_idx = state.indices[&target];
-                    let v_low = state.lowlink.get_mut(&v).expect("visited node lowlink");
+                    if let Some(&target_low) = state.lowlink.get(&target)
+                        && let Some(v_low) = state.lowlink.get_mut(&v)
+                    {
+                        *v_low = (*v_low).min(target_low);
+                    }
+                } else if state.on_stack.contains(&target)
+                    && let Some(&target_idx) = state.indices.get(&target)
+                    && let Some(v_low) = state.lowlink.get_mut(&v)
+                {
                     *v_low = (*v_low).min(target_idx);
                 }
             }
 
             state.summaries.insert(v, (local_stack, resolved_edges));
 
-            if state.lowlink[&v] == state.indices[&v] {
+            if state.indices.contains_key(&v)
+                && state.lowlink.get(&v).copied() == state.indices.get(&v).copied()
+            {
                 let mut scc_members = Vec::new();
                 while let Some(member) = state.stack.pop() {
                     state.on_stack.remove(&member);
@@ -1272,7 +1281,9 @@ impl StackAuditCache {
                     scc_members.iter().copied().collect();
                 let mut scc_max = 0usize;
                 for &member in &scc_members {
-                    let (member_stack, edges) = &state.summaries[&member];
+                    let Some((member_stack, edges)) = state.summaries.get(&member) else {
+                        continue;
+                    };
                     scc_max = scc_max.max(*member_stack);
                     for &(edge_live, target) in edges {
                         if scc_set.contains(&target) {
@@ -1286,7 +1297,7 @@ impl StackAuditCache {
                             }
                         } else {
                             let target_stack = cache.memo.get(&target).copied().unwrap_or(0);
-                            scc_max = scc_max.max(edge_live + target_stack);
+                            scc_max = scc_max.max(edge_live.saturating_add(target_stack));
                         }
                     }
                 }

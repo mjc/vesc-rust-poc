@@ -480,7 +480,7 @@ fn encode_package_fields<'a>(
     compression: PackageCompression,
 ) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    append_string(&mut data, PACKAGE_MAGIC);
+    append_string(&mut data, PACKAGE_MAGIC)?;
     fields
         .into_iter()
         .try_for_each(|field| field.append_to(&mut data))?;
@@ -493,7 +493,7 @@ impl PackageField<'_> {
             Self::Text { key, value } => append_len_prefixed_field(buf, key, value.as_bytes()),
             Self::Bytes { key, value } => append_len_prefixed_field(buf, key, value),
             Self::Bool { key, value } => {
-                append_string(buf, key);
+                append_string(buf, key)?;
                 append_i32_be(buf, 1);
                 buf.push(u8::from(value));
                 Ok(())
@@ -507,7 +507,7 @@ fn append_len_prefixed_field(buf: &mut Vec<u8>, key: &str, value: &[u8]) -> io::
         return Ok(());
     }
 
-    append_string(buf, key);
+    append_string(buf, key)?;
     let len = i32::try_from(value.len()).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -519,9 +519,16 @@ fn append_len_prefixed_field(buf: &mut Vec<u8>, key: &str, value: &[u8]) -> io::
     Ok(())
 }
 
-fn append_string(buf: &mut Vec<u8>, value: &str) {
+fn append_string(buf: &mut Vec<u8>, value: &str) -> io::Result<()> {
+    if value.as_bytes().contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NUL-terminated package string field cannot contain interior NUL bytes",
+        ));
+    }
     buf.extend_from_slice(value.as_bytes());
     buf.push(0);
+    Ok(())
 }
 
 fn append_i32_be(buf: &mut Vec<u8>, value: i32) {
@@ -617,7 +624,7 @@ fn pack_lisp_imports_with_options(
     } else {
         code_str
     };
-    let mut packed = lisp_code_prefix(code_for_prefix);
+    let mut packed = lisp_code_prefix(code_for_prefix)?;
     append_i16_be(&mut packed, count);
 
     let mut offset = packed
@@ -635,7 +642,7 @@ fn pack_lisp_imports_with_options(
     }
 
     for (import, offset) in imports.iter().zip(offsets) {
-        append_string(&mut packed, &import.tag);
+        append_string(&mut packed, &import.tag)?;
         append_i32_be(
             &mut packed,
             i32::try_from(offset).map_err(|_| lisp_import_offset_overflow())?,
@@ -711,16 +718,18 @@ pub(crate) fn compact_lisp_source(source: &str) -> String {
         if pending_newline {
             compacted.push('\n');
             pending_newline = false;
-        } else if pending_space && !matches!(ch, ')' | '}') {
+        } else if pending_space && ch != ')' && ch != '}' {
             compacted.push(' ');
         }
         pending_space = false;
 
         // LispBM character literals (`\#c` or `\#\n`, see tokpar.c:253-289) may
         // embed `;`, `"`, or whitespace verbatim without altering parser state.
-        if ch == '\\' && chars.peek() == Some(&'#') {
+        if ch == '\\'
+            && let Some(hash) = chars.next_if_eq(&'#')
+        {
             compacted.push(ch);
-            compacted.push(chars.next().expect("peeked '#'"));
+            compacted.push(hash);
             if let Some(literal) = chars.next() {
                 compacted.push(literal);
                 if literal == '\\'
@@ -741,18 +750,26 @@ pub(crate) fn compact_lisp_source(source: &str) -> String {
     compacted
 }
 
-fn lisp_code_prefix(code_str: &str) -> Vec<u8> {
+fn lisp_code_prefix(code_str: &str) -> io::Result<Vec<u8>> {
     let mut packed = Vec::with_capacity(2 + code_str.len() + 1);
     append_i16_be(&mut packed, 0);
-    append_null_terminated_bytes(&mut packed, code_str.as_bytes());
-    packed
+    append_null_terminated_bytes(&mut packed, code_str.as_bytes())?;
+    Ok(packed)
 }
 
-fn append_null_terminated_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+fn append_null_terminated_bytes(buf: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
+    let body = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    if body.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NUL-terminated Lisp payload cannot contain interior NUL bytes",
+        ));
+    }
     buf.extend_from_slice(bytes);
     if !bytes.ends_with(&[0]) {
         buf.push(0);
     }
+    Ok(())
 }
 
 #[cfg(any(feature = "cli", test))]

@@ -51,7 +51,7 @@ pub struct Session {
     pub(crate) late_timing_faults: u8,
     pub(crate) eeprom_persist: vescpkg_rs::DeferredPersistence<(settings::KeelSettings, u32)>,
     pub(crate) observed_hz: u32,
-    pub(crate) active_fault_code: u8,
+    pub(crate) active_fault_code: vescpkg_rs::FirmwareFaultWireCode,
     pub(crate) fault_events: u32,
     pub(crate) plot_enabled: bool,
     pub(crate) lcm_name: [u8; 20],
@@ -164,6 +164,7 @@ impl Session {
         self.control.mode().is_some()
     }
 
+    #[cfg(test)]
     pub(crate) const fn is_driving(&self) -> bool {
         self.control.command().is_some()
     }
@@ -217,12 +218,12 @@ impl Session {
     pub(crate) fn record_worker_metrics(
         &mut self,
         observed_hz: u32,
-        active_fault: u8,
+        active_fault: vescpkg_rs::FirmwareFaultWireCode,
         fault_events: u32,
     ) {
         self.observed_hz = observed_hz;
         self.active_fault_code = self.reading().map_or(active_fault, |reading| {
-            reading.firmware_fault.active_and_wire_code().1.wire_code()
+            reading.firmware_fault.active_and_wire_code().1
         });
         self.fault_events = fault_events;
     }
@@ -318,7 +319,7 @@ impl Session {
             late_timing_faults: 0,
             eeprom_persist: vescpkg_rs::DeferredPersistence::default(),
             observed_hz: 0,
-            active_fault_code: 0,
+            active_fault_code: vescpkg_rs::FirmwareFaultWireCode::from_wire_code(0),
             fault_events: 0,
             plot_enabled: false,
             lcm_name: [0; 20],
@@ -359,10 +360,7 @@ impl Session {
 
     pub(crate) fn lifecycle_stop(&mut self, reason: Stop, motor: &impl Output) {
         if let Stop::Limit(limit) = reason
-            && matches!(
-                self.control,
-                ControlState::Driving { .. } | ControlState::Braking { .. }
-            )
+            && self.control.has_live_output()
         {
             self.last_limit = Some(limit);
         }
@@ -376,8 +374,12 @@ impl Session {
             }
         };
         self.trace.freeze(Some(match reason {
-            Stop::Limit(limit) => crate::trace::limit_code(limit),
-            _ => stage.code(),
+            Stop::Limit(limit) => crate::trace::limit_reason(limit),
+            Stop::Timing => keel_protocol::StopReason::Timing,
+            Stop::Sensor => keel_protocol::StopReason::Sensor,
+            Stop::Contact => keel_protocol::StopReason::Contact,
+            Stop::Attitude => keel_protocol::StopReason::Attitude,
+            Stop::Speed => keel_protocol::StopReason::Speed,
         }));
         self.reset_active_state(ControlState::ArmedIdle { mode, stage });
     }
@@ -386,13 +388,11 @@ impl Session {
         self.trace.close_rundown();
         self.generation = self.generation.wrapping_add(1);
         self.control = next;
-        if matches!(
-            next,
-            ControlState::ArmedIdle {
-                stage: IdleStage::Waiting,
-                ..
-            }
-        ) {
+        if let ControlState::ArmedIdle {
+            stage: IdleStage::Waiting,
+            ..
+        } = next
+        {
             self.last_limit = None;
         }
         self.last_motion = None;
@@ -410,9 +410,11 @@ impl Session {
         match self.control {
             ControlState::Driving { .. } | ControlState::Braking { .. } => {
                 motor.release();
-                self.trace.freeze(Some(0));
+                self.trace.freeze(Some(keel_protocol::StopReason::None));
             }
-            ControlState::ArmedIdle { .. } => self.trace.freeze(Some(0)),
+            ControlState::ArmedIdle { .. } => {
+                self.trace.freeze(Some(keel_protocol::StopReason::None));
+            }
             ControlState::Disarmed { .. } => {}
         }
         self.reset_active_state(ControlState::default());
@@ -479,7 +481,7 @@ impl Session {
             ControlState::Braking { brake, .. } => Some(CommandSnapshot {
                 time: brake.refreshed,
                 issued: Current::ZERO,
-                pitch_target: brake.output.trace_target(),
+                pitch_target: brake.output().trace_target(),
             }),
             ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. } => None,
         }
@@ -501,16 +503,9 @@ impl Session {
         let previous = snapshot.map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
         let target = snapshot.map_or(trace::TraceTarget::Absent, |cmd| cmd.pitch_target);
-        if matches!(
-            self.control,
-            ControlState::Driving {
-                mode: ArmedMode::Ride,
-                ..
-            } | ControlState::Braking {
-                mode: ArmedMode::Ride,
-                ..
-            }
-        ) && reading.erpm.abs() > crate::braking::MOVING_ERPM
+        if self.control.has_live_output()
+            && self.control.mode() == Some(ArmedMode::Ride)
+            && reading.erpm.abs() > crate::braking::MOVING_ERPM
         {
             self.last_motion = Some(reading.frame.acquired);
         }
@@ -530,7 +525,7 @@ impl Session {
             self.lifecycle_stop(reason, motor);
         }
         if recording {
-            self.trace.record_with_reference(reading, previous, target);
+            self.trace.record_with_reference(&reading, previous, target);
         }
         if let Some(sem) = &self.imu_signal {
             sem.signal();

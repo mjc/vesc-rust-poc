@@ -10,10 +10,10 @@ use vescpkg_client::{
 };
 
 use crate::cli::Command;
-use crate::commands::execute_command;
+use crate::commands::{KeelCliError, execute_command};
 use crate::protocol::{
-    DecodeError, KeelExchange, decode_config, decode_config_persistence, decode_diagnostics,
-    decode_status, decode_timing,
+    ConfigOpcode, KeelExchange, ProtocolDecodeError, TransportError, decode_config,
+    decode_config_persistence, decode_diagnostics, decode_status, decode_timing,
 };
 use crate::trace::{decode_trace_summary_reply, validate_resume_ack};
 
@@ -46,11 +46,14 @@ impl SessionTransport {
     ///
     /// # Errors
     ///
-    /// Returns a human-readable error if device flags conflict or opening the
+    /// Returns [`TransportError`] if device flags conflict or opening the
     /// session fails.
-    pub fn open(device: &DeviceArgs) -> Result<Self, String> {
-        let target = device.clone().try_into_target()?;
-        let session = open_vesc_session(&target).map_err(|error| error.to_string())?;
+    pub fn open(device: &DeviceArgs) -> Result<Self, TransportError> {
+        let target = device
+            .clone()
+            .try_into_target()
+            .map_err(TransportError::InvalidTarget)?;
+        let session = open_vesc_session(&target)?;
         Ok(Self::new(session))
     }
 
@@ -70,37 +73,38 @@ impl SessionTransport {
     ///
     /// # Errors
     ///
-    /// Returns a human-readable error if closing the BLE or serial session fails.
-    pub fn disconnect(self) -> Result<(), String> {
-        self.session.disconnect().map_err(|error| error.to_string())
+    /// Returns [`TransportError`] if closing the BLE or serial session fails.
+    pub fn disconnect(self) -> Result<(), TransportError> {
+        self.session.disconnect().map_err(TransportError::from)
     }
 
-    fn exchange_raw(&mut self, request: &[u8]) -> Result<Vec<u8>, AppDataExchangeError<String>> {
-        let parsed = Request::parse(request).map_err(|error| {
-            AppDataExchangeError::Rejected(format!("invalid Keel request: {error:?}"))
-        })?;
+    fn exchange_raw(&mut self, request: &[u8]) -> Result<Vec<u8>, TransportError> {
+        let parsed = Request::parse(request)?;
         self.session
             .app_data_exchange_with(request, self.timeout, |frame| {
                 classify_reply(&parsed, frame)
+            })
+            .map_err(|error| match error {
+                AppDataExchangeError::Client(client) => TransportError::Client(client),
+                AppDataExchangeError::Rejected(decode) => TransportError::ReplyRejected(decode),
             })
     }
 }
 
 impl KeelExchange for SessionTransport {
-    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
+    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, TransportError> {
         self.exchange_raw(request)
-            .map_err(|error| error.to_string())
     }
 
-    fn exchange_optional(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    fn exchange_optional(&mut self, request: &[u8]) -> Result<Option<Vec<u8>>, TransportError> {
         match self.exchange_raw(request) {
             Ok(reply) => Ok(Some(reply)),
-            Err(AppDataExchangeError::Client(error))
+            Err(TransportError::Client(error))
                 if error.step() == VescClientFailure::ReplyTimeout =>
             {
                 Ok(None)
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error),
         }
     }
 }
@@ -111,25 +115,27 @@ impl KeelExchange for SessionTransport {
 ///
 /// # Errors
 ///
-/// Returns an error if executing the command or disconnecting the session fails.
+/// Returns [`KeelCliError`] if executing the command or disconnecting the session fails.
 pub fn execute_on_session(
     command: &Command,
     mut transport: SessionTransport,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> Result<(), String> {
+) -> Result<(), KeelCliError> {
     let outcome = execute_command(command, &mut transport, stdout, stderr);
     let disconnect = transport.disconnect();
     match (outcome, disconnect) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(disconnect_error)) => {
-            Err(format!("{error} (disconnect failed: {disconnect_error})"))
-        }
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), Err(error)) => Err(KeelCliError::Transport(error)),
+        (Err(command), Err(disconnect)) => Err(KeelCliError::DisconnectAfterFailure {
+            command: Box::new(command),
+            disconnect,
+        }),
     }
 }
 
-fn classify_reply(expected: &Request<'_>, frame: &[u8]) -> AppDataReply<Vec<u8>, String> {
+fn classify_reply(expected: &Request, frame: &[u8]) -> AppDataReply<Vec<u8>, ProtocolDecodeError> {
     if !frame.starts_with(KEEL_V2_PREFIX) {
         return AppDataReply::Ignore;
     }
@@ -142,9 +148,9 @@ fn classify_reply(expected: &Request<'_>, frame: &[u8]) -> AppDataReply<Vec<u8>,
                 if reply.offset == 0 {
                     Ok(())
                 } else {
-                    Err(DecodeError::new(
-                        "invalid Keel trace summary offset (expected 0)",
-                    ))
+                    Err(ProtocolDecodeError::TraceSummaryOffsetMismatch {
+                        actual: reply.offset,
+                    })
                 }
             })
         }
@@ -153,22 +159,22 @@ fn classify_reply(expected: &Request<'_>, frame: &[u8]) -> AppDataReply<Vec<u8>,
                 if reply.id == *id && reply.offset == *offset {
                     Ok(())
                 } else {
-                    Err(DecodeError::new("stale or out-of-order Keel trace page"))
+                    Err(ProtocolDecodeError::TracePageMismatch)
                 }
             }),
         Request::Trace(TraceRequest::Resume { id }) => validate_resume_ack(frame, *id),
         Request::Trace(TraceRequest::Targets { id, offset }) => TraceTargetsReply::decode(frame)
             .filter(|reply| reply.id == *id && reply.offset == *offset)
             .map(|_| ())
-            .ok_or_else(|| DecodeError::new("stale or unsupported Keel trace target page")),
-        Request::ConfigRead => decode_config(frame, 10).map(|_| ()),
-        Request::ConfigWrite { .. } => decode_config(frame, 11).map(|_| ()),
+            .ok_or(ProtocolDecodeError::TraceTargetsMismatch),
+        Request::ConfigRead => decode_config(frame, ConfigOpcode::Read).map(|_| ()),
+        Request::ConfigWrite { .. } => decode_config(frame, ConfigOpcode::Write).map(|_| ()),
         Request::Diagnostics => decode_diagnostics(frame).map(|_| ()),
         Request::Persistence => decode_config_persistence(frame).map(|_| ()),
     };
 
     match check {
         Ok(()) => AppDataReply::Match(frame.to_vec()),
-        Err(error) => AppDataReply::Reject(error.to_string()),
+        Err(error) => AppDataReply::Reject(error),
     }
 }

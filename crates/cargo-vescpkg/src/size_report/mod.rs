@@ -351,8 +351,13 @@ pub enum VescpkgInput {
     None,
     /// Inspect the archive if it exists on disk; ignore if absent.
     Optional(PathBuf),
-    /// Require the archive to exist on disk and fail if missing.
-    Required(PathBuf),
+    /// Require the archive to exist on disk and fail if missing, with an optional comparison archive.
+    Required {
+        /// Path to the `.vescpkg` archive to inspect.
+        path: PathBuf,
+        /// Optional path to an upstream `.vescpkg` archive for side-by-side comparison.
+        compare_path: Option<PathBuf>,
+    },
 }
 
 /// Inputs for building a [`SizeReport`] from on-disk artifacts.
@@ -364,10 +369,8 @@ pub struct SizeReportRequest {
     pub elf_path: Option<PathBuf>,
     /// Path to the flattened `src/package_lib.bin`, if available.
     pub flat_bin_path: Option<PathBuf>,
-    /// `.vescpkg` archive resolution policy for this report.
+    /// `.vescpkg` archive resolution policy (and optional comparison archive) for this report.
     pub vescpkg: VescpkgInput,
-    /// Optional path to an upstream `.vescpkg` archive for side-by-side comparison.
-    pub compare_vescpkg_path: Option<PathBuf>,
     /// Maximum number of top symbols to include.
     pub top_symbols_limit: usize,
     /// Compression strategy used when measuring `qCompress` QML upload sizes.
@@ -546,34 +549,27 @@ pub fn generate_size_report(request: &SizeReportRequest) -> Result<SizeReport, S
         }
         _ => None,
     };
-    let package = match &request.vescpkg {
-        VescpkgInput::None => None,
+    let (package, compare) = match &request.vescpkg {
+        VescpkgInput::None => (None, None),
         VescpkgInput::Optional(path) => {
-            if path.is_file() {
+            let pkg = if path.is_file() {
                 Some(inspect_vescpkg_path(path, request.compression)?)
             } else {
                 None
-            }
+            };
+            (pkg, None)
         }
-        VescpkgInput::Required(path) => {
-            if path.is_file() {
-                Some(inspect_vescpkg_path(path, request.compression)?)
-            } else {
+        VescpkgInput::Required { path, compare_path } => {
+            if !path.is_file() {
                 return Err(format!("package archive `{}` not found", path.display()));
             }
+            let pkg = inspect_vescpkg_path(path, request.compression)?;
+            let cmp = match compare_path {
+                Some(cmp_path) => Some(inspect_vescpkg_path(cmp_path, request.compression)?),
+                None => None,
+            };
+            (Some(pkg), cmp)
         }
-    };
-    let compare = match request.compare_vescpkg_path.as_ref() {
-        Some(path) => {
-            if package.is_none() {
-                return Err(
-                    "`--compare` requires a current `.vescpkg` archive (pass `--vescpkg <PATH>` or `--build`)"
-                        .to_owned(),
-                );
-            }
-            Some(inspect_vescpkg_path(path, request.compression)?)
-        }
-        None => None,
     };
 
     Ok(build_size_report_from_parts(SizeReportParts {

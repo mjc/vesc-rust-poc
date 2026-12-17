@@ -43,6 +43,8 @@ pub enum LoopbackError {
         /// Maximum supported payload length.
         max: usize,
     },
+    /// The frame contained bytes after the declared payload.
+    TrailingBytes,
 }
 
 #[cfg(any(test, feature = "fmt"))]
@@ -67,6 +69,7 @@ impl fmt::Display for LoopbackError {
             Self::PayloadTooLong { len, max } => {
                 write!(f, "payload too long: {len} bytes (max {max})")
             }
+            Self::TrailingBytes => f.write_str("trailing bytes after loopback payload"),
         }
     }
 }
@@ -219,6 +222,9 @@ fn decode_wire_parts(bytes: &[u8]) -> Result<(WireVersion, WireCommand, &[u8]), 
     let payload = reader
         .read_slice(payload_len)
         .map_err(|_| LoopbackError::FrameTooShort)?;
+    if !reader.is_empty() {
+        return Err(LoopbackError::TrailingBytes);
+    }
     Ok((actual, command, payload))
 }
 
@@ -250,6 +256,9 @@ fn write_wire_header(
     // This one-byte length belongs only to our inner loopback protocol, whose
     // public packet constructors cap payloads at 16 bytes. Reject an invalid
     // internal call instead of silently changing a wider transport length.
+    if payload_len > MAX_LOOPBACK_PAYLOAD_BYTES {
+        return false;
+    }
     let Ok(payload_len) = u8::try_from(payload_len) else {
         return false;
     };
@@ -337,6 +346,15 @@ mod tests {
         assert_eq!(decoded.frame().version(), BLE_LOOPBACK_PROTOCOL_VERSION);
         assert_eq!(decoded.frame().command(), WireCommand::Ping);
         assert_eq!(decoded.frame().payload(), &[]);
+    }
+
+    #[test]
+    fn rejects_trailing_bytes_after_declared_payload() {
+        let frame = [1, u8::from(WireCommand::Ping), 0, 0xff];
+        assert_eq!(
+            LoopbackPacket::decode(&frame),
+            Err(LoopbackError::TrailingBytes)
+        );
     }
 
     #[test]
