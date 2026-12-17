@@ -301,6 +301,22 @@ fn shared_ble_runtime() -> Result<&'static Runtime, VescClientError> {
         })
 }
 
+pub(crate) fn disconnect_ble(
+    runtime: &Handle,
+    timeout: Duration,
+    disconnect: impl Future<Output = btleplug::Result<()>>,
+) -> Result<(), VescClientError> {
+    runtime
+        .block_on(async { time::timeout(timeout, disconnect).await })
+        .map_err(|_| {
+            VescClientError::new(
+                VescClientFailure::Disconnect,
+                "timed out disconnecting BLE peripheral",
+            )
+        })?
+        .map_err(|error| VescClientError::new(VescClientFailure::Disconnect, error.to_string()))
+}
+
 /// Reusable connection to one VESC over BLE or USB serial.
 #[derive(Debug)]
 pub struct VescSession {
@@ -443,20 +459,7 @@ impl VescSession {
                 ..
             } => {
                 drop(notification_task);
-                runtime
-                    .block_on(time::timeout(
-                        BLE_DISCONNECT_TIMEOUT,
-                        peripheral.disconnect(),
-                    ))
-                    .map_err(|_| {
-                        VescClientError::new(
-                            VescClientFailure::Disconnect,
-                            "timed out disconnecting BLE peripheral",
-                        )
-                    })?
-                    .map_err(|error| {
-                        VescClientError::new(VescClientFailure::Disconnect, error.to_string())
-                    })
+                disconnect_ble(&runtime, BLE_DISCONNECT_TIMEOUT, peripheral.disconnect())
             }
             SessionLink::Serial(mut serial) => {
                 serial.shutdown();

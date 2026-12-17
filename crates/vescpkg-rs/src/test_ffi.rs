@@ -411,6 +411,7 @@ static LBM_EVAL_PAUSED: AtomicBool = AtomicBool::new(false);
 static LBM_STRING: &CStr = c"vesc";
 const LBM_BYTE_ARRAY: u32 = 0x03;
 static CLOCK_TICKS: AtomicU32 = AtomicU32::new(0);
+static NEXT_SPEED_DELAY_US: AtomicU32 = AtomicU32::new(0);
 static TIMER_TICKS: AtomicU32 = AtomicU32::new(0);
 static CLOCK_REMAINDER_US: AtomicU32 = AtomicU32::new(0);
 static REGISTERED_APP_DATA: AtomicUsize = AtomicUsize::new(0);
@@ -724,6 +725,7 @@ fn reset_storage_and_sync() {
     NVM_FAILURE.store(false, Ordering::Relaxed);
     NVM_SUPPORTED.store(true, Ordering::Relaxed);
     CLOCK_TICKS.store(0, Ordering::Relaxed);
+    NEXT_SPEED_DELAY_US.store(0, Ordering::Relaxed);
     TIMER_TICKS.store(0, Ordering::Relaxed);
     CLOCK_REMAINDER_US.store(0, Ordering::Relaxed);
     reset_registrations();
@@ -2325,7 +2327,15 @@ pub unsafe fn mc_get_rpm() -> f32 {
     load(&ELECTRICAL_SPEED)
 }
 
+pub(crate) fn delay_next_speed_read(micros: u32) {
+    NEXT_SPEED_DELAY_US.store(micros, Ordering::Relaxed);
+}
+
 pub unsafe fn mc_get_speed() -> f32 {
+    let delay = NEXT_SPEED_DELAY_US.swap(0, Ordering::Relaxed);
+    if delay != 0 {
+        advance_us(u64::from(delay));
+    }
     load(&VEHICLE_SPEED)
 }
 

@@ -7,7 +7,7 @@ use crate::{
     Angle, Current, Ratio, Rpm, SignedRatio, Speed, SystemInstant, Temperature, TickDuration,
     VescSeconds, Voltage, config_store, sample_handoff::SampleHandoff, settings, timing, trace,
 };
-use keel_core::lifecycle::{Decision, Frame, Protection, Stop};
+use keel_core::lifecycle::{BrakeMargin, Decision, Frame, Protection, RollingLimit, Stop};
 use vescpkg_rs::MotorCurrent;
 #[cfg(test)]
 use vescpkg_rs::PackageStartError;
@@ -20,6 +20,7 @@ pub(crate) struct Reading {
     pub(crate) volts: Voltage,
     pub(crate) erpm: Rpm,
     pub(crate) margin: Ratio,
+    pub(crate) brake_margin: BrakeMargin,
     pub(crate) duty: SignedRatio,
     pub(crate) motor_temp: Temperature,
     pub(crate) fet_temp: Temperature,
@@ -53,7 +54,11 @@ pub struct Session {
     pub(crate) active_fault_code: u8,
     pub(crate) fault_events: u32,
     pub(crate) plot_enabled: bool,
+    pub(crate) lcm_name: [u8; 20],
     pub(crate) bms_sample: Option<vescpkg_rs::BmsSample>,
+    pub(crate) bms_brake_inhibited: bool,
+    pub(crate) last_limit: Option<RollingLimit>,
+    pub(crate) last_motion: Option<SystemInstant>,
     pub(crate) imu_signal: Option<vescpkg_rs::FallibleArc<vescpkg_rs::FirmwareSemaphore>>,
 }
 
@@ -77,6 +82,7 @@ pub(crate) struct Diagnostics {
     pub(crate) equilibrium: Current,
     pub(crate) attitude: Current,
     pub(crate) pushback: Angle,
+    pub(crate) pitch_target: Option<Angle>,
     pub(crate) margin: Ratio,
     pub(crate) duty: SignedRatio,
     pub(crate) motor_temp: Temperature,
@@ -84,8 +90,20 @@ pub(crate) struct Diagnostics {
     pub(crate) grade: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CommandSnapshot {
+    pub(crate) time: SystemInstant,
+    pub(crate) issued: Current,
+    pub(crate) pitch_target: trace::TraceTarget,
+}
+
 pub(crate) trait Output {
     fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed>;
+    fn brake(&self, current: crate::braking::AuthorizedBrake) -> Result<(), OutputFailed>;
+    fn park_zero_duty(
+        &self,
+        duty: crate::braking::AuthorizedParkingDuty,
+    ) -> Result<(), OutputFailed>;
     fn release(&self);
 }
 
@@ -93,6 +111,20 @@ impl Output for vescpkg_rs::FirmwareMotorOutput {
     fn apply(&self, current: AuthorizedCurrent) -> Result<(), OutputFailed> {
         self.set_current(MotorCurrent::new(current.current()))
             .map_err(|_| OutputFailed)?;
+        self.reset_timeout();
+        Ok(())
+    }
+    fn brake(&self, current: crate::braking::AuthorizedBrake) -> Result<(), OutputFailed> {
+        self.set_brake_current(current.current())
+            .map_err(|_| OutputFailed)?;
+        self.reset_timeout();
+        Ok(())
+    }
+    fn park_zero_duty(
+        &self,
+        _duty: crate::braking::AuthorizedParkingDuty,
+    ) -> Result<(), OutputFailed> {
+        self.set_duty_cycle(vescpkg_rs::DutyCycle::new(vescpkg_rs::SignedRatio::ZERO));
         self.reset_timeout();
         Ok(())
     }
@@ -149,7 +181,9 @@ impl Session {
         next: settings::KeelSettings,
     ) -> Result<(), settings::ConfigApplyError> {
         match &mut self.control {
-            ControlState::Driving { .. } => return Err(settings::ConfigApplyError::Driving),
+            ControlState::Driving { .. } | ControlState::Braking { .. } => {
+                return Err(settings::ConfigApplyError::Driving);
+            }
             ControlState::Disarmed { challenge } => *challenge = None,
             ControlState::ArmedIdle { .. } => {}
         }
@@ -225,11 +259,12 @@ impl Session {
         reading: Reading,
         now: SystemInstant,
         motor: &impl Output,
+        snapshot: Option<CommandSnapshot>,
     ) {
         if self.generation != reading.config_generation {
             return;
         }
-        self.publish_at(reading, now, motor);
+        self.publish_at_with_snapshot(reading, now, motor, snapshot);
     }
 
     pub(crate) fn install_imu_signal(
@@ -286,7 +321,11 @@ impl Session {
             active_fault_code: 0,
             fault_events: 0,
             plot_enabled: false,
+            lcm_name: [0; 20],
             bms_sample: None,
+            bms_brake_inhibited: false,
+            last_limit: None,
+            last_motion: None,
             imu_signal: None,
         })
     }
@@ -319,37 +358,57 @@ impl Session {
     }
 
     pub(crate) fn lifecycle_stop(&mut self, reason: Stop, motor: &impl Output) {
+        if let Stop::Limit(limit) = reason
+            && matches!(
+                self.control,
+                ControlState::Driving { .. } | ControlState::Braking { .. }
+            )
+        {
+            self.last_limit = Some(limit);
+        }
         let stage = IdleStage::Stopped(reason);
         let mode = match self.control {
             ControlState::Disarmed { .. } => return,
-            ControlState::ArmedIdle { mode, .. } => {
-                self.trace.freeze(Some(stage.code()));
-                mode
-            }
-            ControlState::Driving { mode, .. } => {
+            ControlState::ArmedIdle { mode, .. } => mode,
+            ControlState::Driving { mode, .. } | ControlState::Braking { mode, .. } => {
                 motor.release();
-                self.trace.freeze(Some(stage.code()));
                 mode
             }
         };
+        self.trace.freeze(Some(match reason {
+            Stop::Limit(limit) => crate::trace::limit_code(limit),
+            _ => stage.code(),
+        }));
         self.reset_active_state(ControlState::ArmedIdle { mode, stage });
     }
 
-    fn reset_active_state(&mut self, next: ControlState) {
+    pub(super) fn reset_active_state(&mut self, next: ControlState) {
+        self.trace.close_rundown();
         self.generation = self.generation.wrapping_add(1);
         self.control = next;
+        if matches!(
+            next,
+            ControlState::ArmedIdle {
+                stage: IdleStage::Waiting,
+                ..
+            }
+        ) {
+            self.last_limit = None;
+        }
+        self.last_motion = None;
         self.transient_timing_faults = 0;
         self.late_timing_faults = 0;
         self.diagnostics.equilibrium = Current::ZERO;
         self.diagnostics.attitude = Current::ZERO;
         self.diagnostics.pushback = Angle::ZERO;
+        self.diagnostics.pitch_target = None;
         self.diagnostics.grade = 0.;
         self.diagnostics.margin = Ratio::ZERO;
     }
 
     pub(crate) fn stop(&mut self, motor: &impl Output) {
         match self.control {
-            ControlState::Driving { .. } => {
+            ControlState::Driving { .. } | ControlState::Braking { .. } => {
                 motor.release();
                 self.trace.freeze(Some(0));
             }
@@ -360,17 +419,28 @@ impl Session {
     }
 
     pub(crate) fn watchdog_at(&mut self, time: SystemInstant, motor: &impl Output) {
+        let reading = self.reading();
         let (limit, command) = match self.control {
             ControlState::Disarmed { .. } => return,
+            // Boot starts in Waiting. The worker and panel can poll before
+            // the first IMU publication, which itself runs this check.
+            ControlState::ArmedIdle {
+                stage: IdleStage::Waiting,
+                ..
+            } if reading.is_none() => return,
             ControlState::ArmedIdle { .. } => (TickDuration::from_ticks(30), None),
-            ControlState::Driving { command, .. } => (TickDuration::from_ticks(100), Some(command)),
+            ControlState::Driving { command, .. } => {
+                (TickDuration::from_ticks(100), Some(command.time))
+            }
+            ControlState::Braking { brake, .. } => {
+                (TickDuration::from_ticks(30), Some(brake.refreshed))
+            }
         };
-        self.timing.stop = if self
-            .reading()
-            .is_none_or(|reading| time.wrapping_duration_since(reading.frame.acquired) > limit)
+        self.timing.stop = if reading
+            .is_none_or(|sample| time.wrapping_duration_since(sample.frame.acquired) > limit)
         {
             timing::Cause::Acquisition
-        } else if command.is_some_and(|cmd| time.wrapping_duration_since(cmd.time) > limit) {
+        } else if command.is_some_and(|cmd| time.wrapping_duration_since(cmd) > limit) {
             timing::Cause::Command
         } else {
             return;
@@ -383,11 +453,44 @@ impl Session {
         self.publish_at(reading, time, motor);
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_at(
         &mut self,
         reading: Reading,
         time: SystemInstant,
         motor: &impl Output,
+    ) {
+        self.publish_at_with_snapshot(reading, time, motor, self.command_snapshot());
+    }
+
+    pub(crate) fn command_snapshot(&self) -> Option<CommandSnapshot> {
+        match self.control {
+            ControlState::Driving { mode, command } => Some(CommandSnapshot {
+                time: command.time,
+                issued: command.issued,
+                pitch_target: if mode == ArmedMode::Ride {
+                    self.diagnostics
+                        .pitch_target
+                        .map_or(trace::TraceTarget::Absent, trace::TraceTarget::Pitch)
+                } else {
+                    trace::TraceTarget::Absent
+                },
+            }),
+            ControlState::Braking { brake, .. } => Some(CommandSnapshot {
+                time: brake.refreshed,
+                issued: Current::ZERO,
+                pitch_target: brake.output.trace_target(),
+            }),
+            ControlState::Disarmed { .. } | ControlState::ArmedIdle { .. } => None,
+        }
+    }
+
+    pub(crate) fn publish_at_with_snapshot(
+        &mut self,
+        reading: Reading,
+        time: SystemInstant,
+        motor: &impl Output,
+        snapshot: Option<CommandSnapshot>,
     ) {
         if reading.config_generation != self.generation {
             return;
@@ -395,8 +498,22 @@ impl Session {
         // Capture the command in force at acquisition. Release takes priority
         // over writing the terminal sample, including a one-zone contact loss.
         let recording = !self.trace.frozen();
-        let previous = self.control.command().map(|cmd| (cmd.time, cmd.issued));
+        let previous = snapshot.map(|cmd| (cmd.time, cmd.issued));
         self.watchdog_at(time, motor);
+        let target = snapshot.map_or(trace::TraceTarget::Absent, |cmd| cmd.pitch_target);
+        if matches!(
+            self.control,
+            ControlState::Driving {
+                mode: ArmedMode::Ride,
+                ..
+            } | ControlState::Braking {
+                mode: ArmedMode::Ride,
+                ..
+            }
+        ) && reading.erpm.abs() > crate::braking::MOVING_ERPM
+        {
+            self.last_motion = Some(reading.frame.acquired);
+        }
         if let Some(last) = self.reading() {
             self.timing.acquire(last.frame.acquired, &reading.frame);
         }
@@ -405,12 +522,15 @@ impl Session {
             ControlState::Disarmed { .. } => None,
             ControlState::ArmedIdle { .. } => reading.reject(Motion::Idle),
             ControlState::Driving { .. } => reading.reject(Motion::Driving),
+            ControlState::Braking { brake, .. } => reading
+                .reject(Motion::Idle)
+                .or_else(|| brake.authorize(&reading, &self.settings, time).err()),
         };
         if let Some(reason) = rejection {
             self.lifecycle_stop(reason, motor);
         }
         if recording {
-            self.trace.record(reading, previous);
+            self.trace.record_with_reference(reading, previous, target);
         }
         if let Some(sem) = &self.imu_signal {
             sem.signal();
@@ -449,15 +569,30 @@ impl Session {
         };
         match self.classify_completion(&active, age, job.frame.protection) {
             Completion::Current => {
+                let clean = self.late_timing_faults == 0 && self.transient_timing_faults == 0;
                 self.late_timing_faults = 0;
                 self.diagnostics = diagnostics;
-                self.apply_decision(&active, result, time, motor);
+                if clean
+                    && active.motion == Motion::Driving
+                    && result == Decision::Stopped(Stop::Contact)
+                {
+                    self.start_rundown(active.mode, time, motor);
+                } else {
+                    self.apply_decision(&active, result, time, motor);
+                }
             }
             Completion::TransientlyLateUnloaded => {
                 self.diagnostics = diagnostics;
                 self.apply_decision(&active, result, time, motor);
             }
-            Completion::TransientlyLateHold => {}
+            // A late proposal may be held back, but a decision that revokes
+            // output must still release the previous command.
+            Completion::TransientlyLateHold => match result {
+                Decision::Request(_) => {}
+                Decision::Waiting | Decision::Ready | Decision::Settling | Decision::Stopped(_) => {
+                    self.apply_decision(&active, result, time, motor);
+                }
+            },
             Completion::Superseded => {
                 self.timing.stop = timing::Cause::Superseded;
                 self.lifecycle_stop(Stop::Timing, motor);
@@ -489,7 +624,9 @@ impl Session {
             self.late_timing_faults = self.late_timing_faults.saturating_add(1);
             match protection {
                 Protection::Unloaded => Completion::TransientlyLateUnloaded,
-                Protection::Available(_) | Protection::Blocked => Completion::TransientlyLateHold,
+                Protection::Available(_) | Protection::Blocked(_) => {
+                    Completion::TransientlyLateHold
+                }
             }
         } else {
             Completion::Late
@@ -518,6 +655,7 @@ impl Session {
             Decision::Request(current) => {
                 if active.motion == Motion::Idle && self.trace.frozen() {
                     self.trace.reset();
+                    self.last_limit = None;
                 }
                 let current = match active.authorize(current) {
                     Ok(current) => current,

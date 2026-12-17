@@ -170,7 +170,8 @@ fn hard_stops_revoke_output_and_invalidate_in_flight_decisions() {
                 s.packet(b"KEEL\x02\x03", t, &rig.motor).unwrap();
             }
             2 => {
-                rig.input.protection = Protection::Blocked;
+                rig.input.protection =
+                    Protection::Blocked(keel_core::lifecycle::RollingLimit::Invalid);
                 rig.run(1, Pads::Both);
             }
             3 => {
@@ -285,6 +286,7 @@ fn ride_tolerates_single_transient_timing_glitch_and_stops_on_sustained_loss() {
         volts: Voltage::from_volts(59.),
         erpm: Rpm::ZERO,
         margin: Ratio::FULL,
+        brake_margin: brake_margin_for(Ratio::FULL),
         duty: SignedRatio::ZERO,
         motor_temp: Temperature::from_degrees_celsius(25.),
         fet_temp: Temperature::from_degrees_celsius(25.),
@@ -433,6 +435,7 @@ fn publish_and_take_step(rig: &mut Rig, protection: Protection) -> (Job, SystemI
             volts: Voltage::from_volts(59.),
             erpm: Rpm::ZERO,
             margin: Ratio::FULL,
+            brake_margin: brake_margin_for(Ratio::FULL),
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
             fet_temp: Temperature::from_degrees_celsius(25.),
@@ -445,6 +448,80 @@ fn publish_and_take_step(rig: &mut Rig, protection: Protection) -> (Job, SystemI
     );
     let job = rig.worker.take(&mut rig.session, time, &rig.motor).unwrap();
     (job, time)
+}
+
+#[test]
+fn late_contact_stop_releases_output_before_the_next_sample() {
+    for mode in [ArmedMode::Handtest, ArmedMode::Ride] {
+        let mut rig = Rig::default();
+        match mode {
+            ArmedMode::Handtest => rig.arm(),
+            ArmedMode::Ride => rig.arm_ride(),
+        }
+        rig.run(60, Pads::Released);
+        rig.run(90, Pads::Both);
+        rig.input.sample.speed = Speed::from_meters_per_second(3.);
+        rig.run(125, Pads::Released);
+        assert!(rig.session.is_driving());
+        assert!(rig.session.control.issued().abs() > Current::ZERO);
+        let calls = rig.motor.calls.get();
+        let protection = rig.input.protection;
+        let (job, now) = publish_and_take_step(&mut rig, protection);
+        let decision = rig.worker.solve(&job, now);
+        assert_eq!(decision, Decision::Stopped(Stop::Contact));
+        rig.session.finish(
+            &job,
+            decision,
+            now.wrapping_add(TickDuration::from_ticks(16)),
+            VescSeconds::from_seconds(0.0016),
+            Diagnostics::default(),
+            &rig.motor,
+        );
+        assert_eq!(rig.motor.releases.get(), 1, "{mode:?}");
+        assert_eq!(
+            rig.session.control.stage(),
+            IdleStage::Stopped(Stop::Contact).code()
+        );
+        rig.run(160, Pads::Both);
+        assert!(!rig.session.is_driving());
+        assert_eq!(rig.motor.calls.get(), calls);
+        assert_eq!(rig.motor.releases.get(), 1);
+        assert_eq!(rig.motor.brakes.get(), 0);
+        rig.input.sample.speed = Speed::ZERO;
+        rig.run(60, Pads::Released);
+        rig.run(90, Pads::Both);
+        assert!(rig.session.is_driving());
+    }
+}
+
+#[test]
+fn late_contact_stop_while_rolling_waits_for_both_zones_to_clear() {
+    for direction in [-1., 1.] {
+        let mut rig = Rig::engaged();
+        rig.input.sample.speed = Speed::from_meters_per_second(direction * 0.35);
+        rig.run(420, Pads::One);
+        assert!(rig.session.is_driving());
+        rig.run(125, Pads::Released);
+        assert!(rig.session.is_driving());
+        let calls = rig.motor.calls.get();
+        let protection = rig.input.protection;
+        let (job, now) = publish_and_take_step(&mut rig, protection);
+        let decision = rig.worker.solve(&job, now);
+        assert_eq!(decision, Decision::Stopped(Stop::Contact));
+        rig.session.finish(
+            &job,
+            decision,
+            now.wrapping_add(TickDuration::from_ticks(16)),
+            VescSeconds::from_seconds(0.0016),
+            Diagnostics::default(),
+            &rig.motor,
+        );
+        assert_eq!(rig.motor.releases.get(), 1);
+        assert!(!rig.session.is_driving());
+        rig.run(12, Pads::One);
+        assert_eq!(rig.motor.calls.get(), calls);
+        assert_eq!(rig.motor.releases.get(), 1);
+    }
 }
 
 #[test]

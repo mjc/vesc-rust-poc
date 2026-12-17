@@ -19,6 +19,8 @@ use keel_sim::{
 };
 use vescpkg_rs_units as vesc_units;
 
+mod effort;
+
 use super::{DT, KT};
 
 #[derive(Clone, Copy, Debug)]
@@ -128,9 +130,23 @@ impl SimConfig {
 enum Finish {
     HeelLift,
     Cruise,
+    ContactAt(f64),
 }
 
 const POUND: f64 = 0.453_592_37;
+
+pub(super) fn electrical_telemetry(rotor_rate: f64, iq: f64, resistance_ohm: f64) -> (f64, f64) {
+    let motor_torque = KT * iq;
+    let watts = motor_torque * rotor_rate + 1.5 * resistance_ohm * iq * iq;
+    let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
+    let estimated_duty = (KT * rotor_rate + 0.06 * iq) / volts;
+    let duty = if estimated_duty.is_finite() {
+        estimated_duty.clamp(-1.0, 1.0)
+    } else {
+        estimated_duty
+    };
+    (duty, volts)
+}
 const SUPPLY: RawSupply = RawSupply {
     discharge: vesc_units::Current::from_amps(22.),
     charge: vesc_units::Current::from_amps(6.),
@@ -646,6 +662,147 @@ fn climb_into_duty_pushback_retains_equilibrium_and_lifts_nose() {
     }
 }
 
+#[test]
+fn loaded_climb_keeps_ride_current_at_the_configured_duty_ceiling() {
+    for sign in [-1., 1.] {
+        let config = SimConfig::default_for(Road::Climb.plant(sign), 0.23, 0.22);
+        let mut at_ceiling = false;
+        let result = run_configured::<2, 3>(
+            Trial::Ride,
+            &mut Controller::Keel,
+            sign,
+            Road::Climb,
+            config,
+            |t| default_goal(Road::Climb, sign, t),
+            |row| {
+                at_ceiling |= row.duty >= 0.23 && row.request.abs() > 1.0 && row.iq.abs() > 1.0;
+            },
+        );
+        assert_eq!(result, Ok(Finish::Cruise), "sign={sign}");
+        assert!(
+            at_ceiling,
+            "Ride current stopped at the duty ceiling, sign={sign}"
+        );
+    }
+}
+
+#[test]
+fn both_pads_clear_while_moving_stops_after_the_shared_250ms_contact_hold() {
+    let config = SimConfig::default_for(Road::Flat.plant(1.0), 0.95, 0.80);
+    for mut controller in [
+        Controller::Keel,
+        Controller::TrailFeel(TrailFeel::default()),
+    ] {
+        let result = run_configured_with_pads::<0, 3>(
+            Trial::Ride,
+            &mut controller,
+            Road::Flat,
+            config,
+            |t| default_goal(Road::Flat, 1.0, t),
+            |tick, t, _| {
+                if tick < 80 {
+                    Pads::Released
+                } else if t < 2.0 {
+                    Pads::Both
+                } else {
+                    Pads::Released
+                }
+            },
+            |_| {},
+        );
+        let Ok(Finish::ContactAt(stopped_at)) = result else {
+            panic!("moving two-pad dismount did not stop on contact: {result:?}");
+        };
+        assert!(
+            (stopped_at - 2.25).abs() <= 0.002,
+            "stop time {stopped_at}s"
+        );
+    }
+}
+
+#[test]
+fn loaded_riding_keeps_driving_through_short_pad_dropout_in_both_directions() {
+    for sign in [-1.0, 1.0] {
+        let plant = Road::Climb.plant_for(sign, 177. * POUND);
+        let config = SimConfig::default_for(plant, LIMITS.max_abs_duty, 0.80);
+        let mut saw_one_pad = false;
+        let mut saw_both_off = false;
+        let mut drove_during_dropout = false;
+        let result = run_configured_with_pads::<2, 3>(
+            Trial::Ride,
+            &mut Controller::Keel,
+            Road::Climb,
+            config,
+            |t| default_goal(Road::Climb, sign, t),
+            |tick, t, _| {
+                if tick < 100 || (2.0..2.15).contains(&t) {
+                    Pads::Released
+                } else if (1.5..1.9).contains(&t) {
+                    Pads::One
+                } else {
+                    Pads::Both
+                }
+            },
+            |row| {
+                saw_one_pad |= row.pads == Pads::One;
+                let time = f64::from(row.tick) * DT;
+                saw_both_off |= row.pads == Pads::Released && time >= 2.0;
+                drove_during_dropout |= row.pads == Pads::Released
+                    && (2.05..2.15).contains(&time)
+                    && row.request.abs() > 1.0
+                    && row.iq.abs() > 1.0;
+            },
+        );
+        assert_eq!(result, Ok(Finish::Cruise), "sign={sign}");
+        assert!(saw_one_pad, "one-pad riding was not exercised, sign={sign}");
+        assert!(
+            saw_both_off,
+            "short both-pad dropout was not exercised, sign={sign}"
+        );
+        assert!(
+            drove_during_dropout,
+            "drive did not continue through dropout, sign={sign}"
+        );
+    }
+}
+
+#[test]
+fn loaded_both_pad_loss_stops_on_contact_in_both_directions() {
+    for sign in [-1.0, 1.0] {
+        let road = Road::Climb;
+        let config = SimConfig::default_for(
+            road.plant_for(sign, 177. * POUND),
+            LIMITS.max_abs_duty,
+            0.80,
+        );
+        let result = run_configured_with_pads::<2, 3>(
+            Trial::Ride,
+            &mut Controller::Keel,
+            road,
+            config,
+            |t| default_goal(road, sign, t),
+            |tick, t, _| {
+                if tick < 80 {
+                    Pads::Released
+                } else if t < 2.0 {
+                    Pads::Both
+                } else {
+                    Pads::Released
+                }
+            },
+            |_| {},
+        );
+        let Ok(Finish::ContactAt(stopped_at)) = result else {
+            panic!("loaded both-pad loss did not stop on contact: sign={sign} {result:?}");
+        };
+        assert!(
+            (stopped_at - 2.25).abs() <= 0.01,
+            "sign={sign} stop={stopped_at}s"
+        );
+    }
+}
+
+#[derive(Clone)]
 struct Row {
     tick: u32,
     state: PlantState,
@@ -656,11 +813,18 @@ struct Row {
     atr: f64,
     torque_tilt: f64,
     ankle: f64,
+    holding: f64,
     integral: f64,
     #[cfg(test)]
     margin: f32,
     #[cfg(test)]
+    duty: f32,
+    #[cfg(test)]
     pushback_deg: f64,
+}
+
+pub(super) fn effort_report(binary: Option<&str>) {
+    effort::effort_report(binary);
 }
 
 enum Controller {
@@ -668,6 +832,7 @@ enum Controller {
     WithoutVertical,
     Integral,
     Refloat(Oracle),
+    RefloatLevel(super::Refloat),
     TrailFeel(TrailFeel),
 }
 
@@ -699,7 +864,7 @@ pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
         Some("--integral") => Controller::Integral,
         Some("--trail-feel") => Controller::TrailFeel(TrailFeel::new(TrailPreset::Trail)),
         Some("--trail-feel-default") => Controller::TrailFeel(TrailFeel::new(TrailPreset::Default)),
-        Some(binary) => Controller::Refloat(Oracle::new(binary)),
+        Some(binary) => Controller::Refloat(Oracle::new(binary, false)),
     };
     println!(
         "time_s,distance_m,speed_mps,pitch_deg,rider_deg,request_a,delivered_a,vertical_mps2,pads,atr_deg,torque_tilt_deg,ankle_nm,integral_a"
@@ -735,7 +900,7 @@ pub(super) fn report(rider: &str, road: &str, source: Option<&str>) {
 // Delayed body feedback and a slow speed correction. At constant acceleration
 // a the wheel needs torque M_eff*a*r. The lean also has to balance that torque
 // through the ankle. The controller has no access to this rider policy.
-fn ankle(trial: Trial, p: Plant, body: PlantState, goal: f64) -> f64 {
+fn ankle(trial: Trial, p: Plant, body: PlantState, goal: f64) -> (f64, f64) {
     // The axle moves backward relative to a rider leaning into a launch.
     // Use the level-ground approximation to center-of-mass speed on all roads.
     let total_mass = p.total_mass().as_kilograms();
@@ -754,9 +919,9 @@ fn ankle(trial: Trial, p: Plant, body: PlantState, goal: f64) -> f64 {
     let torque = mass * accel * radius;
     let lean = (arm * accel + torque) / (arm * 9.81);
     let gain = arm * 9.81 / (1. + arm / (radius * mass));
-    let effort = p.rider().stiffness().as_newton_meters_per_radian() * lean - torque
-        + gain * (1.25 * (lean - body.rider().as_radians()) - 0.2 * rider_rate);
-    effort.clamp(-32., 32.)
+    let holding = p.rider().stiffness().as_newton_meters_per_radian() * lean - torque;
+    let effort = holding + gain * (1.25 * (lean - body.rider().as_radians()) - 0.2 * rider_rate);
+    (effort.clamp(-32., 32.), holding)
 }
 
 #[expect(
@@ -777,21 +942,20 @@ fn capture(
         vesc_units::Speed::from_meters_per_second(rotor_rate as f32 * keel_core::ride::RADIUS);
     let motor_torque = loads.motor().as_newton_meters();
     let iq = motor_torque / KT;
-    // Power-consistent terminal voltage for 58 V open circuit, 0.1 ohm pack.
-    let watts =
-        motor_torque * rotor_rate + 1.5 * f64::from(config.supply.resistance_ohm()) * iq * iq;
-    let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
+    // Power-consistent terminal voltage for 58 V open circuit.
     let gyro = imu.gyro().as_radians_per_second();
+    let (duty, volts) =
+        electrical_telemetry(rotor_rate, iq, f64::from(config.supply.resistance_ohm()));
     let electrical = Electrical::parse(RawElectrical {
         volts: vesc_units::Voltage::from_volts(volts as f32),
-        duty: ((KT * rotor_rate + 0.06 * iq) / volts) as f32,
+        duty: duty as f32,
         motor_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         fet_temp: vesc_units::Temperature::from_degrees_celsius(30.),
         traction: true,
         firmware_fault: false,
     })
     .expect("finite rolling fixture telemetry");
-    let (protection, margin) = config.limits.rolling_with_warn(
+    let (protection, margin, _brake_margin) = config.limits.rolling_with_warn_for_ride(
         electrical,
         config.supply,
         wheel,
@@ -829,6 +993,20 @@ fn dispatch_controller(
     keel_request: vesc_units::Current,
 ) -> (f64, [f64; 3]) {
     match controller {
+        Controller::RefloatLevel(c) => {
+            let sample = frame.sample;
+            let rate = f64::from(sample.rate.as_radians_per_second());
+            let rotor =
+                f64::from(sample.speed.as_meters_per_second() / keel_core::ride::RADIUS) - rate;
+            let input = super::refloat::StepInput::try_new(
+                f64::from(sample.pitch.as_radians()),
+                rate,
+                rotor * 15. * 60. / std::f64::consts::TAU,
+                DT,
+            )
+            .expect("finite rolling sample");
+            (c.step(input), [0.; 3])
+        }
         Controller::Refloat(c) => {
             let [amps, atr, torque, integral] = c.current(frame.sample, electrical);
             (amps, [atr, torque, integral])
@@ -1009,6 +1187,18 @@ fn run_configured<const S: usize, const M: usize>(
     road: Road,
     config: SimConfig,
     goal: impl Fn(f64) -> f64,
+    emit: impl FnMut(Row),
+) -> Result<Finish, String> {
+    run_configured_with_pads::<S, M>(trial, controller, road, config, goal, rolling_pads, emit)
+}
+
+fn run_configured_with_pads<const S: usize, const M: usize>(
+    trial: Trial,
+    controller: &mut Controller,
+    road: Road,
+    config: SimConfig,
+    goal: impl Fn(f64) -> f64,
+    mut pads_at: impl FnMut(u32, f64, bool) -> Pads,
     mut emit: impl FnMut(Row),
 ) -> Result<Finish, String> {
     let plant = config.plant;
@@ -1040,12 +1230,12 @@ fn run_configured<const S: usize, const M: usize>(
             .map_or_else(PlantState::at_rest, |r| r.value);
         // Keep asking for 3 m/s throughout the uphill/crest cruise.
         let goal = goal(t);
-        let ankle_nm = ankle(trial, plant, body, goal);
+        let (ankle_nm, holding_nm) = ankle(trial, plant, body, goal);
         loads = loads
             .try_with_ankle(Torque::from_newton_meters(ankle_nm))
             .expect("finite rolling ankle torque");
         lifting |= !cruise && t > 11.5 && body.speed().abs().as_meters_per_second() < 0.1;
-        let pads = rolling_pads(tick, t, lifting);
+        let pads = pads_at(tick, t, lifting);
         let instant = capture(plant, state, loads, tick, pads, config);
         let Some(arrived) = sensors.sample(tick, Some(instant)) else {
             continue;
@@ -1053,17 +1243,7 @@ fn run_configured<const S: usize, const M: usize>(
         let (frame, margin, electrical) = arrived.value;
         // Withhold the vertical channel only from the controller. Keep the
         // physical road, telemetry and wheel-momentum correction intact.
-        let mut input = if let Controller::WithoutVertical = controller {
-            Frame {
-                vertical: vesc_units::Acceleration::ZERO,
-                ..frame
-            }
-        } else {
-            frame
-        };
-        if S > 2 {
-            input.acquired = SystemInstant::from_ticks(tick.saturating_sub(2) * 20);
-        }
+        let input = controller_input::<S>(controller, frame, tick);
         let (request, modifiers) =
             match session.tick(input, SystemInstant::from_ticks(tick * 20), margin) {
                 // The same contact lifecycle and instantaneous actuator limits apply
@@ -1077,6 +1257,9 @@ fn run_configured<const S: usize, const M: usize>(
                     a,
                 ),
                 Decision::Stopped(Stop::Contact) if lifting => return Ok(Finish::HeelLift),
+                Decision::Stopped(Stop::Contact) if frame.pads == Pads::Released => {
+                    return Ok(Finish::ContactAt(t));
+                }
                 other if t < 0.4 && !decision_stopped(other) => (0., [0.; 3]),
                 other => return Err(format!("{other:?} at {t}s {state:?}")),
             };
@@ -1092,11 +1275,14 @@ fn run_configured<const S: usize, const M: usize>(
             torque_tilt: modifiers[1],
             integral: modifiers[2],
             ankle: ankle_nm,
+            holding: holding_nm,
             iq,
             vertical: frame.vertical.as_meters_per_second_squared(),
             pads: frame.pads,
             #[cfg(test)]
             margin: margin.as_ratio(),
+            #[cfg(test)]
+            duty: electrical.duty().abs(),
             #[cfg(test)]
             pushback_deg: f64::from(session.pushback_deg()),
         });
@@ -1116,15 +1302,34 @@ fn run_configured<const S: usize, const M: usize>(
     }
 }
 
-struct Oracle {
+fn controller_input<const S: usize>(controller: &Controller, frame: Frame, tick: u32) -> Frame {
+    let mut input = if let Controller::WithoutVertical = controller {
+        Frame {
+            vertical: vesc_units::Acceleration::ZERO,
+            ..frame
+        }
+    } else {
+        frame
+    };
+    if S > 2 {
+        input.acquired = SystemInstant::from_ticks(tick.saturating_sub(2) * 20);
+    }
+    input
+}
+
+pub(super) struct Oracle {
     child: std::process::Child,
     output: std::io::BufReader<std::process::ChildStdout>,
 }
 
 impl Oracle {
-    fn new(path: &str) -> Self {
+    pub(super) fn new(path: &str, symmetric_35: bool) -> Self {
         use std::process::{Command, Stdio};
-        let mut child = Command::new(path)
+        let mut command = Command::new(path);
+        if symmetric_35 {
+            command.arg("--symmetric-35");
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -1134,30 +1339,70 @@ impl Oracle {
     }
 
     fn current(&mut self, s: Observation, e: Electrical) -> [f64; 4] {
-        use std::io::{BufRead, Write};
         let rotor = s.speed.as_meters_per_second() / keel_core::ride::RADIUS
             - s.rate.as_radians_per_second();
         let erpm = rotor * 15. * 60. / core::f32::consts::TAU;
+        self.exchange(
+            f64::from(s.pitch.as_radians()),
+            f64::from(s.rate.as_radians_per_second()),
+            f64::from(erpm),
+            f64::from(s.iq.as_amps()),
+            f64::from(e.duty()),
+            f64::from(e.volts()),
+        )
+    }
+
+    pub(super) fn current_values(
+        &mut self,
+        pitch: f64,
+        rate: f64,
+        rotor: f64,
+        iq: f64,
+        duty: f64,
+        volts: f64,
+    ) -> [f64; 4] {
+        let erpm = rotor * 15. * 60. / f64::from(core::f32::consts::TAU);
+        self.exchange(pitch, rate, erpm, iq, duty, volts)
+    }
+
+    fn exchange(
+        &mut self,
+        pitch: f64,
+        rate: f64,
+        erpm: f64,
+        iq: f64,
+        duty: f64,
+        volts: f64,
+    ) -> [f64; 4] {
+        use std::io::{BufRead, Write};
         writeln!(
             self.child.stdin.as_mut().unwrap(),
-            "{} {} {erpm} {} {} {}",
-            s.pitch.as_radians(),
-            s.rate.as_radians_per_second(),
-            s.iq.as_amps(),
-            e.duty(),
-            e.volts()
+            "{pitch} {rate} {erpm} {iq} {duty} {volts}"
         )
-        .unwrap();
+        .expect("write pinned Refloat input");
         let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
+        self.output
+            .read_line(&mut line)
+            .expect("read pinned Refloat output");
         let mut words = line.split_whitespace();
-        let values = std::array::from_fn(|_| words.next().unwrap().parse::<f64>().unwrap());
+        let values = std::array::from_fn(|_| {
+            words
+                .next()
+                .expect("complete pinned Refloat output")
+                .parse::<f64>()
+                .expect("numeric pinned Refloat output")
+        });
         assert!(words.next().is_none() && values.iter().all(|v| v.is_finite()));
         values
     }
 
-    fn finish(mut self) {
+    pub(super) fn finish(mut self) {
         drop(self.child.stdin.take());
-        assert!(self.child.wait().unwrap().success());
+        assert!(
+            self.child
+                .wait()
+                .expect("wait for pinned Refloat")
+                .success()
+        );
     }
 }

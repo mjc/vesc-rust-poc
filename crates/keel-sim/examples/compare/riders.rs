@@ -114,8 +114,19 @@ impl Rider {
         body: (f64, f64),
         plant: Plant,
     ) -> AppliedLoads {
-        let (target, force) = if (START..case.release()).contains(&tick) {
-            let angle = case.direction * 3_f64.to_radians();
+        self.loads_with(case, tick, body, plant, super::Conditions::default())
+    }
+
+    pub(super) fn loads_with(
+        &mut self,
+        case: Case,
+        tick: u32,
+        body: (f64, f64),
+        plant: Plant,
+        conditions: super::Conditions,
+    ) -> AppliedLoads {
+        let (target, mut force) = if (START..case.release()).contains(&tick) {
+            let angle = case.direction * conditions.lean_deg.to_radians();
             let resistance = -plant.total_mass().as_kilograms() * case.direction;
             match case.maneuver {
                 Maneuver::Accelerate | Maneuver::Brake => {
@@ -125,7 +136,9 @@ impl Rider {
                     } else {
                         -1.
                     };
-                    (sign * angle * gain, 0.)
+                    let reversing =
+                        conditions.reversal && tick - START >= (case.release() - START) / 2;
+                    (if reversing { -sign } else { sign } * angle * gain, 0.)
                 }
                 Maneuver::Bump => (0., resistance),
                 Maneuver::Probe => (0., resistance * 0.01),
@@ -134,6 +147,9 @@ impl Rider {
         } else {
             (0., 0.)
         };
+        if conditions.bump && (START..START + 50).contains(&tick) {
+            force -= plant.total_mass().as_kilograms() * case.direction;
+        }
         let (lean, rate) = body;
         let scale = self.profile.feedback(plant);
         let target = match self.profile {

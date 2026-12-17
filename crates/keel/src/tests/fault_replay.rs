@@ -88,7 +88,7 @@ fn motor_fault_releases_a_driving_session_through_the_registered_callback() {
                 session.control,
                 ControlState::ArmedIdle {
                     mode: ArmedMode::Ride,
-                    stage: IdleStage::Stopped(Stop::Limits),
+                    stage: IdleStage::Stopped(Stop::Limit(_)),
                 }
             ));
             assert_eq!(

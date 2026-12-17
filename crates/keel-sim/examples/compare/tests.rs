@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn paired_conditions_reach_the_plant_and_the_actuator() {
+    let case = Case {
+        maneuver: Maneuver::Accelerate,
+        direction: -1.,
+        ..Case::default()
+    };
+    let conditions = Conditions {
+        speed_m_s: 3.,
+        limit_a: 0.25,
+        bump: true,
+        ..Conditions::default()
+    };
+    for mode in [Mode::Ride, Mode::Refloat, Mode::Trail] {
+        let mut trace = Vec::new();
+        let score = trial_with::<2, 0>(
+            case,
+            mode,
+            riders::Profile::Reduced,
+            case.plant(),
+            START + 52,
+            conditions,
+            |row| trace.push(row),
+        );
+        assert_eq!(score.exit(), None);
+        assert!((trace[0].state.speed().as_meters_per_second() + 3.).abs() < 1e-12);
+        assert_eq!(trace.iter().filter(|r| r.force > 0.).count(), 50);
+        assert!(trace[START as usize].ankle.abs() > 1.);
+        assert!(score.constrained_ms > 0);
+        assert!(trace.iter().all(|r| r.current.abs() <= 0.25 + 1e-12));
+    }
+}
+
+#[test]
 fn pitch_and_rate_have_separate_physical_effects() {
     assert!(keel(0.01, 0.0) > 0.0);
     assert!(keel(0.0, 0.1) > 0.0);
@@ -309,4 +342,59 @@ fn ride_responds_to_measured_terrain_and_mirrors_travel() {
         });
         assert_eq!(traces[0], traces[1]);
     }
+}
+
+#[test]
+fn ride_waits_for_both_measurements_at_the_same_capture_tick() {
+    fn check<const N: usize>() {
+        let case = Case::default();
+        let plant = case.plant();
+        let mut experiment = Experiment::<N, 0>::default();
+        let mut replay = keel_core::ride::Ride::default();
+        let mut samples = Vec::new();
+        for tick in 0_u32..40 {
+            let t = f64::from(tick);
+            let pitch = t * 0.0002;
+            let speed = 3. + t * 0.001;
+            let state = PlantState::at_rest()
+                .try_with_speed(Speed::from_meters_per_second(speed))
+                .unwrap()
+                .try_with_deck(Angle::from_radians(pitch))
+                .unwrap();
+            experiment.delivered_mean = t * 0.02;
+            experiment.acceleration = t * 0.01;
+            samples.push((
+                pitch,
+                speed / plant.board().radius().as_meters(),
+                experiment.delivered_mean,
+                experiment.acceleration,
+            ));
+            let expected = (tick as usize).checked_sub(N.max(2)).map_or(0., |i| {
+                let (angle, rotor, iq, vertical) = samples[i];
+                ride_command(&mut replay, angle, 0., rotor, iq, vertical, LIMIT).unwrap()
+            });
+            let actual = experiment.command(tick, state, plant, Mode::Ride).unwrap();
+            assert!((actual - expected).abs() < 1e-10, "delay {N}, tick {tick}");
+        }
+    }
+    check::<1>();
+    check::<2>();
+    check::<4>();
+}
+
+#[test]
+fn rejected_ride_observation_ends_only_the_affected_run() {
+    let result = run::<1, 40>(Case::default(), Mode::Ride, |_| {});
+    assert!(matches!(
+        result.outcome,
+        RunOutcome::Exited {
+            reason: Exit::Invalid,
+            ..
+        }
+    ));
+    assert!(matches!(
+        result.invalid_detail,
+        Some(InvalidDetail::RideRateOutOfRange { rate_rad_s, limit_rad_s: 12.0 })
+            if rate_rad_s.abs() > 12.0
+    ));
 }

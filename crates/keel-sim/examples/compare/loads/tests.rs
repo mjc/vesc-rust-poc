@@ -89,6 +89,7 @@ fn row(tick: u32) -> Row {
         ankle: 0.,
         force: 0.,
         accel: 0.,
+        contact: None,
     }
 }
 

@@ -83,6 +83,7 @@ fn pdv_control_state_and_indicator_paths_preserve_typed_activity() {
             activity: leds::LedActivity::Driving {
                 ride_mode: true,
                 warning: warning.is_some(),
+                footpads: leds::FootpadState::None,
             },
             fault: false,
             battery_fraction: Ratio::from_ratio_const(0.5),
@@ -172,6 +173,46 @@ fn firmware_test_starts_real_package_and_worker_callbacks() {
             .is_some_and(|result| result.is_err())
     );
 
+    assert!(package.stop());
+}
+
+#[test]
+fn ride_boot_waits_for_the_first_sample_then_enforces_acquisition_age() {
+    use vescpkg_rs::test_support::FirmwareTest;
+    use vescpkg_rs::{InputVoltage, Voltage};
+
+    let fw = FirmwareTest::new().with_input_voltage(InputVoltage::new(Voltage::from_volts(59.8)));
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().unwrap();
+    let mut worker = package.worker::<Worker>().unwrap();
+    let timing = || {
+        let reply = package.dispatch_app_data(b"KEEL\x02\x05").unwrap();
+        let bytes = reply.as_bytes().unwrap();
+        (bytes[6], bytes[7])
+    };
+
+    fw.set_clock_ticks(10_000);
+    assert!(worker.step().is_some());
+    assert_eq!(timing(), (1, 0));
+    fw.set_clock_ticks(10_020);
+    package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
+    let job = package
+        .with_state_mut(|session| {
+            assert!(!session.trace.frozen());
+            worker
+                .inner_mut()
+                .take(session, fw.clock().now(), &fw.motor())
+        })
+        .flatten()
+        .expect("the first valid sample reaches the worker");
+    assert_eq!(job.count, 1);
+    assert_eq!(job.mode, Some(ArmedMode::Ride));
+    fw.set_clock_ticks(10_050);
+    assert_eq!(timing(), (1, 0));
+    fw.set_clock_ticks(10_051);
+    assert_eq!(timing(), (1, 1));
+    assert_eq!(fw.current_command_count(), 0);
     assert!(package.stop());
 }
 
@@ -533,7 +574,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
         vescpkg_rs::BatteryLevel::from_fraction(0.5),
     );
     fw.set_imu_ready(true);
-    fw.set_analog_voltages(2.0, 0.2);
+    fw.set_analog_voltages(2.1, 0.2);
     let package = fw.start_package::<Keel>().expect("start package");
     fw.set_clock_ticks(20);
     package.imu_read::<Sample>(pitch_rate_imu_sample()).unwrap();
@@ -548,7 +589,7 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
     let mut pixels = [[0; 3]; leds::LED_COUNT];
     let snapshot = package
         .with_state(|s| {
-            crate::worker::status_led_snapshot(
+            crate::services::status_led_snapshot(
                 s.control,
                 s.reading(),
                 false,
@@ -558,8 +599,33 @@ fn worker_led_inputs_use_live_reading_and_firmware_battery_level() {
         })
         .unwrap();
     leds::encode_status_bar(snapshot, &mut pixels);
-    assert_eq!(pixels[0], [0, 90, 255]);
-    assert_eq!(pixels[5], [220, 0, 0]);
+    assert_eq!(pixels[0], [0, 38, 51]);
+    assert_eq!(pixels[5], [0, 0, 0]);
+
+    let riding_snapshot = package
+        .with_state_mut(|session| {
+            session.control = ControlState::Driving {
+                mode: ArmedMode::Ride,
+                command: crate::control::Command {
+                    time: SystemInstant::from_ticks(20),
+                    issued: Current::ZERO,
+                },
+            };
+            let reading = session.reading_mut().unwrap();
+            reading.adc = [Voltage::from_volts(2.1), Voltage::from_volts(0.2)];
+            crate::services::status_led_snapshot(
+                session.control,
+                session.reading(),
+                false,
+                false,
+                worker.inner().battery_fraction,
+            )
+        })
+        .unwrap();
+    leds::encode_status_bar(riding_snapshot, &mut pixels);
+    assert_eq!(pixels[..4], [[0, 38, 51]; 4]);
+    assert_eq!(pixels[4], [0, 23, 31]);
+    assert_eq!(pixels[5..], [[0, 0, 0]; 5]);
     assert!(package.stop());
 }
 
@@ -738,4 +804,171 @@ fn stale_generation_reading_dropped_and_stop_clears_diagnostics() {
         .map(f32::to_bits),
         [0.0_f32; 5].map(f32::to_bits)
     );
+    assert_eq!(d.pitch_target, None);
+}
+
+#[test]
+fn command_snapshot_keeps_only_the_pitch_target_of_the_previous_ride_command() {
+    let mut rig = Rig::engaged();
+    rig.session.control = ControlState::Driving {
+        mode: ArmedMode::Ride,
+        command: crate::control::Command {
+            time: rig.input.acquired,
+            issued: Current::from_amps(4.0),
+        },
+    };
+    let expected = Angle::from_degrees(3.25);
+    rig.session.diagnostics.pitch_target = Some(expected);
+    let snapshot = rig.session.command_snapshot();
+    assert!(snapshot.is_some());
+    assert_eq!(
+        snapshot.unwrap().pitch_target,
+        crate::trace::TraceTarget::Pitch(expected)
+    );
+
+    rig.session.diagnostics.pitch_target = Some(Angle::from_degrees(-9.0));
+    assert_eq!(
+        snapshot.unwrap().pitch_target,
+        crate::trace::TraceTarget::Pitch(expected)
+    );
+
+    rig.session.control = ControlState::Driving {
+        mode: ArmedMode::Handtest,
+        command: crate::control::Command {
+            time: rig.input.acquired,
+            issued: Current::from_amps(2.0),
+        },
+    };
+    let handtest = rig.session.command_snapshot().unwrap();
+    assert_eq!(handtest.pitch_target, crate::trace::TraceTarget::Absent);
+    assert_eq!(handtest.issued, Current::from_amps(2.0));
+}
+
+#[test]
+fn publication_records_the_acquisition_snapshot_target_on_the_trace_page() {
+    let mut rig = Rig::engaged();
+    rig.session.control = ControlState::Driving {
+        mode: ArmedMode::Ride,
+        command: crate::control::Command {
+            time: rig.input.acquired,
+            issued: Current::from_amps(4.0),
+        },
+    };
+    rig.session.diagnostics.pitch_target = Some(Angle::from_degrees(1.25));
+    let snapshot = rig.session.command_snapshot();
+    let mut reading = rig.session.reading().unwrap();
+    reading.frame.acquired = reading
+        .frame
+        .acquired
+        .wrapping_add(TickDuration::from_ticks(20));
+    let acquired = reading.frame.acquired;
+    rig.session
+        .publish_at_with_snapshot(reading, acquired, &rig.motor, snapshot);
+    rig.session.diagnostics.pitch_target = Some(Angle::from_degrees(-8.0));
+    let header = rig
+        .session
+        .trace
+        .packet(super::super::trace::TraceRequest::Summary)
+        .unwrap();
+    let count = u16::from_le_bytes([header[12], header[13]]);
+    let id = u32::from_le_bytes(header[8..12].try_into().unwrap());
+    let row = rig
+        .session
+        .trace
+        .packet(super::super::trace::TraceRequest::Page {
+            id,
+            start: count - 1,
+            count: 1,
+        })
+        .unwrap();
+    assert_eq!(
+        u32::from_le_bytes(row[16..20].try_into().unwrap()),
+        acquired.as_ticks()
+    );
+    let targets = rig
+        .session
+        .trace
+        .packet(super::super::trace::TraceRequest::Targets {
+            id,
+            offset: count - 1,
+        })
+        .unwrap();
+    // The target page stores radians times 10,000; +1.25 degrees rounds to 218.
+    assert_eq!(i16::from_le_bytes([targets[16], targets[17]]), 218);
+}
+
+#[test]
+fn idle_footpad_lcm_poll_reports_pressure_without_balancing() {
+    use vescpkg_rs::{
+        DutyCycle, ElectricalSpeed, InputCurrent, InputVoltage, QCurrent, Rpm, SignedRatio, Speed,
+        TotalMotorCurrent, VehicleSpeed, Voltage, test_support::FirmwareTest,
+    };
+
+    let fw = FirmwareTest::new()
+        .with_runtime_motor(
+            ElectricalSpeed::new(Rpm::from_revolutions_per_minute(0.0)),
+            VehicleSpeed::new(Speed::ZERO),
+            TotalMotorCurrent::new(Current::ZERO),
+            InputCurrent::new(Current::from_amps(-3.0)),
+            DutyCycle::new(SignedRatio::from_ratio_const(0.25)),
+        )
+        .with_battery_current_unfiltered(InputCurrent::new(Current::from_amps(-3.0)))
+        .with_input_voltage(InputVoltage::new(Voltage::from_volts(57.9)))
+        .with_q_axis_current(QCurrent::new(Current::ZERO));
+    fw.set_imu_ready(true);
+    fw.set_analog_voltages(0.0, 0.0);
+    let package = fw.start_package::<Keel>().expect("start Keel package");
+    package.with_state_mut(|session| {
+        session.control = ControlState::ArmedIdle {
+            mode: ArmedMode::Ride,
+            stage: IdleStage::Ready,
+        };
+    });
+
+    let cases = [
+        ([2.0, 2.0], 0x0b),
+        ([2.001, 2.0], 0x1b),
+        ([2.0, 2.001], 0x2b),
+        ([2.001, 2.001], 0x3b),
+    ];
+    for (tick, (adc, state)) in (20..24).zip(cases) {
+        fw.set_analog_voltages(adc[0], adc[1]);
+        fw.set_clock_ticks(tick);
+        package
+            .imu_read::<Sample>(pitch_rate_imu_sample())
+            .expect("valid idle reading");
+        package.with_state_mut(|session| {
+            session.control = ControlState::ArmedIdle {
+                mode: ArmedMode::Ride,
+                stage: IdleStage::Ready,
+            };
+        });
+
+        let reply = package
+            .dispatch_app_data(&[101, 24])
+            .expect("LCM poll callback");
+        assert_eq!(
+            reply.as_bytes().unwrap(),
+            [
+                0x65, 0x18, state, 0, 0, 0, 0, 0xff, 0xfd, 0x02, 0x43, 50, 50, 20,
+            ]
+        );
+        package.with_state(|session| {
+            assert!(matches!(
+                session.control,
+                ControlState::ArmedIdle {
+                    mode: ArmedMode::Ride,
+                    stage: IdleStage::Ready,
+                }
+            ));
+        });
+        assert_eq!(fw.current_command_count(), 0);
+    }
+
+    let status = package
+        .dispatch_app_data(b"KEEL\x02\x00")
+        .expect("existing KEEL status callback");
+    assert_eq!(status.as_bytes().unwrap().len(), 64);
+    assert_eq!(fw.current_command_count(), 0);
+    assert!(package.stop());
 }

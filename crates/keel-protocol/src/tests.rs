@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn trace_stop_reason_codes_are_stable_and_named() {
+    for (reason, code, name) in [
+        (StopReason::None, 0, "none"),
+        (StopReason::Timing, 5, "timing"),
+        (StopReason::Sensor, 6, "sensor"),
+        (StopReason::LimitsUnspecified, 7, "limits_unspecified"),
+        (StopReason::Contact, 8, "contact"),
+        (StopReason::Attitude, 9, "attitude"),
+        (StopReason::Speed, 10, "speed"),
+        (StopReason::OutputFailed, 11, "output_failed"),
+        (StopReason::Invalid, 32, "invalid"),
+        (StopReason::Firmware, 33, "firmware"),
+        (StopReason::OutputDisabled, 34, "output_disabled"),
+        (StopReason::Calibration, 35, "calibration"),
+        (StopReason::ImuInitializing, 36, "imu_initializing"),
+        (StopReason::Traction, 37, "traction"),
+        (StopReason::UnderVoltage, 38, "under_voltage"),
+        (StopReason::OverVoltage, 39, "over_voltage"),
+        (StopReason::MotorTemperature, 40, "motor_temperature"),
+        (StopReason::FetTemperature, 41, "fet_temperature"),
+        (StopReason::Supply, 42, "supply"),
+        (StopReason::Duty, 43, "duty"),
+        (StopReason::Unloaded, 44, "unloaded"),
+        (StopReason::Bounds, 45, "bounds"),
+        (StopReason::RequestedCurrent, 46, "requested_current"),
+        (StopReason::HandtestCurrent, 47, "handtest_current"),
+        (StopReason::BrakeAuthority, 48, "brake_authority"),
+        (StopReason::Bms, 49, "bms"),
+    ] {
+        assert_eq!(reason.id(), code);
+        assert_eq!(StopReason::from_wire_id(code), Some(reason));
+        assert_eq!(reason.as_str(), name);
+    }
+    assert_eq!(StopReason::from_wire_id(31), None);
+}
+
 fn zero_config() -> ConfigWritePayload {
     ConfigWritePayload {
         reserved_mode: 0,
@@ -213,12 +250,63 @@ fn timing_trace_and_requests_keep_golden_layouts() {
 }
 
 #[test]
+fn trace_targets_request_and_reply_keep_golden_layouts() {
+    assert_eq!(TraceTargetsHeader::WIRE_LEN, 12);
+    assert_eq!(TraceTargetsReply::WIRE_LEN, 64);
+
+    let mut request = [0; 12];
+    request[..6].copy_from_slice(b"KEEL\x02\x0e");
+    request[6..10].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
+    request[10..12].copy_from_slice(&0x0102_u16.to_le_bytes());
+    assert_eq!(
+        TraceTargetsHeader {
+            id: 0x1234_5678,
+            offset: 0x0102
+        }
+        .to_wire_bytes(),
+        request
+    );
+
+    let mut reply = [0; 64];
+    reply[..6].copy_from_slice(b"KEEL\x02\x0e");
+    reply[6] = 1;
+    reply[7] = 42;
+    reply[8..12].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
+    reply[12..14].copy_from_slice(&0x0201_u16.to_le_bytes());
+    reply[14..16].copy_from_slice(&0x0102_u16.to_le_bytes());
+    reply[16..18].copy_from_slice(&(-123_i16).to_le_bytes());
+    reply[18..20].copy_from_slice(&i16::MIN.to_le_bytes());
+    let mut rows = [0; 48];
+    rows[..2].copy_from_slice(&(-123_i16).to_le_bytes());
+    rows[2..4].copy_from_slice(&i16::MIN.to_le_bytes());
+    assert_eq!(
+        TraceTargetsReply {
+            stopped: true,
+            stop: 42,
+            id: 0x1234_5678,
+            row_count: 0x0201,
+            offset: 0x0102,
+            rows
+        }
+        .to_wire_bytes(),
+        reply
+    );
+}
+
+#[test]
 fn parser_accepts_each_existing_v2_request_and_rejects_unknown_shapes() {
     let cases: &[(&[u8], Request<'_>)] = &[
         (b"KEEL\x02\x00", Request::Status),
         (b"KEEL\x02\x03", Request::Stop),
         (b"KEEL\x02\x05", Request::Timing),
         (b"KEEL\x02\x06", Request::Trace(TraceRequest::Summary)),
+        (
+            b"KEEL\x02\x0e\x78\x56\x34\x12\x02\x01",
+            Request::Trace(TraceRequest::Targets {
+                id: 0x1234_5678,
+                offset: 0x0102,
+            }),
+        ),
         (
             b"KEEL\x02\x08\x78\x56\x34\x12",
             Request::Trace(TraceRequest::Resume { id: 0x1234_5678 }),

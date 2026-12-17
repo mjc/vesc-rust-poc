@@ -80,7 +80,7 @@ pub struct Status {
     pub accepted: bool,
     /// Current arm mode (`0` = disarmed, `1` = handtest, `2` = ride).
     pub mode: u8,
-    /// Current state-machine stage (`0..=12`).
+    /// Current state-machine stage (`0..=13`).
     pub stage: u8,
     /// Reply timestamp / challenge token in 10 kHz system ticks.
     pub time_ticks: u32,
@@ -172,7 +172,7 @@ impl ChallengeToken {
 pub struct Diagnostics {
     /// Current arm mode (`0..=2`).
     pub mode: u8,
-    /// Current state-machine stage (`0..=12`).
+    /// Current state-machine stage (`0..=13`).
     pub stage: u8,
     /// Diagnostic timestamp in 10 kHz system ticks.
     pub time_ticks: u32,
@@ -612,7 +612,7 @@ pub fn encode_config_write(config: Config) -> Result<[u8; 56], DecodeError> {
 /// or non-finite float values.
 pub fn decode_status(bytes: &[u8]) -> Result<Status, DecodeError> {
     let reply = StatusReply::decode(bytes).ok_or(DecodeError("invalid Keel status reply"))?;
-    if reply.mode > 2 || reply.stage > 12 {
+    if reply.mode > 2 || reply.stage > 13 || (reply.stage == 13 && reply.mode == 0) {
         return Err(DecodeError("invalid Keel status state"));
     }
     if [
@@ -685,7 +685,11 @@ pub fn decode_arm_reply(bytes: &[u8], expected_mode: ArmMode) -> Result<Status, 
 pub fn decode_diagnostics(bytes: &[u8]) -> Result<Diagnostics, DecodeError> {
     let reply =
         DiagnosticsReply::decode(bytes).ok_or(DecodeError("invalid Keel diagnostics reply"))?;
-    if reply.mode > 2 || reply.stage > 12 || reply.reserved != [0; 16] {
+    if reply.mode > 2
+        || reply.stage > 13
+        || (reply.stage == 13 && reply.mode == 0)
+        || reply.reserved != [0; 16]
+    {
         return Err(DecodeError("invalid Keel diagnostics state"));
     }
     if [

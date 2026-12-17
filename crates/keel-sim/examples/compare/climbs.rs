@@ -53,24 +53,24 @@ impl Trim {
             .expect("valid trim state");
             let mut request = 0.;
             for t in 0..HISTORY {
-                request = rig.command(t, state, plant, mode);
+                request = rig.command(t, state, plant, mode)?;
             }
-            request - iq
+            Some(request - iq)
         };
         let (mut lo, mut hi) = (-limit, limit);
-        if error(lo) > 0. || error(hi) < 0. {
+        if error(lo)? > 0. || error(hi)? < 0. {
             return None;
         }
         for _ in 0..48 {
             let mid = lo.midpoint(hi);
-            if error(mid) < 0. {
+            if error(mid)? < 0. {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
         let pitch = lo.midpoint(hi);
-        if !(error(pitch).abs() < 1e-8 && pitch.abs() < limit) {
+        if !(error(pitch)?.abs() < 1e-8 && pitch.abs() < limit) {
             return None;
         }
         Some(Self {
@@ -95,7 +95,7 @@ impl Trim {
         .expect("valid trim state")
     }
 
-    fn initialize<const R: usize>(self, case: Case, plant: Plant) -> Experiment<2, R> {
+    fn initialize<const R: usize>(self, case: Case, plant: Plant) -> Option<Experiment<2, R>> {
         let mut rig = Experiment::<2, R> {
             delivered_mean: self.iq,
             ..Experiment::default()
@@ -109,10 +109,10 @@ impl Trim {
         for t in 0..HISTORY {
             // Store deviation from the desired posture, already zero.
             rig.body.sample(t, Some((0., 0.)));
-            rig.command(t, state, plant, self.mode);
+            rig.command(t, state, plant, self.mode)?;
             rig.motor.advance(request, authority, dt, lag);
         }
-        rig
+        Some(rig)
     }
 }
 
@@ -162,10 +162,13 @@ impl Run {
             }
         };
         let mut state = initial.state(case);
-        let mut rig = initial.initialize::<R>(case, plant);
         let mut run = Self {
             rows: Vec::with_capacity(END as usize),
             exit: None,
+        };
+        let Some(mut rig) = initial.initialize::<R>(case, plant) else {
+            run.exit = Some((0, Exit::Invalid));
+            return run;
         };
         let mut rider = Rider::new(profile);
         let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid timestep");
@@ -197,7 +200,10 @@ impl Run {
                     loads.ankle().as_newton_meters() + weight * trim.ankle,
                 ))
                 .expect("valid ankle torque");
-            let request = rig.command(now, state, plant, trim.mode);
+            let Some(request) = rig.command(now, state, plant, trim.mode) else {
+                run.exit = Some((tick, Exit::Invalid));
+                break;
+            };
             let Some(delivered) = rig.apply(request) else {
                 run.exit = Some((tick, Exit::Invalid));
                 break;
@@ -220,6 +226,7 @@ impl Run {
                 ankle: loads.ankle().as_newton_meters(),
                 force: loads.force().as_newtons(),
                 accel: response.axle().as_meters_per_second_squared(),
+                contact: None,
             });
             if let Err(exit) = response.check_envelope(state, friction_limit) {
                 run.exit = Some((tick, exit.into()));

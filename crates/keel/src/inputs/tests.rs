@@ -5,13 +5,18 @@ use vescpkg_rs::{Rpm, SystemInstant};
 fn both_channels_must_cross_the_active_threshold() {
     for (left, right, expected) in [
         (0., 0., Pads::Released),
-        (0., 2., Pads::One),
-        (2., 0., Pads::One),
-        (1.49, 2., Pads::One),
-        (2., 1.49, Pads::One),
+        (0., 2., Pads::Indeterminate),
+        (2., 0., Pads::Indeterminate),
+        (1.49, 2., Pads::Indeterminate),
+        (2., 1.49, Pads::Indeterminate),
         (1., 1., Pads::Indeterminate),
         (1., 0.2, Pads::Indeterminate),
-        (2., 2., Pads::Both),
+        (2., 2., Pads::Indeterminate),
+        (2.001, 0., Pads::One),
+        (0., 2.001, Pads::One),
+        (2., 2.001, Pads::One),
+        (2.001, 2., Pads::One),
+        (2.001, 2.001, Pads::Both),
         (f32::NAN, 2., Pads::Invalid),
         (-0.01, 2., Pads::Invalid),
         (2., 3.5, Pads::Invalid),
@@ -50,41 +55,42 @@ fn assessment_maps_each_electrical_state_to_frame_fields() {
         electrical: ElectricalAssessment::Available {
             bounds,
             margin: Ratio::from_ratio_const(0.42),
+            brake_margin: BrakeMargin::Full,
         },
     };
-    let (protection, margin) = available.into_frame_fields();
+    let (protection, margin, brake_margin) = available.into_frame_fields();
     assert!(
         match protection {
             Protection::Available(_) => true,
-            Protection::Unloaded | Protection::Blocked => false,
+            Protection::Unloaded | Protection::Blocked(_) => false,
         },
         "expected Protection::Available, got {protection:?}"
     );
     assert_eq!(margin.as_ratio().to_bits(), 0.42_f32.to_bits());
+    assert_eq!(brake_margin, BrakeMargin::Full);
 
     let unloaded_safe = Assessment {
         attitude,
         electrical: ElectricalAssessment::UnloadedSafe,
     };
-    let (protection, margin) = unloaded_safe.into_frame_fields();
+    let (protection, margin, brake_margin) = unloaded_safe.into_frame_fields();
     assert!(
         match protection {
             Protection::Unloaded => true,
-            Protection::Available(_) | Protection::Blocked => false,
+            Protection::Available(_) | Protection::Blocked(_) => false,
         },
         "expected Protection::Unloaded, got {protection:?}"
     );
     assert_eq!(margin.as_ratio().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(brake_margin, BrakeMargin::Inhibited(RollingLimit::Unloaded));
 
-    let (protection, margin) = Assessment::blocked(attitude).into_frame_fields();
+    let (protection, margin, brake_margin) = Assessment::blocked(attitude).into_frame_fields();
     assert!(
-        match protection {
-            Protection::Blocked => true,
-            Protection::Available(_) | Protection::Unloaded => false,
-        },
-        "expected Protection::Blocked, got {protection:?}"
+        matches!(protection, Protection::Blocked(RollingLimit::Invalid)),
+        "expected Protection::Blocked(Invalid), got {protection:?}"
     );
     assert_eq!(margin.as_ratio().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(brake_margin, BrakeMargin::Inhibited(RollingLimit::Invalid));
 }
 
 #[test]
@@ -113,6 +119,7 @@ fn reject_validates_contact_sensors_and_protection_individually() {
         fet_temp: Temperature::from_degrees_celsius(30.0),
         drive_current_limit: Current::ZERO,
         firmware_fault: vescpkg_rs::FirmwareFault::None,
+        brake_margin: BrakeMargin::Full,
         config_generation: 0,
     };
     assert_eq!(base.reject(super::super::Motion::Idle), None);
@@ -146,21 +153,21 @@ fn reject_validates_contact_sensors_and_protection_individually() {
     );
 
     let mut blocked = base;
-    blocked.frame.protection = Protection::Blocked;
+    blocked.frame.protection = Protection::Blocked(RollingLimit::Invalid);
     assert_eq!(
         blocked.reject(super::super::Motion::Idle),
-        Some(Stop::Limits)
+        Some(Stop::Limit(RollingLimit::Invalid))
     );
     assert_eq!(
         blocked.reject(super::super::Motion::Driving),
-        Some(Stop::Limits)
+        Some(Stop::Limit(RollingLimit::Invalid))
     );
 
     let mut unloaded = base;
     unloaded.frame.protection = Protection::Unloaded;
     assert_eq!(
         unloaded.reject(super::super::Motion::Idle),
-        Some(Stop::Limits)
+        Some(Stop::Limit(RollingLimit::Unloaded))
     );
     assert_eq!(unloaded.reject(super::super::Motion::Driving), None);
 }
@@ -215,9 +222,176 @@ fn ride_duty_limit_respects_the_configured_ceiling() {
 }
 
 #[test]
-fn incomplete_dc_calibration_is_a_firmware_fault() {
-    assert!(firmware_faulted(false, false, false));
-    assert!(!firmware_faulted(true, false, false));
+fn representative_pintv_duty_curve_preserves_opposing_authority() {
+    let settings = super::super::settings::KeelSettings::DEFAULT;
+    let attitude = AttitudeEstimate {
+        pitch_rad: 0.0,
+        roll_rad: 0.0,
+        vertical_mps2: 0.0,
+        pitch_rate_rad_s: 0.0,
+    };
+    let motor = MotorLimitsObservation {
+        drive_current: settings.drive_current(),
+        brake_current: settings.brake_current(),
+        motor_temp: MAX_MOTOR_TEMP,
+        fet_temp: MAX_FET_TEMP,
+        duty: 1.0,
+    };
+    assert_eq!(
+        ride_duty_limit(motor.duty).to_bits(),
+        MAX_RIDE_DUTY.to_bits()
+    );
+
+    for (duty, expected_margin) in [
+        (0.69, Ratio::FULL),
+        (-0.69, Ratio::FULL),
+        (0.75, Ratio::from_ratio_const(0.5)),
+        (-0.75, Ratio::from_ratio_const(0.5)),
+        (0.85, Ratio::ZERO),
+        (-0.85, Ratio::ZERO),
+        (0.98, Ratio::ZERO),
+        (-0.98, Ratio::ZERO),
+    ] {
+        let speed = Speed::from_meters_per_second(9.28_f32.copysign(duty));
+        let result = InertialSample::ready(
+            speed,
+            1.0,
+            attitude,
+            &settings,
+            Some(super::super::ArmedMode::Ride),
+            &motor,
+            RawElectrical {
+                volts: Voltage::from_volts(58.0),
+                motor_temp: Temperature::from_degrees_celsius(30.0),
+                fet_temp: Temperature::from_degrees_celsius(30.0),
+                duty,
+                traction: false,
+                firmware_fault: false,
+            },
+        );
+        let (protection, margin, brake_margin) = result.into_frame_fields();
+        let Protection::Available(bounds) = protection else {
+            panic!("duty {duty} should preserve rolling authority: {protection:?}");
+        };
+        assert!(
+            (margin.as_ratio() - expected_margin.as_ratio()).abs() <= 1e-5,
+            "duty {duty}: expected {}, got {}",
+            expected_margin.as_ratio(),
+            margin.as_ratio()
+        );
+        assert_eq!(brake_margin, BrakeMargin::Full, "duty {duty}");
+        if duty.is_sign_positive() {
+            assert!(bounds.low() <= -6.0, "duty {duty}: {bounds:?}");
+        } else {
+            assert!(bounds.high() >= 6.0, "duty {duty}: {bounds:?}");
+        }
+    }
+
+    for duty in [-0.98, 0.98] {
+        let result = InertialSample::ready(
+            Speed::ZERO,
+            1.0,
+            attitude,
+            &settings,
+            Some(super::super::ArmedMode::Handtest),
+            &motor,
+            RawElectrical {
+                volts: Voltage::from_volts(58.0),
+                motor_temp: Temperature::from_degrees_celsius(30.0),
+                fet_temp: Temperature::from_degrees_celsius(30.0),
+                duty,
+                traction: false,
+                firmware_fault: false,
+            },
+        );
+        let ElectricalAssessment::Blocked(RollingLimit::Duty) = result.electrical else {
+            panic!("duty {duty} should be the blocking limit");
+        };
+    }
+}
+
+#[test]
+fn brake_margin_reports_voltage_and_each_thermal_cause_independently_of_duty() {
+    let settings = super::super::settings::KeelSettings::DEFAULT;
+    let attitude = AttitudeEstimate {
+        pitch_rad: 0.0,
+        roll_rad: 0.0,
+        vertical_mps2: 0.0,
+        pitch_rate_rad_s: 0.0,
+    };
+    let motor = MotorLimitsObservation {
+        drive_current: settings.drive_current(),
+        brake_current: settings.brake_current(),
+        motor_temp: MAX_MOTOR_TEMP,
+        fet_temp: MAX_FET_TEMP,
+        duty: 1.0,
+    };
+    for (volts, motor_temp, fet_temp, reason) in [
+        (
+            Voltage::from_volts(settings.min_voltage().as_volts() + 2.0),
+            Temperature::from_degrees_celsius(30.0),
+            Temperature::from_degrees_celsius(30.0),
+            RollingLimit::UnderVoltage,
+        ),
+        (
+            Voltage::from_volts(settings.max_voltage().as_volts() - 2.0),
+            Temperature::from_degrees_celsius(30.0),
+            Temperature::from_degrees_celsius(30.0),
+            RollingLimit::OverVoltage,
+        ),
+        (
+            Voltage::from_volts(58.0),
+            Temperature::from_degrees_celsius(82.0),
+            Temperature::from_degrees_celsius(30.0),
+            RollingLimit::MotorTemperature,
+        ),
+        (
+            Voltage::from_volts(58.0),
+            Temperature::from_degrees_celsius(30.0),
+            Temperature::from_degrees_celsius(72.0),
+            RollingLimit::FetTemperature,
+        ),
+    ] {
+        let result = InertialSample::ready(
+            Speed::ZERO,
+            1.0,
+            attitude,
+            &settings,
+            Some(super::super::ArmedMode::Ride),
+            &motor,
+            RawElectrical {
+                volts,
+                motor_temp,
+                fet_temp,
+                duty: 0.69,
+                traction: false,
+                firmware_fault: false,
+            },
+        );
+        let (protection, margin, brake_margin) = result.into_frame_fields();
+        assert!(matches!(protection, Protection::Available(_)), "{reason:?}");
+        assert!(margin.as_ratio() > 0.0, "{reason:?}: {margin:?}");
+        assert_eq!(brake_margin, BrakeMargin::Inhibited(reason));
+    }
+}
+
+#[test]
+fn firmware_vetoes_preserve_the_specific_cause() {
+    let attitude = AttitudeEstimate {
+        pitch_rad: 0.0,
+        pitch_rate_rad_s: 0.0,
+        roll_rad: 0.0,
+        vertical_mps2: 0.0,
+    };
+    for reason in [
+        RollingLimit::Firmware,
+        RollingLimit::OutputDisabled,
+        RollingLimit::Calibration,
+        RollingLimit::ImuInitializing,
+    ] {
+        let (protection, _, _) = Assessment::blocked_for(attitude, reason).into_frame_fields();
+        assert!(matches!(protection, Protection::Blocked(actual) if actual == reason));
+    }
 }
 
 #[test]
@@ -235,7 +409,7 @@ fn reading_exposes_typed_units_without_changing_values() {
             roll: Angle::ZERO,
             acquired: SystemInstant::from_ticks(0),
             pads: Pads::Both,
-            protection: Protection::Blocked,
+            protection: Protection::Blocked(RollingLimit::Invalid),
         },
         adc: [Voltage::ZERO; 2],
         volts: Voltage::from_volts(58.0),
@@ -246,6 +420,7 @@ fn reading_exposes_typed_units_without_changing_values() {
         fet_temp: Temperature::from_degrees_celsius(51.0),
         drive_current_limit: Current::ZERO,
         firmware_fault: vescpkg_rs::FirmwareFault::None,
+        brake_margin: BrakeMargin::Inhibited(RollingLimit::Invalid),
         config_generation: 0,
     };
     assert_eq!(
@@ -268,6 +443,7 @@ fn reading_exposes_typed_units_without_changing_values() {
         reading.fet_temp().as_degrees_celsius().to_bits(),
         51.0_f32.to_bits()
     );
+    assert_eq!(reading.assistance_limit(), Some(RollingLimit::Invalid));
     assert_eq!(
         reading.phase_current().as_amps().to_bits(),
         (-12.5_f32).to_bits()

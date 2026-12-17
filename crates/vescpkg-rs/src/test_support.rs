@@ -823,6 +823,11 @@ impl FirmwareTest {
         crate::test_ffi::set_timer_ticks(ticks);
     }
 
+    /// Advance both fake clocks once during the next vehicle speed read.
+    pub fn delay_next_speed_read_us(&self, micros: u32) {
+        crate::test_ffi::delay_next_speed_read(micros);
+    }
+
     /// Advance the fake system clock and microsecond timer together.
     pub fn advance_us(&self, micros: u64) {
         crate::test_ffi::advance_us(micros);
@@ -1276,7 +1281,7 @@ impl FirmwareTest {
         input_current: crate::InputCurrent,
         duty_cycle: crate::DutyCycle,
     ) -> Self {
-        crate::test_ffi::set_runtime_motor(
+        self.set_runtime_motor(
             electrical_speed,
             vehicle_speed,
             motor_current,
@@ -1284,6 +1289,24 @@ impl FirmwareTest {
             duty_cycle,
         );
         self
+    }
+
+    /// Change the simulated motor telemetry between registered callback invocations.
+    pub fn set_runtime_motor(
+        &self,
+        electrical_speed: crate::ElectricalSpeed,
+        vehicle_speed: crate::VehicleSpeed,
+        motor_current: crate::TotalMotorCurrent,
+        input_current: crate::InputCurrent,
+        duty_cycle: crate::DutyCycle,
+    ) {
+        crate::test_ffi::set_runtime_motor(
+            electrical_speed,
+            vehicle_speed,
+            motor_current,
+            input_current,
+            duty_cycle,
+        );
     }
 
     #[must_use]
@@ -1430,9 +1453,19 @@ impl FirmwareTest {
         mosfet: crate::MosfetTemperature,
         motor: crate::MotorTemperature,
     ) -> Self {
+        self.set_input_voltage_and_temperatures(voltage, mosfet, motor);
+        self
+    }
+
+    /// Change the electrical and thermal readings between simulated callbacks.
+    pub fn set_input_voltage_and_temperatures(
+        &self,
+        voltage: crate::InputVoltage,
+        mosfet: crate::MosfetTemperature,
+        motor: crate::MotorTemperature,
+    ) {
         crate::test_ffi::set_input_voltage(voltage);
         crate::test_ffi::set_temperatures(mosfet, motor);
-        self
     }
 
     #[must_use]

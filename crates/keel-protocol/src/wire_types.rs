@@ -258,6 +258,34 @@ pub struct TracePageHeader {
     pub offset: u16,
 }
 
+/// Target trace page request header used by action 14.
+#[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 14], endian = "le")]
+pub struct TraceTargetsHeader {
+    /// Snapshot identifier.
+    pub id: u32,
+    /// Requested row offset.
+    pub offset: u16,
+}
+
+/// Target values for up to 24 rows of a frozen trace.
+#[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 14], endian = "le")]
+pub struct TraceTargetsReply {
+    /// Whether a stop code is present.
+    pub stopped: bool,
+    /// Stop code, or zero.
+    pub stop: u8,
+    /// Snapshot identifier.
+    pub id: u32,
+    /// Number of rows in the frozen snapshot.
+    pub row_count: u16,
+    /// Requested first row offset.
+    pub offset: u16,
+    /// Up to 24 little-endian `i16` targets. Unused slots use `i16::MIN`.
+    pub rows: [u8; 48],
+}
+
 /// Standard action zero request.
 #[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
 #[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 0])]

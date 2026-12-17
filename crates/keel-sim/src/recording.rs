@@ -15,8 +15,17 @@ pub struct TraceSample {
     pub sample_period: Option<Seconds>,
     /// Previous motor-command age in system ticks, when recorded.
     pub command_age_ticks: Option<u16>,
+    /// Time at which the preceding motor command was issued, relative to the first sample.
+    /// Unknown when command age was absent or saturated.
+    pub command_time: Option<Seconds>,
     /// Recorded deck pitch angle.
     pub pitch: Angle,
+    /// Ride target pitch associated with the most recently issued command, when recorded.
+    pub target_pitch: Option<Angle>,
+    /// Braking authority marker, distinct from measured and commanded current.
+    pub brake_current: Option<Current>,
+    /// Whether firmware recorded parked zero duty.
+    pub park_zero_duty: Option<bool>,
     /// Recorded deck pitch angular rate.
     pub pitch_rate: AngularVelocity,
     /// Recorded wheel linear speed.
@@ -117,7 +126,18 @@ impl TraceRecording {
                     .dt_s
                     .map(|value| Seconds::from_seconds(f64::from(value))),
                 command_age_ticks: row.cmd_age_ticks,
+                command_time: row
+                    .cmd_age_ticks
+                    .filter(|age| *age != u16::MAX - 1)
+                    .map(|age| Seconds::from_seconds(elapsed_seconds - f64::from(age) / 10_000.0)),
                 pitch: Angle::from_radians(f64::from(row.pitch_rad)),
+                target_pitch: row
+                    .target_pitch_rad
+                    .map(|value| Angle::from_radians(f64::from(value))),
+                brake_current: row
+                    .brake_a
+                    .map(|value| Current::from_amps(f64::from(value))),
+                park_zero_duty: row.park_zero_duty,
                 pitch_rate: AngularVelocity::from_radians_per_second(f64::from(row.rate_rad_s)),
                 speed: Speed::from_meters_per_second(f64::from(row.speed_mps)),
                 erpm: Rpm::from_revolutions_per_minute(row.erpm),

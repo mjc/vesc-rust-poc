@@ -698,6 +698,7 @@ dependencies = [
  "flate2",
  "keel-core",
  "keel-protocol",
+ "keel-sim",
  "vesc-protocol",
  "vescpkg-build-support",
  "vescpkg-rs",

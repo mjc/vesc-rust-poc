@@ -14,8 +14,9 @@ run_quiet() {
 		rm -f "$log_file"
 		printf 'pre-commit OK (%s lines suppressed; set XTASK_VERBOSE=1 for full output)\n' "$lines"
 		exit 0
+	else
+		rc=$?
 	fi
-	rc=$?
 	printf 'pre-commit FAILED (exit %s; full log: %s)\n' "$rc" "$log_file" >&2
 	tail -n 120 "$log_file" >&2
 	exit "$rc"

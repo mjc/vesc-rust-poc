@@ -11,6 +11,7 @@ use keel_sim::units::{
 };
 
 mod capture;
+mod qualification;
 #[cfg(test)]
 mod tests;
 
@@ -310,6 +311,10 @@ fn report(cfg: Setup, mut out: impl Write) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["--qualify-demo"] {
+        qualification::print_demo();
+        return Ok(());
+    }
     if let [flag, file, options @ ..] = args.as_slice()
         && flag == "--check"
     {
@@ -323,7 +328,7 @@ fn main() -> io::Result<()> {
     };
     let Some(cfg) = cfg else {
         eprintln!(
-            "usage: turns SPEED_M_S (0.1..30) MIN_RADIUS_M (0.25..100) RIDER_KG (1..500) BOARD_KG (1..100) COM_HEIGHT_M (0.1..3)\n       turns --check FILE [circle|carve|eight left|right SPEED_M_S MIN_RADIUS_M START_S]"
+            "usage: turns SPEED_M_S (0.1..30) MIN_RADIUS_M (0.25..100) RIDER_KG (1..500) BOARD_KG (1..100) COM_HEIGHT_M (0.1..3)\n       turns --check FILE [circle|carve|eight left|right SPEED_M_S MIN_RADIUS_M START_S]\n       turns --qualify-demo"
         );
         std::process::exit(2);
     };

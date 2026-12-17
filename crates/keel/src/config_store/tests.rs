@@ -11,8 +11,8 @@ use alloc::{format, vec::Vec};
 use keel_core::ride::BoardParams;
 use std::io::Read as _;
 use vescpkg_rs::{
-    BatteryCellCount, Current, EepromWord, EepromWordOffset, InputCurrentLimit, InputVoltage,
-    MotorCurrentLimit, StatefulCustomConfigCallback, Voltage, test_support::FirmwareTest,
+    BatteryCellCount, Current, InputCurrentLimit, InputVoltage, MotorCurrentLimit,
+    StatefulCustomConfigCallback, Voltage, test_support::FirmwareTest,
 };
 
 fn default_raw_limits() -> RawElectricalLimits {
@@ -404,18 +404,11 @@ fn decode_hex(value: &str) -> Vec<u8> {
 }
 
 #[test]
-fn keel_eeprom_offset_112_preserves_word_zero() {
-    let fw = FirmwareTest::new();
-    let sentinel = EepromWord::from_u32(0x464f_4231);
-    let zero = EepromWordOffset::from_index(0);
-    fw.with_effects(|effects| {
-        fw.firmware()
-            .eeprom()
-            .with_effects(effects)
-            .write(zero, sentinel)
-            .expect("write sentinel word");
-    });
-    let stored = settings_with(
+fn interrupted_keel_saves_preserve_other_packages_and_firmware_settings() {
+    // Float Out Boy uses the first 320 bytes. Protect the full prefix before
+    // KL02 as well, so moving either end of the reserved region is visible.
+    let prefix: [u8; 448] = core::array::from_fn(|i| i.to_le_bytes()[0].wrapping_add(37));
+    let previous = settings_with(
         RawElectricalLimits {
             drive_a: 41.0,
             min_v: 50.0,
@@ -424,16 +417,46 @@ fn keel_eeprom_offset_112_preserves_word_zero() {
         },
         0.061,
     );
-    assert!(persist(*fw.firmware(), fw.effects(), stored));
-    fw.with_effects(|effects| {
-        assert_eq!(
-            fw.firmware().eeprom().with_effects(effects).read(zero),
-            Some(sentinel)
-        );
-    });
-    let loaded = load_or_calibrate(*fw.firmware(), fw.effects());
-    assert_eq!(loaded.source, SettingsSource::Persisted);
-    assert_eq!(loaded.settings, stored);
+    let next = settings_with(default_raw_limits(), 0.091);
+    for failed_write in 0..=16 {
+        let fw = set_pack_settings(FirmwareTest::new(), 15, 46.0, 65.0);
+        fw.set_raw_float_setting(vescpkg_rs::FirmwareFloatSetting::ImuRotationPitch, 2.5);
+        fw.clear_settings_write_observations();
+        let read_settings = || {
+            let settings = fw.settings();
+            (
+                settings.imu_rotation_pitch(),
+                settings.battery_cut_end_voltage(),
+                settings.input_voltage_max(),
+            )
+        };
+        let original = read_settings();
+        let storage = fw.eeprom().with_effects(fw.effects());
+        storage.write_image(&prefix).unwrap();
+        assert!(persist(*fw.firmware(), fw.effects(), previous));
+        assert_eq!(storage.read_image::<448>().unwrap(), prefix);
+
+        // One invalidation, fifteen payload writes, then the signature.
+        fw.fail_eeprom_write_after(failed_write);
+        assert!(!persist(*fw.firmware(), fw.effects(), next));
+        let cold = load_or_calibrate(*fw.firmware(), fw.effects());
+        if failed_write == 0 {
+            assert_eq!(cold.source, SettingsSource::Persisted);
+            assert_eq!(cold.settings, previous);
+        } else {
+            assert_eq!(cold.source, SettingsSource::Calibrated);
+        }
+        assert_eq!(storage.read_image::<448>().unwrap(), prefix);
+
+        assert!(persist(*fw.firmware(), fw.effects(), next));
+        let recovered = load_or_calibrate(*fw.firmware(), fw.effects());
+        assert_eq!(recovered.source, SettingsSource::Persisted);
+        assert_eq!(recovered.settings, next);
+        assert_eq!(storage.read_image::<448>().unwrap(), prefix);
+        assert_eq!(read_settings(), original);
+        assert_eq!(fw.float_setting_write_count(), 0);
+        assert_eq!(fw.settings_store_count(), 0);
+    }
 }
 
 #[test]

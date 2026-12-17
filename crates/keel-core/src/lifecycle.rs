@@ -28,7 +28,16 @@ pub enum Protection {
     /// Low normal acceleration with electrically safe readings; hold zero current briefly.
     Unloaded,
     /// A limit is unknown, a check failed or firmware reports a fault.
-    Blocked,
+    Blocked(RollingLimit),
+}
+
+/// Whether voltage and thermal conditions permit a full moving brake request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrakeMargin {
+    /// Voltage and both thermal margins retain full headroom.
+    Full,
+    /// The named voltage or thermal condition has reduced headroom.
+    Inhibited(RollingLimit),
 }
 
 /// A single paired sensor acquisition, on a wrapping 10 kHz system tick clock.
@@ -55,8 +64,8 @@ pub enum Stop {
     Timing,
     /// Unusable IMU or motor observation.
     Sensor,
-    /// Unavailable current authority or failed external check.
-    Limits,
+    /// A typed protection or control authority limit.
+    Limit(RollingLimit),
     /// Unexpected pad reading or loss of contact.
     Contact,
     /// Outside the pitch or roll envelope.
@@ -183,7 +192,8 @@ fn parse_sample_gap(
 pub(super) fn parse_available_bounds(protection: Protection) -> Result<Bounds, Stop> {
     match protection {
         Protection::Available(bounds) => Ok(bounds),
-        Protection::Unloaded | Protection::Blocked => Err(Stop::Limits),
+        Protection::Unloaded => Err(Stop::Limit(RollingLimit::Unloaded)),
+        Protection::Blocked(reason) => Err(Stop::Limit(reason)),
     }
 }
 
@@ -385,7 +395,7 @@ impl<C: Default> Fixture<C> {
     ) -> Result<Decision, Stop> {
         let frame = self.acquire(f, now, issued)?;
         if !frame.bounds.bidirectional() {
-            return Err(Stop::Limits);
+            return Err(Stop::Limit(RollingLimit::Bounds));
         }
         let s = frame.sample;
         match (self.phase, check_unengaged_attitude(s, frame.roll)) {
@@ -480,7 +490,7 @@ pub use rolling::Rolling;
 mod protection;
 pub use protection::{
     Electrical, ElectricalError, Envelope, EnvelopeError, RawElectrical, RawEnvelope, RawSupply,
-    Supply, SupplyError,
+    RollingLimit, Supply, SupplyError,
 };
 
 impl<C: Default> Fixture<C> {

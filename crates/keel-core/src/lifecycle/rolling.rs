@@ -1,7 +1,7 @@
 //! Rolling engagement and heel lift. Has no firmware or motor access.
 use super::{
-    Decision, Fixture, Frame, IMU_PERIOD, MAX_IQ, Phase, Protection, Ride, Stop, TimingOutcome,
-    ValidPads, parse_available_bounds, parse_bounded_current, parse_bounded_rate,
+    Decision, Fixture, Frame, IMU_PERIOD, MAX_IQ, Phase, Protection, Ride, RollingLimit, Stop,
+    TimingOutcome, ValidPads, parse_available_bounds, parse_bounded_current, parse_bounded_rate,
     parse_finite_acceleration, parse_finite_angle, parse_finite_speed,
 };
 use crate::balance::{Bounds, Observation};
@@ -184,10 +184,10 @@ fn ready_to_engage(frame: ValidatedRollingFrame) -> EngageReadiness {
     if frame.pads != ValidPads::Both {
         return EngageReadiness::Waiting;
     }
-    if frame.sample.pitch.abs() > engagement::MAX_SETTLE_PITCH {
+    if frame.sample.pitch.abs() >= engagement::MAX_SETTLE_PITCH {
         return EngageReadiness::Waiting;
     }
-    if frame.roll.abs() > engagement::MAX_SETTLE_ROLL {
+    if frame.roll.abs() >= engagement::MAX_SETTLE_ROLL {
         return EngageReadiness::Waiting;
     }
     if frame.sample.rate.as_radians_per_second().abs() > engagement::MAX_SETTLE_RATE_RAD_S {
@@ -252,6 +252,9 @@ pub struct Rolling {
 }
 
 impl Rolling {
+    /// Continuous loss of both contact zones required for a moving dismount.
+    pub const CONTACT_LOSS_HOLD: TickDuration = engagement::CONTACT_LOSS_HOLD;
+
     /// Create a rolling session with the selected equilibrium torque strategy.
     #[must_use]
     pub fn with_mode(mode: EquilibriumMode) -> Self {
@@ -316,6 +319,16 @@ impl Rolling {
         self.session.controller.attitude_current()
     }
 
+    /// Pitch reference used by the last validated ride command.
+    #[must_use]
+    pub const fn pitch_target(&self) -> Option<Angle> {
+        if self.unloaded_since.is_some() {
+            None
+        } else {
+            self.session.controller.pitch_target()
+        }
+    }
+
     /// Last attitude PD demand in amps before equilibrium summation.
     #[must_use]
     pub const fn attitude_amps(&self) -> f32 {
@@ -341,36 +354,33 @@ impl Rolling {
     /// controller history. A new engagement needs fresh evidence of release.
     /// Margin runs from one in ordinary riding to zero at a warning limit.
     pub fn tick(&mut self, f: Frame, now: SystemInstant, margin: Ratio) -> Decision {
-        match f.protection {
+        let result = match f.protection {
             Protection::Unloaded => self.advance_unloaded(f, now),
-            Protection::Available(_) | Protection::Blocked => match self.advance(f, now, margin) {
-                Ok(result) => result,
-                Err(reason) => {
-                    let cleared = self.session.controller.cleared();
-                    *self = Self::with_ride(cleared);
-                    Decision::Stopped(reason)
-                }
-            },
+            Protection::Blocked(reason) => Err(Stop::Limit(reason)),
+            Protection::Available(_) => self.advance(f, now, margin),
+        };
+        match result {
+            Ok(decision) => decision,
+            Err(reason) => {
+                *self = Self::with_ride(self.session.controller.cleared());
+                Decision::Stopped(reason)
+            }
         }
     }
 
-    fn advance_unloaded(&mut self, f: Frame, now: SystemInstant) -> Decision {
+    fn advance_unloaded(&mut self, f: Frame, now: SystemInstant) -> Result<Decision, Stop> {
         match self.session.phase {
             Phase::Engaged => {}
             Phase::Locked | Phase::Releasing(_) | Phase::Ready | Phase::Settling(_) => {
-                return Decision::Stopped(Stop::Limits);
+                return Err(Stop::Limit(RollingLimit::Unloaded));
             }
         }
-        if let Err(reason) = self.validate_timing(f.acquired, f.sample.dt, now) {
-            *self = Self::with_ride(self.session.controller.cleared());
-            return Decision::Stopped(reason);
-        }
+        self.validate_timing(f.acquired, f.sample.dt, now)?;
         let since = *self.unloaded_since.get_or_insert(now);
         if now.wrapping_duration_since(since) >= timing::UNLOADED_HOLD {
-            *self = Self::with_ride(self.session.controller.cleared());
-            return Decision::Stopped(Stop::Limits);
+            return Err(Stop::Limit(RollingLimit::Unloaded));
         }
-        Decision::Request(Current::ZERO)
+        Ok(Decision::Request(Current::ZERO))
     }
 
     /// Independent watchdog for a completely silent acquisition stream.
@@ -514,7 +524,7 @@ impl Rolling {
         bounds: Bounds,
     ) -> Result<UnengagedReady, Stop> {
         if !bounds.bidirectional() {
-            return Err(Stop::Limits);
+            return Err(Stop::Limit(RollingLimit::Bounds));
         }
         let rotor_speed = Speed::from_meters_per_second(
             (sample.speed.as_meters_per_second()
@@ -528,12 +538,16 @@ impl Rolling {
         Ok(UnengagedReady::Ready)
     }
 
+    /// Attitude envelope for both balancing and post-dismount braking.
+    #[must_use]
+    pub fn within_attitude_limits(pitch: Angle, roll: Angle) -> bool {
+        pitch.as_radians().abs() <= attitude::MAX_PITCH_RAD && roll.abs() <= attitude::MAX_ROLL
+    }
+
     fn advance_engaged(&mut self, frame: ValidatedRollingFrame) -> Result<Decision, Stop> {
         let s = frame.sample;
         let params = self.params();
-        if s.pitch.as_radians().abs() > attitude::MAX_PITCH_RAD
-            || frame.roll.abs() > attitude::MAX_ROLL
-        {
+        if !Self::within_attitude_limits(s.pitch, frame.roll) {
             return Err(Stop::Attitude);
         }
         let rotor_speed = Speed::from_meters_per_second(
@@ -547,7 +561,7 @@ impl Rolling {
             RollingContact::TailDrop => return Err(Stop::Contact),
             RollingContact::Absent => {
                 let since = *self.contact_lost.get_or_insert(frame.acquired);
-                if frame.acquired.wrapping_duration_since(since) >= engagement::CONTACT_LOSS_HOLD {
+                if frame.acquired.wrapping_duration_since(since) >= Self::CONTACT_LOSS_HOLD {
                     return Err(Stop::Contact);
                 }
             }

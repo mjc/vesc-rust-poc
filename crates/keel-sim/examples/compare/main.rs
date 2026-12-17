@@ -5,20 +5,26 @@ mod loads;
 mod momentum;
 mod predictive;
 mod refloat;
+mod response;
 mod riders;
 mod rolling;
+mod support;
 mod terrain;
 #[cfg(test)]
 mod tests;
 mod trail_feel;
 use keel_sim::{
-    AppliedLoads, BoardMechanics, EnvelopeExit, FrictionLimit, GRAVITY, Plant, PlantState,
-    RiderMechanics, TerrainProfile, TimeStep,
-    timing::{CurrentAuthority, Delivered, Drive, FiniteCurrent, MotorLag, Sensor},
+    AppliedLoads, BoardMechanics, ContactMode, ContactState, EnvelopeExit, FrictionLimit, GRAVITY,
+    Plant, PlantState, RiderMechanics, TerrainProfile, TimeStep,
+    timing::{CurrentAuthority, Delivered, Drive, FiniteCurrent, MotorLag, Reading, Sensor},
     units::{Angle, Current, Force, Mass, Seconds, Speed, Torque},
 };
 use refloat::Refloat;
 use vescpkg_rs_units as vesc_units;
+
+type InertialReading = Reading<(f64, f64, f64)>;
+type MotorReading = Reading<(f64, f64)>;
+type SensorPair = (Option<InertialReading>, Option<MotorReading>);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Exit {
@@ -48,11 +54,15 @@ const LIMIT: f64 = 60.0;
 #[derive(Debug, Clone, Copy)]
 enum Mode {
     Refloat,
+    RefloatRolling,
+    Trail,
     Ride,
+    RideTransient,
     Keel,
     Predictive,
     Coupled,
     Impedance(impedance::Law),
+    Support(support::Variant),
     Study(momentum::Policy, momentum::Stress),
 }
 
@@ -98,10 +108,12 @@ impl Default for Case {
 
 impl Case {
     fn plant(self) -> Plant {
+        let board = BoardMechanics::default_fixture();
+        let rider_mass_kg = self.mass - board.mass().as_kilograms();
         Plant::new(
-            BoardMechanics::default_fixture(),
+            board,
             RiderMechanics::default_fixture()
-                .try_with_mass(Mass::from_kilograms(self.mass - 15.0))
+                .try_with_mass(Mass::from_kilograms(rider_mass_kg))
                 .expect("valid rider mass"),
             TerrainProfile::flat(),
         )
@@ -145,6 +157,41 @@ struct Row {
     ankle: f64,
     force: f64,
     accel: f64,
+    contact: Option<ContactSample>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ContactSample {
+    mode: ContactMode,
+    gap_m: f64,
+    wheel_speed_m_s: f64,
+    axle_speed_m_s: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ContactModel {
+    #[default]
+    Legacy,
+    Tire,
+}
+
+impl ContactSample {
+    fn mode_name(self) -> &'static str {
+        match self.mode {
+            ContactMode::Rolling => "rolling",
+            ContactMode::Slipping => "slipping",
+            ContactMode::Airborne => "airborne",
+        }
+    }
+}
+
+fn contact_sample(contact: ContactState, state: PlantState) -> ContactSample {
+    ContactSample {
+        mode: contact.mode(),
+        gap_m: contact.gap().as_meters(),
+        wheel_speed_m_s: contact.wheel_speed().as_meters_per_second(),
+        axle_speed_m_s: state.speed().as_meters_per_second(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,12 +225,55 @@ struct Score {
     peak_shift: f64,
     constrained_ms: u32,
     normal_range: Option<(f64, f64)>,
+    invalid_detail: Option<InvalidDetail>,
+    final_contact: Option<(u32, ContactSample)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum InvalidDetail {
+    RideRateOutOfRange { rate_rad_s: f64, limit_rad_s: f64 },
+    PlantEvaluate(keel_sim::PhysicsError),
+    PlantStep(keel_sim::PhysicsError),
+    RejectedAt(&'static str),
+}
+
+/// Host-only stimulus and actuator conditions shared by both boards in a pair.
+#[derive(Clone, Copy, Debug)]
+struct Conditions {
+    speed_m_s: f64,
+    limit_a: f64,
+    jitter: bool,
+    lean_deg: f64,
+    bump: bool,
+    reversal: bool,
+    contact_model: ContactModel,
+    limit_fixture: support::LimitFixture,
+}
+
+impl Default for Conditions {
+    fn default() -> Self {
+        Self {
+            speed_m_s: CRUISE,
+            limit_a: LIMIT,
+            jitter: false,
+            lean_deg: 3.,
+            bump: false,
+            reversal: false,
+            contact_model: ContactModel::Legacy,
+            limit_fixture: support::LimitFixture::Original,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Experiment<const N: usize, const R: usize> {
+    conditions: Conditions,
+    trail: trail_feel::TrailFeel,
+    last_speed: Option<f64>,
     imu: Sensor<(f64, f64, f64), N>,
     encoder: Sensor<(f64, f64), 2>,
+    imu_at_encoder_delay: Sensor<(f64, f64, f64), 2>,
+    encoder_at_imu_delay: Sensor<(f64, f64), N>,
     delivered_mean: f64,
     prediction: predictive::Predictive,
     ride: keel_core::ride::Ride,
@@ -193,6 +283,10 @@ struct Experiment<const N: usize, const R: usize> {
     reference: Refloat,
     bench: momentum::Bench<N>,
     filter: impedance::Filter,
+    support: support::Filter,
+    rolling_oracle: Option<rolling::Oracle>,
+    contact: Option<ContactState>,
+    invalid_detail: Option<InvalidDetail>,
 }
 
 impl<const N: usize, const R: usize> Experiment<N, R> {
@@ -200,7 +294,8 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         let req = FiniteCurrent::try_new(Current::from_amps(request)).ok()?;
         let delivered = self.motor.advance(
             req,
-            CurrentAuthority::symmetric(Current::from_amps(LIMIT)).expect("valid limit"),
+            CurrentAuthority::symmetric(Current::from_amps(self.conditions.limit_a))
+                .expect("valid limit"),
             TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt"),
             MotorLag::try_new(Seconds::from_seconds(0.002)).expect("valid lag"),
         );
@@ -208,32 +303,114 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
         Some(delivered)
     }
 
-    fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> f64 {
+    fn sample_body(&mut self, tick: u32, state: PlantState) -> (f64, f64) {
+        self.body
+            .sample(
+                tick,
+                Some((
+                    state.rider().as_radians(),
+                    state.rider_rate().as_radians_per_second(),
+                )),
+            )
+            .map_or_else(Default::default, |s| s.value)
+    }
+
+    fn sample_inputs(
+        &mut self,
+        tick: u32,
+        inertial: Option<(f64, f64, f64)>,
+        motor: Option<(f64, f64)>,
+        mode: Mode,
+    ) -> SensorPair {
+        if let Mode::Ride
+        | Mode::RideTransient
+        | Mode::Support(_)
+        | Mode::Trail
+        | Mode::RefloatRolling = mode
+        {
+            if N < 2 {
+                (
+                    self.imu_at_encoder_delay.sample(tick, inertial),
+                    self.encoder.sample(tick, motor),
+                )
+            } else {
+                (
+                    self.imu.sample(tick, inertial),
+                    self.encoder_at_imu_delay.sample(tick, motor),
+                )
+            }
+        } else {
+            (
+                self.imu.sample(tick, inertial),
+                self.encoder.sample(tick, motor),
+            )
+        }
+    }
+
+    fn command(&mut self, tick: u32, state: PlantState, plant: Plant, mode: Mode) -> Option<f64> {
         let deck = state.deck().as_radians();
         let deck_rate = state.deck_rate().as_radians_per_second();
+        let wheel_speed = self
+            .contact
+            .map_or(state.speed(), ContactState::wheel_speed);
         let rotor =
-            (state.speed() / plant.board().radius() - state.deck_rate()).as_radians_per_second();
+            (wheel_speed / plant.board().radius() - state.deck_rate()).as_radians_per_second();
         if let Mode::Study(policy, stress) = mode {
-            return self
-                .bench
-                .command(tick, policy, stress, deck, deck_rate, rotor);
+            return Some(
+                self.bench
+                    .command(tick, policy, stress, deck, deck_rate, rotor),
+            );
         }
-        let imu = self
-            .imu
-            .sample(tick, Some((deck, deck_rate, self.acceleration)));
-        // Pair the rotor reading with current over the interval ending here.
-        let motor = self
-            .encoder
-            .sample(tick, Some((rotor, self.delivered_mean)));
+        // A missed capture holds the last synchronized measurements at delivery.
+        // The plant, rider and motor still advance on the normal 2 ms clock.
+        let capture = !self.conditions.jitter || tick % 17 != 16;
+        let inertial = capture.then_some((deck, deck_rate, self.acceleration));
+        let motor = capture.then_some((rotor, self.delivered_mean));
+        // Ride needs one capture tick for attitude, rotor and interval current.
+        // Buffer the faster stream until its counterpart arrives. Refloat
+        // consumes each channel as soon as it arrives.
+        let (imu, motor) = self.sample_inputs(tick, inertial, motor, mode);
         let (Some(angle), Some(speed)) = (imu, motor) else {
-            return 0.0;
+            return Some(0.0);
         };
         let (pitch, rate, vertical) = angle.value;
         let (rotor, iq) = speed.value;
-        match mode {
-            Mode::Ride => {
+        Some(match mode {
+            Mode::Trail => {
                 assert_eq!(angle.tick, speed.tick);
-                ride_command(&mut self.ride, pitch, rate, rotor, iq, vertical)
+                let speed = (rotor + rate) * f64::from(keel_core::ride::RADIUS);
+                let accel = self
+                    .last_speed
+                    .replace(speed)
+                    .map_or(0., |last| (speed - last) / DT);
+                self.trail.step(
+                    trail_feel::StepInput::try_new(pitch, rate, speed, iq, accel)
+                        .expect("finite Trail measurements"),
+                )
+            }
+            Mode::Ride | Mode::RideTransient | Mode::Support(_) => {
+                assert_eq!(angle.tick, speed.tick);
+                let ride_limit = self.conditions.limit_fixture.ride_limit(rotor, iq);
+                let amps = match ride_command(
+                    &mut self.ride,
+                    pitch,
+                    rate,
+                    rotor,
+                    iq,
+                    vertical,
+                    ride_limit,
+                ) {
+                    Ok(amps) => amps,
+                    Err(detail) => {
+                        self.invalid_detail = Some(detail);
+                        return None;
+                    }
+                };
+                if let Mode::Support(variant) = mode {
+                    self.support.command(variant, amps, pitch, rate)
+                } else {
+                    amps
+                }
             }
             Mode::Refloat => {
                 let erpm = rotor * 15.0 * 60.0 / core::f64::consts::TAU;
@@ -241,6 +418,14 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                     refloat::StepInput::try_new(pitch, rate, erpm, DT)
                         .expect("finite simulation input"),
                 )
+            }
+            Mode::RefloatRolling => {
+                let oracle = self
+                    .rolling_oracle
+                    .as_mut()
+                    .expect("--support requires the pinned Refloat binary");
+                let (duty, volts) = rolling::electrical_telemetry(rotor, iq, 0.04);
+                oracle.current_values(pitch, rate, rotor, iq, duty, volts)[0]
             }
             Mode::Predictive | Mode::Coupled => {
                 self.prediction.coupled = matches_mode_coupled(mode);
@@ -255,7 +440,7 @@ impl<const N: usize, const R: usize> Experiment<N, R> {
                 (self.filter.torque(law, pitch, rate) / KT).clamp(-LIMIT, LIMIT)
             }
             Mode::Study(..) => unreachable!(),
-        }
+        })
     }
 }
 
@@ -274,7 +459,9 @@ fn matches_mode_coupled(mode: Mode) -> bool {
 fn output_supports_probe(output: Output) -> bool {
     match output {
         Output::Riders | Output::Momentum => true,
-        Output::Pairs | Output::Runs | Output::Trace | Output::Loads => false,
+        Output::Pairs | Output::Runs | Output::RunsDiagnostics | Output::Trace | Output::Loads => {
+            false
+        }
     }
 }
 
@@ -289,7 +476,8 @@ fn ride_command(
     rotor: f64,
     iq: f64,
     vertical: f64,
-) -> f64 {
+    limit_a: f64,
+) -> Result<f64, InvalidDetail> {
     use keel_core::balance::{Bounds, Observation};
     let sample = Observation {
         pitch: vesc_units::Angle::from_radians(pitch as f32),
@@ -300,15 +488,25 @@ fn ride_command(
         iq: vesc_units::Current::from_amps(iq as f32),
         dt: vesc_units::VescSeconds::from_seconds(DT as f32),
     };
-    f64::from(
+    Ok(f64::from(
         ride.update(
             sample,
             vesc_units::Acceleration::from_meters_per_second_squared(vertical as f32),
-            Bounds::try_symmetric(LIMIT as f32).unwrap(),
+            Bounds::try_symmetric(limit_a as f32).unwrap(),
         )
-        .expect("valid rolling observation")
+        .ok_or_else(|| {
+            let limit = keel_core::ride::Ride::MAX_RATE_RAD_S;
+            if sample.rate.as_radians_per_second().abs() > limit {
+                InvalidDetail::RideRateOutOfRange {
+                    rate_rad_s: rate,
+                    limit_rad_s: f64::from(limit),
+                }
+            } else {
+                InvalidDetail::RejectedAt("ride_observation")
+            }
+        })?
         .as_amps(),
-    )
+    ))
 }
 
 fn run<const N: usize, const R: usize>(case: Case, mode: Mode, record: impl FnMut(Row)) -> Score {
@@ -414,12 +612,22 @@ fn prepare_tick_loads<const N: usize, const R: usize>(
         let drag = Force::from_newtons(-case.direction * plant.total_mass().as_kilograms() * 0.20);
         loads = loads.try_with_force(drag).ok()?;
     }
-    if let Mode::Ride = mode {
+    let needs_observation = match mode {
+        Mode::Ride | Mode::RideTransient | Mode::Support(_) => true,
+        _ => rig.conditions.contact_model == ContactModel::Tire,
+    };
+    if needs_observation {
         // Sample before computing the command, with the previous interval's torque.
         loads = loads
             .try_with_motor(Torque::from_newton_meters(KT * rig.delivered_mean))
             .ok()?;
-        let imu = plant.observe(state, loads).expect("valid rolling sample");
+        let imu = rig
+            .contact
+            .map_or_else(
+                || plant.observe(state, loads),
+                |contact| contact.observe(loads),
+            )
+            .ok()?;
         rig.acceleration = imu.up().as_meters_per_second_squared() * state.deck().cos()
             - imu.forward().as_meters_per_second_squared() * state.deck().sin()
             - GRAVITY.as_meters_per_second_squared();
@@ -428,6 +636,11 @@ fn prepare_tick_loads<const N: usize, const R: usize>(
 }
 
 impl Score {
+    fn reject(&mut self, tick: u32, detail: InvalidDetail) {
+        self.mark_exit(tick, Exit::Invalid);
+        self.invalid_detail = Some(detail);
+    }
+
     fn mark_exit(&mut self, tick: u32, reason: Exit) {
         self.outcome = RunOutcome::Exited { tick, reason };
     }
@@ -446,7 +659,7 @@ impl Score {
             self.rms_a = (squares / f64::from(count)).sqrt();
         }
         if let RunOutcome::Completed(settlement) = &mut self.outcome
-            && end - in_band >= 125
+            && end.saturating_sub(in_band) >= 125
         {
             *settlement = Settlement::Settled {
                 ms: 2 * (in_band - release),
@@ -462,99 +675,275 @@ fn trial_on<const N: usize, const R: usize>(
     profile: riders::Profile,
     plant: Plant,
     end: u32,
+    record: impl FnMut(Row),
+) -> Score {
+    trial_with::<N, R>(
+        case,
+        mode,
+        profile,
+        plant,
+        end,
+        Conditions::default(),
+        record,
+    )
+}
+
+fn trial_with<const N: usize, const R: usize>(
+    case: Case,
+    mode: Mode,
+    profile: riders::Profile,
+    plant: Plant,
+    end: u32,
+    conditions: Conditions,
+    record: impl FnMut(Row),
+) -> Score {
+    trial_with_oracle::<N, R>(case, profile, plant, end, conditions, (mode, None), record)
+}
+
+pub(crate) fn trial_with_oracle<const N: usize, const R: usize>(
+    case: Case,
+    profile: riders::Profile,
+    plant: Plant,
+    end: u32,
+    conditions: Conditions,
+    controller: (Mode, Option<&str>),
     mut record: impl FnMut(Row),
 ) -> Score {
+    let (mode, rolling_binary) = controller;
+    assert_eq!(
+        matches!(mode, Mode::RefloatRolling),
+        rolling_binary.is_some()
+    );
     let dt = TimeStep::try_new(Seconds::from_seconds(DT)).expect("valid dt");
     let friction_limit = FrictionLimit::try_new(0.8).expect("valid friction");
-    let initial_speed = CRUISE * case.direction;
-    let Ok(mut state) = PlantState::at_rest()
-        .try_with_speed(Speed::from_meters_per_second(initial_speed))
-        .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)))
-    else {
+    let Some((state, initial_speed)) = initial_state(case, conditions) else {
         let mut score = Score::default();
-        score.mark_exit(0, Exit::Invalid);
+        score.reject(0, InvalidDetail::RejectedAt("initial_state"));
         return score;
     };
+    let context = TrialContext {
+        case,
+        mode,
+        plant,
+        end,
+        conditions,
+        dt,
+        friction_limit,
+    };
+    let mut progress = TrialProgress {
+        state,
+        in_band: case.release(),
+        squares: 0.0,
+        count: 0,
+    };
     let mut rider = riders::Rider::new(profile);
-    let mut rig = Experiment::<N, R>::default();
-    let mut score = Score::default();
-    let mut in_band = case.release();
-    let mut squares = 0.0;
-    let mut count = 0;
+    let contact = if conditions.contact_model == ContactModel::Tire {
+        Some(ContactState::new(plant, state, friction_limit))
+    } else {
+        None
+    };
+    let mut rig = Experiment::<N, R> {
+        conditions,
+        ride: if matches!(mode, Mode::RideTransient) {
+            keel_core::ride::Ride::default().with_transient_support()
+        } else {
+            keel_core::ride::Ride::default()
+        },
+        rolling_oracle: rolling_binary
+            .map(|binary| rolling::Oracle::new(binary, conditions.limit_fixture.is_symmetric_35())),
+        contact,
+        ..Experiment::default()
+    };
+    let mut score = Score {
+        final_contact: contact.map(|contact| (0, contact_sample(contact, state))),
+        ..Score::default()
+    };
+    simulate_trials::<N, R>(
+        &context,
+        &mut progress,
+        &mut rig,
+        &mut rider,
+        &mut score,
+        &mut record,
+    );
+    if let Some(oracle) = rig.rolling_oracle.take() {
+        oracle.finish();
+    }
+    score.finalize(
+        progress.state.speed().as_meters_per_second() - initial_speed,
+        progress.squares,
+        progress.count,
+        end,
+        progress.in_band,
+        case.release(),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct TrialContext {
+    case: Case,
+    mode: Mode,
+    plant: Plant,
+    end: u32,
+    conditions: Conditions,
+    dt: TimeStep,
+    friction_limit: FrictionLimit,
+}
+
+struct TrialProgress {
+    state: PlantState,
+    in_band: u32,
+    squares: f64,
+    count: u32,
+}
+
+fn simulate_trials<const N: usize, const R: usize>(
+    context: &TrialContext,
+    progress: &mut TrialProgress,
+    rig: &mut Experiment<N, R>,
+    rider: &mut riders::Rider,
+    score: &mut Score,
+    record: &mut impl FnMut(Row),
+) {
+    let TrialContext {
+        case,
+        mode,
+        plant,
+        end,
+        conditions,
+        dt,
+        friction_limit,
+        ..
+    } = *context;
+    let TrialProgress {
+        state,
+        in_band,
+        squares,
+        count,
+    } = progress;
     let radius = plant.board().radius().as_meters();
     for tick in 0..end {
-        let body = rig
-            .body
-            .sample(
-                tick,
-                Some((
-                    state.rider().as_radians(),
-                    state.rider_rate().as_radians_per_second(),
-                )),
-            )
-            .map_or_else(Default::default, |s| s.value);
-        let base_loads = rider.loads(case, tick, body, plant);
-        let Some(loads) = prepare_tick_loads(&mut rig, case, mode, tick, state, plant, base_loads)
+        let body = rig.sample_body(tick, *state);
+        let base_loads = rider.loads_with(case, tick, body, plant, conditions);
+        let Some(loads) =
+            prepare_tick_loads(&mut *rig, case, mode, tick, *state, plant, base_loads)
         else {
-            score.mark_exit(tick, Exit::Invalid);
+            score.reject(tick, InvalidDetail::RejectedAt("tick_loads"));
             break;
         };
-        let request = rig.command(tick, state, plant, mode);
+        let Some(request) = rig.command(tick, *state, plant, mode) else {
+            score.reject(
+                tick,
+                rig.invalid_detail
+                    .unwrap_or(InvalidDetail::RejectedAt("command")),
+            );
+            break;
+        };
         let Some(delivered) = rig.apply(request) else {
-            score.mark_exit(tick, Exit::Invalid);
+            score.reject(tick, InvalidDetail::RejectedAt("finite_current"));
             break;
         };
         let delivered_mean = delivered.mean().as_amps();
         let Ok(loads) = loads.try_with_motor(Torque::from_newton_meters(KT * delivered_mean))
         else {
-            score.mark_exit(tick, Exit::Invalid);
+            score.reject(tick, InvalidDetail::RejectedAt("motor_torque"));
             break;
         };
-        // Diagnostic oracle only. Add the external impulse at the plant
-        // boundary so it ages with the measured current for this interval.
-        rig.bench.mean_iq = if let Mode::Study(momentum::Policy::KnownForce, _) = mode {
-            delivered_mean + loads.force().as_newtons() * radius / KT
-        } else {
-            delivered_mean
+        rig.bench.mean_iq = bench_current(mode, delivered_mean, loads, radius);
+        let response = match rig.contact.map_or_else(
+            || plant.evaluate(*state, loads),
+            |contact| contact.evaluate(loads),
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                score.reject(tick, InvalidDetail::PlantEvaluate(error));
+                break;
+            }
         };
-        let Ok(response) = plant.evaluate(state, loads) else {
-            score.mark_exit(tick, Exit::Invalid);
-            break;
-        };
-        let _ = score.record_sample(state, response, plant);
+        let contact = rig.contact.map(|contact| contact_sample(contact, *state));
+        score.final_contact = contact.map(|sample| (tick, sample));
+        let _ = score.record_sample(*state, response, plant);
         record(Row {
             tick,
-            state,
+            state: *state,
             request,
             current: delivered_mean,
             ankle: loads.ankle().as_newton_meters(),
             force: loads.force().as_newtons(),
             accel: response.axle().as_meters_per_second_squared(),
+            contact,
         });
-        if let Err(exit) = response.check_envelope(state, friction_limit) {
+        let exit = trial_exit(*state, response, conditions, friction_limit);
+        if let Some(exit) = exit {
             score.mark_exit(tick, Exit::from(exit));
             break;
         }
-        score.record_release_metrics(tick, case, state, response, plant, &mut in_band);
-        if delivered.is_limited() || rig.reference.limited() || request.abs() >= LIMIT {
+        score.record_release_metrics(tick, case, *state, response, plant, in_band);
+        if delivered.is_limited() || rig.reference.limited() || request.abs() >= conditions.limit_a
+        {
             score.constrained_ms += 2;
         }
-        squares += delivered_mean.powi(2);
-        count += 1;
-        let Ok(next) = plant.step(state, loads, dt) else {
-            score.mark_exit(tick, Exit::Invalid);
-            break;
-        };
-        state = next;
+        *squares += delivered_mean.powi(2);
+        *count += 1;
+        match advance_state(rig, plant, *state, loads, dt) {
+            Ok(next) => {
+                *state = next;
+                if let Some(contact) = rig.contact {
+                    score.final_contact = Some((tick + 1, contact_sample(contact, next)));
+                }
+            }
+            Err(error) => {
+                score.reject(tick, InvalidDetail::PlantStep(error));
+                break;
+            }
+        }
     }
-    score.finalize(
-        state.speed().as_meters_per_second() - initial_speed,
-        squares,
-        count,
-        end,
-        in_band,
-        case.release(),
-    )
+}
+
+fn bench_current(mode: Mode, delivered_mean: f64, loads: AppliedLoads, radius: f64) -> f64 {
+    if let Mode::Study(momentum::Policy::KnownForce, _) = mode {
+        delivered_mean + loads.force().as_newtons() * radius / KT
+    } else {
+        delivered_mean
+    }
+}
+
+fn trial_exit(
+    state: PlantState,
+    response: keel_sim::Response,
+    conditions: Conditions,
+    friction_limit: FrictionLimit,
+) -> Option<EnvelopeExit> {
+    if conditions.contact_model == ContactModel::Tire {
+        (state.rider().abs().max(state.deck().abs()) > keel_sim::ENVELOPE_ANGLE_LIMIT)
+            .then_some(EnvelopeExit::Angle)
+    } else {
+        response.check_envelope(state, friction_limit).err()
+    }
+}
+
+fn advance_state<const N: usize, const R: usize>(
+    rig: &mut Experiment<N, R>,
+    plant: Plant,
+    state: PlantState,
+    loads: AppliedLoads,
+    dt: TimeStep,
+) -> Result<PlantState, keel_sim::PhysicsError> {
+    if let Some(contact) = rig.contact {
+        let next = contact.step(loads, dt)?;
+        rig.contact = Some(next);
+        Ok(next.state())
+    } else {
+        plant.step(state, loads, dt)
+    }
+}
+
+fn initial_state(case: Case, conditions: Conditions) -> Option<(PlantState, f64)> {
+    let initial_speed = conditions.speed_m_s * case.direction;
+    let state = PlantState::at_rest()
+        .try_with_speed(Speed::from_meters_per_second(initial_speed))
+        .and_then(|s| s.try_with_deck(Angle::from_radians(case.initial_pitch)));
+    state.ok().map(|state| (state, initial_speed))
 }
 
 struct Delta {
@@ -623,6 +1012,7 @@ fn status(score: &Score) -> String {
 enum Output {
     Pairs,
     Runs,
+    RunsDiagnostics,
     Trace,
     Loads,
     Riders,
@@ -674,7 +1064,7 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
         if output == Output::Loads {
             loads::report(&key, case, mode, &result, N, &history);
         }
-        if output == Output::Runs {
+        if output == Output::Runs || output == Output::RunsDiagnostics {
             let (impulse, settle) = match result.outcome {
                 RunOutcome::Completed(settlement) => {
                     let settle = match settlement {
@@ -694,6 +1084,12 @@ fn compare<const N: usize, const R: usize>(case: Case, output: Output) {
                 result.rms_a,
                 result.constrained_ms
             );
+            if output == Output::RunsDiagnostics
+                && let (RunOutcome::Exited { tick, reason }, Some(detail)) =
+                    (result.outcome, result.invalid_detail)
+            {
+                eprintln!("{key},{mode:?},{reason:?}@{}ms,{detail:?}", 2 * tick);
+            }
         }
         result
     });
@@ -723,15 +1119,71 @@ fn suite<const R: usize>(case: Case, output: Output) {
     compare::<4, R>(case, output);
 }
 
+fn print_header(output: Output) {
+    let keys = "maneuver,mass_kg,direction,imu_ms,rider_ms,rider_rate_gain_s";
+    match output {
+        Output::Riders | Output::Momentum => {
+            let category = if output == Output::Riders {
+                "profile"
+            } else {
+                "stress"
+            };
+            println!(
+                "{keys},{category},controller,status,peak_deck_deg,peak_rider_deg,peak_ankle_nm,limit_ms,release_dv_mps,final_dv_mps,release_impulse_ns,early_deg,late_deg,settle_ms,angle_trend,release_com_dv_mps,release_com_impulse_ns,transition_com_impulse_ns,full_com_impulse_ns"
+            );
+        }
+        Output::Loads => println!(
+            "{keys},controller,status,assumed_mass_kg,input,tau_ms,phase,samples,expected_samples,rigid_rmse_n,coupled_rmse_n,ankle_work_j,motor_deck_work_j"
+        ),
+        Output::Trace => println!(
+            "{keys},controller,time_ms,deck_rad,deck_rad_s,rider_rad,rider_rad_s,speed_mps,ankle_nm,force_n,requested_a,mean_iq_a,accel_mps2"
+        ),
+        Output::Runs | Output::RunsDiagnostics => println!(
+            "{keys},controller,status,peak_deg,peak_shift_m,delta_speed_mps,rms_a,release_impulse_ns,settle_ms,limit_ms"
+        ),
+        Output::Pairs => println!(
+            "{keys},refloat,ride,delta_peak_deg,delta_rms_a,delta_impulse_ns,delta_settle_ms,flags"
+        ),
+    }
+}
+
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let output = match args.as_slice() {
         [] => Output::Pairs,
         [arg] if arg == "--runs" => Output::Runs,
+        [arg, detail] if arg == "--runs" && detail == "--diagnostics" => Output::RunsDiagnostics,
         [arg] if arg == "--trace" => Output::Trace,
         [arg] if arg == "--riders" => Output::Riders,
         [arg] if arg == "--climbs" => return climbs::report(false),
-        [arg, mode] if arg == "--climbs" && mode == "compare" => return climbs::report(true),
+        [arg, mode] if arg == "--climbs" && mode == "compare" => {
+            return climbs::report(true);
+        }
+        [arg] if arg == "--effort" => return rolling::effort_report(None),
+        [arg, binary] if arg == "--effort" => return rolling::effort_report(Some(binary)),
+        [arg] if arg == "--response" => return response::report(),
+        [arg] if arg == "--support" => return support::report(None),
+        [arg, binary] if arg == "--support" => return support::report(Some(binary)),
+        [arg, binary] if arg == "--support-contact" => {
+            return support::report_contact(binary, support::LimitFixture::Original);
+        }
+        [arg, flag, fixture, binary] if arg == "--support-contact" && flag == "--limit-fixture" => {
+            let Some(fixture) = support::LimitFixture::parse(fixture) else {
+                eprintln!("--limit-fixture must be 55-35 or 35");
+                std::process::exit(2);
+            };
+            return support::report_contact(binary, fixture);
+        }
+        [arg, binary] if arg == "--support-loads" => {
+            return support::report_loads(binary, support::LimitFixture::Original);
+        }
+        [arg, flag, fixture, binary] if arg == "--support-loads" && flag == "--limit-fixture" => {
+            let Some(fixture) = support::LimitFixture::parse(fixture) else {
+                eprintln!("--limit-fixture must be 55-35 or 35");
+                std::process::exit(2);
+            };
+            return support::report_loads(binary, fixture);
+        }
         [arg] if arg == "--impedance" => return impedance::report(),
         [arg, rider, board, height, radius] if arg == "--forward" => {
             let setup = match impedance::ForwardSetup::parse([rider, board, height, radius]) {
@@ -751,36 +1203,13 @@ fn main() {
         [arg] if arg == "--loads" => Output::Loads,
         _ => {
             eprintln!(
-                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs | --trace | --loads | --riders | --momentum | --terrain | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
+                "usage: compare [--rolling body|axle flat|rise|dip|climb|crest [--no-vertical|--integral|--trail-feel|--trail-feel-default|REFLOAT_BINARY] | --runs [--diagnostics] | --trace | --loads | --riders | --momentum | --terrain | --effort [REFLOAT_BINARY] | --response | --support [REFLOAT_BINARY] | --support-contact REFLOAT_BINARY | --support-contact --limit-fixture 55-35|35 REFLOAT_BINARY | --support-loads REFLOAT_BINARY | --support-loads --limit-fixture 55-35|35 REFLOAT_BINARY | --impedance | --forward RIDER_KG BOARD_KG COM_HEIGHT_M RADIUS_M | --climbs [compare]]"
             );
             std::process::exit(2)
         }
     };
-    let keys = "maneuver,mass_kg,direction,imu_ms,rider_ms,rider_rate_gain_s";
-    match output {
-        Output::Riders | Output::Momentum => {
-            let category = if output == Output::Riders {
-                "profile"
-            } else {
-                "stress"
-            };
-            println!(
-                "{keys},{category},controller,status,peak_deck_deg,peak_rider_deg,peak_ankle_nm,limit_ms,release_dv_mps,final_dv_mps,release_impulse_ns,early_deg,late_deg,settle_ms,angle_trend,release_com_dv_mps,release_com_impulse_ns,transition_com_impulse_ns,full_com_impulse_ns"
-            );
-        }
-        Output::Loads => println!(
-            "{keys},controller,status,assumed_mass_kg,input,tau_ms,phase,samples,expected_samples,rigid_rmse_n,coupled_rmse_n,ankle_work_j,motor_deck_work_j"
-        ),
-        Output::Trace => println!(
-            "{keys},controller,time_ms,deck_rad,deck_rad_s,rider_rad,rider_rad_s,speed_mps,ankle_nm,force_n,requested_a,mean_iq_a,accel_mps2"
-        ),
-        Output::Runs => println!(
-            "{keys},controller,status,peak_deg,peak_shift_m,delta_speed_mps,rms_a,release_impulse_ns,settle_ms,limit_ms"
-        ),
-        Output::Pairs => println!(
-            "{keys},refloat,ride,delta_peak_deg,delta_rms_a,delta_impulse_ns,delta_settle_ms,flags"
-        ),
-    }
+    print_header(output);
+
     for maneuver in [
         Maneuver::Coast,
         Maneuver::Bump,

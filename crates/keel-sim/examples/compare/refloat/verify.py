@@ -21,6 +21,15 @@ def adjustments(src: Path, work: Path, main: str) -> None:
     begin = main.index("                torque_tilt_update(")
     end = main.index("d->setpoint = setpoint;", begin) + len("d->setpoint = setpoint;")
     (work / "adjustments.inc").write_text("if (!d->state.darkride) {\n" + main[begin:end] + "\n")
+    detector = main.index("static void calculate_setpoint_target(Data *d) {")
+    slip_begin = main.index("d->state.mode != MODE_FLYWHEEL &&", detector)
+    slip_end = main.index(
+        "} else if (d->motor.duty_cycle.value > d->float_conf.tiltback_duty)", slip_begin
+    )
+    slip_branch = "if (" + main[slip_begin:slip_end].strip() + "}"
+    (work / "wheelslip.inc").write_text(
+        "if (wheelslip_enabled) {\n" + slip_branch + "\n}\n"
+    )
     defaults = []
     for param in ET.parse(src / "conf/settings.xml").getroot().find("Params"):
         if param.tag.startswith(("kp", "ki", "atr", "torquetilt", "torque_tilt.", "braketilt",
@@ -59,7 +68,7 @@ def build(repo: Path, work: Path, *, rolling: bool = False) -> Path:
     if rolling:
         adjustments(src, work, main)
         sources += ["lib/utils.c", "atr.c", "torque_tilt.c", "turn_tilt.c", "brake_tilt.c",
-                    "filters/biquad.c", "filters/sma.c", "filters/smooth_setpoint.c"]
+                    "time.c", "filters/biquad.c", "filters/sma.c", "filters/smooth_setpoint.c"]
         flags = ["-include", str(work / "host.h")]
     binary = work / "oracle"
     subprocess.run(
@@ -202,13 +211,219 @@ def rolling(binary: Path, compare: Path, out: Path) -> None:
             print(f"{name},{road},{launch:.4f},{feature},{current:.3f},{effort:.3f},{cruise}")
 
 
+def support(binary: Path, compare: Path) -> None:
+    env = os.environ.copy()
+    env.pop("KEEL_COMPARE_ZERO_KI", None)
+    check_rolling(binary, env)
+    result = subprocess.run(
+        [compare.resolve(), "--support", str(binary.resolve())],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    rows = list(csv.DictReader(result.stdout.splitlines()))
+    columns = ("policy", "maneuver", "terrain", "direction", "mass_kg", "holdout")
+    rolling_rows = [row for row in rows if row["variant"] == "RefloatRolling"]
+    level_rows = [row for row in rows if row["variant"] == "RefloatLevel"]
+    rolling_keys = [
+        tuple(row[column] for column in columns)
+        for row in rolling_rows
+    ]
+    level_keys = [
+        tuple(row[column] for column in columns)
+        for row in level_rows
+    ]
+    if (
+        len(rolling_keys) != 48
+        or len(set(rolling_keys)) != 48
+        or len(level_keys) != 48
+        or len(set(level_keys)) != 48
+        or set(rolling_keys) != set(level_keys)
+    ):
+        raise ValueError(
+            f"Expected 48 matched RefloatRolling and RefloatLevel cases; "
+            f"got {len(rolling_keys)} rows/{len(set(rolling_keys))} unique and "
+            f"{len(level_keys)} rows/{len(set(level_keys))} unique"
+        )
+    sys.stdout.write(result.stdout)
+
+
+def support_contact(binary: Path, compare: Path, fixture: str | None = None) -> None:
+    env = os.environ.copy()
+    env.pop("KEEL_COMPARE_ZERO_KI", None)
+    env["KEEL_COMPARE_WHEELSLIP"] = "1"
+    check_rolling(binary, env)
+    command = [compare.resolve(), "--support-contact"]
+    if fixture is not None:
+        if fixture not in ("55-35", "35"):
+            raise ValueError(f"Unknown matched limit fixture: {fixture}")
+        command += ["--limit-fixture", fixture]
+    command.append(str(binary.resolve()))
+    output = subprocess.run(
+        command,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    if output.returncode:
+        raise RuntimeError(output.stderr)
+    rows = list(csv.DictReader(output.stdout.splitlines()))
+    columns = ("policy", "maneuver", "terrain", "direction", "mass_kg", "holdout")
+    full = [row for row in rows if row["variant"] == "RefloatRolling"]
+    level = [row for row in rows if row["variant"] == "RefloatLevel"]
+    def case_keys(group: list[dict[str, str]]) -> list[tuple[str, ...]]:
+        return [tuple(row[column] for column in columns) for row in group]
+
+    rolling_keys, level_keys = case_keys(full), case_keys(level)
+    if (
+        len(rows) != 480
+        or
+        len(rolling_keys) != 48 or len(set(rolling_keys)) != 48
+        or len(level_keys) != 48 or len(set(level_keys)) != 48
+        or set(rolling_keys) != set(level_keys)
+    ):
+        raise ValueError(
+            f"Expected 48 matched contact RefloatRolling and RefloatLevel cases; "
+            f"got {len(rolling_keys)} and {len(level_keys)}"
+        )
+    sys.stdout.write(output.stdout)
+
+    probe = {**env, "KEEL_COMPARE_WHEELSLIP_TRACE": "1"}
+    ramp = [f"0 0 {2500 + 100 * i} 0 0.5 58\n" for i in range(300)]
+    ramp.extend("0 0 32500 0 0 58\n" for _ in range(300))
+    result = subprocess.run(
+        [binary], input="".join(ramp), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=probe, check=True,
+    )
+    if len(result.stdout.splitlines()) != len(ramp):
+        raise ValueError("Incomplete Refloat wheelslip probe")
+    transitions = [
+        tuple(int(value.split("=", 1)[1]) for value in line.split())
+        for line in result.stderr.splitlines() if line.startswith("wheelslip=")
+    ]
+    if (
+        len(transitions) != 2
+        or [state for state, _ in transitions] != [1, 0]
+        or transitions[0][1] < 20
+        or transitions[1][1] - transitions[0][1] < 100
+    ):
+        raise ValueError(f"Pinned Refloat wheelslip detector did not trigger and clear: {transitions}")
+
+
+def support_loads(binary: Path, compare: Path, fixture: str | None = None) -> None:
+    env = os.environ.copy()
+    env.pop("KEEL_COMPARE_ZERO_KI", None)
+    env["KEEL_COMPARE_WHEELSLIP"] = "1"
+    check_rolling(binary, env)
+    command = [compare.resolve(), "--support-loads"]
+    if fixture is not None:
+        if fixture not in ("55-35", "35"):
+            raise ValueError(f"Unknown matched limit fixture: {fixture}")
+        command += ["--limit-fixture", fixture]
+    command.append(str(binary.resolve()))
+    output = subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    if output.returncode:
+        raise RuntimeError(output.stderr)
+
+    rows = list(csv.DictReader(output.stdout.splitlines()))
+    columns = (
+        "policy",
+        "maneuver",
+        "terrain",
+        "direction",
+        "rider_kg",
+        "board_kg",
+        "total_kg",
+        "holdout",
+    )
+    case_keys = [tuple(row[column] for column in columns) for row in rows]
+    board_masses = {float(row["board_kg"]) for row in rows}
+    if len(board_masses) != 1:
+        raise ValueError(f"Expected one fixture board mass, got {sorted(board_masses)}")
+    board_mass = next(iter(board_masses))
+    expected = {
+        (
+            policy,
+            maneuver,
+            terrain,
+            direction,
+            f"{rider:g}",
+            f"{board_mass:g}",
+            f"{total:g}",
+            "true",
+        )
+        for policy in ("Original", "Reduced")
+        for direction in ("1", "-1")
+        for maneuver, terrain in (("Accelerate", "Uphill"), ("Brake", "Crest"))
+        for rider, total in (
+            (97.0 - board_mass, 97.0),
+            (97.0, 97.0 + board_mass),
+            (113.0, 113.0 + board_mass),
+        )
+    }
+    if len(rows) != 264 or len(set(case_keys)) != 24 or set(case_keys) != expected:
+        raise ValueError(
+            f"Expected 24 unique heavy-load cases and 264 report rows; "
+            f"got {len(set(case_keys))} cases and {len(rows)} rows"
+        )
+    expected_variants = (
+        "Keel",
+        "KeelTransient",
+        "RefloatLevel",
+        "TrailFeel",
+        "RefloatRolling",
+        "FirmQuick",
+        "FirmGradual",
+        "LightQuick",
+        "LightGradual",
+        "SlowRelease",
+        "ExtraDamping",
+    )
+    for variant in expected_variants:
+        variant_rows = [row for row in rows if row["variant"] == variant]
+        keys = [tuple(row[column] for column in columns) for row in variant_rows]
+        if len(keys) != 24 or len(set(keys)) != 24 or set(keys) != expected:
+            raise ValueError(f"Expected 24 matched {variant} reference rows, got {len(keys)}")
+    sys.stdout.write(output.stdout)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         if len(sys.argv) == 5 and sys.argv[1] == "--rolling":
             rolling(build(Path(sys.argv[2]), Path(directory), rolling=True),
                     Path(sys.argv[3]), Path(sys.argv[4]))
-        elif len(sys.argv) == 2 and sys.argv[1] != "--rolling":
+        elif len(sys.argv) == 4 and sys.argv[1] == "--effort":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            env = os.environ.copy()
+            env.pop("KEEL_COMPARE_ZERO_KI", None)
+            check_rolling(binary, env)
+            subprocess.run([Path(sys.argv[3]).resolve(), "--effort", binary], check=True, env=env)
+        elif len(sys.argv) == 4 and sys.argv[1] == "--support":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support(binary, Path(sys.argv[3]))
+        elif len(sys.argv) == 4 and sys.argv[1] == "--support-contact":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support_contact(binary, Path(sys.argv[3]))
+        elif len(sys.argv) == 5 and sys.argv[1] == "--support-contact-fixture":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support_contact(binary, Path(sys.argv[3]), sys.argv[4])
+        elif len(sys.argv) == 4 and sys.argv[1] == "--support-loads":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support_loads(binary, Path(sys.argv[3]))
+        elif len(sys.argv) == 5 and sys.argv[1] == "--support-loads":
+            binary = build(Path(sys.argv[2]), Path(directory), rolling=True)
+            support_loads(binary, Path(sys.argv[3]), sys.argv[4])
+        elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
             check(build(Path(sys.argv[1]), Path(directory)))
         else:
             sys.exit("usage: compare --trace | python3 verify.py REFLOAT_REPO\n"
+                     "    or python3 verify.py --effort REFLOAT_REPO COMPARE_BINARY\n"
+                     "    or python3 verify.py --support REFLOAT_REPO COMPARE_BINARY\n"
+                     "    or python3 verify.py --support-contact REFLOAT_REPO COMPARE_BINARY\n"
+                     "    or python3 verify.py --support-contact-fixture REFLOAT_REPO COMPARE_BINARY 55-35|35\n"
+                     "    or python3 verify.py --support-loads REFLOAT_REPO COMPARE_BINARY [55-35|35]\n"
                      "    or python3 verify.py --rolling REFLOAT_REPO COMPARE_BINARY OUTPUT_DIR")

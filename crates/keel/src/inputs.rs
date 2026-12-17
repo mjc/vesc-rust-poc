@@ -4,7 +4,8 @@ use super::{
 };
 use keel_core::balance::Bounds;
 use keel_core::lifecycle::{
-    Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply, Stop, Supply,
+    BrakeMargin, Electrical, Envelope, IMU_PERIOD, RawElectrical, RawEnvelope, RawSupply,
+    RollingLimit, Stop, Supply,
 };
 use vescpkg_rs::{
     Acceleration, AdcVoltage, AnalogPin, Angle, AngularVelocity, AttitudeEstimate, AttitudeStep,
@@ -14,8 +15,12 @@ use vescpkg_rs::{
 
 const PAD_MIN_V: Voltage = Voltage::ZERO;
 const PAD_MAX_V: Voltage = Voltage::from_volts(3.35);
-const PAD_ACTIVE: Voltage = Voltage::from_volts(1.5);
+const PAD_ACTIVE: Voltage = Voltage::from_volts(2.0);
 const PAD_RELEASED: Voltage = Voltage::from_volts(0.6);
+
+pub(crate) fn pad_pressed(voltage: Voltage) -> bool {
+    voltage > PAD_ACTIVE && voltage <= PAD_MAX_V
+}
 
 const MAX_RIDE_DUTY: f32 = 0.95;
 const MAX_MOTOR_TEMP: Temperature = Temperature::from_degrees_celsius(85.0);
@@ -38,7 +43,7 @@ fn parse_pad_channel(adc: Option<AdcVoltage>) -> Option<PadChannel> {
     if !(PAD_MIN_V..=PAD_MAX_V).contains(&voltage) {
         return None;
     }
-    if voltage >= PAD_ACTIVE {
+    if pad_pressed(voltage) {
         Some(PadChannel::Active)
     } else if voltage <= PAD_RELEASED {
         Some(PadChannel::Released)
@@ -92,10 +97,6 @@ fn ride_duty_limit(configured: f32) -> f32 {
     }
 }
 
-fn firmware_faulted(dc_cal_ready: bool, fault_active: bool, output_disabled: bool) -> bool {
-    fault_active || output_disabled || !dc_cal_ready
-}
-
 struct InertialSample {
     q: [f32; 4],
     accel_g: [f32; 3],
@@ -105,9 +106,13 @@ struct InertialSample {
 }
 
 enum ElectricalAssessment {
-    Available { bounds: Bounds, margin: Ratio },
+    Available {
+        bounds: Bounds,
+        margin: Ratio,
+        brake_margin: BrakeMargin,
+    },
     UnloadedSafe,
-    Blocked,
+    Blocked(RollingLimit),
 }
 
 struct Assessment {
@@ -148,19 +153,33 @@ impl MotorLimitsObservation {
 
 impl Assessment {
     const fn blocked(attitude: AttitudeEstimate) -> Self {
+        Self::blocked_for(attitude, RollingLimit::Invalid)
+    }
+
+    const fn blocked_for(attitude: AttitudeEstimate, reason: RollingLimit) -> Self {
         Self {
             attitude,
-            electrical: ElectricalAssessment::Blocked,
+            electrical: ElectricalAssessment::Blocked(reason),
         }
     }
 
-    const fn into_frame_fields(self) -> (Protection, Ratio) {
+    const fn into_frame_fields(self) -> (Protection, Ratio, BrakeMargin) {
         match self.electrical {
-            ElectricalAssessment::Available { bounds, margin } => {
-                (Protection::Available(bounds), margin)
-            }
-            ElectricalAssessment::UnloadedSafe => (Protection::Unloaded, Ratio::ZERO),
-            ElectricalAssessment::Blocked => (Protection::Blocked, Ratio::ZERO),
+            ElectricalAssessment::Available {
+                bounds,
+                margin,
+                brake_margin,
+            } => (Protection::Available(bounds), margin, brake_margin),
+            ElectricalAssessment::UnloadedSafe => (
+                Protection::Unloaded,
+                Ratio::ZERO,
+                BrakeMargin::Inhibited(RollingLimit::Unloaded),
+            ),
+            ElectricalAssessment::Blocked(reason) => (
+                Protection::Blocked(reason),
+                Ratio::ZERO,
+                BrakeMargin::Inhibited(reason),
+            ),
         }
     }
 }
@@ -237,16 +256,26 @@ impl InertialSample {
                 resistance: settings.resistance(),
             }) {
                 Ok(supply) => {
-                    match limits.rolling_with_params(electrical, supply, speed, settings.board()) {
-                        (Protection::Available(bounds), margin) => {
-                            ElectricalAssessment::Available { bounds, margin }
-                        }
-                        (Protection::Unloaded | Protection::Blocked, _) => {
-                            ElectricalAssessment::Blocked
-                        }
+                    let assessment = if mode == Some(super::ArmedMode::Ride) {
+                        limits.assess_rolling_for_ride(electrical, supply, speed, settings.board())
+                    } else {
+                        limits.assess_rolling_with_brake_margin(
+                            electrical,
+                            supply,
+                            speed,
+                            settings.board(),
+                        )
+                    };
+                    match assessment {
+                        Ok((bounds, margin, brake_margin)) => ElectricalAssessment::Available {
+                            bounds,
+                            margin,
+                            brake_margin,
+                        },
+                        Err(reason) => ElectricalAssessment::Blocked(reason),
                     }
                 }
-                Err(_) => ElectricalAssessment::Blocked,
+                Err(_) => ElectricalAssessment::Blocked(RollingLimit::Supply),
             }
         };
         Assessment {
@@ -257,6 +286,18 @@ impl InertialSample {
 }
 
 impl Reading {
+    /// Cause limiting terrain assistance, when assistance is below full.
+    pub(super) fn assistance_limit(&self) -> Option<RollingLimit> {
+        if self.margin == Ratio::FULL {
+            None
+        } else {
+            Some(match self.brake_margin {
+                BrakeMargin::Full => RollingLimit::Duty,
+                BrakeMargin::Inhibited(reason) => reason,
+            })
+        }
+    }
+
     pub(super) fn bus_voltage(&self) -> Voltage {
         self.volts
     }
@@ -275,8 +316,11 @@ impl Reading {
     pub(super) fn phase_current(&self) -> Current {
         self.frame.sample.iq
     }
-    fn capture(fw: Firmware, imu: ImuReadSample) -> CapturedReading {
-        let acquired = fw.clock().now();
+    fn capture(
+        fw: Firmware,
+        imu: ImuReadSample,
+        acquired: super::SystemInstant,
+    ) -> CapturedReading {
         let imu_state = fw.imu();
         let readiness = imu_state.readiness();
         let (ready, firmware_imu) = match readiness {
@@ -377,19 +421,28 @@ impl CapturedReading {
         };
         let [ax, ay, az] = self.inertial.accel_g;
         let accel_g2 = ax * ax + ay * ay + az * az;
+        let firmware_reason = if !self.ready {
+            Some(RollingLimit::ImuInitializing)
+        } else if self.firmware_fault.active_and_wire_code().0 {
+            Some(RollingLimit::Firmware)
+        } else if self.output_disabled {
+            Some(RollingLimit::OutputDisabled)
+        } else if !self.dc_calibration_ready {
+            Some(RollingLimit::Calibration)
+        } else {
+            None
+        };
         let raw = RawElectrical {
             volts: self.volts,
             motor_temp: self.motor_temp,
             fet_temp: self.fet_temp,
             duty: self.duty.as_ratio(),
             traction: false,
-            firmware_fault: firmware_faulted(
-                self.dc_calibration_ready,
-                self.firmware_fault.active_and_wire_code().0,
-                self.output_disabled,
-            ),
+            firmware_fault: false,
         };
-        let assessment = if self.ready {
+        let assessment = if let Some(reason) = firmware_reason {
+            Assessment::blocked_for(attitude, reason)
+        } else {
             InertialSample::ready(
                 self.inertial.speed,
                 accel_g2,
@@ -399,11 +452,9 @@ impl CapturedReading {
                 &self.limits,
                 raw,
             )
-        } else {
-            Assessment::blocked(attitude)
         };
         let attitude = assessment.attitude;
-        let (protection, margin) = assessment.into_frame_fields();
+        let (protection, margin, brake_margin) = assessment.into_frame_fields();
         let sample = Observation {
             pitch: Angle::from_radians(attitude.pitch_rad),
             rate: AngularVelocity::from_radians_per_second(attitude.pitch_rate_rad_s),
@@ -425,6 +476,7 @@ impl CapturedReading {
             volts: self.volts,
             erpm: self.erpm,
             margin,
+            brake_margin,
             duty: self.duty,
             motor_temp: self.motor_temp,
             fet_temp: self.fet_temp,
@@ -488,7 +540,8 @@ fn check_imu_period(dt: VescSeconds) -> Result<(), Stop> {
 const fn check_protection(protection: Protection, contact: super::Motion) -> Result<(), Stop> {
     match (protection, contact) {
         (Protection::Available(_), _) | (Protection::Unloaded, super::Motion::Driving) => Ok(()),
-        (Protection::Unloaded, super::Motion::Idle) | (Protection::Blocked, _) => Err(Stop::Limits),
+        (Protection::Unloaded, super::Motion::Idle) => Err(Stop::Limit(RollingLimit::Unloaded)),
+        (Protection::Blocked(reason), _) => Err(Stop::Limit(reason)),
     }
 }
 
@@ -496,19 +549,25 @@ impl ImuReadHandler for Sample {
     type State = Session;
     fn read(ctx: &mut StatefulCallbackContext<'_, Session>, sample: ImuReadSample) {
         let fw = ctx.firmware();
-        let generation = ctx.with_state(|session| session.generation);
-        let captured = Reading::capture(fw, sample);
+        let start = fw.clock().high_res_now();
+        let (generation, acquired, snapshot) = ctx.with_state(|session| {
+            let acquired = fw.clock().now();
+            (session.generation, acquired, session.command_snapshot())
+        });
+        let captured = Reading::capture(fw, sample, acquired);
         ctx.with_state_mut(|session| {
-            if session.generation != generation {
-                return;
+            if session.generation == generation {
+                let reading = captured.assess(
+                    &session.settings,
+                    session.control.mode(),
+                    generation,
+                    &mut session.attitude,
+                );
+                session.publish_imu_sample(reading, fw.clock().now(), &fw.motor(), snapshot);
             }
-            let reading = captured.assess(
-                &session.settings,
-                session.control.mode(),
-                generation,
-                &mut session.attitude,
-            );
-            session.publish_imu_sample(reading, fw.clock().now(), &fw.motor());
+            session
+                .timing
+                .record_callback(fw.clock().high_res_elapsed_since(start));
         });
     }
 }

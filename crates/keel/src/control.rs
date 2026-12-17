@@ -1,5 +1,5 @@
 use super::{Current, HANDTEST_CURRENT, Job, Protection, SystemInstant};
-use keel_core::lifecycle::Stop;
+use keel_core::lifecycle::{RollingLimit, Stop};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ArmedMode {
@@ -39,9 +39,21 @@ pub(super) enum IdleStage {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ControlState {
-    Disarmed { challenge: Option<SystemInstant> },
-    ArmedIdle { mode: ArmedMode, stage: IdleStage },
-    Driving { mode: ArmedMode, command: Command },
+    Disarmed {
+        challenge: Option<SystemInstant>,
+    },
+    ArmedIdle {
+        mode: ArmedMode,
+        stage: IdleStage,
+    },
+    Driving {
+        mode: ArmedMode,
+        command: Command,
+    },
+    Braking {
+        mode: ArmedMode,
+        brake: crate::braking::Rundown,
+    },
 }
 
 impl Default for ControlState {
@@ -61,14 +73,16 @@ impl ControlState {
     pub(super) const fn mode(self) -> Option<ArmedMode> {
         match self {
             Self::Disarmed { .. } => None,
-            Self::ArmedIdle { mode, .. } | Self::Driving { mode, .. } => Some(mode),
+            Self::ArmedIdle { mode, .. }
+            | Self::Driving { mode, .. }
+            | Self::Braking { mode, .. } => Some(mode),
         }
     }
 
     pub(super) const fn command(self) -> Option<Command> {
         match self {
             Self::Driving { command, .. } => Some(command),
-            Self::ArmedIdle { .. } | Self::Disarmed { .. } => None,
+            Self::ArmedIdle { .. } | Self::Braking { .. } | Self::Disarmed { .. } => None,
         }
     }
 
@@ -82,6 +96,7 @@ impl ControlState {
             Self::Disarmed { .. } => 0,
             Self::ArmedIdle { stage, .. } => stage.code(),
             Self::Driving { .. } => 4,
+            Self::Braking { .. } => 13,
         }
     }
 
@@ -91,7 +106,8 @@ impl ControlState {
                 stage: IdleStage::Settling,
                 ..
             }
-            | Self::Driving { .. } => PanelAccess::Busy,
+            | Self::Driving { .. }
+            | Self::Braking { .. } => PanelAccess::Busy,
             Self::Disarmed { .. } | Self::ArmedIdle { .. } => PanelAccess::Available,
         }
     }
@@ -110,7 +126,7 @@ impl IdleStage {
             Self::Settling => 3,
             Self::Stopped(Stop::Timing) => 5,
             Self::Stopped(Stop::Sensor) => 6,
-            Self::Stopped(Stop::Limits) => 7,
+            Self::Stopped(Stop::Limit(_)) => 7,
             Self::Stopped(Stop::Contact) => 8,
             Self::Stopped(Stop::Attitude) => 9,
             Self::Stopped(Stop::Speed) => 10,
@@ -165,14 +181,18 @@ impl ActiveJob<'_> {
 
     pub(super) fn authorize(&self, requested: Current) -> Result<AuthorizedCurrent, Stop> {
         match self.job.frame.protection {
-            Protection::Available(bounds)
-                if (bounds.low_current()..=bounds.high_current()).contains(&requested) => {}
+            Protection::Available(bounds) => {
+                if !(bounds.low_current()..=bounds.high_current()).contains(&requested) {
+                    return Err(Stop::Limit(RollingLimit::RequestedCurrent));
+                }
+            }
             Protection::Unloaded if requested == Current::ZERO => {}
-            _ => return Err(Stop::Limits),
+            Protection::Unloaded => return Err(Stop::Limit(RollingLimit::Unloaded)),
+            Protection::Blocked(reason) => return Err(Stop::Limit(reason)),
         }
         match self.mode {
             ArmedMode::Handtest if !(-HANDTEST_CURRENT..=HANDTEST_CURRENT).contains(&requested) => {
-                Err(Stop::Limits)
+                Err(Stop::Limit(RollingLimit::HandtestCurrent))
             }
             ArmedMode::Handtest | ArmedMode::Ride => Ok(AuthorizedCurrent(requested)),
         }
@@ -184,6 +204,10 @@ impl ActiveJob<'_> {
 pub(super) struct AuthorizedCurrent(Current);
 
 impl AuthorizedCurrent {
+    pub(super) const fn zero() -> Self {
+        Self(Current::ZERO)
+    }
+
     pub(super) const fn current(&self) -> Current {
         self.0
     }

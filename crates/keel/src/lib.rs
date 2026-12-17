@@ -41,6 +41,7 @@ use vescpkg_rs::{
     VescSeconds, Voltage,
 };
 mod bms_guard;
+mod braking;
 mod config_store;
 mod control;
 mod feedback;

@@ -1,6 +1,15 @@
 use core::cell::Cell;
 
 use keel_core::balance::Bounds;
+use keel_core::lifecycle::{BrakeMargin, RollingLimit};
+
+fn brake_margin_for(margin: Ratio) -> BrakeMargin {
+    if margin == Ratio::FULL {
+        BrakeMargin::Full
+    } else {
+        BrakeMargin::Inhibited(keel_core::lifecycle::RollingLimit::Invalid)
+    }
+}
 
 use super::control::Command;
 use super::*;
@@ -28,6 +37,11 @@ struct Recorder {
     peak: Cell<f32>,
     last: Cell<Option<f32>>,
     releases: Cell<u32>,
+    brakes: Cell<u32>,
+    brake_amps: Cell<f32>,
+    duty_commands: Cell<u32>,
+    zero_current_commands: Cell<u32>,
+    last_duty: Cell<Option<f32>>,
     fail: Cell<bool>,
 }
 impl Output for Recorder {
@@ -35,10 +49,32 @@ impl Output for Recorder {
         let amps = current.current().as_amps();
         self.calls.set(self.calls.get() + 1);
         self.peak.set(self.peak.get().max(amps.abs()));
+        if amps == 0. {
+            self.zero_current_commands
+                .set(self.zero_current_commands.get() + 1);
+        }
         if self.fail.get() {
             Err(OutputFailed)
         } else {
             self.last.set(Some(amps));
+            Ok(())
+        }
+    }
+    fn brake(&self, current: crate::braking::AuthorizedBrake) -> Result<(), OutputFailed> {
+        self.brakes.set(self.brakes.get() + 1);
+        self.brake_amps.set(current.current().current().as_amps());
+        if self.fail.get() {
+            Err(OutputFailed)
+        } else {
+            Ok(())
+        }
+    }
+    fn park_zero_duty(&self, _: crate::braking::AuthorizedParkingDuty) -> Result<(), OutputFailed> {
+        self.duty_commands.set(self.duty_commands.get() + 1);
+        self.last_duty.set(Some(0.));
+        if self.fail.get() {
+            Err(OutputFailed)
+        } else {
             Ok(())
         }
     }
@@ -51,6 +87,8 @@ struct Rig {
     motor: Recorder,
     input: Frame,
     worker: Worker,
+    brake_margin: BrakeMargin,
+    erpm: Rpm,
 }
 impl Default for Rig {
     fn default() -> Self {
@@ -62,6 +100,8 @@ impl Default for Rig {
             session,
             motor: Recorder::default(),
             worker: Worker::default(),
+            brake_margin: BrakeMargin::Full,
+            erpm: Rpm::ZERO,
             input: Frame {
                 sample: Observation {
                     pitch: Angle::from_radians(0.01),
@@ -82,6 +122,14 @@ impl Default for Rig {
     }
 }
 impl Rig {
+    fn set_speed(&mut self, speed: f32) {
+        self.input.sample.speed = Speed::from_meters_per_second(speed);
+        let board = keel_core::ride::BoardParams::pint();
+        let rpm = speed * f32::from(board.pole_pairs()) * 60.
+            / (core::f32::consts::TAU * board.radius_m());
+        self.erpm = Rpm::from_revolutions_per_minute(rpm);
+    }
+
     fn arm(&mut self) {
         let t = self
             .input
@@ -108,8 +156,9 @@ impl Rig {
                     frame: self.input,
                     adc: [Voltage::ZERO; 2],
                     volts: Voltage::from_volts(59.),
-                    erpm: Rpm::ZERO,
+                    erpm: self.erpm,
                     margin: Ratio::FULL,
+                    brake_margin: self.brake_margin,
                     duty: SignedRatio::ZERO,
                     motor_temp: Temperature::from_degrees_celsius(25.),
                     fet_temp: Temperature::from_degrees_celsius(25.),
@@ -121,6 +170,9 @@ impl Rig {
                 &self.motor,
             );
             let Some(job) = self.worker.take(&mut self.session, time, &self.motor) else {
+                if matches!(self.session.control, ControlState::Braking { .. }) {
+                    continue;
+                }
                 // A callback stop invalidates the frame before the worker sees it.
                 assert_ne!(
                     self.session.reading().unwrap().config_generation,
@@ -166,6 +218,33 @@ impl Rig {
 }
 
 fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
+    imu_sample_at_pitch_rate(1.0)
+}
+
+fn static_tilt_imu_sample(pitch: Angle) -> vescpkg_rs::ImuReadSample {
+    use vescpkg_rs::*;
+    let (sin, cos) = pitch.as_radians().sin_cos();
+    ImuReadSample::from_parts(
+        ImuAcceleration::from_axes(
+            ImuAccelerationX::new(AccelerationG::from_g(-sin)),
+            ImuAccelerationY::new(AccelerationG::from_g(0.0)),
+            ImuAccelerationZ::new(AccelerationG::from_g(cos)),
+        ),
+        ImuAngularRate::from_axes(
+            ImuAngularRateRoll::new(AngularVelocity::ZERO),
+            ImuAngularRatePitch::new(AngularVelocity::ZERO),
+            ImuAngularRateYaw::new(AngularVelocity::ZERO),
+        ),
+        ImuMagneticField::from_axes(
+            ImuMagneticFieldX::new(MagneticFluxDensity::from_microteslas(0.0)),
+            ImuMagneticFieldY::new(MagneticFluxDensity::from_microteslas(0.0)),
+            ImuMagneticFieldZ::new(MagneticFluxDensity::from_microteslas(0.0)),
+        ),
+        VescSeconds::from_seconds(0.002),
+    )
+}
+
+fn imu_sample_at_pitch_rate(degrees_per_second: f32) -> vescpkg_rs::ImuReadSample {
     use vescpkg_rs::*;
     ImuReadSample::from_parts(
         ImuAcceleration::from_axes(
@@ -175,7 +254,7 @@ fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
         ),
         ImuAngularRate::from_axes(
             ImuAngularRateRoll::new(AngularVelocity::from_degrees_per_second(0.0)),
-            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(1.0)),
+            ImuAngularRatePitch::new(AngularVelocity::from_degrees_per_second(degrees_per_second)),
             ImuAngularRateYaw::new(AngularVelocity::from_degrees_per_second(0.0)),
         ),
         ImuMagneticField::from_axes(
@@ -187,10 +266,12 @@ fn pitch_rate_imu_sample() -> vescpkg_rs::ImuReadSample {
     )
 }
 
+mod braking;
 mod config;
 mod fault_replay;
 mod handtest;
 mod readiness;
+mod replay;
 mod ride;
 mod timing;
 mod trace;

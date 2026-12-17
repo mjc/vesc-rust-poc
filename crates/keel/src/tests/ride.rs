@@ -222,6 +222,7 @@ fn ride_warning_margin_pushes_back_and_diagnostics_remain_finite() {
                 volts: Voltage::from_volts(59.),
                 erpm: Rpm::ZERO,
                 margin: Ratio::ZERO,
+                brake_margin: brake_margin_for(Ratio::ZERO),
                 duty: SignedRatio::from_ratio_const(0.85),
                 motor_temp: Temperature::from_degrees_celsius(25.),
                 fet_temp: Temperature::from_degrees_celsius(26.),
@@ -279,7 +280,8 @@ fn ride_fault_stops_release_the_motor() {
                 assert_eq!(rig.session.control.stage(), 9);
             }
             1 => {
-                rig.input.protection = Protection::Blocked;
+                rig.input.protection =
+                    Protection::Blocked(keel_core::lifecycle::RollingLimit::Invalid);
                 rig.run(1, Pads::Both);
                 assert_eq!(rig.session.control.stage(), 7);
             }
@@ -313,6 +315,7 @@ fn ride_step(rig: &mut Rig, pads: Pads, protection: Protection) {
             volts: Voltage::from_volts(59.),
             erpm: Rpm::ZERO,
             margin: Ratio::FULL,
+            brake_margin: brake_margin_for(Ratio::FULL),
             duty: SignedRatio::ZERO,
             motor_temp: Temperature::from_degrees_celsius(25.),
             fet_temp: Temperature::from_degrees_celsius(25.),

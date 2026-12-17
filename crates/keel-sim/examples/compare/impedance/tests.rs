@@ -59,6 +59,7 @@ fn sample(tick: u32) -> Row {
         ankle: 0.,
         force: 0.,
         accel: 0.,
+        contact: None,
     }
 }
 
@@ -204,7 +205,9 @@ fn delivered_work(law: Law, period: u32) -> f64 {
             AngularVelocity::ZERO,
         )
         .unwrap();
-        let iq = rig.command(tick, state, plant, Mode::Impedance(law));
+        let iq = rig
+            .command(tick, state, plant, Mode::Impedance(law))
+            .unwrap();
         assert!(iq.abs() < crate::LIMIT);
         let request = FiniteCurrent::try_new(Current::from_amps(iq)).unwrap();
         let delivered = rig.motor.advance(request, authority, dt, lag);

@@ -104,6 +104,12 @@ pub(super) fn validate_native_stack_report(
     validate_lbm_extension_stack_functions(&functions, &mut cache)
 }
 
+fn report_stack(entry: &DisassembledFunction, bytes: usize, budget: usize) {
+    if std::env::var_os("VESCPKG_REPORT_STACK").is_some() {
+        eprintln!("package stack: {} {bytes}/{budget} bytes", entry.name());
+    }
+}
+
 fn strip_thumb_width_suffix(mnemonic: &str) -> &str {
     mnemonic
         .strip_suffix(".w")
@@ -1397,6 +1403,7 @@ pub(super) fn validate_app_data_callback_stack_functions(
     for index in indices {
         let callback = &functions[index];
         let call_chain_bytes = cache.stack_through_index(index, functions)?;
+        report_stack(callback, call_chain_bytes, APP_DATA_CALLBACK_STACK_BUDGET);
         if call_chain_bytes > APP_DATA_CALLBACK_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of stack; cargo-vescpkg permits at most {APP_DATA_CALLBACK_STACK_BUDGET} package bytes so {VESC_PACKET_FIRMWARE_STACK_RESERVE_BYTES} bytes remain within VESC's {VESC_PACKET_THREAD_STACK_BYTES}-byte UART/USB packet thread",
@@ -1433,6 +1440,7 @@ pub(super) fn validate_imu_callback_stack_functions(
     for index in indices {
         let callback = &functions[index];
         let call_chain_bytes = cache.stack_through_index(index, functions)?;
+        report_stack(callback, call_chain_bytes, VESC_IMU_CALLBACK_STACK_BUDGET);
         if call_chain_bytes > VESC_IMU_CALLBACK_STACK_BUDGET {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding cargo-vescpkg's {VESC_IMU_CALLBACK_STACK_BUDGET}-byte IMU callback budget; {VESC_IMU_FIRMWARE_STACK_RESERVE_BYTES} bytes remain within VESC's {VESC_IMU_THREAD_STACK_BYTES}-byte IMU thread",
@@ -1474,6 +1482,7 @@ pub(super) fn validate_firmware_thread_stack_functions(
                 ))
             })?;
         let call_chain_bytes = cache.stack_through_index(index, functions)?;
+        report_stack(thread, call_chain_bytes, usable_budget);
         if call_chain_bytes > usable_budget {
             return Err(BuildError(format!(
                 "{} call chain uses {call_chain_bytes} bytes of package stack, exceeding its {usable_budget}-byte usable stack budget ({working_area_bytes}-byte working area minus {F407_THREAD_OVERHEAD_BYTES}-byte ChibiOS overhead)",

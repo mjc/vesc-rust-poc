@@ -19,6 +19,83 @@ cargo run -p keel-sim --release --example compare -- --climbs compare > grade-co
 
 The default CSV reports Keel minus Refloat for each matched pair. Use `--runs` for absolute measurements and `--trace` for individual time steps. The full trace can occupy hundreds of megabytes.
 
+## Rider effort, response and preference
+
+Refloat is the primary comparison. `RefloatLevel` runs the level stabilization loop.
+For the rolling comparison with the upstream tilt functions, set `REFLOAT` to the
+Git checkout described under [Check the Refloat adapter](#check-the-refloat-adapter).
+The resulting rows use `RefloatRolling`. The `TrailFeel` rows use the host port of
+Float Out Boy's Trail preset. They show how another rideable design behaves under
+the same inputs. They carry no pass threshold or assumed rider preference.
+
+```sh
+cargo run -p keel-sim --release --example compare -- --effort > effort.csv
+cargo run -p keel-sim --release --example compare -- --response > response.csv
+cargo run -p keel-sim --release --example compare -- --support > support.csv
+cargo run -p keel-sim --release --example turns -- --qualify-demo > handling.csv
+target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+python3 crates/keel-sim/examples/compare/refloat/verify.py --effort "$REFLOAT" "$target_dir/release/examples/compare" > rolling-effort.csv
+python3 crates/keel-sim/examples/compare/refloat/verify.py --support "$REFLOAT" "$target_dir/release/examples/compare" > support-upstream.csv
+python3 crates/keel-sim/examples/compare/refloat/verify.py --support-contact "$REFLOAT" "$target_dir/release/examples/compare" > support-contact.csv
+```
+
+- **Effort.** Compare entry, hold, release and recovery for each rider policy and
+  direction. Match sustained acceleration and braking to ±1 m/s² within 5%.
+  Check for a 10% reduction in feedback RMS during holds and flag total RMS
+  increases above 5%. Feedback subtracts the model's signed holding torque
+  from each ankle sample. Paired extra torque subtracts the same controller's
+  flat run at matching ticks. These estimates overlap. Keep them separate.
+  A static hold can require torque while doing zero mechanical work.
+- **Response.** Pair each disturbance with the same controller and rider without
+  the disturbance. Measure onset at 10% of the requested speed change and rise
+  from 10% to 90%. A reversal uses the second request. Recovery requires pitch
+  within 1° and pitch rate within 5°/s for 250 ms, starting within 750 ms.
+  A peak above 8° or an early exit also fails recovery. Jitter holds every
+  seventeenth capture. The 5 m/s cases form a separate holdout.
+- **Support.** Cross ±40 A/rad of pitch feedback with 25 or 180 ms onset.
+  Two more runs change release to 120 ms or add 2 A/(rad/s) damping to the
+  firm, quick variant. The simulated offset is limited to ±1 A and clears at
+  4° pitch, 0.5 rad/s pitch rate or 30 A of base demand. Check both rider
+  policies and keep incomplete cases visible. The 85 kg and 97 kg values are
+  total system mass, including the 15 kg board. `RefloatLevel` stays in the
+  output as a level-loop reference; with the verifier command, support
+  variants' `vs_refloat` guard compares against full `RefloatRolling`. Both
+  controllers share the host motor's ±60 A limit, reduced to ±35 A for the
+  97 kg holdout. The upstream C controller also keeps its internal 55 A drive
+  and 35 A brake limits. Blank fields indicate missing measurements.
+  `--support-contact` runs the same 48 cases and 480 controller rows with tire
+  slip and airborne dynamics. It adds contact duration, lift/touchdown timing,
+  recontacts, peak gap and wheel slip, final contact mode and settling
+  columns. The verifier also exercises and clears the pinned Refloat wheelslip
+  detector. `contact_settled` means the final 250 ms stayed rolling with at
+  most 1 mm of gap; `settle_ms` measures pitch recovery after stimulus release.
+  Exits and unresolved contact states remain in the CSV.
+- **Handling.** The demo uses prescribed paths and synthetic observations.
+  Measuring initiation requires an independent cue. Line error needs a measured
+  trajectory and a reference path. Pitch alone cannot establish steering response.
+
+### Prepare a paired rider study
+
+```sh
+cargo run -q -p keel-sim --example preferences -- protocol 4 234 > schedule.csv
+cargo run -q -p keel-sim --example preferences -- sheet > ratings.csv
+cargo run -q -p keel-sim --example preferences -- dry-run
+cargo run -q -p keel-sim --example preferences -- analyze ratings.csv
+```
+
+The sheet starts with a header. Fill in two rows per pair before analysis.
+Keep prior experience and familiarity with each setup by anonymous rider ID.
+Use a separate file for each setup comparison, with a concealed X/Y mapping.
+The schedule includes ten balanced pairs per context, one identical-setup
+control and a repeat of the first pair in reverse order. Use the original pair
+ID and repeat number 2 for that last pair. See `preferences --help` for the fields.
+
+Keep each rider's answers separate by context. Someone may want more resistance
+to start a climb and less to sustain a cruise. Report unmatched pairs, physical
+failures and stops separately. Seven of ten eligible primary choices indicate
+a preference for that rider in that context. A repeated rating difference is
+descriptive. Neither result establishes recovery or qualifies hardware.
+
 ## Flat-ground circles, linked carves and figure eights
 
 Pass forward speed (m/s), minimum turn radius (m), rider mass (kg), board mass (kg) and effective rider height above the axle (m). The runner prescribes the axle course at constant speed and solves for the lateral displacement of a point rider at fixed height. It assumes no roll moment at the support, flat ground and no sideslip. It does not simulate steering, tire deformation, deck roll, motor control or the rider's reactions during entry and exit.
@@ -31,7 +108,7 @@ Each (path, first_turn) has its own clock in seconds, with 2,048 equal intervals
 
 ### Check a board recording
 
-Use the firmware reader with the installed package. It sends no motor commands and changes no settings. Keel itself only reads sensors and cannot balance the board. Keep it unoccupied.
+The firmware reader sends no motor commands and changes no settings. The installed package still runs independently. Keel starts armed in Ride mode and can command the motor. Keep the board unoccupied and confirm it is disarmed before recording.
 
 ```sh
 cargo run -p cargo-vescpkg -- motion-log --device "VESC BLE UART" --samples 100 --output motion.csv
@@ -71,7 +148,8 @@ The prescribed tilt test bypasses the mechanical plant. It supplies a constant 1
 ## What the comparison measures
 
 * **Refloat** uses the normal level balance loop at zero setpoint. The adapter implements proportional, integral and rate feedback, torque conversion, current limiting and the output EMA. It assumes unity braking multipliers and a completed soft start. It excludes the attitude filter, ATR, torque tilt, brake tilt, booster, traction, pushback and other operating modes.
-* **Keel** tests a pitch and rate controller on the host. Given deck inertia D, natural frequency w and damping ratio z, the wheel torque request is D(w² × pitch + 2zw × pitch rate). Motor reaction applies the opposite torque to the deck. The experiment fixes D at 0.5 kg m², w at 32 rad/s and z at 0.85. These values describe the unloaded linear design. The coupled system has additional dynamics. This first hypothesis has no integral, terrain inference or command filter.
+* **Ride** runs Keel's ride controller in the default sweep, traces, runs and load reports. The effort, response and support reports label this controller `Keel`. It waits for the slower of the IMU and encoder channels so both observations share a capture tick. Refloat uses the latest arrival on each channel.
+* **Keel** in the separate `--riders` report tests a pitch and rate controller on the host. Given deck inertia D, natural frequency w and damping ratio z, the wheel torque request is D(w² × pitch + 2zw × pitch rate). Motor reaction applies the opposite torque to the deck. The experiment fixes D at 0.5 kg m², w at 32 rad/s and z at 0.85. These values describe the unloaded linear design. The coupled system has additional dynamics. This first hypothesis has no integral, terrain inference or command filter.
 * Both use SI units internally. Positive pitch means nose down. The adapter converts to Refloat's degree convention. The motor generates 0.62775 N·m/A and the rotor has 15 pole pairs. The current limit is ±60 A, with 6 ms command delay and 2 ms first-order lag. The mechanical integrator holds the exact interval mean current for each 2 ms step. No voltage, thermal or battery model is active.
 
 Each 2.5 s run starts level at ±7 m/s on flat ground with no rolling losses. At 200 ms the bump case applies a resisting force equal to total mass times 1 m/s² for 100 ms. The acceleration and braking cases bias the rider's lean target by ±3° for 700 ms. These names describe the stimulus. Check the trace for achieved motion. Coasting is a zero-input control.

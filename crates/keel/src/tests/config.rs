@@ -575,7 +575,7 @@ fn fifteen_s_pack_voltage_ceiling_has_full_charge_margin() {
         Speed::ZERO,
         config.board(),
     );
-    assert!(matches!(protection, Protection::Blocked));
+    assert!(matches!(protection, Protection::Blocked(_)));
 }
 
 #[test]
