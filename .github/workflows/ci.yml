@@ -24,7 +24,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libclang-dev libdbus-1-dev pkg-config
+          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev libdbus-1-dev pkg-config
       - name: Install Rust 1.100.1
         uses: dtolnay/rust-toolchain@1.100.1
         with:
@@ -47,7 +47,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libclang-dev libdbus-1-dev pkg-config
+          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev libdbus-1-dev pkg-config
       - name: Install Rust 1.100.1
         uses: dtolnay/rust-toolchain@1.100.1
         with:
