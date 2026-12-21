@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 8 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Hardware-free checks
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev libdbus-1-dev pkg-config
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: thumbv7em-none-eabihf
+          components: rustfmt, clippy, llvm-tools-preview, rust-src
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Cargo tools
+        run: |
+          cargo install cargo-binutils --locked
+          cargo install cargo-nextest --locked
+      - name: Run standard gates
+        run: cargo xtask check
+
+  full-check:
+    name: Full hardware-free checks
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev libdbus-1-dev pkg-config
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: thumbv7em-none-eabihf
+          components: rustfmt, clippy, llvm-tools-preview, rust-src
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Cargo tools
+        run: |
+          cargo install cargo-binutils --locked
+          cargo install cargo-nextest --locked
+      - name: Run full verification gates
+        run: cargo xtask check-full
