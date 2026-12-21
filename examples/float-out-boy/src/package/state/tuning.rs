@@ -789,13 +789,11 @@ fn edit_full_res_runtime_tune(config: &mut FloatOutBoyConfigEditor<'_>, payload:
     else {
         return;
     };
-    for (rule, bytes) in FULL_RES_RUNTIME_RULES
+    for (rule, &raw) in FULL_RES_RUNTIME_RULES
         .into_iter()
-        .zip(full_res.chunks_exact(2))
+        .zip(full_res.as_chunks::<2>().0)
     {
-        if let Ok(raw) = <[u8; 2]>::try_from(bytes) {
-            rule.apply(config, raw);
-        }
+        rule.apply(config, raw);
     }
 }
 

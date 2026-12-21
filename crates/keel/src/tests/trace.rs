@@ -228,8 +228,10 @@ fn recorder_trace_wraps_and_heap_fallback_keeps_wire_rows() {
     );
     assert!(
         last[18..64]
-            .chunks_exact(2)
-            .all(|v| i16::from_le_bytes([v[0], v[1]]) == i16::MIN),
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|&v| i16::from_le_bytes(v) == i16::MIN),
         "{:02x?}",
         &last[16..]
     );

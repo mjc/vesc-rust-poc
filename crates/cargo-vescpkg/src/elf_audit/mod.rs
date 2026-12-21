@@ -433,11 +433,12 @@ fn symtab_entries<'a>(
             symtab.sh_type
         ));
     }
-    if usize::try_from(symtab.sh_entsize).ok() != Some(SYMBOL_ENTRY_SIZE)
-        || !symtab.data.len().is_multiple_of(SYMBOL_ENTRY_SIZE)
-    {
+    if usize::try_from(symtab.sh_entsize).ok() != Some(SYMBOL_ENTRY_SIZE) {
         return Err("malformed SHT_SYMTAB entry size".to_owned());
     }
+    let (entries, []) = symtab.data.as_chunks::<SYMBOL_ENTRY_SIZE>() else {
+        return Err("malformed SHT_SYMTAB entry size".to_owned());
+    };
     let strtab_index =
         usize::try_from(symtab.sh_link).map_err(|_| "symtab sh_link overflow".to_owned())?;
     let strtab = sections
@@ -445,8 +446,8 @@ fn symtab_entries<'a>(
         .filter(|candidate| candidate.sh_type == SHT_STRTAB)
         .ok_or_else(|| format!("symtab sh_link {strtab_index} is not SHT_STRTAB"))?;
 
-    let mut symbols = Vec::with_capacity(symtab.data.len() / SYMBOL_ENTRY_SIZE);
-    for entry in symtab.data.chunks_exact(SYMBOL_ENTRY_SIZE) {
+    let mut symbols = Vec::with_capacity(entries.len());
+    for entry in entries {
         let st_name = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
         let st_value = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
         #[cfg(feature = "cli")]
@@ -834,8 +835,14 @@ fn validate_got_section(
     let expected_values: HashSet<u32> = validated_got_targets.values().copied().collect();
     let mut seen_values: HashSet<u32> = HashSet::new();
     let mut nonzero_words = 0usize;
-    for chunk in got.data.chunks_exact(4) {
-        let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    let (words, []) = got.data.as_chunks::<4>() else {
+        return Err(format!(
+            "`.got` size {} is not a multiple of 4 bytes",
+            got.data.len()
+        ));
+    };
+    for &chunk in words {
+        let word = u32::from_le_bytes(chunk);
         if word == 0 {
             continue;
         }
@@ -1245,18 +1252,14 @@ pub(crate) fn inspect_elf_stack_audit(bytes: &[u8]) -> Result<Vec<ElfStackAuditR
                 section.sh_flags
             ));
         }
-        if !section.data.len().is_multiple_of(STACK_AUDIT_RECORD_SIZE) {
+        let (chunks, []) = section.data.as_chunks::<STACK_AUDIT_RECORD_SIZE>() else {
             return Err(format!(
                 "`{STACK_AUDIT_SECTION}` section size {} is not a multiple of {STACK_AUDIT_RECORD_SIZE} bytes",
                 section.data.len()
             ));
-        }
+        };
         let reloc_targets = relocs_by_section.get(&audit_idx);
-        for (chunk_idx, chunk) in section
-            .data
-            .chunks_exact(STACK_AUDIT_RECORD_SIZE)
-            .enumerate()
-        {
+        for (chunk_idx, chunk) in chunks.iter().enumerate() {
             let record_offset = u32::try_from(chunk_idx * STACK_AUDIT_RECORD_SIZE)
                 .map_err(|_| "stack-audit section offset overflow".to_owned())?;
             let kind_raw = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);

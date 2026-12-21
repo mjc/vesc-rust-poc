@@ -184,7 +184,7 @@ fn discovery_pins_the_bridge_and_preserves_the_saved_can_node() {
 fn store_persists_round_trip_and_preserves_stable_id_across_rename() {
     let path = unique_temp_store_path("roundtrip");
     let mut store = ProfileStore::load(&path).expect("missing file yields empty store");
-    assert!(store.list().is_empty());
+    assert_eq!(store.list(), []);
 
     let uuid = parse_controller_uuid("00112233445566778899aabb").expect("valid 12-byte uuid");
     assert_eq!(format_controller_uuid(uuid), "00112233445566778899aabb");
@@ -254,7 +254,7 @@ fn store_persists_round_trip_and_preserves_stable_id_across_rename() {
     let removed = mutable.remove(&added_id.to_string()).expect("remove by id");
     assert_eq!(removed.id(), added_id);
     assert_eq!(mutable.default_profile_id(), None);
-    assert!(mutable.list().is_empty());
+    assert_eq!(mutable.list(), []);
 
     let _ = std::fs::remove_dir_all(path.parent().expect("parent dir"));
 }

@@ -523,7 +523,7 @@ fn main_thread_configure_leaves_normal_startup_beeper_free_for_ready_alert() {
     // Refloat 1.2.1 queues a configure beep in STARTUP, preventing the later
     // READY battery-status alert. Upstream fixed this in 37cf343.
     let changes = collect_beeper_ticks(&mut restarted, 1..=240);
-    assert!(changes.is_empty());
+    assert_eq!(changes, []);
 }
 
 #[test]

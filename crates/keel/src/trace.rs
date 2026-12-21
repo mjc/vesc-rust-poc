@@ -136,13 +136,13 @@ fn encode_summary(
     let mut rows = [0; 48];
     for (index, chunk) in (usize::from(offset)..records.len())
         .take(row_count)
-        .zip(rows.chunks_exact_mut(LEGACY_ROW_BYTES))
+        .zip(rows.as_chunks_mut::<LEGACY_ROW_BYTES>().0)
     {
         let mut packed = [0u8; ROW_BYTES];
         if !records.read_into(index, &mut packed) {
             return None;
         }
-        copy_into(chunk, &packed[..LEGACY_ROW_BYTES]);
+        chunk.copy_from_slice(&packed[..LEGACY_ROW_BYTES]);
     }
     let reply = TraceSummaryReply {
         stopped: stop.is_some(),
@@ -450,18 +450,18 @@ impl Trace {
                     return None;
                 }
                 let mut rows = [0u8; 48];
-                for slot in rows.chunks_exact_mut(2) {
-                    copy_into(slot, &i16::MIN.to_le_bytes());
+                for slot in rows.as_chunks_mut::<2>().0 {
+                    *slot = i16::MIN.to_le_bytes();
                 }
                 for (index, chunk) in (usize::from(offset)..records.len())
                     .take(24)
-                    .zip(rows.chunks_exact_mut(2))
+                    .zip(rows.as_chunks_mut::<2>().0)
                 {
                     let mut packed = [0u8; ROW_BYTES];
                     if !records.read_into(index, &mut packed) {
                         return None;
                     }
-                    copy_into(chunk, &packed[LEGACY_ROW_BYTES..]);
+                    chunk.copy_from_slice(&packed[LEGACY_ROW_BYTES..]);
                 }
                 let reply = TraceTargetsReply {
                     stopped: stop.is_some(),

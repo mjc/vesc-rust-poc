@@ -537,7 +537,7 @@ impl ContactState {
             let old_gap = gap.as_meters();
             let old_gap_rate = gap_rate.as_meters_per_second();
             let next_gap_rate = old_gap_rate + gap_accel * h;
-            let next_gap = old_gap + 0.5 * (old_gap_rate + next_gap_rate) * h;
+            let next_gap = old_gap + f64::midpoint(old_gap_rate, next_gap_rate) * h;
             if !next_gap_rate.is_finite() || !next_gap.is_finite() {
                 return Err(PhysicsError::NonFiniteOutput);
             }
@@ -865,7 +865,7 @@ fn crossing_fraction(gap: f64, rate: f64, accel: f64, dt: f64) -> f64 {
     let mut low = 0.0;
     let mut high = dt;
     for _ in 0..24 {
-        let mid = 0.5 * (low + high);
+        let mid = f64::midpoint(low, high);
         let at_mid = gap + rate * mid + 0.5 * accel * mid.powi(2);
         if at_mid > 0.0 {
             low = mid;
@@ -873,7 +873,7 @@ fn crossing_fraction(gap: f64, rate: f64, accel: f64, dt: f64) -> f64 {
             high = mid;
         }
     }
-    (0.5 * (low + high) / dt).clamp(0.0, 1.0)
+    (f64::midpoint(low, high) / dt).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

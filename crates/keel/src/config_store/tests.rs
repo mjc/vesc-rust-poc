@@ -394,10 +394,12 @@ fn default_tool_and_kl02_images_match_independent_golden_records() {
 fn decode_hex(value: &str) -> Vec<u8> {
     value
         .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let high = char::from(pair[0]).to_digit(16).expect("golden hex");
-            let low = char::from(pair[1]).to_digit(16).expect("golden hex");
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[high, low]| {
+            let high = char::from(high).to_digit(16).expect("golden hex");
+            let low = char::from(low).to_digit(16).expect("golden hex");
             u8::try_from(high * 16 + low).expect("golden byte")
         })
         .collect()

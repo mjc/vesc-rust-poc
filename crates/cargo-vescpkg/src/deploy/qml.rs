@@ -360,11 +360,8 @@ pub fn extract_qml_tab_title(qml: &str) -> Option<String> {
         }
         if bytes[index..].starts_with(b"/*") {
             index += 2;
-            if let Some(end) = qml[index..].find("*/") {
-                index += end + 2;
-            } else {
-                return None;
-            }
+            let end = qml[index..].find("*/")?;
+            index += end + 2;
             continue;
         }
         if bytes[index] == b'/'

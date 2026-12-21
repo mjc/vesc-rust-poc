@@ -1087,7 +1087,9 @@ fn export_contact_csv(input: &Path, output: &Path) -> Result<(), FobError> {
     for chunk in bytes
         .get(TRAIL_CONTACT_HEADER_BYTES..)
         .unwrap_or_default()
-        .chunks_exact(TRAIL_CONTACT_SAMPLE_BYTES)
+        .as_chunks::<TRAIL_CONTACT_SAMPLE_BYTES>()
+        .0
+        .iter()
         .take(count)
     {
         let sample = TrailContactSampleV1::decode(chunk)
@@ -1142,21 +1144,23 @@ fn download_contact(session: &mut VescSession, path: &Path) -> Result<(), FobErr
         }
         let got_offset = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
         let bytes = &payload[4..];
-        if got_offset != offset
-            || bytes.is_empty()
-            || !bytes.len().is_multiple_of(TRAIL_CONTACT_SAMPLE_BYTES)
-        {
+        let (chunks, []) = bytes.as_chunks::<TRAIL_CONTACT_SAMPLE_BYTES>() else {
+            return Err(FobError::invalid_input(
+                "invalid historical contact data page",
+            ));
+        };
+        if got_offset != offset || chunks.is_empty() {
             return Err(FobError::invalid_input(
                 "invalid historical contact data page",
             ));
         }
-        for chunk in bytes.chunks_exact(TRAIL_CONTACT_SAMPLE_BYTES) {
+        for chunk in chunks {
             TrailContactSampleV1::decode(chunk).map_err(|error| {
                 FobError::trail_contact("invalid historical contact sample", error)
             })?;
         }
         output.extend_from_slice(bytes);
-        let page_samples = u32::try_from(bytes.len() / TRAIL_CONTACT_SAMPLE_BYTES)?;
+        let page_samples = u32::try_from(chunks.len())?;
         offset = offset.saturating_add(page_samples);
     }
     output.truncate(total_bytes);
@@ -1194,12 +1198,17 @@ fn download_trail(session: &mut VescSession, path: &Path) -> Result<(), FobError
             ));
         }
         let bytes = &payload[4..];
-        if bytes.is_empty() || !bytes.len().is_multiple_of(TRAIL_TUNING_SAMPLE_BYTES) {
+        let (chunks, []) = bytes.as_chunks::<TRAIL_TUNING_SAMPLE_BYTES>() else {
+            return Err(FobError::invalid_input(
+                "invalid historical TrailTuning page length",
+            ));
+        };
+        if chunks.is_empty() {
             return Err(FobError::invalid_input(
                 "invalid historical TrailTuning page length",
             ));
         }
-        for chunk in bytes.chunks_exact(TRAIL_TUNING_SAMPLE_BYTES) {
+        for chunk in chunks {
             rows.push(TrailTuningSampleV1::decode(chunk).map_err(|error| {
                 FobError::trail_telemetry("invalid historical TrailTuning sample", error)
             })?);

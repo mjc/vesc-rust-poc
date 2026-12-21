@@ -1232,7 +1232,7 @@ mod aligned_tests {
                 column: "pitch_rad",
             }
         );
-        assert!(out.is_empty());
+        assert_eq!(out, []);
 
         let mut bad_aligned_row = row(10, None);
         bad_aligned_row.action = Some(TraceActionMarker::Brake(f32::INFINITY));
@@ -1249,7 +1249,7 @@ mod aligned_tests {
                 column: "brake_a",
             }
         );
-        assert!(out.is_empty());
+        assert_eq!(out, []);
 
         assert_eq!(
             decode_trace_row(&[0_u8; 3]).unwrap_err(),

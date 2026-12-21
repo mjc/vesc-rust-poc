@@ -116,7 +116,10 @@ fn assert_decoded_vescpkg(keel_dir: &Path, expected_pkg: &Path) -> Vec<u8> {
     assert_eq!(decoded.name, "Keel");
     assert_eq!(decoded.description_md, expected_readme);
     assert!(decoded.description.contains("Keel"));
-    assert!(!decoded.lisp_data.is_empty());
+    assert!(
+        !decoded.lisp_data.is_empty(),
+        "Keel package must include Lisp payload"
+    );
     let qml = decoded.qml_app_ui.expect("Keel must include QML UI");
     assert_eq!(qml.source(), expected_qml);
     assert!(!qml.is_fullscreen());

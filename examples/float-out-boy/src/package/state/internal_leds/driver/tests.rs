@@ -275,7 +275,7 @@ fn failed_destroy_retains_dma_storage_and_can_retry() {
         true
     }));
     assert_eq!(teardowns, 2);
-    assert!(driver.pulses().is_empty());
+    assert_eq!(driver.pulses(), []);
 }
 
 #[test]

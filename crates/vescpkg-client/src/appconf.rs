@@ -947,14 +947,19 @@ fn encode_lower_hex(bytes: &[u8]) -> String {
 }
 
 fn decode_hex(input: &str) -> Result<Vec<u8>, AppConfClientError> {
-    if !input.is_ascii() || !input.len().is_multiple_of(2) {
+    if !input.is_ascii() {
         return Err(AppConfClientError::InvalidDocument(
             "`raw_hex` must be an even-length ASCII hex string".to_owned(),
         ));
     }
-    let mut bytes = Vec::with_capacity(input.len() / 2);
-    for chunk in input.as_bytes().chunks_exact(2) {
-        let pair = std::str::from_utf8(chunk).map_err(|_| {
+    let (pairs, []) = input.as_bytes().as_chunks::<2>() else {
+        return Err(AppConfClientError::InvalidDocument(
+            "`raw_hex` must be an even-length ASCII hex string".to_owned(),
+        ));
+    };
+    let mut bytes = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let pair = std::str::from_utf8(pair).map_err(|_| {
             AppConfClientError::InvalidDocument("`raw_hex` must be ASCII hex".to_owned())
         })?;
         let byte = u8::from_str_radix(pair, 16).map_err(|_| {

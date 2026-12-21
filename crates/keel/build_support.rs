@@ -321,7 +321,9 @@ fn rust_constants(fields: &[Field], input: &str) -> String {
         output,
         "pub(crate) const VESC_TOOL_SIGNATURE_INPUT: &[u8] = {input:?}.as_bytes();"
     );
-    output.push_str("const _: () = assert!(!VESC_TOOL_SIGNATURE_INPUT.is_empty());\n");
+    output.push_str(
+        "#[expect(clippy::assert_is_empty, reason = \"assert_ne! is unavailable in const context\")]\nconst _: () = assert!(!VESC_TOOL_SIGNATURE_INPUT.is_empty());\n",
+    );
     let signature = format!("{:08x}", crc32c(input.as_bytes()));
     let (high, low) = signature.split_at(4);
     let _ = writeln!(

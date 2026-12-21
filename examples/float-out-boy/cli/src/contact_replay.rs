@@ -651,11 +651,13 @@ fn decode_ccm_bytes(
         (None, bytes)
     };
 
-    if sample_bytes.is_empty()
-        || !sample_bytes
-            .len()
-            .is_multiple_of(TRAIL_CONTACT_SAMPLE_BYTES)
-    {
+    let (chunks, []) = sample_bytes.as_chunks::<TRAIL_CONTACT_SAMPLE_BYTES>() else {
+        return Err(FobError::invalid_input(format!(
+            "CCM sample payload length {} is invalid (must be non-zero multiple of {TRAIL_CONTACT_SAMPLE_BYTES})",
+            sample_bytes.len()
+        )));
+    };
+    if chunks.is_empty() {
         return Err(FobError::invalid_input(format!(
             "CCM sample payload length {} is invalid (must be non-zero multiple of {TRAIL_CONTACT_SAMPLE_BYTES})",
             sample_bytes.len()
@@ -665,8 +667,8 @@ fn decode_ccm_bytes(
     let wheel_radius_m = header.map_or(DEFAULT_WHEEL_RADIUS_M, |h| h.wheel_radius_m);
     let rho_body_m = header.map_or([0.0; 3], |h| h.rho_body_m);
 
-    let mut ticks = Vec::with_capacity(sample_bytes.len() / TRAIL_CONTACT_SAMPLE_BYTES);
-    for chunk in sample_bytes.chunks_exact(TRAIL_CONTACT_SAMPLE_BYTES) {
+    let mut ticks = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
         let sample = TrailContactSampleV1::decode(chunk).map_err(|err| {
             FobError::trail_contact("failed to decode 54 B TrailContactSampleV1", err)
         })?;
@@ -1186,11 +1188,7 @@ fn replay_history(
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::float_cmp,
-        clippy::cast_precision_loss,
-        reason = "Codec assertions require exact float preservation, and test offsets are bounded."
-    )]
+    #![expect(clippy::cast_precision_loss, reason = "Test offsets are bounded.")]
 
     use super::*;
     use float_out_boy_protocol::trail::{ConfigCrc32, TrailMode};

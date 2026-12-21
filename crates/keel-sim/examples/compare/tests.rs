@@ -165,7 +165,11 @@ fn sanity_checks_preserve_every_regression_even_when_current_improves() {
         rms_a: 5.0,
         ..Score::default()
     };
-    assert_eq!(flags(&reference, &candidate), "");
+    let actual_flags = flags(&reference, &candidate);
+    assert!(
+        actual_flags.is_empty(),
+        "unexpected comparison flags: {actual_flags}"
+    );
     candidate.peak_deg = 2.26;
     candidate.impulse = 21.01;
     candidate.outcome = RunOutcome::Completed(Settlement::Settled { ms: 101 });
@@ -202,7 +206,11 @@ fn equal_inputs_do_not_require_equal_current_or_pitch() {
         outcome: RunOutcome::Completed(Settlement::Settled { ms: 60 }),
         ..Score::default()
     };
-    assert!(flags(&reference, &candidate).is_empty());
+    let actual_flags = flags(&reference, &candidate);
+    assert!(
+        actual_flags.is_empty(),
+        "unexpected comparison flags: {actual_flags}"
+    );
     assert!(differences(&reference, &candidate).unwrap().peak < 0.0);
 }
 

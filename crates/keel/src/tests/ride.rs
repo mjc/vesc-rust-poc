@@ -11,7 +11,7 @@ fn boot_in_place_initializes_armed_ride_state() {
     assert!(session.is_armed());
     assert!(session.is_ride());
     assert_eq!(session.control.stage(), 1);
-    assert!(session.settings == settings::KeelSettings::DEFAULT);
+    assert_eq!(session.settings, settings::KeelSettings::DEFAULT);
     assert_eq!(
         session.settings.resistance_ohm().to_bits(),
         0.05_f32.to_bits()

@@ -44,7 +44,7 @@ fn failed_initialization_remains_retryable() {
         SystemInstant::from_ticks(501),
         PlotSample::default()
     ));
-    assert!(!firmware.plot_points().is_empty());
+    assert_ne!(firmware.plot_points(), []);
 }
 
 #[test]

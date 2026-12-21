@@ -169,14 +169,16 @@ impl Plant {
             + board.wheel_inertia().as_kilogram_meters_squared() * wheel_spin_rad_s.powi(2)
             + board.deck_inertia().as_kilogram_meters_squared() * deck_rate_rad_s.powi(2);
 
-        let spring_potential_joules =
+        let twice_spring_potential_joules =
             rider.stiffness().as_newton_meters_per_radian() * ankle_deflection_rad.powi(2);
         let gravity_potential_joules = GRAVITY.as_meters_per_second_squared()
             * (self.total_mass().as_kilograms() * track.elevation().as_meters()
                 + rider.lever_arm_kg_m() * state.rider().cos());
 
         Energy::from_joules(
-            0.5 * (twice_kinetic_joules + spring_potential_joules) + gravity_potential_joules,
+            0.5 * twice_kinetic_joules
+                + 0.5 * twice_spring_potential_joules
+                + gravity_potential_joules,
         )
     }
 

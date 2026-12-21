@@ -176,11 +176,9 @@ pub fn download_targets(
             return Err(ProtocolDecodeError::TraceTargetsMismatch.into());
         }
         let valid = total.saturating_sub(index).min(24);
-        for raw in page.rows.chunks_exact(2).take(valid) {
-            if let [lo, hi] = *raw {
-                let value = i16::from_le_bytes([lo, hi]);
-                targets.push((value != i16::MIN).then_some(value));
-            }
+        for &raw in page.rows.as_chunks::<2>().0.iter().take(valid) {
+            let value = i16::from_le_bytes(raw);
+            targets.push((value != i16::MIN).then_some(value));
         }
     }
     if targets.len() != total {
@@ -273,7 +271,7 @@ pub fn download_trace_snapshot(
         }
 
         let valid_in_page = total.saturating_sub(index).min(2);
-        for raw in page.rows.chunks_exact(24).take(valid_in_page) {
+        for raw in page.rows.as_chunks::<24>().0.iter().take(valid_in_page) {
             rows.push(decode_trace_row(raw)?);
         }
     }

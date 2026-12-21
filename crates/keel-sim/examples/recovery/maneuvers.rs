@@ -251,9 +251,12 @@ fn print_keel_brake_row(scenario: Scenario, run: &CapturedRun) {
         .unwrap_or(0)
         .min(run.demand_mps2.len());
     let mut intent_end_ms = None;
-    for i in release_start..release_end {
-        if run.demand_mps2[i] * dir >= 0.0 {
-            intent_end_ms = Some(f64::from(u32::try_from(i - release_start).unwrap_or(0)) * 2.0);
+    for (offset, &demand) in run.demand_mps2[release_start..release_end]
+        .iter()
+        .enumerate()
+    {
+        if demand * dir >= 0.0 {
+            intent_end_ms = Some(f64::from(u32::try_from(offset).unwrap_or(0)) * 2.0);
             break;
         }
     }

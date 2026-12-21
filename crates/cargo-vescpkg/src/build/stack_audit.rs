@@ -722,13 +722,13 @@ fn resolve_table_dispatch_targets(
             }
         }
         TableDispatchKind::Halfword => {
-            if !table_bytes.len().is_multiple_of(2) {
+            let (entries, []) = table_bytes.as_chunks::<2>() else {
                 return Err(BuildError(format!(
                     "misaligned `tbh` jump table at {tbb_addr:#x} in `{function_name}`"
                 )));
-            }
-            for chunk in table_bytes.chunks_exact(2) {
-                let delta = u16::from_le_bytes([chunk[0], chunk[1]]);
+            };
+            for &chunk in entries {
+                let delta = u16::from_le_bytes(chunk);
                 let target_addr = table_base + 2 * u64::from(delta);
                 let target_idx = addr_to_idx.get(&target_addr).copied().ok_or_else(|| {
                     BuildError(format!(
@@ -872,14 +872,14 @@ fn solve_function_stack_cfg_from(
                 let mut then_depth = Some(entry_depth);
                 let mut else_depth = Some(entry_depth);
                 let mut end_idx = idx + 1;
-                for slot_idx in 0..mask.len {
+                for (slot_idx, &is_then) in mask.slots.iter().take(mask.len).enumerate() {
                     let cur = idx + 1 + slot_idx;
                     if cur >= count || instructions[cur].is_data {
                         break;
                     }
                     it_interior[cur] = true;
                     end_idx = cur + 1;
-                    let active = if mask.slots[slot_idx] {
+                    let active = if is_then {
                         &mut then_depth
                     } else {
                         &mut else_depth
