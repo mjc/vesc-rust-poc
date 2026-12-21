@@ -1,160 +1,221 @@
 use std::fmt::Write as _;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Field {
-    name: String,
-    label: String,
-    xml_type: u8,
-    default: String,
+struct NumericSpec<T> {
+    default: T,
+    raw_default: String,
     min: String,
     max: String,
     step: String,
     suffix: String,
-    enum_names: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum FieldKind {
+    Float(NumericSpec<f32>),
+    U16(NumericSpec<u16>),
+    Enum {
+        default: u8,
+        raw_default: String,
+        variants: Vec<String>,
+    },
+}
+
+impl FieldKind {
+    const fn wire_width(&self) -> usize {
+        match self {
+            Self::Float(_) => 4,
+            Self::U16(_) => 2,
+            Self::Enum { .. } => 1,
+        }
+    }
+
+    const fn xml_type(&self) -> u8 {
+        match self {
+            Self::Float(_) => 1,
+            Self::U16(_) => 2,
+            Self::Enum { .. } => 4,
+        }
+    }
+
+    const fn is_float(&self) -> bool {
+        match self {
+            Self::Float(_) => true,
+            Self::U16(_) | Self::Enum { .. } => false,
+        }
+    }
+
+    fn parse_float(
+        name: &str,
+        raw_default: &str,
+        min: &str,
+        max: &str,
+        step: &str,
+        suffix: &str,
+    ) -> Result<Self, String> {
+        let default = raw_default
+            .parse::<f32>()
+            .map_err(|_| format!("{name}: invalid f32 default `{raw_default}`"))?;
+        let minimum = min
+            .parse::<f32>()
+            .map_err(|_| format!("{name}: invalid f32 minimum"))?;
+        let maximum = max
+            .parse::<f32>()
+            .map_err(|_| format!("{name}: invalid f32 maximum"))?;
+        if !(default.is_finite()
+            && minimum.is_finite()
+            && maximum.is_finite()
+            && minimum <= default
+            && default <= maximum)
+        {
+            return Err(format!(
+                "{name}: f32 default {raw_default} must be finite and within {min}..={max}"
+            ));
+        }
+        let parsed_step = step
+            .parse::<f32>()
+            .map_err(|_| format!("{name}: invalid f32 step"))?;
+        if !(parsed_step.is_finite() && parsed_step > 0.0) {
+            return Err(format!("{name}: step must be a positive finite f32"));
+        }
+        Ok(Self::Float(NumericSpec {
+            default,
+            raw_default: raw_default.to_owned(),
+            min: min.to_owned(),
+            max: max.to_owned(),
+            step: step.to_owned(),
+            suffix: suffix.to_owned(),
+        }))
+    }
+
+    fn parse_u16(
+        name: &str,
+        raw_default: &str,
+        min: &str,
+        max: &str,
+        step: &str,
+        suffix: &str,
+    ) -> Result<Self, String> {
+        let default = raw_default
+            .parse::<u16>()
+            .map_err(|_| format!("{name}: invalid u16 default `{raw_default}`"))?;
+        let minimum = min
+            .parse::<u16>()
+            .map_err(|_| format!("{name}: invalid u16 minimum"))?;
+        let maximum = max
+            .parse::<u16>()
+            .map_err(|_| format!("{name}: invalid u16 maximum"))?;
+        let parsed_step = step
+            .parse::<u16>()
+            .map_err(|_| format!("{name}: invalid u16 step"))?;
+        if !(minimum <= default && default <= maximum && parsed_step > 0) {
+            return Err(format!(
+                "{name}: u16 default {raw_default} must be within {min}..={max} with a positive step"
+            ));
+        }
+        Ok(Self::U16(NumericSpec {
+            default,
+            raw_default: raw_default.to_owned(),
+            min: min.to_owned(),
+            max: max.to_owned(),
+            step: step.to_owned(),
+            suffix: suffix.to_owned(),
+        }))
+    }
+
+    fn parse_enum(name: &str, raw_default: &str, enum_names: &str) -> Result<Self, String> {
+        let variants: Vec<String> = enum_names.split(',').map(str::to_owned).collect();
+        let default = raw_default
+            .parse::<u8>()
+            .map_err(|_| format!("{name}: enum default must be a u8 index"))?;
+        if variants.get(usize::from(default)).is_none() {
+            return Err(format!(
+                "{name}: enum default index {default} has no enum name"
+            ));
+        }
+        Ok(Self::Enum {
+            default,
+            raw_default: raw_default.to_owned(),
+            variants,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Field {
+    name: String,
+    label: String,
+    kind: FieldKind,
     signature: String,
-    wire: String,
     group: String,
 }
 
 impl Field {
-    fn wire_width(&self) -> Result<usize, String> {
-        match self.wire.as_str() {
-            "u8" => Ok(1),
-            "u16" => Ok(2),
-            "f32" => Ok(4),
-            other => Err(format!("{}: unsupported wire type `{other}`", self.name)),
-        }
+    const fn wire_width(&self) -> usize {
+        self.kind.wire_width()
     }
 
-    fn validate(&self) -> Result<(), String> {
-        if self.name.is_empty()
-            || !self
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            return Err(format!("invalid field name `{}`", self.name));
-        }
-        let width = self.wire_width()?;
-        if (self.xml_type == 2 && self.wire != "u16")
-            || (self.xml_type == 4 && self.wire != "u8")
-            || (self.xml_type == 1 && self.wire != "f32")
-        {
-            return Err(format!("{}: XML type and wire type disagree", self.name));
-        }
-        if width == 0 || self.signature.is_empty() {
-            return Err(format!("{}: missing wire signature metadata", self.name));
-        }
-        if self.xml_type == 1 {
-            let default = self
-                .default
-                .parse::<f32>()
-                .map_err(|_| format!("{}: invalid f32 default `{}`", self.name, self.default))?;
-            let minimum = self
-                .min
-                .parse::<f32>()
-                .map_err(|_| format!("{}: invalid f32 minimum", self.name))?;
-            let maximum = self
-                .max
-                .parse::<f32>()
-                .map_err(|_| format!("{}: invalid f32 maximum", self.name))?;
-            if !(default.is_finite()
-                && minimum.is_finite()
-                && maximum.is_finite()
-                && minimum <= default
-                && default <= maximum)
-            {
-                return Err(format!(
-                    "{}: f32 default {} must be finite and within {}..={}",
-                    self.name, self.default, self.min, self.max
-                ));
-            }
-            let step = self
-                .step
-                .parse::<f32>()
-                .map_err(|_| format!("{}: invalid f32 step", self.name))?;
-            if !(step.is_finite() && step > 0.0) {
-                return Err(format!("{}: step must be a positive finite f32", self.name));
-            }
-        } else if self.xml_type == 2 {
-            let default = self
-                .default
-                .parse::<u16>()
-                .map_err(|_| format!("{}: invalid u16 default `{}`", self.name, self.default))?;
-            let minimum = self
-                .min
-                .parse::<u16>()
-                .map_err(|_| format!("{}: invalid u16 minimum", self.name))?;
-            let maximum = self
-                .max
-                .parse::<u16>()
-                .map_err(|_| format!("{}: invalid u16 maximum", self.name))?;
-            let step = self
-                .step
-                .parse::<u16>()
-                .map_err(|_| format!("{}: invalid u16 step", self.name))?;
-            if !(minimum <= default && default <= maximum && step > 0) {
-                return Err(format!(
-                    "{}: u16 default {} must be within {}..={} with a positive step",
-                    self.name, self.default, self.min, self.max
-                ));
-            }
-        } else if self.xml_type == 4 {
-            let enum_values = self.enum_names.split(',').collect::<Vec<_>>();
-            let code = self
-                .default
-                .parse::<u8>()
-                .map_err(|_| format!("{}: enum default must be a u8 index", self.name))?;
-            if enum_values.get(usize::from(code)).is_none() {
-                return Err(format!(
-                    "{}: enum default index {} has no enum name",
-                    self.name, code
-                ));
-            }
-        } else {
+    fn parse(line_number: usize, line: &str) -> Result<Self, String> {
+        let columns = line.split('|').collect::<Vec<_>>();
+        let [
+            name,
+            label,
+            raw_xml_type,
+            raw_default,
+            min,
+            max,
+            step,
+            suffix,
+            enum_names,
+            signature,
+            wire,
+            group,
+        ] = columns.as_slice()
+        else {
             return Err(format!(
-                "{}: unsupported VESC Tool type {}",
-                self.name, self.xml_type
+                "line {line_number}: expected 12 pipe-separated columns, got {}",
+                columns.len()
             ));
+        };
+        let xml_type = raw_xml_type
+            .parse::<u8>()
+            .map_err(|_| format!("line {line_number}: invalid XML type"))?;
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(format!("invalid field name `{name}`"));
         }
-        Ok(())
+        if !["u8", "u16", "f32"].contains(wire) {
+            return Err(format!("{name}: unsupported wire type `{wire}`"));
+        }
+        if signature.is_empty() {
+            return Err(format!("{name}: missing wire signature metadata"));
+        }
+
+        let kind = match (xml_type, *wire) {
+            (1, "f32") => FieldKind::parse_float(name, raw_default, min, max, step, suffix)?,
+            (2, "u16") => FieldKind::parse_u16(name, raw_default, min, max, step, suffix)?,
+            (4, "u8") => FieldKind::parse_enum(name, raw_default, enum_names)?,
+            (1 | 2 | 4, _) => return Err(format!("{name}: XML type and wire type disagree")),
+            (other, _) => return Err(format!("{name}: unsupported VESC Tool type {other}")),
+        };
+
+        Ok(Self {
+            name: (*name).to_owned(),
+            label: (*label).to_owned(),
+            kind,
+            signature: (*signature).to_owned(),
+            group: (*group).to_owned(),
+        })
     }
 }
 
 fn parse_fields(input: &str) -> Result<Vec<Field>, String> {
     let mut fields = Vec::new();
-    for (line_number, line) in input.lines().enumerate() {
+    for (line_index, line) in input.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let columns = line.split('|').collect::<Vec<_>>();
-        if columns.len() != 12 {
-            return Err(format!(
-                "line {}: expected 12 pipe-separated columns, got {}",
-                line_number + 1,
-                columns.len()
-            ));
-        }
-        let xml_type = columns[2]
-            .parse()
-            .map_err(|_| format!("line {}: invalid XML type", line_number + 1))?;
-        let field = Field {
-            name: columns[0].to_owned(),
-            label: columns[1].to_owned(),
-            xml_type,
-            default: columns[3].to_owned(),
-            min: columns[4].to_owned(),
-            max: columns[5].to_owned(),
-            step: columns[6].to_owned(),
-            suffix: columns[7].to_owned(),
-            enum_names: columns[8].to_owned(),
-            signature: columns[9].to_owned(),
-            wire: columns[10].to_owned(),
-            group: columns[11].to_owned(),
-        };
-        field.validate()?;
-        fields.push(field);
+        fields.push(Field::parse(line_index + 1, line)?);
     }
     if fields.is_empty() {
         return Err("settings declaration must contain at least one field".to_owned());
@@ -176,21 +237,22 @@ fn signature_input(fields: &[Field]) -> String {
     input
 }
 
+fn float_default(fields: &[Field], name: &str) -> Result<f32, String> {
+    let field = fields
+        .iter()
+        .find(|field| field.name == name)
+        .ok_or_else(|| format!("settings declaration is missing `{name}`"))?;
+    match &field.kind {
+        FieldKind::Float(spec) => Ok(spec.default),
+        FieldKind::U16(_) | FieldKind::Enum { .. } => {
+            Err(format!("`{name}` default must be an f32"))
+        }
+    }
+}
+
 fn validate_voltage_defaults(fields: &[Field]) -> Result<(), String> {
-    let minimum = fields
-        .iter()
-        .find(|field| field.name == "min_v")
-        .ok_or_else(|| "settings declaration is missing `min_v`".to_owned())?
-        .default
-        .parse::<f32>()
-        .map_err(|_| "`min_v` default must be an f32".to_owned())?;
-    let maximum = fields
-        .iter()
-        .find(|field| field.name == "max_v")
-        .ok_or_else(|| "settings declaration is missing `max_v`".to_owned())?
-        .default
-        .parse::<f32>()
-        .map_err(|_| "`max_v` default must be an f32".to_owned())?;
+    let minimum = float_default(fields, "min_v")?;
+    let maximum = float_default(fields, "max_v")?;
     if minimum >= maximum {
         return Err(format!(
             "`min_v` default {minimum} must be less than `max_v` default {maximum}"
@@ -219,39 +281,44 @@ fn xml(fields: &[Field]) -> String {
         let _ = write!(
             output,
             "    <{}><longName>{}</longName><type>{}</type><transmittable>1</transmittable>",
-            field.name, label, field.xml_type
+            field.name,
+            label,
+            field.kind.xml_type()
         );
-        match field.xml_type {
-            4 => {
-                let _ = write!(output, "<valInt>{}</valInt>", field.default);
-                for value in field.enum_names.split(',') {
+        match &field.kind {
+            FieldKind::Enum {
+                raw_default,
+                variants,
+                ..
+            } => {
+                let _ = write!(output, "<valInt>{raw_default}</valInt>");
+                for value in variants {
                     let _ = write!(output, "<enumNames>{}</enumNames>", xml_escape(value));
                 }
                 let _ = write!(output, "<vTx>0</vTx>");
             }
-            2 => {
+            FieldKind::U16(spec) => {
                 let _ = write!(
                     output,
                     "<valInt>{}</valInt><minInt>{}</minInt><maxInt>{}</maxInt><stepInt>{}</stepInt><suffix>{}</suffix><vTx>9</vTx><vTx>3</vTx>",
-                    field.default,
-                    field.min,
-                    field.max,
-                    field.step,
-                    xml_escape(&field.suffix)
+                    spec.raw_default,
+                    spec.min,
+                    spec.max,
+                    spec.step,
+                    xml_escape(&spec.suffix)
                 );
             }
-            1 => {
+            FieldKind::Float(spec) => {
                 let _ = write!(
                     output,
                     "<valDouble>{}</valDouble><minDouble>{}</minDouble><maxDouble>{}</maxDouble><stepDouble>{}</stepDouble><suffix>{}</suffix><vTx>9</vTx>",
-                    field.default,
-                    field.min,
-                    field.max,
-                    field.step,
-                    xml_escape(&field.suffix)
+                    spec.raw_default,
+                    spec.min,
+                    spec.max,
+                    spec.step,
+                    xml_escape(&spec.suffix)
                 );
             }
-            _ => unreachable!("validated XML type"),
         }
         let _ = writeln!(output, "</{}>", field.name);
     }
@@ -294,15 +361,12 @@ fn rust_constants(fields: &[Field], input: &str) -> String {
     let _ = writeln!(
         output,
         "pub(crate) const VESC_TOOL_CONFIG_LEN: usize = {} + 4;",
-        fields
-            .iter()
-            .map(|f| f.wire_width().expect("validated"))
-            .sum::<usize>()
+        fields.iter().map(Field::wire_width).sum::<usize>()
     );
     let _ = writeln!(
         output,
         "pub(crate) const VESC_TOOL_FLOAT_COUNT: usize = {};",
-        fields.iter().filter(|field| field.wire == "f32").count()
+        fields.iter().filter(|field| field.kind.is_float()).count()
     );
     let names = fields
         .iter()
@@ -321,7 +385,9 @@ fn rust_constants(fields: &[Field], input: &str) -> String {
         output,
         "pub(crate) const VESC_TOOL_SIGNATURE_INPUT: &[u8] = {input:?}.as_bytes();"
     );
-    output.push_str("const _: () = assert!(!VESC_TOOL_SIGNATURE_INPUT.is_empty());\n");
+    output.push_str(
+        "#[expect(clippy::assert_is_empty, reason = \"assert_ne! is unavailable in const context\")]\nconst _: () = assert!(!VESC_TOOL_SIGNATURE_INPUT.is_empty());\n",
+    );
     let signature = format!("{:08x}", crc32c(input.as_bytes()));
     let (high, low) = signature.split_at(4);
     let _ = writeln!(
@@ -335,26 +401,29 @@ fn rust_constants(fields: &[Field], input: &str) -> String {
             output,
             "pub(crate) const VESC_TOOL_OFFSET_{ident}: usize = {offset};"
         );
-        if field.wire == "f32" {
-            let default = field.default.parse::<f32>().expect("validated f32 default");
-            let _ = writeln!(
-                output,
-                "pub(crate) const SETTING_DEFAULT_{ident}: f32 = {default:?}_f32;"
-            );
-        } else if field.wire == "u16" {
-            let default = field.default.parse::<u16>().expect("validated u16 default");
-            let _ = writeln!(
-                output,
-                "pub(crate) const SETTING_DEFAULT_{ident}: u16 = {default}_u16;"
-            );
-        } else {
-            let default = field.default.parse::<u8>().expect("validated u8 default");
-            let _ = writeln!(
-                output,
-                "pub(crate) const SETTING_DEFAULT_{ident}: u8 = {default}_u8;"
-            );
+        match &field.kind {
+            FieldKind::Float(spec) => {
+                let _ = writeln!(
+                    output,
+                    "pub(crate) const SETTING_DEFAULT_{ident}: f32 = {:?}_f32;",
+                    spec.default
+                );
+            }
+            FieldKind::U16(spec) => {
+                let _ = writeln!(
+                    output,
+                    "pub(crate) const SETTING_DEFAULT_{ident}: u16 = {}_u16;",
+                    spec.default
+                );
+            }
+            FieldKind::Enum { default, .. } => {
+                let _ = writeln!(
+                    output,
+                    "pub(crate) const SETTING_DEFAULT_{ident}: u8 = {default}_u8;"
+                );
+            }
         }
-        offset += field.wire_width().expect("validated");
+        offset += field.wire_width();
     }
     output
 }

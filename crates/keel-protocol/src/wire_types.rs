@@ -284,6 +284,38 @@ pub struct TraceTargetsHeader {
     pub offset: u16,
 }
 
+/// Trace resume request used by action 8.
+#[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 8], endian = "le")]
+pub struct TraceResumeRequest {
+    /// Frozen snapshot identifier to acknowledge.
+    pub id: u32,
+}
+
+/// Trace resume acknowledgment reply (`KEEL\x02\x08`).
+#[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 8], endian = "le")]
+pub struct TraceResumeReply {
+    /// Reserved bytes before the echoed snapshot identifier.
+    pub reserved_head: [u8; 2],
+    /// Echoed frozen snapshot identifier.
+    pub id: u32,
+    /// Reserved trailing bytes.
+    pub reserved_tail: [u8; 52],
+}
+
+impl TraceResumeReply {
+    /// Build a canonical zero-reserved resume acknowledgment for `id`.
+    #[must_use]
+    pub const fn for_id(id: u32) -> Self {
+        Self {
+            reserved_head: [0; 2],
+            id,
+            reserved_tail: [0; 52],
+        }
+    }
+}
+
 /// Target values for up to 24 rows of a frozen trace.
 #[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
 #[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 14], endian = "le")]
@@ -306,6 +338,14 @@ pub struct TraceTargetsReply {
 #[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
 #[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2, 0])]
 pub struct StatusRequest;
+
+/// Zero-argument `KEEL\x02` action request header.
+#[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]
+#[vesc_message(prefix = [b'K', b'E', b'E', b'L', 2], endian = "le")]
+pub struct ActionRequest {
+    /// Action identifier.
+    pub action: u8,
+}
 
 /// Arm request for handtest action 4 or ride action 9.
 #[derive(Debug, Clone, Copy, PartialEq, vesc_protocol::VescMessage)]

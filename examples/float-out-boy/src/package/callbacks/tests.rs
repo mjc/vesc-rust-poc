@@ -104,7 +104,7 @@ fn handler_rejects_empty_and_sends_valid_packets() {
         &telemetry.telemetry(),
         empty_packet,
     ));
-    assert!(sent.is_empty());
+    assert!(sent.is_empty(), "unexpected packets: {sent:?}");
 
     let request = [
         FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID,
@@ -170,7 +170,7 @@ fn app_data_callback_rejects_malformed_legacy_realtime_data_requests() {
             AppDataPacket::from_bytes(request),
         ));
     }
-    assert!(sent.is_empty());
+    assert!(sent.is_empty(), "unexpected packets: {sent:?}");
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn app_data_callback_routes_unified_remote_without_reply_and_rejects_removed_rc_
         state.remote_input_for_test(),
         SignedRatio::from_ratio_const(1.0)
     );
-    assert!(sent.is_empty());
+    assert!(sent.is_empty(), "unexpected packets: {sent:?}");
 
     assert!(!handle_packet(
         &mut state,
@@ -208,7 +208,7 @@ fn app_data_callback_routes_unified_remote_without_reply_and_rejects_removed_rc_
         &telemetry.telemetry(),
         AppDataPacket::from_bytes(&[FLOAT_OUT_BOY_APP_DATA_PACKAGE_ID, 7, 1, 40, 2, 42]),
     ));
-    assert!(sent.is_empty());
+    assert!(sent.is_empty(), "unexpected packets: {sent:?}");
 }
 
 #[test]

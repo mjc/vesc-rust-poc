@@ -446,20 +446,20 @@ fn parse_wheel_radius_arg(raw: &str) -> Result<WheelRadius, FobError> {
 
 fn parse_rho_body_arg(raw: &str) -> Result<BodyLeverArmM, FobError> {
     let parts: Vec<&str> = raw.split(',').collect();
-    if parts.len() != 3 {
+    let [raw_x, raw_y, raw_z] = parts.as_slice() else {
         return Err(FobError::invalid_input(
             "--rho-body expects three comma-separated floats",
         ));
-    }
-    let x = parts[0]
+    };
+    let x = raw_x
         .trim()
         .parse::<f32>()
         .map_err(|err| FobError::parse_float("invalid rho_x", err))?;
-    let y = parts[1]
+    let y = raw_y
         .trim()
         .parse::<f32>()
         .map_err(|err| FobError::parse_float("invalid rho_y", err))?;
-    let z = parts[2]
+    let z = raw_z
         .trim()
         .parse::<f32>()
         .map_err(|err| FobError::parse_float("invalid rho_z", err))?;
@@ -507,17 +507,15 @@ fn parse_args(args: &[String]) -> Result<ReplayOptions, FobError> {
     let mut checkpoint_out: Option<PathBuf> = None;
     let mut output_format = ReplayOutputFormat::Summary;
 
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
             "--history" => {
-                i += 1;
-                history_kind = parse_history_arg(args.get(i).map(String::as_str))?;
+                history_kind = parse_history_arg(iter.next().map(String::as_str))?;
             }
             flag @ ("--checkpoint-in" | "--checkpoint-out") => {
-                i += 1;
                 let path = PathBuf::from(
-                    args.get(i)
+                    iter.next()
                         .ok_or_else(|| FobError::invalid_input("missing checkpoint path"))?,
                 );
                 if flag == "--checkpoint-in" {
@@ -527,33 +525,29 @@ fn parse_args(args: &[String]) -> Result<ReplayOptions, FobError> {
                 }
             }
             "--format" => {
-                i += 1;
-                format = parse_format_arg(args.get(i).map(String::as_str))?;
+                format = parse_format_arg(iter.next().map(String::as_str))?;
             }
             "--header" => {
-                i += 1;
-                let path = args
-                    .get(i)
+                let path = iter
+                    .next()
                     .ok_or_else(|| FobError::invalid_input("--header requires path"))?;
                 header_path = Some(PathBuf::from(path));
             }
             "--wheel-radius-m" => {
-                i += 1;
-                let raw = args
-                    .get(i)
+                let raw = iter
+                    .next()
                     .ok_or_else(|| FobError::invalid_input("--wheel-radius-m requires float"))?;
                 wheel_radius_override = Some(parse_wheel_radius_arg(raw)?);
             }
             "--rho-body" => {
-                i += 1;
-                let raw = args
-                    .get(i)
+                let raw = iter
+                    .next()
                     .ok_or_else(|| FobError::invalid_input("--rho-body requires x,y,z"))?;
                 rho_body_override = Some(parse_rho_body_arg(raw)?);
             }
             "--json" => output_format = ReplayOutputFormat::Json,
-            arg if arg.starts_with("--") => {
-                return Err(FobError::invalid_input(format!("unknown flag `{arg}`")));
+            flag if flag.starts_with("--") => {
+                return Err(FobError::invalid_input(format!("unknown flag `{flag}`")));
             }
             path_arg => {
                 if input_path.is_some() {
@@ -564,7 +558,6 @@ fn parse_args(args: &[String]) -> Result<ReplayOptions, FobError> {
                 input_path = Some(PathBuf::from(path_arg));
             }
         }
-        i += 1;
     }
 
     let input_path = input_path.ok_or_else(|| {
@@ -643,30 +636,29 @@ fn decode_ccm_bytes(
 ) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), FobError> {
     let (header, sample_bytes) = if let Some(hdr) = header_override {
         (Some(hdr), bytes)
-    } else if let Some(prefix) = bytes.get(..TRAIL_CONTACT_HEADER_BYTES)
+    } else if let Some((prefix, rest)) = bytes.split_first_chunk::<TRAIL_CONTACT_HEADER_BYTES>()
         && let Ok(hdr) = TrailContactHeaderV1::decode_response(prefix)
     {
-        (Some(hdr), &bytes[TRAIL_CONTACT_HEADER_BYTES..])
+        (Some(hdr), rest)
     } else {
         (None, bytes)
     };
 
-    if sample_bytes.is_empty()
-        || !sample_bytes
-            .len()
-            .is_multiple_of(TRAIL_CONTACT_SAMPLE_BYTES)
-    {
-        return Err(FobError::invalid_input(format!(
-            "CCM sample payload length {} is invalid (must be non-zero multiple of {TRAIL_CONTACT_SAMPLE_BYTES})",
-            sample_bytes.len()
-        )));
-    }
+    let chunks = match sample_bytes.as_chunks::<TRAIL_CONTACT_SAMPLE_BYTES>() {
+        (chunks, []) if !chunks.is_empty() => chunks,
+        _ => {
+            return Err(FobError::invalid_input(format!(
+                "CCM sample payload length {} is invalid (must be non-zero multiple of {TRAIL_CONTACT_SAMPLE_BYTES})",
+                sample_bytes.len()
+            )));
+        }
+    };
 
     let wheel_radius_m = header.map_or(DEFAULT_WHEEL_RADIUS_M, |h| h.wheel_radius_m);
     let rho_body_m = header.map_or([0.0; 3], |h| h.rho_body_m);
 
-    let mut ticks = Vec::with_capacity(sample_bytes.len() / TRAIL_CONTACT_SAMPLE_BYTES);
-    for chunk in sample_bytes.chunks_exact(TRAIL_CONTACT_SAMPLE_BYTES) {
+    let mut ticks = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
         let sample = TrailContactSampleV1::decode(chunk).map_err(|err| {
             FobError::trail_contact("failed to decode 54 B TrailContactSampleV1", err)
         })?;
@@ -813,61 +805,83 @@ pub fn encode_lossless_bin(fixture: &ReplayJsonFixture) -> Vec<u8> {
     out
 }
 
-fn read_lossless_f32(bytes: &[u8], offset: usize) -> Result<f32, FobError> {
-    let slice = bytes
-        .get(offset..offset + 4)
-        .ok_or_else(|| FobError::invalid_input("truncated lossless binary record"))?;
-    Ok(f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+struct LeCursor<'a>(&'a [u8]);
+
+impl LeCursor<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], FobError> {
+        let Some((head, tail)) = self.0.split_first_chunk::<N>() else {
+            return Err(FobError::invalid_input("truncated lossless binary record"));
+        };
+        self.0 = tail;
+        Ok(*head)
+    }
+
+    fn u8(&mut self) -> Result<u8, FobError> {
+        self.take::<1>().map(|[byte]| byte)
+    }
+
+    fn u16(&mut self) -> Result<u16, FobError> {
+        self.take::<2>().map(u16::from_le_bytes)
+    }
+
+    fn u32(&mut self) -> Result<u32, FobError> {
+        self.take::<4>().map(u32::from_le_bytes)
+    }
+
+    fn f32(&mut self) -> Result<f32, FobError> {
+        self.take::<4>().map(f32::from_le_bytes)
+    }
+
+    fn f32_array<const N: usize>(&mut self) -> Result<[f32; N], FobError> {
+        let mut out = [0.0_f32; N];
+        for slot in &mut out {
+            *slot = self.f32()?;
+        }
+        Ok(out)
+    }
 }
 
-fn decode_lossless_bin_tick(bytes: &[u8], base: usize) -> Result<ReplayJsonTick, FobError> {
-    let ts_us = u32::from_le_bytes([
-        bytes[base],
-        bytes[base + 1],
-        bytes[base + 2],
-        bytes[base + 3],
-    ]);
-    let seq = u16::from_le_bytes([bytes[base + 4], bytes[base + 5]]);
-    let flags = bytes[base + 6];
-    let aux_flags = bytes[base + 7];
+fn decode_lossless_bin_tick(raw: &[u8; LOSSLESS_BIN_TICK_LEN]) -> Result<ReplayJsonTick, FobError> {
+    let mut cursor = LeCursor(raw);
+    let ts_us = cursor.u32()?;
+    let seq = cursor.u16()?;
+    let flags = cursor.u8()?;
+    let aux_flags = cursor.u8()?;
     let had_non_low_g = (aux_flags & 1) != 0;
     let imu_valid = (aux_flags & (1 << 1)) == 0;
-    let dt_s = read_lossless_f32(bytes, base + 8)?;
-    let accel_g = [
-        read_lossless_f32(bytes, base + 12)?,
-        read_lossless_f32(bytes, base + 16)?,
-        read_lossless_f32(bytes, base + 20)?,
-    ];
-    let gyro_rad_s = [
-        read_lossless_f32(bytes, base + 24)?,
-        read_lossless_f32(bytes, base + 28)?,
-        read_lossless_f32(bytes, base + 32)?,
-    ];
-    let q = [
-        read_lossless_f32(bytes, base + 36)?,
-        read_lossless_f32(bytes, base + 40)?,
-        read_lossless_f32(bytes, base + 44)?,
-        read_lossless_f32(bytes, base + 48)?,
-    ];
+    let dt_s = cursor.f32()?;
+    let accel_g = cursor.f32_array::<3>()?;
+    let gyro_rad_s = cursor.f32_array::<3>()?;
+    let q = cursor.f32_array::<4>()?;
     let quat_wxyz = q.iter().all(|c| c.is_finite()).then_some(q);
-    let v_vesc_m_s = read_lossless_f32(bytes, base + 52)?;
-    let i_q_meas_a = read_lossless_f32(bytes, base + 56)?;
-    let a_free_raw_m_s2 = read_lossless_f32(bytes, base + 60)?;
-    let ka_val = read_lossless_f32(bytes, base + 64)?;
+    let v_vesc_m_s = cursor.f32()?;
+    let i_q_meas_a = cursor.f32()?;
+    let a_free_raw_m_s2 = cursor.f32()?;
+    let ka_val = cursor.f32()?;
     let propulsion_gain_m_s2_per_a = ((flags & (1 << 5)) != 0).then_some(ka_val);
-    let r_slow_m_s2 = read_lossless_f32(bytes, base + 68)?;
-    let held_dir = read_lossless_f32(bytes, base + 72)?;
+    let r_slow_m_s2 = cursor.f32()?;
+    let held_dir = cursor.f32()?;
+    let accel_norm_min_g = cursor.f32()?;
+    let f_z_world_max_mps2 = cursor.f32()?;
+    let leading_low_g_s = cursor.f32()?;
+    let trailing_low_g_s = cursor.f32()?;
+    let max_contiguous_low_g_s = cursor.f32()?;
+    let post_leading_f_z_max_mps2 = Some(cursor.f32()?).filter(|v| v.is_finite());
+    let post_self_arm_f_z_max_mps2 = Some(cursor.f32()?).filter(|v| v.is_finite());
+    debug_assert!(
+        cursor.0.is_empty(),
+        "FOBCR01 tick layout must consume all {LOSSLESS_BIN_TICK_LEN} bytes"
+    );
+
     let latched = ((flags & (1 << 6)) != 0).then_some(ReplayJsonLatched {
-        accel_norm_min_g: read_lossless_f32(bytes, base + 76)?,
-        f_z_world_max_mps2: read_lossless_f32(bytes, base + 80)?,
-        leading_low_g_s: read_lossless_f32(bytes, base + 84)?,
+        accel_norm_min_g,
+        f_z_world_max_mps2,
+        leading_low_g_s,
         had_non_low_g,
-        trailing_low_g_s: read_lossless_f32(bytes, base + 88)?,
-        max_contiguous_low_g_s: read_lossless_f32(bytes, base + 92)?,
-        post_leading_f_z_max_mps2: Some(read_lossless_f32(bytes, base + 96)?)
-            .filter(|v| v.is_finite()),
-        post_self_arm_f_z_max_mps2: Some(read_lossless_f32(bytes, base + 100)?)
-            .filter(|v| v.is_finite()),
+        trailing_low_g_s,
+        max_contiguous_low_g_s,
+        post_leading_f_z_max_mps2,
+        post_self_arm_f_z_max_mps2,
     });
     Ok(ReplayJsonTick {
         ts_us,
@@ -901,21 +915,25 @@ fn decode_lossless_bin_tick(bytes: &[u8], base: usize) -> Result<ReplayJsonTick,
 ///
 /// Returns an error when the magic, header, tick lengths, or encoded values are invalid.
 pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJsonTick>), FobError> {
-    if bytes.len() < LOSSLESS_BIN_HEADER_LEN || &bytes[..8] != LOSSLESS_BIN_MAGIC {
+    let Some((header_bytes, payload)) = bytes.split_first_chunk::<LOSSLESS_BIN_HEADER_LEN>() else {
+        return Err(FobError::invalid_input(
+            "invalid lossless FOBCR01 binary magic or length",
+        ));
+    };
+    let mut header = LeCursor(header_bytes);
+    if &header.take::<8>()? != LOSSLESS_BIN_MAGIC {
         return Err(FobError::invalid_input(
             "invalid lossless FOBCR01 binary magic or length",
         ));
     }
-    let count = usize::try_from(u32::from_le_bytes([
-        bytes[8], bytes[9], bytes[10], bytes[11],
-    ]))?;
-    let wheel_radius_m = read_lossless_f32(bytes, 12)?;
-    let rho_body_m = [
-        read_lossless_f32(bytes, 16)?,
-        read_lossless_f32(bytes, 20)?,
-        read_lossless_f32(bytes, 24)?,
-    ];
-    let payload = &bytes[LOSSLESS_BIN_HEADER_LEN..];
+    let count = usize::try_from(header.u32()?)?;
+    let wheel_radius_m = header.f32()?;
+    let rho_body_m = header.f32_array::<3>()?;
+    debug_assert!(
+        header.0.is_empty(),
+        "FOBCR01 header layout must consume all {LOSSLESS_BIN_HEADER_LEN} bytes"
+    );
+
     let expected_payload_len = count.checked_mul(LOSSLESS_BIN_TICK_LEN).ok_or_else(|| {
         FobError::invalid_input("lossless binary tick count overflows payload length")
     })?;
@@ -926,10 +944,14 @@ pub fn decode_lossless_bin(bytes: &[u8]) -> Result<(f32, [f32; 3], Vec<ReplayJso
             expected_payload_len
         )));
     }
+    let (chunks, remainder) = payload.as_chunks::<LOSSLESS_BIN_TICK_LEN>();
+    debug_assert!(
+        remainder.is_empty(),
+        "validated FOBCR01 payload must align to {LOSSLESS_BIN_TICK_LEN}-byte ticks"
+    );
     let mut ticks = Vec::with_capacity(count);
-    for idx in 0..count {
-        let base = LOSSLESS_BIN_HEADER_LEN + idx * LOSSLESS_BIN_TICK_LEN;
-        ticks.push(decode_lossless_bin_tick(bytes, base)?);
+    for chunk in chunks {
+        ticks.push(decode_lossless_bin_tick(chunk)?);
     }
     Ok((wheel_radius_m, rho_body_m, ticks))
 }
@@ -1186,11 +1208,7 @@ fn replay_history(
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::float_cmp,
-        clippy::cast_precision_loss,
-        reason = "Codec assertions require exact float preservation, and test offsets are bounded."
-    )]
+    #![expect(clippy::cast_precision_loss, reason = "Test offsets are bounded.")]
 
     use super::*;
     use float_out_boy_protocol::trail::{ConfigCrc32, TrailMode};

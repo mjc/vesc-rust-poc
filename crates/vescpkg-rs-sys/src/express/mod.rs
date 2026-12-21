@@ -150,7 +150,7 @@ mod tests {
             assert_eq!(slot.index(), index);
             assert_eq!(express_slot_kind(index), Some(slot.kind()));
             assert_eq!(slot.is_callable(), slot.kind() == ExpressSlotKind::Function);
-            assert!(!slot.name().is_empty());
+            assert!(!slot.name().is_empty(), "slot {slot:?} has empty name");
         }
         assert_eq!(ExpressSlot::IfVersion.name(), "if_version");
         assert_eq!(ExpressSlot::LbmAddExtension.name(), "lbm_add_extension");

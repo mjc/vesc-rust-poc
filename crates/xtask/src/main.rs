@@ -183,6 +183,9 @@ impl SimpleTask {
             Self::Test => &[
                 "nextest",
                 "run",
+                "--no-pager",
+                "--failure-output",
+                "immediate-final",
                 "--workspace",
                 "--features",
                 "test-support",
@@ -190,6 +193,9 @@ impl SimpleTask {
             Self::ReleaseEepromTest => &[
                 "nextest",
                 "run",
+                "--no-pager",
+                "--failure-output",
+                "immediate-final",
                 "-p",
                 "vesc-example-float-out-boy",
                 "--release",
@@ -201,6 +207,9 @@ impl SimpleTask {
             Self::MathTest => &[
                 "nextest",
                 "run",
+                "--no-pager",
+                "--failure-output",
+                "immediate-final",
                 "-p",
                 "vescpkg-rs",
                 "--features",
@@ -209,6 +218,9 @@ impl SimpleTask {
             Self::AllocMathTest => &[
                 "nextest",
                 "run",
+                "--no-pager",
+                "--failure-output",
+                "immediate-final",
                 "-p",
                 "vescpkg-rs",
                 "--features",
@@ -217,6 +229,9 @@ impl SimpleTask {
             Self::EmbeddedHalTest => &[
                 "nextest",
                 "run",
+                "--no-pager",
+                "--failure-output",
+                "immediate-final",
                 "-p",
                 "vescpkg-rs",
                 "--features",

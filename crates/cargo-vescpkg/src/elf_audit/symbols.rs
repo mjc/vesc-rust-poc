@@ -2,43 +2,43 @@
 
 use std::fmt::Write as _;
 
-use super::{
-    ElfSection, SHN_ABS, SHN_LORESERVE, SHN_UNDEF, SHT_SYMTAB, STT_FILE, STT_SECTION,
-    symtab_entries,
-};
+use super::parse::{Elf32Image, SymbolKind, SymbolSection};
 
 const MAX_DEMANGLE_DEPTH: usize = 64;
 const MAX_DEMANGLE_STEPS: usize = 4096;
 
-pub(super) fn validate_builtin_symbols(sections: &[ElfSection<'_>]) -> Result<(), String> {
+pub(super) fn validate_builtin_symbols(image: &Elf32Image<'_>) -> Result<(), String> {
     let mut defined_count = 0usize;
     let mut symtab_count = 0usize;
     let mut forbidden = Vec::new();
 
-    for section in sections {
-        if section.sh_type != SHT_SYMTAB {
-            continue;
-        }
+    for (_, entries) in image.symtabs() {
         symtab_count += 1;
-        for sym in symtab_entries(sections, section)? {
-            if sym.st_shndx == SHN_UNDEF {
-                continue;
+        for sym in entries {
+            match sym.section {
+                SymbolSection::Undefined => continue,
+                SymbolSection::Reserved(raw) => {
+                    return Err(format!(
+                        "defined symbol `{}` uses unsupported section index {raw:#x}",
+                        sym.name
+                    ));
+                }
+                SymbolSection::Section(sec_idx) if image.section(sec_idx).is_none() => {
+                    return Err(format!(
+                        "defined symbol `{}` uses unsupported section index {:#x}",
+                        sym.name,
+                        sym.section.raw()
+                    ));
+                }
+                SymbolSection::Absolute | SymbolSection::Section(_) => {}
             }
-            if sym.st_shndx != SHN_ABS
-                && (sym.st_shndx >= SHN_LORESERVE || usize::from(sym.st_shndx) >= sections.len())
-            {
-                return Err(format!(
-                    "defined symbol `{}` uses unsupported section index {:#x}",
-                    sym.name, sym.st_shndx
-                ));
-            }
-            if sym.sym_type == STT_FILE || sym.name.is_empty() {
+            if sym.kind == SymbolKind::File || sym.name.is_empty() {
                 continue;
             }
             // Audit every non-FILE symbol name (including section-typed or `.L`-prefixed names)
             // so forbidden native helpers cannot hide behind `.L` or `STT_SECTION`, while only
             // real non-local non-section definitions count toward the stripped-ELF check.
-            if sym.sym_type != STT_SECTION && !sym.name.starts_with(".L") {
+            if sym.kind != SymbolKind::Section && !sym.name.starts_with(".L") {
                 defined_count += 1;
             }
             if is_forbidden_symbol(sym.name) {
@@ -63,13 +63,10 @@ pub(super) fn validate_builtin_symbols(sections: &[ElfSection<'_>]) -> Result<()
     }
 }
 
-pub(super) fn validate_no_panic_symbols(sections: &[ElfSection<'_>]) -> Result<(), String> {
+pub(super) fn validate_no_panic_symbols(image: &Elf32Image<'_>) -> Result<(), String> {
     let mut forbidden = Vec::new();
-    for section in sections {
-        if section.sh_type != SHT_SYMTAB {
-            continue;
-        }
-        for sym in symtab_entries(sections, section)? {
+    for (_, entries) in image.symtabs() {
+        for sym in entries {
             if !sym.name.is_empty() && is_panic_symbol(sym.name) {
                 forbidden.push(sym.name.to_owned());
             }

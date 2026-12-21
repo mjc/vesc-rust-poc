@@ -767,9 +767,9 @@ fn physics_error_formats_clear_messages() {
     let cusp = PhysicsError::CurvatureCusp.to_string();
     let singular = PhysicsError::SingularMassMatrix.to_string();
     let non_finite = PhysicsError::NonFiniteOutput.to_string();
-    assert!(!cusp.is_empty());
-    assert!(!singular.is_empty());
-    assert!(!non_finite.is_empty());
+    assert!(!cusp.is_empty(), "empty CurvatureCusp display");
+    assert!(!singular.is_empty(), "empty SingularMassMatrix display");
+    assert!(!non_finite.is_empty(), "empty NonFiniteOutput display");
     assert_ne!(cusp, singular);
     assert_ne!(singular, non_finite);
 }

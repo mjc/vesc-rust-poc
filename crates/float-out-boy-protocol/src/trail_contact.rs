@@ -475,7 +475,7 @@ fn sqrt_f32(x: f32) -> f32 {
     let i = x.to_bits();
     let mut y = f32::from_bits(0x1fbd_1df5_u32.saturating_add(i >> 1));
     for _ in 0..4_u8 {
-        y = 0.5 * (y + x / y);
+        y = f32::midpoint(y, x / y);
     }
     y
 }

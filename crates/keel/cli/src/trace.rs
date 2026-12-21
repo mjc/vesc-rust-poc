@@ -7,7 +7,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use keel_protocol::{
-    KeelRequest, TracePageHeader, TraceSummaryReply, TraceTargetsHeader, TraceTargetsReply,
+    TracePageHeader, TraceResumeReply, TraceResumeRequest, TraceSummaryReply, TraceTargetsHeader,
+    TraceTargetsReply,
 };
 pub use keel_trace::{
     DecodedTraceRow, TraceActionMarker, TraceError, TraceSnapshot, TraceStopState, decode_trace_row,
@@ -146,6 +147,44 @@ pub fn encode_targets_request(id: u32, offset: u16) -> [u8; 12] {
     TraceTargetsHeader { id, offset }.to_wire_bytes()
 }
 
+const SUMMARY_PAGE_ROWS: usize = 2;
+const TARGETS_PAGE_ROWS: usize = 24;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PageIdentity {
+    id: u32,
+    row_count: u16,
+    stopped: bool,
+    stop: u8,
+    offset: u16,
+}
+
+fn page_offset(index: usize) -> Result<u16, TraceDownloadError> {
+    u16::try_from(index).map_err(|_| TraceDownloadError::OffsetOverflow { offset: index })
+}
+
+fn write_csv_file(
+    path: &Path,
+    sync: bool,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<(), TraceError>,
+) -> Result<(), TraceDownloadError> {
+    let file = std::fs::File::create(path).map_err(|source| TraceDownloadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut out = std::io::BufWriter::new(file);
+    write(&mut out)?;
+    if sync {
+        out.get_ref()
+            .sync_all()
+            .map_err(|source| TraceDownloadError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    }
+    Ok(())
+}
+
 /// Download aligned targets for the validated v2 snapshot.
 ///
 /// # Errors
@@ -157,30 +196,38 @@ pub fn download_targets(
     snapshot: &TraceSnapshot,
 ) -> Result<Vec<Option<i16>>, TraceDownloadError> {
     let total = snapshot.count();
+    let expected_row_count =
+        u16::try_from(total).map_err(|_| TraceDownloadError::OffsetOverflow { offset: total })?;
     let mut targets = Vec::with_capacity(total);
-    for index in (0..total).step_by(24) {
-        let offset = u16::try_from(index)
-            .map_err(|_| TraceDownloadError::OffsetOverflow { offset: index })?;
+    for index in (0..total).step_by(TARGETS_PAGE_ROWS) {
+        let offset = page_offset(index)?;
         let request = encode_targets_request(snapshot.id, offset);
         let bytes = exchange
             .exchange(&request)
             .map_err(TraceDownloadError::AlignedTargetsUnsupportedTransport)?;
         let page = TraceTargetsReply::decode(&bytes)
             .ok_or(TraceDownloadError::AlignedTargetsUnsupportedReply)?;
-        if page.id != snapshot.id
-            || usize::from(page.row_count) != total
-            || page.offset != offset
-            || page.stopped != snapshot.stop.is_stopped()
-            || page.stop != snapshot.stop.wire_code()
-        {
+        let expected = PageIdentity {
+            id: snapshot.id,
+            row_count: expected_row_count,
+            stopped: snapshot.stop.is_stopped(),
+            stop: snapshot.stop.wire_code(),
+            offset,
+        };
+        let actual = PageIdentity {
+            id: page.id,
+            row_count: page.row_count,
+            stopped: page.stopped,
+            stop: page.stop,
+            offset: page.offset,
+        };
+        if actual != expected {
             return Err(ProtocolDecodeError::TraceTargetsMismatch.into());
         }
-        let valid = total.saturating_sub(index).min(24);
-        for raw in page.rows.chunks_exact(2).take(valid) {
-            if let [lo, hi] = *raw {
-                let value = i16::from_le_bytes([lo, hi]);
-                targets.push((value != i16::MIN).then_some(value));
-            }
+        let valid = total.saturating_sub(index).min(TARGETS_PAGE_ROWS);
+        for &raw in page.rows.as_chunks::<2>().0.iter().take(valid) {
+            let value = i16::from_le_bytes(raw);
+            targets.push((value != i16::MIN).then_some(value));
         }
     }
     if targets.len() != total {
@@ -195,13 +242,7 @@ pub fn download_targets(
 /// Encode a 10-byte `KEEL\x02\x08` trace resume request.
 #[must_use]
 pub fn encode_resume_request(id: u32) -> [u8; 10] {
-    let mut body = [0; 49];
-    body[..4].copy_from_slice(&id.to_le_bytes());
-    let bytes = KeelRequest { action: 8, body }.to_wire_bytes();
-    [
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8],
-        bytes[9],
-    ]
+    TraceResumeRequest { id }.to_wire_bytes()
 }
 
 /// Validate a 64-byte `KEEL\x02\x08` trace resume acknowledgment against `expected_id`.
@@ -211,20 +252,19 @@ pub fn encode_resume_request(id: u32) -> [u8; 10] {
 /// Returns [`ProtocolDecodeError`] if the reply length, prefix, reserved bytes, or
 /// echoed snapshot ID do not match `expected_id`.
 pub fn validate_resume_ack(ack: &[u8], expected_id: u32) -> Result<(), ProtocolDecodeError> {
-    let Ok(ack): Result<&[u8; 64], _> = ack.try_into() else {
+    if ack.len() != TraceResumeReply::WIRE_LEN {
         return Err(ProtocolDecodeError::TraceResumeAckLength { actual: ack.len() });
-    };
-    if ack[..6] != *b"KEEL\x02\x08" {
-        return Err(ProtocolDecodeError::TraceResumeAckPrefix);
     }
-    if ack[6..8] != [0, 0] || ack[12..] != [0; 52] {
+    let Some(reply) = TraceResumeReply::decode(ack) else {
+        return Err(ProtocolDecodeError::TraceResumeAckPrefix);
+    };
+    if reply.reserved_head != [0; 2] || reply.reserved_tail != [0; 52] {
         return Err(ProtocolDecodeError::TraceResumeAckReserved);
     }
-    let actual_id = u32::from_le_bytes([ack[8], ack[9], ack[10], ack[11]]);
-    if actual_id != expected_id {
+    if reply.id != expected_id {
         return Err(ProtocolDecodeError::TraceResumeAckIdMismatch {
             expected: expected_id,
-            actual: actual_id,
+            actual: reply.id,
         });
     }
     Ok(())
@@ -252,9 +292,8 @@ pub fn download_trace_snapshot(
     let total = usize::from(header.row_count);
     let mut rows = Vec::with_capacity(total);
 
-    for index in (0..total).step_by(2) {
-        let offset = u16::try_from(index)
-            .map_err(|_| TraceDownloadError::OffsetOverflow { offset: index })?;
+    for index in (0..total).step_by(SUMMARY_PAGE_ROWS) {
+        let offset = page_offset(index)?;
         let page = if index == 0 {
             header
         } else {
@@ -263,17 +302,26 @@ pub fn download_trace_snapshot(
             decode_trace_summary_reply(&reply)?
         };
 
-        if page.id != header.id
-            || page.row_count != header.row_count
-            || page.stopped != header.stopped
-            || page.stop != header.stop
-            || page.offset != offset
-        {
+        let expected = PageIdentity {
+            id: header.id,
+            row_count: header.row_count,
+            stopped: header.stopped,
+            stop: header.stop,
+            offset,
+        };
+        let actual = PageIdentity {
+            id: page.id,
+            row_count: page.row_count,
+            stopped: page.stopped,
+            stop: page.stop,
+            offset: page.offset,
+        };
+        if actual != expected {
             return Err(ProtocolDecodeError::TracePageMismatch.into());
         }
 
-        let valid_in_page = total.saturating_sub(index).min(2);
-        for raw in page.rows.chunks_exact(24).take(valid_in_page) {
+        let valid_in_page = total.saturating_sub(index).min(SUMMARY_PAGE_ROWS);
+        for raw in page.rows.as_chunks::<24>().0.iter().take(valid_in_page) {
             rows.push(decode_trace_row(raw)?);
         }
     }
@@ -325,13 +373,7 @@ pub fn write_trace_csv_file(
     path: &Path,
     snapshot: &TraceSnapshot,
 ) -> Result<(), TraceDownloadError> {
-    let file = std::fs::File::create(path).map_err(|source| TraceDownloadError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut out = std::io::BufWriter::new(file);
-    write_trace_csv(&mut out, snapshot)?;
-    Ok(())
+    write_csv_file(path, false, |out| write_trace_csv(out, snapshot))
 }
 
 /// Download and validate the full trace snapshot, write it to `path`, and only then
@@ -368,18 +410,7 @@ pub fn download_and_save_aligned_trace(
     let mut snapshot = download_trace_snapshot(exchange)?;
     let targets = download_targets(exchange, &snapshot)?;
     align_trace_snapshot(&mut snapshot, &targets)?;
-    let file = std::fs::File::create(path).map_err(|source| TraceDownloadError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut out = std::io::BufWriter::new(file);
-    write_aligned_trace_csv(&mut out, &snapshot)?;
-    out.get_ref()
-        .sync_all()
-        .map_err(|source| TraceDownloadError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+    write_csv_file(path, true, |out| write_aligned_trace_csv(out, &snapshot))?;
     if resume {
         resume_trace(exchange, snapshot.id)?;
     }

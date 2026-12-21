@@ -66,7 +66,7 @@ fn observer_status_wire_ids_are_contiguous_and_primed_only_on_active() {
     for (idx, status) in TrailObserverStatus::ALL.into_iter().enumerate() {
         assert_eq!(usize::from(status.id()), idx);
         assert_eq!(TrailObserverStatus::from_wire_id(status.id()), Some(status));
-        assert!(!status.label().is_empty());
+        assert!(!status.label().is_empty(), "{status:?} has empty label");
         assert_eq!(
             status.is_primed(),
             status == TrailObserverStatus::PrimedActive
@@ -78,7 +78,7 @@ fn observer_status_wire_ids_are_contiguous_and_primed_only_on_active() {
             TrailConfigPersistStatus::from_wire_id(status.id()),
             Some(status)
         );
-        assert!(!status.label().is_empty());
+        assert!(!status.label().is_empty(), "{status:?} has empty label");
     }
     for (idx, readiness) in TrailConfigSaveReadiness::ALL.into_iter().enumerate() {
         assert_eq!(usize::from(readiness.id()), idx);
@@ -86,7 +86,10 @@ fn observer_status_wire_ids_are_contiguous_and_primed_only_on_active() {
             TrailConfigSaveReadiness::from_wire_id(readiness.id()),
             Some(readiness)
         );
-        assert!(!readiness.label().is_empty());
+        assert!(
+            !readiness.label().is_empty(),
+            "{readiness:?} has empty label"
+        );
         assert_eq!(
             readiness.is_parked(),
             readiness == TrailConfigSaveReadiness::ParkedReady

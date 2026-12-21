@@ -4,7 +4,7 @@ use super::wire::{TraceRow, TraceSummaryReply};
 use super::{Current, PackageStartError, Reading, SystemInstant};
 use alloc::vec::Vec;
 use keel_core::lifecycle::RollingLimit;
-use keel_protocol::TraceTargetsReply;
+use keel_protocol::{TraceResumeReply, TraceTargetsReply};
 use vesc_protocol::buffer::saturating_trunc_f32_to_i16 as quantize;
 use vescpkg_rs::{Angle, FirmwareDataRecorderBuffer, FixedRecordRing, FixedRecordStorage};
 
@@ -20,19 +20,14 @@ fn quantize_nearest(value: f32) -> i16 {
     }
 }
 
-fn copy_into(dst: &mut [u8], src: &[u8]) {
-    for (out, &byte) in dst.iter_mut().zip(src) {
-        *out = byte;
-    }
-}
-
+#[inline(never)]
 fn encode_row(
     packed: &mut [u8; ROW_BYTES],
     reading: &Reading,
     previous: Option<(SystemInstant, Current)>,
     target: TraceTarget,
-) -> bool {
-    let sample = reading.frame.sample;
+) {
+    let sample = &reading.frame.sample;
     let time = reading.frame.acquired;
     let max_age = u16::MAX.saturating_sub(1);
     let (age, amps, valid_age) =
@@ -44,7 +39,7 @@ fn encode_row(
                 age_ticks < u32::from(max_age),
             )
         });
-    let target = match target {
+    let encoded_target = match target {
         TraceTarget::Brake => keel_protocol::TRACE_BRAKE_6A,
         TraceTarget::Park => keel_protocol::TRACE_PARK_ZERO_DUTY,
         TraceTarget::Pitch(value) if valid_age => {
@@ -64,12 +59,15 @@ fn encode_row(
         }
         TraceTarget::Absent | TraceTarget::Pitch(_) => i16::MIN,
     };
+    packed[LEGACY_ROW_BYTES..].copy_from_slice(&encoded_target.to_le_bytes());
+    let pitch = quantize_nearest(sample.pitch.as_radians() * 10_000.);
+    let rate = quantize_nearest(sample.rate.as_radians_per_second() * 1_000.);
     let row = TraceRow {
         time_ticks: time.as_ticks(),
         period_us: quantize(sample.dt.as_seconds() * 1e6),
         command_age_ticks: age,
-        pitch: quantize_nearest(sample.pitch.as_radians() * 10_000.),
-        rate: quantize_nearest(sample.rate.as_radians_per_second() * 1_000.),
+        pitch,
+        rate,
         speed: quantize(sample.speed.as_meters_per_second() * 1_000.),
         erpm: quantize(reading.erpm.as_revolutions_per_minute()),
         iq: quantize(sample.iq.as_amps() * 200.),
@@ -77,11 +75,7 @@ fn encode_row(
         adc0: quantize(reading.adc[0].as_volts() * 1000.),
         adc1: quantize(reading.adc[1].as_volts() * 1000.),
     };
-    if row.encode(&mut packed[..LEGACY_ROW_BYTES]).is_none() {
-        return false;
-    }
-    copy_into(&mut packed[LEGACY_ROW_BYTES..], &target.to_le_bytes());
-    true
+    let _ = row.encode(&mut packed[..LEGACY_ROW_BYTES]);
 }
 
 enum Storage {
@@ -105,7 +99,7 @@ impl FixedRecordStorage for Storage {
                 .checked_add(row.len())
                 .and_then(|end| bytes.get_mut(offset..end))
                 .is_some_and(|target| {
-                    copy_into(target, row);
+                    target.copy_from_slice(row);
                     true
                 }),
             Self::Recorder(buffer) => buffer.write(offset, row),
@@ -118,7 +112,7 @@ impl FixedRecordStorage for Storage {
                 .checked_add(row.len())
                 .and_then(|end| bytes.get(offset..end))
                 .is_some_and(|source| {
-                    copy_into(row, source);
+                    row.copy_from_slice(source);
                     true
                 }),
             Self::Recorder(buffer) => buffer.read(offset, row),
@@ -136,13 +130,13 @@ fn encode_summary(
     let mut rows = [0; 48];
     for (index, chunk) in (usize::from(offset)..records.len())
         .take(row_count)
-        .zip(rows.chunks_exact_mut(LEGACY_ROW_BYTES))
+        .zip(rows.as_chunks_mut::<LEGACY_ROW_BYTES>().0)
     {
         let mut packed = [0u8; ROW_BYTES];
         if !records.read_into(index, &mut packed) {
             return None;
         }
-        copy_into(chunk, &packed[..LEGACY_ROW_BYTES]);
+        chunk.copy_from_slice(&packed[..LEGACY_ROW_BYTES]);
     }
     let reply = TraceSummaryReply {
         stopped: stop.is_some(),
@@ -152,9 +146,7 @@ fn encode_summary(
         offset,
         rows,
     };
-    let mut out = [0; 64];
-    reply.encode(&mut out)?;
-    Some(out)
+    Some(reply.to_wire_bytes())
 }
 
 const ROW_BYTES: usize = 26;
@@ -205,7 +197,7 @@ enum CaptureState {
         rows: usize,
         limit: usize,
         last_time: Option<SystemInstant>,
-        last_target: Option<u8>,
+        last_target: Option<RundownTarget>,
     },
 }
 
@@ -356,11 +348,9 @@ impl Trace {
             return;
         }
         let time = reading.frame.acquired;
-        let transition_tag = target.transition_tag();
+        let rundown_target = target.rundown_target();
         let mut packed_row = [0; ROW_BYTES];
-        if !encode_row(&mut packed_row, reading, previous, target) {
-            return;
-        }
+        encode_row(&mut packed_row, reading, previous, target);
         match &mut self.state {
             CaptureState::Capturing => {
                 if let Some(records) = self.records.as_mut() {
@@ -383,7 +373,7 @@ impl Trace {
                 last_target,
                 ..
             } => {
-                let transition = last_target.is_some_and(|last| last != transition_tag);
+                let transition = last_target.is_some_and(|last| last != rundown_target);
                 let due = *rows < RUNDOWN_DENSE_SAMPLES
                     || last_time.is_none_or(|last| {
                         time.wrapping_duration_since(last).as_ticks() >= RUNDOWN_INTERVAL_TICKS
@@ -396,7 +386,7 @@ impl Trace {
                     }
                     *rows = rows.saturating_add(1);
                     *last_time = Some(time);
-                    *last_target = Some(transition_tag);
+                    *last_target = Some(rundown_target);
                     self.pending_terminal = None;
                 } else if *rows < limit.saturating_sub(1) {
                     self.pending_terminal = Some(packed_row);
@@ -434,12 +424,7 @@ impl Trace {
                     return None;
                 }
                 self.reset();
-                let mut ack = [0; 64];
-                copy_into(&mut ack, b"KEEL\x02\x08");
-                if let Some(id_slot) = ack.get_mut(8..) {
-                    copy_into(id_slot, &id.to_le_bytes());
-                }
-                Some(ack)
+                Some(TraceResumeReply::for_id(id).to_wire_bytes())
             }
             TraceRequest::Targets {
                 id: requested_id,
@@ -450,18 +435,18 @@ impl Trace {
                     return None;
                 }
                 let mut rows = [0u8; 48];
-                for slot in rows.chunks_exact_mut(2) {
-                    copy_into(slot, &i16::MIN.to_le_bytes());
+                for slot in rows.as_chunks_mut::<2>().0 {
+                    *slot = i16::MIN.to_le_bytes();
                 }
                 for (index, chunk) in (usize::from(offset)..records.len())
                     .take(24)
-                    .zip(rows.chunks_exact_mut(2))
+                    .zip(rows.as_chunks_mut::<2>().0)
                 {
                     let mut packed = [0u8; ROW_BYTES];
                     if !records.read_into(index, &mut packed) {
                         return None;
                     }
-                    copy_into(chunk, &packed[LEGACY_ROW_BYTES..]);
+                    chunk.copy_from_slice(&packed[LEGACY_ROW_BYTES..]);
                 }
                 let reply = TraceTargetsReply {
                     stopped: stop.is_some(),
@@ -471,9 +456,7 @@ impl Trace {
                     offset,
                     rows,
                 };
-                let mut out = [0; 64];
-                reply.encode(&mut out)?;
-                Some(out)
+                Some(reply.to_wire_bytes())
             }
         }
     }
@@ -487,6 +470,13 @@ impl Trace {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RundownTarget {
+    Motion,
+    Brake,
+    Park,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TraceTarget {
     Absent,
@@ -496,11 +486,11 @@ pub(super) enum TraceTarget {
 }
 
 impl TraceTarget {
-    const fn transition_tag(self) -> u8 {
+    const fn rundown_target(self) -> RundownTarget {
         match self {
-            Self::Brake => 1,
-            Self::Park => 2,
-            Self::Absent | Self::Pitch(_) => 0,
+            Self::Brake => RundownTarget::Brake,
+            Self::Park => RundownTarget::Park,
+            Self::Absent | Self::Pitch(_) => RundownTarget::Motion,
         }
     }
 }

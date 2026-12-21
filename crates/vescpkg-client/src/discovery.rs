@@ -257,7 +257,10 @@ mod tests {
 
     #[test]
     fn target_matching_covers_scan_filter_and_selectors() {
-        assert!(vesc_tool_scan_filter().services.is_empty());
+        assert!(
+            vesc_tool_scan_filter().services.is_empty(),
+            "expected unfiltered VESC Tool BLE scan"
+        );
 
         let service_uuid = VESC_BLE_UART_SERVICE_UUID;
         let named = LoopbackTarget::named("Floatwheel PintV");

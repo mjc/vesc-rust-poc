@@ -1304,15 +1304,17 @@ pub fn parse_controller_uuid(input: &str) -> Result<[u8; 12], ProfileError> {
             "controller UUID `{input}` must be 24 hex digits"
         )));
     }
-    let mut bytes = [0_u8; 12];
-    for (idx, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
-        let pair = std::str::from_utf8(chunk)
-            .map_err(|_| ProfileError::InvalidSchema("controller UUID must be ASCII hex".into()))?;
-        bytes[idx] = u8::from_str_radix(pair, 16).map_err(|_| {
+    let decoded = crate::hex::decode_hex(&hex).map_err(|err| match err {
+        crate::hex::HexDecodeError::NotAscii | crate::hex::HexDecodeError::OddLength => {
+            ProfileError::InvalidSchema("controller UUID must be ASCII hex".into())
+        }
+        crate::hex::HexDecodeError::InvalidByte(pair) => {
             ProfileError::InvalidSchema(format!("invalid hex byte `{pair}` in controller UUID"))
-        })?;
-    }
-    Ok(bytes)
+        }
+    })?;
+    decoded.try_into().map_err(|_| {
+        ProfileError::InvalidSchema(format!("controller UUID `{input}` must be 24 hex digits"))
+    })
 }
 
 #[cfg(test)]

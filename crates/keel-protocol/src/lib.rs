@@ -28,9 +28,9 @@ pub const TRACE_BRAKE_6A: i16 = i16::MIN + 1;
 pub const TRACE_PARK_ZERO_DUTY: i16 = i16::MIN + 2;
 
 pub use wire_types::{
-    ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, KeelRequest, PersistenceReply,
-    StatusReply, StatusRequest, TimingReply, TracePageHeader, TraceRow, TraceSummaryReply,
-    TraceTargetsHeader, TraceTargetsReply,
+    ActionRequest, ArmCommand, ConfigReply, ConfigWritePayload, DiagnosticsReply, KeelRequest,
+    PersistenceReply, StatusReply, StatusRequest, TimingReply, TracePageHeader, TraceResumeReply,
+    TraceResumeRequest, TraceRow, TraceSummaryReply, TraceTargetsHeader, TraceTargetsReply,
 };
 
 vesc_protocol::wire_enum! {

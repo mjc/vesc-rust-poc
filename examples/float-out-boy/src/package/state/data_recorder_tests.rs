@@ -265,7 +265,7 @@ fn experiment_command_is_recognized_as_the_source_noop() {
     );
 
     assert!(handled);
-    assert!(sent.is_empty());
+    assert!(sent.is_empty(), "unexpected packets: {sent:?}");
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn print_info_command_is_recognized_as_the_source_noop() {
     );
 
     assert!(handled);
-    assert!(sent.is_empty());
+    assert!(sent.is_empty(), "unexpected packets: {sent:?}");
 }
 
 #[test]
@@ -290,7 +290,10 @@ fn unavailable_recorder_fails_closed_across_commands_flags_and_capability() {
         &request(FloatOutBoyAppDataCommand::DataRecordRequest, &[1, 1, 1]),
     );
     assert!(!handled);
-    assert!(recorder_response.is_empty());
+    assert!(
+        recorder_response.is_empty(),
+        "unexpected recorder response: {recorder_response:?}"
+    );
 
     let (_, realtime_response) = handle(
         &mut state,
@@ -382,7 +385,7 @@ fn empty_and_out_of_range_data_requests_match_refloat_response_policy() {
             &[2, 2, 0, 0, 0, 0],
         ),
     );
-    assert!(empty.is_empty());
+    assert!(empty.is_empty(), "unexpected recorder response: {empty:?}");
 
     let _ = handle(
         &mut state,
@@ -522,7 +525,7 @@ fn refloat_recording_advertises_and_delivers_latency_at_every_page_offset() {
         assert_eq!(name, id.as_bytes());
         cursor = rest;
     }
-    assert!(cursor.is_empty());
+    assert_eq!(cursor, []);
     for offset in 0_u8..24 {
         let (_, reply) = handle(&mut state, &request(command, &[2, 2, 0, 0, 0, offset]));
         let records = &reply[0][6..];

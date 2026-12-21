@@ -284,7 +284,11 @@ fn dispatches_keel_and_unrelated_thirdparty_companions_without_modifying_cargo_v
         &["--fail", "bad input"],
     );
     assert_eq!(tp_fail.status.code(), Some(23));
-    assert!(tp_fail.stdout.is_empty());
+    assert!(
+        tp_fail.stdout.is_empty(),
+        "unexpected stdout: {}",
+        String::from_utf8_lossy(&tp_fail.stdout)
+    );
     assert_eq!(tp_fail.stderr, b"thirdparty stderr: bad input\n");
 
     // 3. `cargo vescpkg extensions --json` discovers both active companions.

@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn realtime_response_requires_package_and_command_before_acceptance() {
-        assert!(REALTIME_REQUEST == [101, 31]);
+        assert_eq!(REALTIME_REQUEST, [101, 31]);
         assert!(matches!(
             classify_realtime_reply(&[101, 31, 4]),
             AppDataReply::Match(_)

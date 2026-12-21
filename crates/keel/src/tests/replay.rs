@@ -431,7 +431,7 @@ fn unavailable_plot_retries_only_on_the_next_frame() {
         replay.sample(false);
         replay.step();
     }
-    assert!(fw.plot_points().is_empty());
+    assert_eq!(fw.plot_points(), []);
     replay.sample(false);
     replay.step();
     assert_eq!(fw.plot_points().len(), 5);

@@ -144,7 +144,7 @@ fn sample_persistence_reply(accepted: bool, status: u8) -> [u8; 64] {
 
 fn trace_page_fixture(id: u32, row_count: u16, offset: u16, stopped: bool, stop: u8) -> [u8; 64] {
     let mut rows = [0; 48];
-    for (slot, chunk) in rows.chunks_exact_mut(24).enumerate() {
+    for (slot, chunk) in rows.as_chunks_mut::<24>().0.iter_mut().enumerate() {
         let row = TraceRow {
             time_ticks: 1000 + u32::from(offset) * 20 + u32::try_from(slot).unwrap() * 20,
             period_us: 2000,

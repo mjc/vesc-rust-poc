@@ -125,7 +125,7 @@ impl ElectricalModel {
         let mut lo = 0.0_f64;
         let mut hi = cap;
         for _ in 0..24 {
-            let mid = 0.5 * (lo + hi);
+            let mid = f64::midpoint(lo, hi);
             if feasible(mid) {
                 lo = mid;
             } else {

@@ -223,10 +223,6 @@ fn crest_flight_tracks_positive_gap_and_recontacts_the_surface() {
 }
 
 #[test]
-#[expect(
-    clippy::float_cmp,
-    reason = "an airborne wheel must have exactly zero normal and friction forces"
-)]
 fn airborne_motor_torque_spins_wheel_without_tire_force_or_axle_kick() {
     let plant = crest();
     let initial = ContactState::try_new(plant, state(0.0, 7.0), limit(0.8)).unwrap();

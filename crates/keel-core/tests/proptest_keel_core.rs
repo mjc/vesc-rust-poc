@@ -209,7 +209,7 @@ fn non_finite_f32() -> impl Strategy<Value = f32> {
 
 fn safe_nominal_electrical(env: Envelope, traction: bool, firmware_fault: bool) -> Electrical {
     Electrical::parse(RawElectrical {
-        volts: Voltage::from_volts(0.5 * (env.min_v() + env.max_v())),
+        volts: Voltage::from_volts(f32::midpoint(env.min_v(), env.max_v())),
         motor_temp: Temperature::from_degrees_celsius(20.0_f32.min(env.max_motor_c() - 1.0)),
         fet_temp: Temperature::from_degrees_celsius(20.0_f32.min(env.max_fet_c() - 1.0)),
         duty: 0.0,
@@ -421,7 +421,7 @@ proptest! {
         prop_assert_eq!(env.unloaded_safe(e), expected);
 
         // Exact boundary checks around nominal safe readings.
-        let base_v = Voltage::from_volts(0.5 * (env.min_v() + env.max_v()));
+        let base_v = Voltage::from_volts(f32::midpoint(env.min_v(), env.max_v()));
         let at_min_temp = Electrical::parse(RawElectrical {
             volts: base_v,
             motor_temp: Temperature::from_degrees_celsius(-40.0),

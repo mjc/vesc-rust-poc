@@ -399,7 +399,8 @@ mod tests {
         let packet = encode_packet(&payload).expect("encode split packet");
         let mut decoder = PacketDecoder::default();
 
-        assert!(decoder.push(&packet[..3]).expect("part 1").is_empty());
+        let part1 = decoder.push(&packet[..3]).expect("part 1");
+        assert!(part1.is_empty(), "expected partial frame, got {part1:?}");
         let packets = decoder.push(&packet[3..]).expect("part 2");
         assert_eq!(packets, vec![payload.to_vec()]);
     }
@@ -410,10 +411,12 @@ mod tests {
         let packet = encode_packet(&payload).expect("encode packet");
         let mut decoder = PacketDecoder::default();
 
-        assert!(decoder.push(&packet[..3]).expect("part 1").is_empty());
+        let part1 = decoder.push(&packet[..3]).expect("part 1");
+        assert!(part1.is_empty(), "expected partial frame, got {part1:?}");
         decoder.clear();
 
-        assert!(decoder.push(&packet[3..]).expect("old tail").is_empty());
+        let stale = decoder.push(&packet[3..]).expect("old tail");
+        assert!(stale.is_empty(), "expected dropped tail, got {stale:?}");
     }
 
     #[test]
@@ -421,11 +424,12 @@ mod tests {
         let payload = [131_u8, 1];
         let mut decoder = PacketDecoder::default();
 
+        let rejected = decoder
+            .push(&[START_24B, 0xff, 0xff, 0xff])
+            .expect("reject oversized header");
         assert!(
-            decoder
-                .push(&[START_24B, 0xff, 0xff, 0xff])
-                .expect("reject oversized header")
-                .is_empty()
+            rejected.is_empty(),
+            "expected oversized header to be rejected, got {rejected:?}"
         );
         assert!(matches!(decoder.state, DecoderState::Idle));
         assert_eq!(
@@ -441,11 +445,10 @@ mod tests {
         let payload = [131_u8, 1];
         let mut decoder = PacketDecoder::default();
 
+        let rejected = decoder.push(&[START_8B, 0]).expect("reject zero length");
         assert!(
-            decoder
-                .push(&[START_8B, 0])
-                .expect("reject zero length")
-                .is_empty()
+            rejected.is_empty(),
+            "expected zero-length header to be rejected, got {rejected:?}"
         );
         assert!(matches!(decoder.state, DecoderState::Idle));
         assert_eq!(

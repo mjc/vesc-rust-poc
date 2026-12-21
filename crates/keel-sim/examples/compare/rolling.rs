@@ -138,7 +138,7 @@ const POUND: f64 = 0.453_592_37;
 pub(super) fn electrical_telemetry(rotor_rate: f64, iq: f64, resistance_ohm: f64) -> (f64, f64) {
     let motor_torque = KT * iq;
     let watts = motor_torque * rotor_rate + 1.5 * resistance_ohm * iq * iq;
-    let volts = 0.5 * (58. + (58. * 58. - 0.4 * watts).sqrt());
+    let volts = 29.0 + 0.5 * (58.0 * 58.0 - 0.4 * watts).sqrt();
     let estimated_duty = (KT * rotor_rate + 0.06 * iq) / volts;
     let duty = if estimated_duty.is_finite() {
         estimated_duty.clamp(-1.0, 1.0)

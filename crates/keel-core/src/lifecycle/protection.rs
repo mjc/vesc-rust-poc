@@ -842,7 +842,7 @@ fn bisect_phase_limit(
     // in the braking quadrant. Return the feasible side within 4 mA.
     let mut lo = 0.0;
     for _ in 0..BISECT_STEPS {
-        let mid = (hi + lo) * 0.5;
+        let mid = f32::midpoint(hi, lo);
         if watts(mid) <= discharge_w {
             lo = mid;
         } else {

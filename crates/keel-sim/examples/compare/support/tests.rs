@@ -32,10 +32,6 @@ fn release_filter_unwinds_without_unbounded_tail() {
 }
 
 #[test]
-#[expect(
-    clippy::float_cmp,
-    reason = "bypass must return the unmodified command"
-)]
 fn recovery_bypasses_and_clears_optional_support() {
     let mut filter = Filter::default();
     for _ in 0..80 {
@@ -109,10 +105,6 @@ fn upstream_option_covers_the_same_48_cases_including_reverse_and_crest_exits() 
 }
 
 #[test]
-#[expect(
-    clippy::float_cmp,
-    reason = "fixture selection compares exact configured current-limit constants"
-)]
 fn matched_contact_limit_selects_35_amp_holdouts_and_preserves_the_60_amp_base() {
     let holdout = Scenario {
         case: Case {
@@ -528,10 +520,6 @@ fn assert_qualified_mode<const N: usize>(
     );
 }
 
-#[expect(
-    clippy::float_cmp,
-    reason = "load fixtures use exact configured speed and current values"
-)]
 fn assert_transient_load<const N: usize>(load: LoadScenario) {
     for fixture in [
         LimitFixture::Original,

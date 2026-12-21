@@ -474,7 +474,7 @@ fn ping_can_always_uses_bridge_and_preserves_active_route() {
         (vec![34, 254, 133, 1], vec![133, 1]),
     ])
     .with_can_route(route);
-    assert!(session.ping_can().expect("no responders").is_empty());
+    assert_eq!(session.ping_can().expect("no responders"), []);
     let first = CanNodeId::try_new(7).expect("id");
     let second = CanNodeId::try_new(42).expect("id");
     assert_eq!(session.ping_can().expect("responders"), [first, second]);
@@ -604,12 +604,8 @@ fn clear_response_state_drops_partial_frames_and_queues_complete_stale_packets()
     let mut dropped = 0;
     clear_response_state(&mut decoder, &rx, &mut unsolicited, &mut dropped);
 
-    assert!(
-        decoder
-            .push(&stale_packet[3..])
-            .expect("old tail")
-            .is_empty()
-    );
+    let stale = decoder.push(&stale_packet[3..]).expect("old tail");
+    assert!(stale.is_empty(), "expected dropped tail, got {stale:?}");
     assert!(rx.try_recv().is_err());
     assert_eq!(unsolicited, [vec![COMM_LISP_SET_RUNNING, 1]]);
 }
