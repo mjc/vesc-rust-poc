@@ -1,7 +1,18 @@
 [store]
 dir = "target/nextest"
 
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+# Integration tests that invoke nested Cargo release/template builds take longer than unit tests.
+[[profile.default.overrides]]
+filter = '(package(cargo-vescpkg) & (binary(package_release_build) | binary(template_smoke))) | (package(vescpkg-keel) & (binary(keel_release_build) | binary(replacement) | binary(independence)))'
+slow-timeout = { period = "180s", terminate-after = 2 }
+
 # Hardware-in-the-loop only (`hil` feature + `#[ignore]`; run with
 # `--features hil --profile hil -- --ignored`).
 [profile.hil]
 default-filter = 'test(hil_loopback_sketch)'
+slow-timeout = { period = "5m", terminate-after = 1 }
+# HIL retries are disabled because retrying hardware interactions can mask transient device faults.
+retries = 0
