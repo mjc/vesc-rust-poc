@@ -128,29 +128,24 @@ fn message_schedule(block: &[u8; 64]) -> [u32; 64] {
 
 fn compress_block(state: &mut [u32; 8], constants: &[u32; 64], block: &[u8; 64]) {
     let schedule = message_schedule(block);
-    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    let mut work = *state;
     for i in 0..64 {
-        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-        let ch = (e & f) ^ ((!e) & g);
-        let temp1 = h
-            .wrapping_add(s1)
-            .wrapping_add(ch)
+        let first = work[0];
+        let fifth = work[4];
+        let sum1 = fifth.rotate_right(6) ^ fifth.rotate_right(11) ^ fifth.rotate_right(25);
+        let choose = (fifth & work[5]) ^ ((!fifth) & work[6]);
+        let temp1 = work[7]
+            .wrapping_add(sum1)
+            .wrapping_add(choose)
             .wrapping_add(constants[i])
             .wrapping_add(schedule[i]);
-        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-        let maj = (a & b) ^ (a & c) ^ (b & c);
-        let temp2 = s0.wrapping_add(maj);
-
-        h = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(temp1);
-        d = c;
-        c = b;
-        b = a;
-        a = temp1.wrapping_add(temp2);
+        let sum0 = first.rotate_right(2) ^ first.rotate_right(13) ^ first.rotate_right(22);
+        let majority = (first & work[1]) ^ (first & work[2]) ^ (work[1] & work[2]);
+        work.rotate_right(1);
+        work[0] = temp1.wrapping_add(sum0).wrapping_add(majority);
+        work[4] = work[4].wrapping_add(temp1);
     }
-    for (slot, delta) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+    for (slot, delta) in state.iter_mut().zip(work) {
         *slot = slot.wrapping_add(delta);
     }
 }

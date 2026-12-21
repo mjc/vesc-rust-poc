@@ -17,6 +17,7 @@ pub mod appconf;
 mod ble;
 pub mod discovery;
 pub mod error;
+mod hex;
 pub mod profile;
 mod serial;
 pub mod session;

@@ -346,79 +346,77 @@ fn skip_qml_regex_literal(input: &str) -> Option<usize> {
 /// Extract the QML `property string tabTitle: "..."` value if declared outside comments.
 #[must_use]
 pub fn extract_qml_tab_title(qml: &str) -> Option<String> {
-    let bytes = qml.as_bytes();
-    let mut index = 0;
+    let mut rest = qml;
     let mut prev_tokens: [Option<&str>; 2] = [None, None];
     let mut regex = JsRegexTracker::new();
-    while index < bytes.len() {
-        if bytes[index..].starts_with(b"//") {
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("//") {
+            rest = after
+                .split_once('\n')
+                .map_or("", |(_, remainder)| remainder);
             continue;
         }
-        if bytes[index..].starts_with(b"/*") {
-            index += 2;
-            let end = qml[index..].find("*/")?;
-            index += end + 2;
+        if let Some(after) = rest.strip_prefix("/*") {
+            let (_, remainder) = after.split_once("*/")?;
+            rest = remainder;
             continue;
         }
-        if bytes[index] == b'/'
+        if rest.starts_with('/')
             && regex.can_start_regex
-            && let Some(consumed) = skip_qml_regex_literal(&qml[index..])
+            && let Some(consumed) = skip_qml_regex_literal(rest)
         {
-            index += consumed;
+            rest = &rest[consumed..];
             prev_tokens = [None, None];
             regex.after_literal();
             continue;
         }
-        if bytes[index] == b'`' {
-            if let Some(consumed) = skip_qml_template_literal(&qml[index..], 0) {
-                index += consumed;
-            } else {
-                index += 1;
-            }
+        if rest.starts_with('`') {
+            let consumed = skip_qml_template_literal(rest, 0).unwrap_or(1);
+            rest = &rest[consumed..];
             prev_tokens = [None, None];
             regex.after_literal();
             continue;
         }
-        if bytes[index] == b'"' || bytes[index] == b'\'' {
-            if let Some((_, consumed)) = parse_qml_string_literal(&qml[index..]) {
-                index += consumed;
-            } else {
-                index += 1;
-            }
+        if rest.starts_with(['"', '\'']) {
+            let consumed = parse_qml_string_literal(rest).map_or(1, |(_, len)| len);
+            rest = &rest[consumed..];
             prev_tokens = [None, None];
             regex.after_literal();
             continue;
         }
-        if bytes[index].is_ascii_whitespace() {
-            index += 1;
+        let trimmed = rest.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+        if trimmed.len() != rest.len() {
+            rest = trimmed;
             continue;
         }
-        if is_qml_ident_byte(bytes[index]) {
-            let start = index;
-            while index < bytes.len() && is_qml_ident_byte(bytes[index]) {
-                index += 1;
-            }
-            let ident = &qml[start..index];
-            if ident == "tabTitle" && prev_tokens == [Some("property"), Some("string")] {
-                let tail = qml[index..].trim_start();
-                if let Some(after_colon) = tail.strip_prefix(':')
-                    && let Some((value, _)) = parse_qml_string_literal(after_colon.trim_start())
-                {
-                    return Some(value);
-                }
+        if rest
+            .as_bytes()
+            .first()
+            .copied()
+            .is_some_and(is_qml_ident_byte)
+        {
+            let ident_len = rest
+                .as_bytes()
+                .iter()
+                .take_while(|&&byte| is_qml_ident_byte(byte))
+                .count();
+            let (ident, after_ident) = rest.split_at(ident_len);
+            rest = after_ident;
+            if ident == "tabTitle"
+                && prev_tokens == [Some("property"), Some("string")]
+                && let Some(after_colon) = rest.trim_start().strip_prefix(':')
+                && let Some((value, _)) = parse_qml_string_literal(after_colon.trim_start())
+            {
+                return Some(value);
             }
             prev_tokens = [prev_tokens[1], Some(ident)];
             regex.after_ident(ident);
             continue;
         }
-        let punct = qml[index..].chars().next()?;
+        let punct = rest.chars().next()?;
         regex.after_punct(punct);
         prev_tokens = [None, None];
-        index += punct.len_utf8();
+        rest = &rest[punct.len_utf8()..];
     }
     None
 }

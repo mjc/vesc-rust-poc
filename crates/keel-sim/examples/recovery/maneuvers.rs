@@ -250,16 +250,11 @@ fn print_keel_brake_row(scenario: Scenario, run: &CapturedRun) {
     let release_end = usize::try_from(RELEASE_WINDOW_END_TICK)
         .unwrap_or(0)
         .min(run.demand_mps2.len());
-    let mut intent_end_ms = None;
-    for (offset, &demand) in run.demand_mps2[release_start..release_end]
-        .iter()
-        .enumerate()
-    {
-        if demand * dir >= 0.0 {
-            intent_end_ms = Some(f64::from(u32::try_from(offset).unwrap_or(0)) * 2.0);
-            break;
-        }
-    }
+    let intent_end_ms = run
+        .demand_mps2
+        .get(release_start..release_end)
+        .and_then(|window| window.iter().position(|&demand| demand * dir >= 0.0))
+        .map(|offset| f64::from(u32::try_from(offset).unwrap_or(0)) * 2.0);
     let intent_end = fmt_opt_f64(intent_end_ms, 1);
     // Leave unobserved optional telemetry and paired-delta columns empty rather than
     // reporting a self-comparison as zero.

@@ -947,25 +947,14 @@ fn encode_lower_hex(bytes: &[u8]) -> String {
 }
 
 fn decode_hex(input: &str) -> Result<Vec<u8>, AppConfClientError> {
-    if !input.is_ascii() {
-        return Err(AppConfClientError::InvalidDocument(
-            "`raw_hex` must be an even-length ASCII hex string".to_owned(),
-        ));
-    }
-    let (pairs, []) = input.as_bytes().as_chunks::<2>() else {
-        return Err(AppConfClientError::InvalidDocument(
-            "`raw_hex` must be an even-length ASCII hex string".to_owned(),
-        ));
-    };
-    let mut bytes = Vec::with_capacity(pairs.len());
-    for pair in pairs {
-        let pair = std::str::from_utf8(pair).map_err(|_| {
-            AppConfClientError::InvalidDocument("`raw_hex` must be ASCII hex".to_owned())
-        })?;
-        let byte = u8::from_str_radix(pair, 16).map_err(|_| {
+    crate::hex::decode_hex(input).map_err(|err| match err {
+        crate::hex::HexDecodeError::NotAscii | crate::hex::HexDecodeError::OddLength => {
+            AppConfClientError::InvalidDocument(
+                "`raw_hex` must be an even-length ASCII hex string".to_owned(),
+            )
+        }
+        crate::hex::HexDecodeError::InvalidByte(pair) => {
             AppConfClientError::InvalidDocument(format!("invalid hex byte `{pair}` in `raw_hex`"))
-        })?;
-        bytes.push(byte);
-    }
-    Ok(bytes)
+        }
+    })
 }
