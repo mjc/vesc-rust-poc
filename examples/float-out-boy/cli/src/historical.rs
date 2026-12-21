@@ -991,19 +991,9 @@ fn recorder(args: DumpArgs, profile: DataRecorderProfile) -> Result<(), FobError
             }
             if let Some(cfg) = trigger {
                 let payload = encode_trail_contact_trigger_payload(cfg.flags, cfg.holdoff_ms);
-                let _ = exchange(
-                    &mut session,
-                    &[
-                        PACKAGE_ID,
-                        DATA_RECORDER_REQUEST_COMMAND,
-                        payload[0],
-                        payload[1],
-                        payload[2],
-                        payload[3],
-                        payload[4],
-                        payload[5],
-                    ],
-                )?;
+                let mut request = [PACKAGE_ID, DATA_RECORDER_REQUEST_COMMAND, 0, 0, 0, 0, 0, 0];
+                request[2..].copy_from_slice(&payload);
+                let _ = exchange(&mut session, &request)?;
             }
             if start {
                 let _ = exchange(
@@ -1106,6 +1096,36 @@ fn export_contact_csv(input: &Path, output: &Path) -> Result<(), FobError> {
     Ok(())
 }
 
+fn encode_recorder_page_request(offset: u32) -> [u8; 8] {
+    let mut request = [PACKAGE_ID, DATA_RECORDER_REQUEST_COMMAND, 2, 2, 0, 0, 0, 0];
+    request[4..].copy_from_slice(&offset.to_be_bytes());
+    request
+}
+
+fn parse_recorder_page<'a, const SAMPLE_BYTES: usize>(
+    response: &'a [u8],
+    expected_offset: u32,
+    kind: &str,
+) -> Result<&'a [[u8; SAMPLE_BYTES]], FobError> {
+    let payload = app_data_body(response, 43)?;
+    let Some((offset_bytes, body)) = payload.split_first_chunk::<4>() else {
+        return Err(FobError::invalid_input(format!(
+            "short historical {kind} data page"
+        )));
+    };
+    if u32::from_be_bytes(*offset_bytes) != expected_offset {
+        return Err(FobError::invalid_input(format!(
+            "invalid historical {kind} page offset"
+        )));
+    }
+    match body.as_chunks::<SAMPLE_BYTES>() {
+        (chunks, []) if !chunks.is_empty() => Ok(chunks),
+        _ => Err(FobError::invalid_input(format!(
+            "invalid historical {kind} page length"
+        ))),
+    }
+}
+
 fn download_contact(session: &mut VescSession, path: &Path) -> Result<(), FobError> {
     let header_bytes = exchange(session, &[PACKAGE_ID, DATA_RECORDER_REQUEST_COMMAND, 2, 1])?;
     let header = TrailContactHeaderV1::decode_response(&header_bytes).map_err(|error| {
@@ -1122,46 +1142,16 @@ fn download_contact(session: &mut VescSession, path: &Path) -> Result<(), FobErr
     output.extend_from_slice(&header.encode_response());
     let mut offset = 0_u32;
     while output.len() < total_bytes {
-        let offset_bytes = offset.to_be_bytes();
-        let response = exchange(
-            session,
-            &[
-                PACKAGE_ID,
-                DATA_RECORDER_REQUEST_COMMAND,
-                2,
-                2,
-                offset_bytes[0],
-                offset_bytes[1],
-                offset_bytes[2],
-                offset_bytes[3],
-            ],
-        )?;
-        let payload = app_data_body(&response, 43)?;
-        if payload.len() < 4 {
-            return Err(FobError::invalid_input(
-                "short historical contact data page",
-            ));
-        }
-        let got_offset = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-        let bytes = &payload[4..];
-        let (chunks, []) = bytes.as_chunks::<TRAIL_CONTACT_SAMPLE_BYTES>() else {
-            return Err(FobError::invalid_input(
-                "invalid historical contact data page",
-            ));
-        };
-        if got_offset != offset || chunks.is_empty() {
-            return Err(FobError::invalid_input(
-                "invalid historical contact data page",
-            ));
-        }
+        let response = exchange(session, &encode_recorder_page_request(offset))?;
+        let chunks =
+            parse_recorder_page::<TRAIL_CONTACT_SAMPLE_BYTES>(&response, offset, "contact")?;
         for chunk in chunks {
             TrailContactSampleV1::decode(chunk).map_err(|error| {
                 FobError::trail_contact("invalid historical contact sample", error)
             })?;
+            output.extend_from_slice(chunk);
         }
-        output.extend_from_slice(bytes);
-        let page_samples = u32::try_from(chunks.len())?;
-        offset = offset.saturating_add(page_samples);
+        offset = offset.saturating_add(u32::try_from(chunks.len())?);
     }
     output.truncate(total_bytes);
     std::fs::write(path, output)
@@ -1175,39 +1165,9 @@ fn download_trail(session: &mut VescSession, path: &Path) -> Result<(), FobError
     let mut rows = Vec::with_capacity(target_count);
     let mut offset = 0_u32;
     while rows.len() < target_count {
-        let ob = offset.to_be_bytes();
-        let response = exchange(
-            session,
-            &[
-                PACKAGE_ID,
-                DATA_RECORDER_REQUEST_COMMAND,
-                2,
-                2,
-                ob[0],
-                ob[1],
-                ob[2],
-                ob[3],
-            ],
-        )?;
-        let payload = app_data_body(&response, 43)?;
-        if payload.len() < 4
-            || u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) != offset
-        {
-            return Err(FobError::invalid_input(
-                "invalid historical TrailTuning page offset",
-            ));
-        }
-        let bytes = &payload[4..];
-        let (chunks, []) = bytes.as_chunks::<TRAIL_TUNING_SAMPLE_BYTES>() else {
-            return Err(FobError::invalid_input(
-                "invalid historical TrailTuning page length",
-            ));
-        };
-        if chunks.is_empty() {
-            return Err(FobError::invalid_input(
-                "invalid historical TrailTuning page length",
-            ));
-        }
+        let response = exchange(session, &encode_recorder_page_request(offset))?;
+        let chunks =
+            parse_recorder_page::<TRAIL_TUNING_SAMPLE_BYTES>(&response, offset, "TrailTuning")?;
         for chunk in chunks {
             rows.push(TrailTuningSampleV1::decode(chunk).map_err(|error| {
                 FobError::trail_telemetry("invalid historical TrailTuning sample", error)
@@ -1254,19 +1214,25 @@ fn download_trail(session: &mut VescSession, path: &Path) -> Result<(), FobError
 }
 
 fn app_data_body(response: &[u8], command: u8) -> Result<&[u8], FobError> {
-    if response.len() < 2 || response[0] != PACKAGE_ID || response[1] != command {
+    let Some(([pkg, cmd], body)) = response.split_first_chunk::<2>() else {
+        return Err(FobError::invalid_input(format!(
+            "unsupported historical recorder response: {response:02x?}"
+        )));
+    };
+    if *pkg != PACKAGE_ID || *cmd != command {
         return Err(FobError::invalid_input(format!(
             "unsupported historical recorder response: {response:02x?}"
         )));
     }
-    Ok(&response[2..])
+    Ok(body)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         CaptureArgs, DumpArgs, DumpMode, TrailConfigAction, TrailConfigArgs, TrailConfigV1,
-        app_data_body, update_config_from_response,
+        app_data_body, encode_recorder_page_request, parse_recorder_page,
+        update_config_from_response,
     };
     use crate::{Cli, Command, HistoricalCommand};
     use clap::Parser;
@@ -1278,6 +1244,35 @@ mod tests {
         assert!(app_data_body(&[101, 43, 0, 0, 0, 0], 43).is_ok());
         assert!(app_data_body(&[101, 31, 0, 0, 0, 0], 43).is_err());
         assert!(app_data_body(&[101], 43).is_err());
+    }
+
+    #[test]
+    fn recorder_page_framing_validates_offset_alignment_and_nonempty_body() {
+        assert_eq!(
+            encode_recorder_page_request(0x0102_0304),
+            [
+                super::PACKAGE_ID,
+                super::DATA_RECORDER_REQUEST_COMMAND,
+                2,
+                2,
+                0x01,
+                0x02,
+                0x03,
+                0x04,
+            ]
+        );
+        let valid = [101, 43, 0, 0, 0, 5, 1, 2, 3, 4];
+        let chunks = parse_recorder_page::<2>(&valid, 5, "test").expect("valid two-chunk page");
+        assert_eq!(chunks, &[[1, 2], [3, 4]]);
+
+        // Wrong offset
+        assert!(parse_recorder_page::<2>(&valid, 6, "test").is_err());
+        // Short header (< 4 offset bytes)
+        assert!(parse_recorder_page::<2>(&[101, 43, 0, 0], 0, "test").is_err());
+        // Empty payload after offset
+        assert!(parse_recorder_page::<2>(&[101, 43, 0, 0, 0, 0], 0, "test").is_err());
+        // Unaligned trailing byte
+        assert!(parse_recorder_page::<2>(&[101, 43, 0, 0, 0, 0, 1, 2, 3], 0, "test").is_err());
     }
 
     #[test]

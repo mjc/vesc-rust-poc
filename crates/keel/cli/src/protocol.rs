@@ -3,8 +3,8 @@
 use std::fmt;
 
 use keel_protocol::{
-    ArmCommand, ArmMode, ConfigReply, ConfigWritePayload, DiagnosticsReply, EquilibriumMode,
-    KeelRequest, PersistenceReply, PersistenceState, StatusReply, StatusRequest, TimingReply,
+    ActionRequest, ArmCommand, ArmMode, ConfigReply, ConfigWritePayload, DiagnosticsReply,
+    EquilibriumMode, PersistenceReply, PersistenceState, StatusReply, TimingReply,
 };
 use vescpkg_client::VescClientError;
 use vescpkg_rs_units::SystemInstant;
@@ -820,15 +820,10 @@ pub fn format_timing(timing: &Timing) -> String {
 /// Build a 6-byte zero-argument `KEEL\x02` request (`0`, `3`, `5`, `6`, `10`, `12`, `13`).
 #[must_use]
 pub fn empty_request(action: EmptyRequest) -> [u8; 6] {
-    if action == EmptyRequest::Status {
-        return StatusRequest.to_wire_bytes();
-    }
-    let bytes = KeelRequest {
+    ActionRequest {
         action: action.wire_code(),
-        body: [0; 49],
     }
-    .to_wire_bytes();
-    [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]
+    .to_wire_bytes()
 }
 
 /// Build a 10-byte `KEEL\x02` arm request (`4` = handtest, `9` = ride) with challenge token.

@@ -87,6 +87,7 @@ pub(super) struct OpInstruction {
     pub(super) predicated_terminates: bool,
     pub(super) branch: Option<ParsedBranch>,
     pub(super) table_dispatch: Option<TableDispatchKind>,
+    pub(super) literal_pool_target: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -512,6 +513,23 @@ fn parse_table_dispatch(
     }
 }
 
+fn parse_literal_pool_target(line: &str, table_dispatch: Option<TableDispatchKind>) -> Option<u64> {
+    if table_dispatch.is_some() || !line.contains("[pc,") {
+        return None;
+    }
+    let comment = line.split_once('@')?.1.trim_start();
+    let token = comment
+        .strip_prefix('(')
+        .unwrap_or(comment)
+        .split(|ch: char| ch.is_whitespace() || ch == ')')
+        .next()?;
+    let hex = token
+        .strip_prefix("0x")
+        .or_else(|| token.strip_prefix("0X"))
+        .unwrap_or(token);
+    u64::from_str_radix(hex, 16).ok()
+}
+
 fn parse_branch(
     line: &str,
     fields: &[&str],
@@ -587,6 +605,7 @@ pub(super) fn parse_instruction_line(
 
     let base_mnemonic = strip_thumb_width_suffix(mnemonic);
     let table_dispatch = parse_table_dispatch(function_name, line, base_mnemonic)?;
+    let literal_pool_target = parse_literal_pool_target(line, table_dispatch);
     let branch = parse_branch(line, &fields, mnemonic, mnemonic_index, base_mnemonic);
 
     // Any unconditional `bx` (including indirect tail calls like `bx r3` / `bx ip`)
@@ -612,6 +631,7 @@ pub(super) fn parse_instruction_line(
             predicated_terminates,
             branch,
             table_dispatch,
+            literal_pool_target,
         }),
     }))
 }

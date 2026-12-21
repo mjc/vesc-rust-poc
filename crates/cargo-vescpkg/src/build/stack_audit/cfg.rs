@@ -1,6 +1,6 @@
 //! Intra-function stack-depth CFG solver for disassembled ARM Thumb functions.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::super::BuildError;
 use super::DisassembledCallee;
@@ -44,9 +44,13 @@ impl<'a> CfgSolver<'a> {
     ) -> Result<Self, BuildError> {
         let count = instructions.len();
         let mut addr_to_idx = HashMap::with_capacity(count);
+        let mut literal_pool_addrs = HashSet::new();
         for (idx, insn) in instructions.iter().enumerate() {
             if let Some(addr) = insn.address {
                 addr_to_idx.entry(addr).or_insert(idx);
+            }
+            if let Some(target) = insn.as_op().and_then(|op| op.literal_pool_target) {
+                literal_pool_addrs.insert(target);
             }
         }
 
@@ -63,6 +67,7 @@ impl<'a> CfgSolver<'a> {
                             idx,
                             instructions,
                             &addr_to_idx,
+                            &literal_pool_addrs,
                             kind,
                         )?,
                         None => Vec::new(),
@@ -274,6 +279,7 @@ fn resolve_table_dispatch_targets(
     idx: usize,
     instructions: &[ParsedInstruction],
     addr_to_idx: &HashMap<u64, usize>,
+    literal_pool_addrs: &HashSet<u64>,
     kind: TableDispatchKind,
 ) -> Result<Vec<usize>, BuildError> {
     let tbb_addr = instructions[idx].address.ok_or_else(|| {
@@ -284,9 +290,19 @@ fn resolve_table_dispatch_targets(
     let table_base = tbb_addr + 4;
     let mut table_bytes = Vec::new();
     let mut expected_addr = table_base;
+    let mut stopped_at_literal_pool = false;
     for insn in &instructions[idx + 1..] {
         let data = insn.data_bytes();
-        if data.is_empty() || insn.address != Some(expected_addr) {
+        let Some(addr) = insn.address else {
+            break;
+        };
+        if data.is_empty() || addr != expected_addr {
+            break;
+        }
+        // LLVM's ARM ConstantIslandPass can place a PC-relative literal pool
+        // immediately after a `tbb`/`tbh` table with no intervening instruction.
+        if literal_pool_addrs.contains(&addr) {
+            stopped_at_literal_pool = true;
             break;
         }
         expected_addr += u64::try_from(data.len()).unwrap_or(0);
@@ -313,7 +329,17 @@ fn resolve_table_dispatch_targets(
                     "misaligned `tbh` jump table at {tbb_addr:#x} in `{function_name}`"
                 )));
             };
-            entries
+            // An odd-length `tbh` table before a 4-byte-aligned literal pool may end
+            // with a 2-byte zero alignment halfword.
+            let active = if stopped_at_literal_pool {
+                match entries {
+                    [prefix @ .., [0, 0]] => prefix,
+                    all => all,
+                }
+            } else {
+                entries
+            };
+            active
                 .iter()
                 .map(|&chunk| u64::from(u16::from_le_bytes(chunk)))
                 .collect()

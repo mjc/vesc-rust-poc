@@ -250,6 +250,35 @@ fn timing_trace_and_requests_keep_golden_layouts() {
 }
 
 #[test]
+fn action_and_trace_resume_keep_golden_layouts() {
+    assert_eq!(
+        ActionRequest { action: 6 }.to_wire_bytes(),
+        *b"KEEL\x02\x06"
+    );
+
+    assert_eq!(TraceResumeRequest::WIRE_LEN, 10);
+    assert_eq!(TraceResumeReply::WIRE_LEN, 64);
+    let mut resume_req = [0; 10];
+    resume_req[..6].copy_from_slice(b"KEEL\x02\x08");
+    resume_req[6..].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
+    assert_eq!(
+        TraceResumeRequest { id: 0x1234_5678 }.to_wire_bytes(),
+        resume_req
+    );
+    let mut resume_ack = [0; 64];
+    resume_ack[..6].copy_from_slice(b"KEEL\x02\x08");
+    resume_ack[8..12].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
+    assert_eq!(
+        TraceResumeReply::for_id(0x1234_5678).to_wire_bytes(),
+        resume_ack
+    );
+    assert_eq!(
+        TraceResumeReply::decode(&resume_ack),
+        Some(TraceResumeReply::for_id(0x1234_5678))
+    );
+}
+
+#[test]
 fn trace_targets_request_and_reply_keep_golden_layouts() {
     assert_eq!(TraceTargetsHeader::WIRE_LEN, 12);
     assert_eq!(TraceTargetsReply::WIRE_LEN, 64);

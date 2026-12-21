@@ -726,6 +726,27 @@ fn stack_audit_handles_jump_table_dispatch_depths_and_data_isolation() {
         validate_loader_init_stack_report(jump_table_data_isolated).is_ok(),
         "jump-table .short data must not seed Case 0 with Case 1 max_stack"
     );
+
+    let tbh_followed_by_literal_pool = "\
+00001000 <init>:\n\
+    1000: b510 push {r4, lr}\n\
+    1002: 4b04 ldr r3, [pc, #16] @ (1014 <init+0x14>)\n\
+    1004: ed9f 0a04 vldr s0, [pc, #16] @ 1018 <init+0x18>\n\
+    1008: e8df f010 tbh [pc, r0, lsl #1]\n\
+    100c: 00090008 .word 0x00090008\n\
+    1010: 00000008 .word 0x00000008\n\
+    1014: 007fffff .word 0x007fffff\n\
+    1018: 80000000 .word 0x80000000\n\
+    101c: 2101 movs r1, #1\n\
+    101e: f000 f801 bl 2000 <helper>\n\
+    1022: bd10 pop {r4, pc}\n\
+00002000 <helper>:\n\
+    2000: f5ad 7d80 sub.w sp, sp, #100\n\
+    2004: 4770 bx lr\n";
+    assert!(
+        validate_loader_init_stack_report(tbh_followed_by_literal_pool).is_ok(),
+        "PC-relative constant pool immediately following tbh jump table must not be decoded as jump-table entries"
+    );
 }
 
 #[test]
