@@ -4,14 +4,17 @@
 )]
 
 use std::{
+    env,
     mem::size_of,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::Command,
+    string::{String, ToString},
     sync::{Mutex, OnceLock},
     vec,
     vec::Vec,
 };
 
-use clang::{Clang, EntityKind, Index, Type, TypeKind};
+use clang::{Clang, EntityKind, Index, TranslationUnit, Type, TypeKind, diagnostic::Severity};
 
 use super::{VescIf, VescIfAbi};
 
@@ -35,22 +38,62 @@ fn pinned_header() -> PathBuf {
     }
 }
 
+fn clang_builtin_include_dir() -> Option<String> {
+    let clang = env::var_os("CLANG_PATH").unwrap_or_else(|| "clang".into());
+    let output = Command::new(clang)
+        .arg("-print-resource-dir")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let resource_dir = String::from_utf8(output.stdout).ok()?;
+    let include_dir = Path::new(resource_dir.trim()).join("include");
+    if include_dir.join("stdint.h").is_file() {
+        include_dir.into_os_string().into_string().ok()
+    } else {
+        None
+    }
+}
+
+fn parse_pinned_header<'tu>(index: &'tu Index<'tu>) -> TranslationUnit<'tu> {
+    let header = pinned_header();
+    let mut args = vec![
+        String::from("-DIS_VESC_LIB"),
+        String::from("-target"),
+        String::from("arm-none-eabi"),
+        String::from("-ffreestanding"),
+    ];
+    if let Some(include_dir) = clang_builtin_include_dir() {
+        args.push(String::from("-isystem"));
+        args.push(include_dir);
+    }
+    let translation_unit = index
+        .parser(&header)
+        .arguments(&args)
+        .parse()
+        .expect("parse pinned vesc_c_if.h with libclang");
+    let errors: Vec<_> = translation_unit
+        .get_diagnostics()
+        .into_iter()
+        .filter(|diagnostic| matches!(diagnostic.get_severity(), Severity::Error | Severity::Fatal))
+        .map(|diagnostic| diagnostic.to_string())
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "libclang diagnostics while parsing {}:\n{}",
+        header.display(),
+        errors.join("\n")
+    );
+    translation_unit
+}
+
 #[test]
 fn libclang_agrees_with_generated_vesc_if_inventory() {
     let _guard = LIBCLANG_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-    let header = pinned_header();
     let clang = Clang::new().expect("load libclang; enter the Nix dev shell");
     let index = Index::new(&clang, false, false);
-    let translation_unit = index
-        .parser(&header)
-        .arguments(&[
-            "-DIS_VESC_LIB",
-            "-target",
-            "arm-none-eabi",
-            "-ffreestanding",
-        ])
-        .parse()
-        .expect("parse pinned vesc_c_if.h with libclang");
+    let translation_unit = parse_pinned_header(&index);
     let typedef = translation_unit
         .get_entity()
         .get_children()
@@ -113,19 +156,9 @@ fn is_function_pointer(ty: Type<'_>) -> bool {
 #[test]
 fn concrete_abi_type_sizes_match_the_pinned_header() {
     let _guard = LIBCLANG_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-    let header = pinned_header();
     let clang = Clang::new().expect("load libclang; enter the Nix dev shell");
     let index = Index::new(&clang, false, false);
-    let translation_unit = index
-        .parser(&header)
-        .arguments(&[
-            "-DIS_VESC_LIB",
-            "-target",
-            "arm-none-eabi",
-            "-ffreestanding",
-        ])
-        .parse()
-        .expect("parse pinned vesc_c_if.h with libclang");
+    let translation_unit = parse_pinned_header(&index);
 
     let expected = [
         ("eeprom_var", size_of::<super::EepromVar>()),
@@ -168,19 +201,9 @@ fn concrete_abi_type_sizes_match_the_pinned_header() {
 #[test]
 fn concrete_abi_field_offsets_match_the_pinned_header() {
     let _guard = LIBCLANG_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
-    let header = pinned_header();
     let clang = Clang::new().expect("load libclang; enter the Nix dev shell");
     let index = Index::new(&clang, false, false);
-    let translation_unit = index
-        .parser(&header)
-        .arguments(&[
-            "-DIS_VESC_LIB",
-            "-target",
-            "arm-none-eabi",
-            "-ffreestanding",
-        ])
-        .parse()
-        .expect("parse pinned vesc_c_if.h with libclang");
+    let translation_unit = parse_pinned_header(&index);
 
     let record_offsets = |name: &str| {
         let typedef = translation_unit
@@ -207,7 +230,7 @@ fn concrete_abi_field_offsets_match_the_pinned_header() {
                 let field_name = field.get_name().expect("named field");
                 record_type
                     .get_offsetof(&field_name)
-                    .unwrap_or_else(|_| panic!("offset in {name}"))
+                    .unwrap_or_else(|err| panic!("offset of {field_name} in {name}: {err:?}"))
                     / 8
             })
             .collect::<Vec<_>>()
